@@ -39,10 +39,11 @@ import type { RoadUser } from "../traffic/sim";
 import { createBusGeometry } from "./model";
 import { BusRoutes, loadBusRoutes } from "./routes";
 import { easedDistance } from "./ease";
+import { createFollowing } from "./following";
 import { follow, keepToKerb, Run } from "./run";
 import { BAND_WIDE, BusSigns, SIGN_ROWS } from "./sign";
 import { createSpacing } from "./spacing";
-import { useBuses } from "./useBuses";
+import { Bus, useBuses } from "./useBuses";
 import { sceneNow, useSeek } from "../clock";
 import { switchedOff } from "../stats";
 
@@ -92,6 +93,17 @@ const GAP = 2;
  */
 const LET_GO = 3;
 const MAX_HOLD = 3 * (BUS.length + GAP);
+
+/**
+ * Spent following buses along their routes in any one frame, ms, at most
+ * (following.ts): a weekday's fleet is then a few frames' work on a
+ * desktop and under a second's on a phone, of the ten there are.
+ * `?off=buspace` is every bus followed afresh in the frame the feed
+ * answers, as it was.
+ */
+const FOLLOWING = 2;
+
+const NO_RUNS: Run[] = [];
 
 /** Off the road, m: the DEM's a little rough under it. */
 const RIDE = 0.1;
@@ -242,6 +254,58 @@ function place(run: Run, middle: number) {
 }
 
 /**
+ * Each of `buses` followed along its route, a few of them a frame: the
+ * runs of them all once they're done, so a little after `buses` change,
+ * and none until the first are.
+ */
+function useRuns(
+  buses: Bus[],
+  routes: BusRoutes,
+  index: TileIndex,
+  epoch: number,
+  heightAt: RefObject<HeightQuery | null>
+) {
+  const eased = useMemo(() => !switchedOff("busease"), []);
+  const paced = useMemo(() => !switchedOff("buspace"), []);
+
+  // A run's good only for what it was made from: anything else, and
+  // they're all made again.
+  const following = useMemo(
+    () => createFollowing(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [routes, index, epoch, eased]
+  );
+
+  const [made, setMade] = useState({ by: following, runs: NO_RUNS });
+
+  useEffect(
+    () => following.take(buses.slice(0, MAX_BUSES)),
+    [following, buses]
+  );
+
+  useFrame(() => {
+    const roads = highways.traffic?.roads;
+
+    const runs = following.work(paced ? FOLLOWING : Infinity, {
+      ready: (bus) => routes.prepare(bus.route, bus.direction),
+      follow(bus) {
+        const run = follow(bus, routes, index, epoch, heightAt.current, eased);
+
+        // In traffic, over in the kerb lane.
+        return run && roads ? keepToKerb(run, roads) : run;
+      },
+      // A run made before the highways loaded isn't in its lane. Unpaced,
+      // none's good twice.
+      from: paced ? roads : {},
+    });
+
+    if (runs) setMade({ by: following, runs });
+  });
+
+  return made.by === following ? made.runs : NO_RUNS;
+}
+
+/**
  * Metlink's buses at their live positions, run along their routes from fix
  * to fix a little behind live, with trails behind them.
  */
@@ -281,30 +345,7 @@ function Fleet({
   const middles = useMemo(() => new Float32Array(MAX_BUSES), []);
   /** How fast each bus's run takes it now, m/s. */
   const speeds = useMemo(() => new Float32Array(MAX_BUSES), []);
-  const eased = useMemo(() => !switchedOff("busease"), []);
-
-  const runs = useMemo(
-    () =>
-      buses
-        .slice(0, MAX_BUSES)
-        .map((bus) => {
-          const run = follow(
-            bus,
-            routes,
-            index,
-            epoch,
-            heightAt.current,
-            eased
-          );
-
-          const roads = highways.traffic?.roads;
-
-          // In traffic, over in the kerb lane.
-          return run && roads ? keepToKerb(run, roads) : run;
-        })
-        .filter((run): run is Run => run !== null),
-    [buses, routes, index, epoch, heightAt, eased]
-  );
+  const runs = useRuns(buses, routes, index, epoch, heightAt);
 
   useFollowCandidates(
     "bus",
@@ -334,11 +375,14 @@ function Fleet({
         if (Number.isNaN(left[i]) || Number.isNaN(arrived[i + 1])) continue;
 
         if (ax === bx && az === bz) continue;
-        positions.set(
-          [ax, ay + TRAIL_HEIGHT, az, bx, by + TRAIL_HEIGHT, bz],
-          n * 6
-        );
-        stamps.set([left[i], arrived[i + 1]], n * 2);
+        positions[n * 6] = ax;
+        positions[n * 6 + 1] = ay + TRAIL_HEIGHT;
+        positions[n * 6 + 2] = az;
+        positions[n * 6 + 3] = bx;
+        positions[n * 6 + 4] = by + TRAIL_HEIGHT;
+        positions[n * 6 + 5] = bz;
+        stamps[n * 2] = left[i];
+        stamps[n * 2 + 1] = arrived[i + 1];
         owners[n] = bus;
         n++;
       }

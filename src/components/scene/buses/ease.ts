@@ -91,6 +91,46 @@ export function easedDistance(fixes: Fixes, slopes: number[], time: number) {
 }
 
 /**
+ * When the cubic from fix `k` to the next is at `distance`, which lies
+ * between the two: it gets there only once. By Newton's steps, halving
+ * the stretch it's known to be in whenever one would leave it (as where
+ * the curve's flat, at a stand), so it's found in five or six tries, not
+ * the forty that halving alone takes.
+ */
+function reached(fixes: Fixes, slopes: number[], k: number, distance: number) {
+  const a = fixes[k];
+  const b = fixes[k + 1];
+  const h = b.time - a.time;
+  const out = h * slopes[k];
+  const into = h * slopes[k + 1];
+
+  // The cubic in t, 0 at the first fix to 1 at the next, less `distance`.
+  const c0 = a.s - distance;
+  const c2 = 3 * (b.s - a.s) - 2 * out - into;
+  const c3 = 2 * (a.s - b.s) + out + into;
+  let lo = 0;
+  let hi = 1;
+  let t = 0.5;
+
+  for (let i = 0; i < 60; i++) {
+    const short = c0 + t * (out + t * (c2 + t * c3));
+
+    if (short < 0) lo = t;
+    else hi = t;
+    const pace = out + t * (2 * c2 + t * 3 * c3);
+    let next = pace > 0 ? t - short / pace : NaN;
+
+    if (!(next > lo && next < hi)) next = (lo + hi) / 2;
+    const step = Math.abs(next - t);
+    t = next;
+
+    if (step < 1e-13) break;
+  }
+
+  return a.time + t * h;
+}
+
+/**
  * When a bus eased through its fixes by `slopes` reached `distance` along
  * (`last` false) or left it (`last` true), s; NaN outside its fixes.
  * Within a hundredth of a metre of a fix is at it.
@@ -118,17 +158,48 @@ export function easedTime(
 
   if (Math.abs(fixes[k].s - distance) <= 0.01) return fixes[k].time;
 
-  // Between two: where the cubic gets there, which it does only once.
-  const from = last ? k : k - 1;
-  let lo = fixes[from].time;
-  let hi = fixes[from + 1].time;
+  // Between two: where the cubic gets there.
+  return reached(fixes, slopes, last ? k : k - 1, distance);
+}
 
-  for (let i = 0; i < 40; i++) {
-    const mid = (lo + hi) / 2;
+/**
+ * `easedTime` for each of `distances`, both ways: when the bus reached
+ * each, and when it left. They differ only at a fix, where it may have
+ * stood, so between fixes the one answer serves for both.
+ */
+export function easedTimes(
+  fixes: Fixes,
+  slopes: number[],
+  distances: readonly number[]
+) {
+  const end = fixes.length - 1;
+  const arrived: number[] = [];
+  const left: number[] = [];
 
-    if (cubic(fixes, slopes, from, mid) < distance) lo = mid;
-    else hi = mid;
+  for (const distance of distances) {
+    if (distance < fixes[0].s - 0.01 || distance > fixes[end].s + 0.01) {
+      arrived.push(NaN);
+      left.push(NaN);
+      continue;
+    }
+
+    let k = 0;
+
+    while (k < end && fixes[k].s < distance - 0.01) k++;
+
+    if (Math.abs(fixes[k].s - distance) > 0.01) {
+      const time = reached(fixes, slopes, k - 1, distance);
+      arrived.push(time);
+      left.push(time);
+      continue;
+    }
+
+    arrived.push(fixes[k].time);
+
+    // The last fix that's here: it stood from that one to this.
+    while (k < end && fixes[k + 1].s <= distance + 0.01) k++;
+    left.push(fixes[k].time);
   }
 
-  return (lo + hi) / 2;
+  return { arrived, left };
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   easedDistance,
   easedTime,
+  easedTimes,
   easeSlopes,
 } from "../../src/components/scene/buses/ease";
 import { distanceAt } from "../../src/components/scene/trains/run";
@@ -159,5 +160,17 @@ describe("easing a bus through its fixes", () => {
 
     expect(easedTime(BUS, slopes, 50, false)).toBeNaN();
     expect(easedTime(BUS, slopes, 1100, true)).toBeNaN();
+  });
+
+  it("times a whole trail at once just as it times each point of it", () => {
+    const slopes = easeSlopes(BUS);
+
+    // Before its fixes, at them (the stand at 600 too), between and after.
+    const along = [50, 100, 150, 300, 420, 600, 600.005, 650, 1050, 1100];
+    const { arrived, left } = easedTimes(BUS, slopes, along);
+
+    expect(arrived).toEqual(along.map((d) => easedTime(BUS, slopes, d, false)));
+    expect(left).toEqual(along.map((d) => easedTime(BUS, slopes, d, true)));
+    expect([arrived[5], left[5]]).toEqual([50, 70]);
   });
 });

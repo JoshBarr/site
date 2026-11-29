@@ -3,8 +3,8 @@ import type { HeightQuery } from "../terrain/Terrain";
 import { random } from "../landmarks/common";
 import type { Roads } from "../traffic/roads";
 import type { Point } from "../trains/network";
-import { easedTime, easeSlopes } from "./ease";
-import { BusRoutes, IndexedShape, Shape } from "./routes";
+import { easedTimes, easeSlopes } from "./ease";
+import { BusRoutes, IndexedShape, Projection, Shape } from "./routes";
 import { keepLeft } from "./side";
 import type { Bus } from "./useBuses";
 
@@ -100,7 +100,14 @@ function match(
   bearing: [number, number] | null
 ) {
   let best: { s: number[]; cost: number; from: number } | null = null;
-  const starts = shape.near(fixes[0][0], fixes[0][1], RADIUS).slice(0, STARTS);
+
+  // Where each fix could be on it, found once: every start asks again.
+  const places: (Projection[] | undefined)[] = [];
+
+  const near = (i: number) =>
+    (places[i] ??= shape.near(fixes[i][0], fixes[i][1], RADIUS));
+
+  const starts = near(0).slice(0, STARTS);
 
   for (const start of starts) {
     const s = [start.s];
@@ -114,18 +121,18 @@ function match(
     let from = 0;
 
     for (let i = 1; i < fixes.length; i++) {
-      const [x, z, time] = fixes[i];
+      const time = fixes[i][2];
       const last = s[s.length - 1];
       const reach = TOP_SPEED * Math.max(time - fixes[i - 1][2], 1) + RADIUS;
 
-      const here = shape
-        .near(x, z, RADIUS)
-        .find((p) => p.s > last - WANDER && p.s < last + reach);
+      const here = near(i).find(
+        (p) => p.s > last - WANDER && p.s < last + reach
+      );
 
       if (!here) {
         // Somewhere it couldn't have got to: start again from here, if
         // it's on the route at all.
-        const fresh = shape.near(x, z, RADIUS)[0];
+        const fresh = near(i)[0];
 
         if (!fresh) return null;
         s.length = 0;
@@ -206,6 +213,36 @@ function straight(
   }
 
   return { shape: { points: all, s }, s: fixesAt };
+}
+
+/** The first of `s`, which rises, past `d`: how many aren't. */
+function after(s: number[], d: number) {
+  let lo = 0;
+  let hi = s.length;
+
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+
+    if (s[mid] <= d) lo = mid + 1;
+    else hi = mid;
+  }
+
+  return lo;
+}
+
+/** How many of `s`, which rises, come before `d`. */
+function before(s: number[], d: number) {
+  let lo = 0;
+  let hi = s.length;
+
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+
+    if (s[mid] < d) lo = mid + 1;
+    else hi = mid;
+  }
+
+  return lo;
 }
 
 /** Where `shape` is at distance `d` along it. */
@@ -336,7 +373,7 @@ export function follow(
   // time lands on a point.
   const along = [
     from,
-    ...shape.s.filter((d) => d > from && d < to),
+    ...shape.s.slice(after(shape.s, from), before(shape.s, to)),
     ...at,
     to,
   ].sort((a, b) => a - b);
@@ -350,24 +387,23 @@ export function follow(
     // Its trail timed often enough to keep up with it.
     const slopes = easeSlopes(timed);
 
-    const often = s.flatMap((d, i) => {
+    const often: number[] = [];
+
+    s.forEach((d, i) => {
       const gap = i ? d - s[i - 1] : 0;
       const more = Math.ceil(gap / TRAIL_STEP) - 1;
 
-      return [
-        ...Array.from(
-          { length: Math.max(more, 0) },
-          (_, k) => s[i - 1] + (gap * (k + 1)) / (more + 1)
-        ),
-        d,
-      ];
+      for (let k = 0; k < more; k++) {
+        often.push(s[i - 1] + (gap * (k + 1)) / (more + 1));
+      }
+
+      often.push(d);
     });
 
     return {
       ...ran(bus, shape, often),
       destination,
-      arrived: often.map((d) => easedTime(timed, slopes, d, false)),
-      left: often.map((d) => easedTime(timed, slopes, d, true)),
+      ...easedTimes(timed, slopes, often),
       fixes: timed,
       slopes,
     };

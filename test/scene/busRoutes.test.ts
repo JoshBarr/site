@@ -118,6 +118,27 @@ describe("bus routes", () => {
   it("have no ways for a route that isn't known", () => {
     expect(routes.shapesFor("999", 0)).toEqual([]);
   });
+
+  it("are put together a way at a time, for whoever can't wait for them all", () => {
+    const fresh = new BusRoutes(
+      {
+        chains: encode([UP_THE_ROAD, ALONG_THE_TOP]),
+        shapes: [[1, 1], [1], [-2, 1]],
+        routes: { "1": { name: "1", directions: [[0, 1], [2]] } },
+      },
+      originIndex()
+    );
+
+    // Two ways out: one each time it's asked, then nothing left to do.
+    expect(fresh.prepare("1", 0)).toBe(false);
+    expect(fresh.prepare("1", 0)).toBe(false);
+    expect(fresh.prepare("1", 0)).toBe(true);
+
+    // Those already wanted aren't done again.
+    fresh.shapesFor("1", 1);
+    expect(fresh.prepare("1", 1)).toBe(true);
+    expect(fresh.prepare("999", 0)).toBe(true);
+  });
 });
 
 describe("where a bus says it's going", () => {

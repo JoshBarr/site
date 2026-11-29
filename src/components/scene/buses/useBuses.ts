@@ -13,10 +13,23 @@ const NONE: Bus[] = [];
 const POLL = 10_000;
 
 /**
+ * Whether the feed says of a bus just what it did: on the same trip, with
+ * the same fixes in its trail.
+ */
+const nothingNew = (was: Bus, is: Bus) =>
+  was.route === is.route &&
+  was.direction === is.direction &&
+  was.time === is.time &&
+  was.trail.length === is.trail.length &&
+  was.trail.every(([, , time], i) => time === is.trail[i][2]);
+
+/**
  * Buses on the road and their trails, polled from /api/buses, which
  * answers with everything it knows each time. A failed poll keeps the last
  * answer. Times are on the scene's clock (../clock.ts); setting it starts
- * over from then.
+ * over from then. A bus an answer has nothing new about is the same object
+ * as last time, so what's made from it (its run, buses/following.ts) needn't
+ * be made again.
  */
 export function useBuses() {
   const seek = useSeek();
@@ -29,6 +42,8 @@ export function useBuses() {
   useEffect(() => {
     const arrived = arrive();
     let known: Bus[] = [];
+    /** Each bus as the feed last had it, and as that was handed on. */
+    const heard = new Map<string, { said: Bus; bus: Bus }>();
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
 
@@ -42,11 +57,28 @@ export function useBuses() {
           if (response?.ok) {
             const body: BusesResponse = await response.json();
             const skew = skewFrom(body.time);
-            known = body.buses.map((bus) => ({
-              ...bus,
-              time: bus.time + skew,
-              trail: bus.trail.map(([e, n, t]) => [e, n, t + skew]),
-            }));
+            known = body.buses.map((said) => {
+              const had = heard.get(said.id);
+
+              if (had && nothingNew(had.said, said)) return had.bus;
+
+              const bus: Bus = {
+                ...said,
+                time: said.time + skew,
+                trail: said.trail.map(([e, n, t]) => [e, n, t + skew]),
+              };
+
+              heard.set(said.id, { said, bus });
+
+              return bus;
+            });
+
+            if (heard.size > known.length) {
+              const here = new Set(known.map(({ id }) => id));
+
+              for (const id of heard.keys())
+                if (!here.has(id)) heard.delete(id);
+            }
           }
         } catch (e) {
           console.error("[buses]", e);

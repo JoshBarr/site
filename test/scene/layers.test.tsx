@@ -259,6 +259,37 @@ describe("the buses layer, as buses go quiet", () => {
   });
 });
 
+describe("the buses layer, from one answer to the next", () => {
+  it("hands on the very same bus while the feed has nothing new about it", async () => {
+    // One parked up, and one that reports again.
+    let fixes = [NOW];
+
+    route("/api/buses", () =>
+      HttpResponse.json({
+        time: Date.now(),
+        buses: [
+          moving("2158", NOW),
+          {
+            ...moving("2777", fixes.at(-1)!),
+            trail: fixes.map((time) => [1748800, 5427900, time]),
+          },
+        ],
+      })
+    );
+
+    const { result } = renderHook(() => useBuses());
+    await wait(0);
+    const [parked, reporting] = result.current;
+
+    fixes = [NOW, NOW + 10 * SECOND];
+    await wait(10 * SECOND);
+
+    expect(result.current[0]).toBe(parked);
+    expect(result.current[1]).not.toBe(reporting);
+    expect(result.current[1].trail).toHaveLength(2);
+  });
+});
+
 describe("the flights layer", () => {
   /** A fix `seconds` before the server's NOW. */
   const fix = (seconds: number): Fix => [

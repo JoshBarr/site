@@ -30,6 +30,12 @@ interface RoutesFile {
 /** Grid cell for finding a shape's segments near a point, m. */
 const CELL = 50;
 
+/**
+ * A grid cell's key: the scene's a few hundred cells across, about its
+ * middle, so two cells never share one.
+ */
+const cell = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768);
+
 /** A way a route's trips go: world points, and the distance along at each. */
 export interface Shape {
   points: Point[];
@@ -50,11 +56,15 @@ export interface Projection {
 export class IndexedShape implements Shape {
   readonly points: Point[];
   readonly s: number[];
-  private grid = new Map<string, number[]>();
+  private grid = new Map<number, number[]>();
+  /** The search each segment was last looked at in: once each a search. */
+  private looked: Uint32Array;
+  private search = 0;
 
   constructor(points: Point[]) {
     this.points = points;
     this.s = [0];
+    this.looked = new Uint32Array(points.length);
 
     for (let i = 1; i < points.length; i++) {
       const [ax, ay, az] = points[i - 1];
@@ -71,10 +81,11 @@ export class IndexedShape implements Shape {
           gz <= Math.floor(Math.max(az, bz) / CELL);
           gz++
         ) {
-          const key = `${gx},${gz}`;
+          const key = cell(gx, gz);
+          const held = this.grid.get(key);
 
-          if (!this.grid.has(key)) this.grid.set(key, []);
-          this.grid.get(key)!.push(i - 1);
+          if (held) held.push(i - 1);
+          else this.grid.set(key, [i - 1]);
         }
       }
     }
@@ -90,7 +101,8 @@ export class IndexedShape implements Shape {
    */
   near(x: number, z: number, radius: number): Projection[] {
     const found: Projection[] = [];
-    const seen = new Set<number>();
+    const { looked } = this;
+    const search = ++this.search;
 
     for (
       let gx = Math.floor((x - radius) / CELL);
@@ -102,9 +114,13 @@ export class IndexedShape implements Shape {
         gz <= Math.floor((z + radius) / CELL);
         gz++
       ) {
-        for (const i of this.grid.get(`${gx},${gz}`) ?? []) {
-          if (seen.has(i)) continue;
-          seen.add(i);
+        const held = this.grid.get(cell(gx, gz));
+
+        if (!held) continue;
+
+        for (const i of held) {
+          if (looked[i] === search) continue;
+          looked[i] = search;
           const [ax, , az] = this.points[i];
           const [bx, , bz] = this.points[i + 1];
           const dx = bx - ax;
@@ -230,6 +246,21 @@ export class BusRoutes {
     const shapes = this.routes[route]?.directions[direction ? 1 : 0] ?? [];
 
     return shapes.map((i) => this.shape(i));
+  }
+
+  /**
+   * Puts together one of the ways a route's trips go in a direction that
+   * hasn't been yet, a millisecond or more's work each: true once they all
+   * are, and `shapesFor` has only to hand them over.
+   */
+  prepare(route: string, direction: number) {
+    const shapes = this.routes[route]?.directions[direction ? 1 : 0] ?? [];
+    const next = shapes.find((i) => !this.shapes.has(i));
+
+    if (next === undefined) return true;
+    this.shape(next);
+
+    return false;
   }
 }
 
