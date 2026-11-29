@@ -18,7 +18,7 @@ import {
   uniform,
   uniformArray,
 } from "three/tsl";
-import { POOL_LAYER, REFLECTION_LAYER } from "../environment";
+import { POOL_LAYER } from "../environment";
 import { pixelAngle, rotateX, rotateY } from "../landmarks/common";
 import { addRestlessCasters, castsNearShadow } from "../landmarks/nearShadow";
 import type { Wind } from "../landmarks/WindTurbines";
@@ -242,14 +242,13 @@ export function BucketFountain({
     built.looks.forEach((look) => (look.lights.value = lights));
   }, [built, lights]);
 
-  // The mirror sees what the sea's does (the land's stand-in, the
-  // buildings, their lights), and the fountain.
+  // The mirror sees the fountain and the sky, and nothing else: not the
+  // buildings round it, which would be a second drawing of the city for a
+  // pool a few metres across.
   useEffect(() => {
-    const layers =
-      built.looks[0].mirror?.reflector.getVirtualCamera(camera).layers;
-
-    layers?.set(REFLECTION_LAYER);
-    layers?.enable(POOL_LAYER);
+    built.looks[0].mirror?.reflector
+      .getVirtualCamera(camera)
+      .layers.set(POOL_LAYER);
   }, [built, camera]);
 
   // Down the mall, sheltered, in the fountain's own frame.
