@@ -2,8 +2,6 @@ import { useEffect, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import type { WebGPURenderer } from "three/webgpu";
 import { useRenderer } from "./renderer";
-import { canopyDials, canopyOption } from "./terrain/canopyRelief";
-import { treeFullDistance, treeMaxDistance } from "./trees/material";
 
 // ?stats: three's Inspector (CPU and GPU time for each render and compute
 // call, per frame) plus a readout of what each frame draws.
@@ -131,37 +129,9 @@ export function switchedOff(part: string) {
 export async function attachInspector(renderer: WebGPURenderer) {
   const { Inspector } = await import("three/addons/inspector/Inspector.js");
 
-  const inspector = new Inspector();
-
-  renderer.inspector = inspector;
+  renderer.inspector = new Inspector();
   // Counted across the frame's render calls, and reset by Stats below.
   renderer.info.autoReset = false;
-
-  // EXPLORATION: the far trees' dials, on the Inspector's Parameters tab.
-  const trees = inspector.createParameters("Far trees");
-  trees.add(treeFullDistance, "value", 200, 6000, 50).name("every tree to, m");
-  trees.add(treeMaxDistance, "value", 1000, 20000, 250).name("none past, m");
-
-  if (canopyOption() !== null) {
-    const canopy = inspector.createParameters("Canopy relief (?canopy)");
-
-    const dials: [keyof typeof canopyDials, number, number, number][] = [
-      ["start", 0, 3000, 50],
-      ["full", 0, 5000, 50],
-      ["farPixel", 1, 30, 0.5],
-      ["ceiling", 5, 80, 1],
-      ["relax", 0.2, 1, 0.05],
-      ["coverGain", 0.5, 3, 0.05],
-      ["wall", 0, 1, 0.05],
-      ["lodBias", -3, 2, 0.25],
-      ["shade", 0, 1, 0.05],
-      ["height", 0, 3, 0.05],
-    ];
-
-    for (const [name, least, most, step] of dials) {
-      canopy.add(canopyDials[name], "value", least, most, step).name(name);
-    }
-  }
 }
 
 /**

@@ -14,12 +14,6 @@ import {
   vec3,
 } from "three/tsl";
 import { AirfieldMaps, shadeAirfield } from "../airport/surface";
-import {
-  CanopyMaps,
-  canopyDials,
-  canopyOption,
-  canopyRelief,
-} from "./canopyRelief";
 
 // Ground cover for the terrain, in greys: what grows there from the land
 // cover map, its texture from a tiling detail map, ridges lit and gullies
@@ -37,9 +31,6 @@ const TREE_PERIOD = 190;
 /** Crown heights the bumps are lit as, in metres. */
 const SHRUB_HEIGHT = 1.5;
 const TREE_HEIGHT = 5;
-
-/** And the crowns of the far trees' relief (canopyRelief.ts). */
-const CROWN_BUMP = canopyOption() === "flat" ? 0 : 4;
 
 /** Albedos. Dense vegetation is dark; grass, rock and sand are paler. */
 const GRASS = 0.15;
@@ -67,8 +58,6 @@ export interface SurfaceMaps {
   /** Its blotches (the alpha) alone, in red, filtered plainly. */
   tone: DataTexture;
   airfield: AirfieldMaps;
-  /** EXPLORATION (?canopy): far trees marched in the ground's pixels. */
-  canopy?: CanopyMaps;
 }
 
 export function createLandcoverBounds() {
@@ -90,8 +79,8 @@ function canopySlope(sample, period: number, height: number) {
  * (negative on it) and `cell` the metres between the tile's samples.
  */
 export function shadeSurface(
-  { landcover, landcoverBounds, detail, tone, airfield, canopy }: SurfaceMaps,
-  { world, height, normal, relief, building, kerb, cell, stretch }
+  { landcover, landcoverBounds, detail, tone, airfield }: SurfaceMaps,
+  { world, height, normal, relief, building, kerb, cell }
 ) {
   // The aerodrome is grass and paving, whatever the land cover map says.
   const airport = shadeAirfield(airfield, { world, tone });
@@ -180,7 +169,7 @@ export function shadeSurface(
     .mul(bushiness)
     .add(treeWorld.mul(forest).mul(float(1).sub(paved)));
 
-  let detailed: any = normalize(vec3(normal).sub(vec3(slope.x, 0, slope.y)));
+  const detailed = normalize(vec3(normal).sub(vec3(slope.x, 0, slope.y)));
 
   // Tone: grass, overgrown by scrub and forest, built over, bared on cliffs
   // and at the shore.
@@ -215,30 +204,6 @@ export function shadeSurface(
   // Ridges catch the light; gullies sit in shade.
   const lift = clamp(relief, 0, 1);
   albedo = albedo.mul(mix(0.45, 1.5, lift));
-
-  if (canopy) {
-    const trees = canopyRelief(canopy, detail, { world, normal, stretch });
-
-    // The crown the ray met: its slope from the detail map where it met it.
-    const crownSlope = trees.slope
-      .sub(0.5)
-      .mul((DETAIL_SIZE / trees.period / DETAIL_SLOPE_SCALE) * CROWN_BUMP)
-      .mul(trees.weight);
-
-    const crownWorld = vec2(crownSlope.y.negate(), crownSlope.x);
-    const crownTone = float(FOREST).mul(trees.tone);
-
-    albedo = mix(albedo, crownTone, trees.cover);
-    albedo = albedo.mul(mix(canopyDials.shade, 1, trees.light));
-    detailed = normalize(
-      mix(
-        detailed,
-        normalize(vec3(normal).sub(vec3(crownWorld.x, 0, crownWorld.y))),
-        trees.cover
-      )
-    );
-  }
-
   const occlusion = mix(0.3, 1, smoothstep(0.1, 0.6, lift));
 
   return { color: vec3(albedo), normal: detailed, occlusion };

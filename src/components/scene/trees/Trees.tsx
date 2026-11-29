@@ -26,7 +26,7 @@ import {
 import { TileIndex } from "../terrain/manifest";
 import { verticalScale } from "../terrain/Terrain";
 import { windVector } from "../weather";
-import { FAR_RANGES, impostorAttributes, treeAttributes } from "./geometry";
+import { FAR_RANGES, treeAttributes } from "./geometry";
 import {
   bandEnd,
   loadTreeIndex,
@@ -35,7 +35,6 @@ import {
   TreeTile,
 } from "./manifest";
 import {
-  createImpostorMaterial,
   createTreeMaterial,
   drawnShare,
   treeFullDistance,
@@ -102,17 +101,6 @@ const NEAR_SLACK = 40;
 const DISTANT = 700;
 
 /**
- * EXPLORATION: ?treeimp draws tiles past DISTANT (or ?treeimp=<metres>) as
- * impostors, one flat outline a tree (createImpostorMaterial).
- */
-const IMPOSTOR_FROM = (() => {
-  if (typeof location === "undefined") return Infinity;
-  const value = new URLSearchParams(location.search).get("treeimp");
-
-  return value === null ? Infinity : Number(value) || DISTANT;
-})();
-
-/**
  * The trees as models of three kinds close by and as octahedral impostors
  * past them (octMaterial.ts), many more of them than the lobed trees were
  * (the quality's `models`). ?off=treeoct draws the lobed trees.
@@ -132,19 +120,12 @@ interface Near {
   dispose(): void;
 }
 
-/** EXPLORATION: ?treetally writes the trees drawn and loaded to <html>. */
-const TALLY =
-  typeof location !== "undefined" &&
-  new URLSearchParams(location.search).has("treetally");
-
 interface Resident {
   /** Trees loaded so far, in the tile's order. */
   data: Uint16Array;
   /** Bands loaded. */
   bands: number;
   mesh?: Mesh<InstancedBufferGeometry>;
-  /** EXPLORATION (?treeimp): the same trees as impostors. */
-  flat?: Mesh<InstancedBufferGeometry>;
   lastUsed: number;
 }
 
@@ -224,11 +205,10 @@ function TreeTiles({
 }) {
   const camera = useThree((state) => state.camera);
 
-  const { group, material, impostor, near, atlas } = useMemo(() => {
+  const { group, material, near, atlas } = useMemo(() => {
     const group = new Group();
     // Tiles are placed in the shader; their matrices never change.
     group.matrixAutoUpdate = false;
-    const impostor = createImpostorMaterial(index.manifest);
 
     if (OCT) {
       const atlas = createAtlas();
@@ -257,7 +237,6 @@ function TreeTiles({
       return {
         group,
         material: createOctMaterial(index.manifest, atlas, OCT),
-        impostor,
         near,
         atlas,
       };
@@ -271,7 +250,6 @@ function TreeTiles({
     return {
       group,
       material: createTreeMaterial(index.manifest, "far"),
-      impostor,
       near,
       atlas: null,
     };
@@ -300,7 +278,7 @@ function TreeTiles({
     };
   }, [atlas]);
 
-  // EXPLORATION: ?treefull=, ?treemax=, ?treenear= try other distances, m,
+  // ?treefull=, ?treemax=, ?treenear= try other distances, m,
   // and ?treecap= another count kept loaded.
   const limits = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -350,16 +328,14 @@ function TreeTiles({
 
       for (const entry of state.resident.values()) {
         entry.mesh?.geometry.dispose();
-        entry.flat?.geometry.dispose();
       }
 
       state.resident.clear();
       group.clear();
       material.dispose();
-      impostor.dispose();
       near.dispose();
     },
-    [state, group, material, impostor, near]
+    [state, group, material, near]
   );
 
   useFrame(() => {
@@ -379,7 +355,6 @@ function TreeTiles({
 
     const wanted: { tile: TreeTile; band: number; priority: number }[] = [];
     let loadedTrees = 0;
-    let drawn = 0;
 
     for (const tile of index.tiles) {
       const entry = resident.get(tile.key);
@@ -393,7 +368,6 @@ function TreeTiles({
       if (!count) {
         if (entry?.mesh) entry.mesh.visible = false;
 
-        if (entry?.flat) entry.flat.visible = false;
         continue;
       }
 
@@ -417,15 +391,6 @@ function TreeTiles({
       if (entry) {
         entry.lastUsed = state.frame;
 
-        const flat = entry.flat && distance > IMPOSTOR_FROM;
-
-        if (entry.flat) {
-          entry.flat.visible = Boolean(flat);
-          entry.flat.geometry.instanceCount = Math.min(count, loaded);
-        }
-
-        drawn += Math.min(count, loaded) * (OCT?.copies ?? 1);
-
         if (entry.mesh && OCT) {
           entry.mesh.visible = true;
           entry.mesh.geometry.instanceCount =
@@ -436,7 +401,7 @@ function TreeTiles({
           }
         } else if (entry.mesh) {
           const { mesh } = entry;
-          mesh.visible = !flat;
+          mesh.visible = true;
           mesh.geometry.instanceCount = Math.min(count, loaded);
 
           const { start, count: indices } =
@@ -482,20 +447,14 @@ function TreeTiles({
 
     near.update(index.tiles, resident, cameraPosition, treeNearDistance.value);
 
-    // EXPLORATION: trees drawn in view and trees loaded, for the measuring.
-    if (TALLY && state.frame % 30 === 0) {
-      document.documentElement.dataset.trees = `${drawn},${loadedTrees}`;
-    }
-
     state.frame++;
   });
 
   function remove(entry: Resident) {
-    for (const mesh of [entry.mesh, entry.flat]) {
-      if (!mesh) continue;
-      group.remove(mesh);
-      mesh.geometry.dispose();
-    }
+    if (!entry.mesh) return;
+
+    group.remove(entry.mesh);
+    entry.mesh.geometry.dispose();
   }
 
   async function load(tile: TreeTile, band: number) {
@@ -536,20 +495,13 @@ function TreeTiles({
           ? createOctMesh(tile, data, material, OCT.copies, quality.shadows)
           : createTileMesh(tile, data, material, quality.shadows);
 
-      const flat =
-        data.length && Number.isFinite(IMPOSTOR_FROM)
-          ? createImpostorMesh(tile, data, impostor)
-          : undefined;
-
       if (mesh) group.add(mesh);
 
-      if (flat) group.add(flat);
       near.invalidate();
       resident.set(tile.key, {
         data,
         bands: band + 1,
         mesh,
-        flat,
         lastUsed: state.frame,
       });
     } catch (e) {
@@ -624,29 +576,6 @@ function createOctMesh(
 
   if (shadows) castsNearShadow(mesh);
   else mesh.receiveShadow = true;
-
-  return mesh;
-}
-
-/** EXPLORATION (?treeimp): a tile's trees as impostors, unshadowed. */
-function createImpostorMesh(
-  tile: TreeTile,
-  data: Uint16Array,
-  material: Material
-) {
-  const geometry = new InstancedBufferGeometry();
-  const { lobe, index } = impostorAttributes();
-  geometry.setAttribute("lobe", lobe);
-  geometry.setIndex(index);
-  geometry.setAttribute("tree", new InstancedBufferAttribute(data, 4, true));
-  geometry.instanceCount = 0;
-
-  const mesh = new Mesh(geometry, material);
-  mesh.matrixAutoUpdate = false;
-  mesh.userData.tile = new Vector4(tile.minX, tile.minZ, tile.size, tile.count);
-  mesh.frustumCulled = false;
-  mesh.visible = false;
-  mesh.receiveShadow = true;
 
   return mesh;
 }

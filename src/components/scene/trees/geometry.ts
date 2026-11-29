@@ -162,33 +162,6 @@ export function treeAttributes(detail: "near" | "far") {
   };
 }
 
-/** Sides of the impostor's outline. */
-const IMPOSTOR_SIDES = 8;
-
-// EXPLORATION (?treeimp): a far tree as one flat outline turned to the
-// camera (material.ts), each vertex (cos, sin) round it.
-const impostorArrays = (() => {
-  const lobe: number[] = [];
-  const index: number[] = [];
-
-  for (let s = 0; s < IMPOSTOR_SIDES; s++) {
-    const angle = ((s + 0.5) / IMPOSTOR_SIDES) * Math.PI * 2;
-    lobe.push(Math.cos(angle), Math.sin(angle), 0, 0);
-  }
-
-  for (let s = 1; s < IMPOSTOR_SIDES - 1; s++) index.push(0, s, s + 1);
-
-  return { lobe: new Float32Array(lobe), index: new Uint16Array(index) };
-})();
-
-/** Fresh attributes over the impostor's shared arrays, one set per geometry. */
-export function impostorAttributes() {
-  return {
-    lobe: new BufferAttribute(impostorArrays.lobe, 4),
-    index: new BufferAttribute(impostorArrays.index, 1),
-  };
-}
-
 // Shrubs: a few lobes and no trunk, icosahedra close by and octahedra past
 // that, in one geometry (`SHRUB_RANGES`) as the far trees.
 

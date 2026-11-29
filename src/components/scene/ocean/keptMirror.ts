@@ -113,6 +113,9 @@ const TIDE = 0.05;
 const STEPS = 3;
 
 declare global {
+  /** Set by the measuring scripts: keep the picture, whatever the camera does. */
+  var __mirrorHold: boolean | undefined;
+
   /** Read by the measuring scripts: kept pictures drawn, of frames, and why. */
   var __mirrorKept:
     | { drawn: number; frames: number; why: Record<string, number> }

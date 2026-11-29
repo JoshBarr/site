@@ -237,10 +237,8 @@ function BuildingTiles({
 
     const lit = windowLights.value > 0;
 
-    // EXPLORATION: ?off=mirrorbuildings, to cost the buildings in the mirror.
     const mirrored =
       quality.reflections &&
-      !switchedOff("mirrorbuildings") &&
       (alwaysMirrored || windowLights.value < MIRRORED_UNTIL);
 
     for (const objects of next) {

@@ -8,8 +8,6 @@ import {
   attribute,
   clamp,
   cos,
-  cross,
-  sqrt,
   float,
   floor,
   hash,
@@ -403,117 +401,6 @@ export function createTreeMaterial(
 
   const wobble = mx_noise_vec3(positionWorld.div(CLUMP_SIZE)).mul(clumps);
   material.normalNode = transformNormalToView(normalize(smooth.add(wobble)));
-
-  return material;
-}
-
-/** The outline's size against the crown's: lobes don't fill a crown. */
-const IMPOSTOR_FILL = 0.88;
-
-/**
- * EXPLORATION (?treeimp): a far tree as an impostor, one flat outline turned
- * to the camera and shaded per pixel as the rounded crown it stands for: a
- * third of the far tree's vertices and a fifth of its triangles, for crowns
- * a few pixels across. No trunk, and no shadow. Drawn from its own geometry
- * (impostorAttributes), a mesh per tile beside the far trees' (Trees.tsx).
- */
-export function createImpostorMaterial(manifest: TreesManifest) {
-  const tile = uniform(new Vector4()).onObjectUpdate(
-    ({ object }) => object?.userData.tile
-  );
-
-  const tree = attribute("tree", "vec4");
-  const lobe = attribute("lobe", "vec4");
-  const rank = float(instanceIndex).add(0.5).div(tile.w);
-  const decoded = decodeTree(manifest, tile, tree, rank, false);
-  const { base, radius, depth, crownBase, conical, random } = decoded;
-
-  const centreUp = crownBase.add(depth.mul(0.5));
-  const centre = base.add(vec3(0, centreUp, 0));
-  const toEye = normalize(treeViewer.sub(centre));
-  // Across the view, level; and up the view.
-  const right = normalize(vec3(toEye.z, 0, toEye.x.negate()));
-  const upward = cross(toEye, right);
-
-  // The crown's an ellipsoid: its outline is as tall as it looks from the
-  // eye's height, between its depth (side on) and its width (from above).
-  const level = sqrt(max(float(1).sub(toEye.y.mul(toEye.y)), 0));
-  const half = depth.mul(0.5);
-
-  const tall = sqrt(
-    half
-      .mul(level)
-      .mul(half.mul(level))
-      .add(radius.mul(toEye.y).mul(radius.mul(toEye.y)))
-  );
-
-  // Conifers narrow toward the top, seen from the side.
-  const narrow = mix(
-    1,
-    mix(1.15, 0.2, smoothstep(-0.6, 1, lobe.y)),
-    conical.mul(level)
-  );
-
-  const offset = right
-    .mul(lobe.x.mul(radius).mul(narrow).mul(IMPOSTOR_FILL))
-    .add(upward.mul(lobe.y.mul(tall).mul(IMPOSTOR_FILL)));
-
-  const heightIn = lobe.y.mul(0.5).add(0.5);
-  const gust = sin(time.mul(mix(1.1, 1.7, random(4))).add(random(5).mul(6.28)));
-
-  const lean = treeWind
-    .mul(float(0.012).add(gust.mul(0.006)))
-    .mul(heightIn.mul(heightIn).mul(depth).mul(0.25));
-
-  const material = new MeshLambertNodeMaterial();
-
-  material.positionNode = base.add(
-    vec3(offset.x.add(lean.x), centreUp.add(offset.y), offset.z.add(lean.y))
-  );
-
-  // The lobes the outline stands for, traced per pixel: three balls set in
-  // it, one on top and one on each shoulder, a little different for each
-  // tree; a pixel takes the one nearest the eye, and its normal. Between
-  // them it's the crown's inside, dark.
-  const at = varying(vec2(lobe.x, lobe.y));
-  const jitter = (k: number) => varying(random(k)).sub(0.5);
-
-  const lobes = [
-    { centre: vec2(jitter(11).mul(0.3), 0.3), size: 0.66 },
-    { centre: vec2(-0.4, jitter(12).mul(0.3).sub(0.18)), size: 0.58 },
-    { centre: vec2(0.4, jitter(13).mul(0.3).sub(0.14)), size: 0.58 },
-  ];
-
-  let nearest: any = float(0);
-  let facing: any = vec3(0, 0, 1);
-
-  for (const { centre, size } of lobes) {
-    const from = at.sub(centre).div(size);
-    const out = sqrt(max(float(1).sub(from.dot(from)), 0)).mul(size);
-    const closer = out.greaterThan(nearest);
-    facing = select(closer, vec3(from, out.div(size)), facing);
-    nearest = max(nearest, out);
-  }
-
-  const normal = normalize(
-    varying(right)
-      .mul(facing.x)
-      .add(varying(upward).mul(facing.y))
-      .add(varying(toEye).mul(facing.z))
-  );
-
-  material.normalNode = transformNormalToView(normal);
-
-  // Darker underneath, down its sides and between the lobes.
-  const shade = mix(0.4, 1, smoothstep(-0.5, 0.7, normal.y)).mul(
-    mix(0.45, 1, smoothstep(0, 0.3, nearest))
-  );
-
-  const foliage = mix(FOLIAGE[0], FOLIAGE[1], varying(random(6))).mul(
-    mix(1, 0.7, varying(conical))
-  );
-
-  material.colorNode = vec3(foliage.mul(shade));
 
   return material;
 }
