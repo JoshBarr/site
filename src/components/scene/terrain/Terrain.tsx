@@ -93,6 +93,33 @@ export const TERRAIN_MOBILE: TerrainQuality = {
 };
 
 /**
+ * Sea floor all this far down, m, isn't drawn: the sea's see-through, so
+ * the GPU shades every pixel of the floor under it in full before the sea's
+ * drawn over it, and through this much water next to none of it shows (the
+ * sea's 1 - e^(-depth / 4) opaque, ../ocean/Ocean.tsx: 94% straight down
+ * through 10 m at the vertical scale, more at any slant). With no floor
+ * behind it the sea's as over deep water. By the tile: one with anything
+ * shallower in it is drawn whole, which is why it's 10 and not 20: the
+ * harbour's tiles are mostly 10 to 20 m at their shallowest, and at the
+ * noon overview on an M1 20 gives back nothing, 12 about 0.1 ms and 10
+ * about 0.5 (11.84 against 12.32, three rounds). Looking straight down at
+ * noon over a calm sea, the worst there is, what's left out shows as
+ * squares under a level of 255 apart from the sea beside them. The bake
+ * leaves out tiles all under 60 m the same way (SEABED_VISIBLE in
+ * build_tiles.py). ?off=seabedskip draws it all, ?seabed=20 tries another
+ * depth.
+ */
+const SEABED_HIDDEN = 10;
+
+function seabedHidden() {
+  if (switchedOff("seabedskip")) return Infinity;
+
+  const asked = Number(new URLSearchParams(location.search).get("seabed"));
+
+  return asked > 0 ? asked : SEABED_HIDDEN;
+}
+
+/**
  * The stand-in drawn into the water's reflection: coarse, cheaply filtered,
  * and blurred and broken up by waves anyway.
  */
@@ -651,7 +678,7 @@ export function Terrain({
 
   // Options for each selection, with the vertical scale filled in per frame.
   const mainOptions = useMemo(
-    () => ({ ...quality, verticalScale: 1 }),
+    () => ({ ...quality, verticalScale: 1, below: -seabedHidden() }),
     [quality]
   );
 

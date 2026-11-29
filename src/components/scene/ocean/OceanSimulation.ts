@@ -10,6 +10,7 @@ import {
 } from "three/webgpu";
 import {
   Fn,
+  If,
   clamp,
   cos,
   float,
@@ -27,6 +28,7 @@ import {
   vec4,
 } from "three/tsl";
 import { track } from "../loading";
+import { switchedOff } from "../stats";
 import { buildSpectrum, Cascade, OceanConditions } from "./spectrum";
 
 // TSL complex numbers are vec2 (re, im). Typed loosely: the TSL typings
@@ -48,6 +50,18 @@ const LEAST_STRETCH = 0.1;
 const STEEPEST = 6;
 
 /**
+ * The derivatives' mips written here, a dispatch a level for all the
+ * cascades. Left to three they're drawn, a render pass for each level of
+ * each texture: 21 passes a frame for three cascades of 128, which is 0.1 ms
+ * of an M1's frame at the noon overview (12.39 against 12.50, four rounds;
+ * ?off=seamips for three's). The dispatches cost nothing that shows: made
+ * for the first frames only, the frame's the same. Skipping the passes
+ * gives back 0.25 or more, but most of that is the sea shaded from empty
+ * mips, not the passes.
+ */
+const OWN_MIPS = !switchedOff("seamips");
+
+/**
  * FFT ocean (Tessendorf). Each frame:
  *   1. advance the spectrum to the current time, producing eight real fields
  *      packed two-per-complex into two vec4 buffers,
@@ -58,6 +72,9 @@ const STEEPEST = 6;
  * mips. derivatives: (slope x, slope z, jacobian, slope squared), all the
  * pixels need, with mips: the squares' mean less the mean's square is the
  * slope the mips have averaged away.
+ *
+ *   4. the derivatives' mips, each level the mean of the four texels over
+ *      it, in the same compute pass (see OWN_MIPS).
  */
 export class OceanSimulation {
   readonly size: number;
@@ -88,15 +105,18 @@ export class OceanSimulation {
     this.size = size;
     this.cascades = cascades;
 
-    // Mips are drawn again every frame, a pass a level: about 0.2 ms a
-    // texture on an M1, so only for those read through them.
+    // Mips only for those read through them: they're made again every
+    // frame.
     const texture = (mips: boolean) => {
       const t = new StorageTexture(size, size);
       t.type = HalfFloatType;
       t.wrapS = t.wrapT = RepeatWrapping;
       t.magFilter = LinearFilter;
       t.minFilter = mips ? LinearMipmapLinearFilter : LinearFilter;
+      // Has three give it every level, and draw them too unless told it
+      // needn't.
       t.generateMipmaps = mips;
+      t.mipmapsAutoUpdate = !OWN_MIPS;
 
       return t;
     };
@@ -150,6 +170,26 @@ export class OceanSimulation {
     this.waves = instancedArray(count, "vec4");
     const a = [instancedArray(count, "vec4"), instancedArray(count, "vec4")];
     const b = [instancedArray(count, "vec4"), instancedArray(count, "vec4")];
+
+    // The derivatives at every level, a cascade after another and in each
+    // the levels one after another from the full size down. A level's read
+    // from here to make the next, not from the texture: three gives a
+    // shader one binding for a texture, at one level, unless its nodes are
+    // told not to merge, and it'd be a storage texture read back besides.
+    const levels = Math.log2(n);
+    const sizeAt = (level: number) => n >> level;
+
+    const startOf = (level: number) =>
+      Array.from({ length: level }, (_, l) => sizeAt(l) ** 2).reduce(
+        (sum, texels) => sum + texels,
+        0
+      );
+
+    const perCascade = startOf(levels + 1);
+
+    const pyramid = OWN_MIPS
+      ? instancedArray(this.cascades.length * perCascade, "vec4")
+      : null;
 
     const spectrum = Fn(() => {
       const h0 = this.h0.element(instanceIndex);
@@ -270,20 +310,77 @@ export class OceanSimulation {
         );
 
         const texel = ivec2(int(x), int(z));
+        const derivatives = vec4(slope, jacobian, slope.dot(slope)).toVar();
         textureStore(
           this.displacement[c],
           texel,
           vec4(p.x.mul(lambda), p.y, p.z.mul(lambda), 1)
         );
-        textureStore(
-          this.derivatives[c],
-          texel,
-          vec4(slope, jacobian, slope.dot(slope))
-        );
+        textureStore(this.derivatives[c], texel, derivatives);
+
+        pyramid
+          ?.element(instanceIndex.add(uint(c * perCascade)))
+          .assign(derivatives);
       })().compute(n * n);
 
       this.passes.push(assemble);
     });
+
+    if (!pyramid) return;
+
+    for (let level = 1; level <= levels; level++) {
+      const size = sizeAt(level);
+      const texels = size * size;
+      const count = this.cascades.length * texels;
+
+      const mip = Fn(() => {
+        // A dispatch is whole groups of 64: past the smaller levels' few
+        // texels there's nothing to write.
+        If(instanceIndex.lessThan(uint(count)), () => {
+          const cascade = instanceIndex.div(uint(texels));
+          const rest = instanceIndex.mod(uint(texels));
+          const x = rest.mod(uint(size));
+          const z = rest.div(uint(size));
+          const base = cascade.mul(uint(perCascade));
+
+          const over = (dx: number, dz: number) =>
+            pyramid.element(
+              base
+                .add(uint(startOf(level - 1)))
+                .add(
+                  z
+                    .mul(2)
+                    .add(uint(dz))
+                    .mul(uint(size * 2))
+                )
+                .add(x.mul(2).add(uint(dx)))
+            );
+
+          const mean = over(0, 0)
+            .add(over(1, 0))
+            .add(over(0, 1))
+            .add(over(1, 1))
+            .mul(0.25)
+            .toVar();
+
+          pyramid
+            .element(base.add(uint(startOf(level))).add(rest))
+            .assign(mean);
+
+          this.derivatives.forEach((derivatives, c) => {
+            If(cascade.equal(uint(c)), () => {
+              textureStore(
+                derivatives,
+                ivec2(int(x), int(z)),
+                mean
+              ).setMipLevel(level);
+            });
+          });
+        });
+      })().compute(count);
+
+      this.passes.push(mip);
+    }
   }
 
   dispose() {

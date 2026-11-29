@@ -29,6 +29,11 @@ export interface SelectOptions {
   frustumCulled?: boolean;
   /** When false, only draw from tiles already loaded; never fetch. */
   request?: boolean;
+  /**
+   * Tiles whose ground is all under this height (m, before the vertical
+   * scale) are left out, and never fetched: sea floor too deep to show.
+   */
+  below?: number;
 }
 
 const box = new Box3();
@@ -113,6 +118,7 @@ export function selectNodes(
     maxLevel = Infinity,
     frustumCulled = true,
     request = true,
+    below = -Infinity,
   }: SelectOptions,
   out: DrawNode[]
 ) {
@@ -151,6 +157,10 @@ export function selectNodes(
     const tile = borrowed ?? index.get(level, x, y);
 
     if (!tile) return;
+
+    // A patch drawn from an ancestor's data goes by the ancestor's heights:
+    // left out only if all of that is deep enough.
+    if (tile.maxHeight < below) return;
 
     setBox(level, x, y, tile);
 
