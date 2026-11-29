@@ -1,4 +1,13 @@
-import { useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
+import { useThree } from "@react-three/fiber";
+import type {
+  InstancedMesh,
+  Material,
+  Object3D,
+  PassNode,
+  SkinnedMesh,
+  WebGPURenderer,
+} from "three/webgpu";
 import { addLoadingSource, countLoaded, hasFirstViewLoaded } from "./loading";
 import { useRenderer } from "./renderer";
 import { switchedOff } from "./stats";
@@ -141,4 +150,222 @@ export function CompileInBackground() {
   useLayoutEffect(() => compileInBackground(renderer), [renderer]);
 
   return null;
+}
+
+/** How often it looks for something in the scene that's not been built, ms. */
+const LOOK_EVERY = 1000;
+
+/** Sweeps running, so the frame knows to put the renderer's target back. */
+let sweeping = 0;
+
+/**
+ * Whether a precompile is under way. three's PassNode.compileAsync() leaves
+ * the pass's target as the renderer's until it's done, frames drawn in the
+ * meantime included, so whoever draws to the canvas sets it back to null
+ * first while this is true.
+ */
+export function precompiling() {
+  return sweeping > 0;
+}
+
+/** What three keys a material's shader by, near enough: one built is all built. */
+function shaderOf(object: Object3D, material: Material) {
+  // SAFETY: only read, and only if they're there.
+  const mesh = object as Partial<InstancedMesh & SkinnedMesh>;
+
+  return [
+    material.version,
+    mesh.isInstancedMesh === true,
+    mesh.isSkinnedMesh === true,
+    ...Object.keys(mesh.geometry?.attributes ?? {}),
+  ].join();
+}
+
+/**
+ * Keeps three from drawing while it precompiles. compileAsync() runs each
+ * material's updateBefore, as a draw does, and some of those draw: a
+ * reflector renders the whole scene into its mirror, which was a frame of
+ * 150 to 230 ms on an M1 for the Bucket Fountain's pool, and
+ * viewportLinearDepth copies the frame's depth, which with no frame under
+ * way has three r187 destroy the canvas's depth buffer while the canvas's
+ * pass still holds a view of it, and every frame after is a validation
+ * error.
+ *
+ * Nothing a precompile draws is ever seen, so while three's in the middle
+ * of one, by its own private state, its render and its copy of the frame do
+ * nothing. Returns a function that puts them back, or null if this three
+ * hasn't that state to go by, and a precompile isn't safe.
+ */
+export function drawNothingInPrecompile(
+  renderer: Pick<WebGPURenderer, "render" | "copyFramebufferToTexture">
+) {
+  // SAFETY: a private field of three's Renderer, looked for before it's
+  // relied on: null but while compileAsync() is listing or building.
+  const internals = renderer as any;
+
+  if (!("_precompilationState" in internals)) return null;
+
+  const within = () => internals._precompilationState !== null;
+  const { render, copyFramebufferToTexture } = renderer;
+
+  renderer.render = function (scene, camera) {
+    if (!within()) render.call(this, scene, camera);
+  };
+
+  renderer.copyFramebufferToTexture = function (texture, rectangle) {
+    if (!within()) copyFramebufferToTexture.call(this, texture, rectangle);
+  };
+
+  return () => {
+    renderer.render = render;
+    renderer.copyFramebufferToTexture = copyFramebufferToTexture;
+  };
+}
+
+/** What a sweep changed in the scene to list it, to put back. */
+interface Listing {
+  /** How many shaders it found that no sweep had. */
+  fresh: number;
+  restore: () => void;
+}
+
+/**
+ * Readies the scene for compileAsync() to list only what no sweep has
+ * built: one object for each such shader is kept from being culled, so it's
+ * listed wherever the camera's looking, and every material that's all been
+ * swept is hidden, so three's not handed the whole scene again. Marks them
+ * swept.
+ */
+function listUnswept(
+  scene: Object3D,
+  swept: WeakMap<Material, Set<string>>
+): Listing {
+  const fresh = new Set<Material>();
+  const stale = new Set<Material>();
+  const culled: Object3D[] = [];
+  let count = 0;
+
+  scene.traverseVisible((object) => {
+    // SAFETY: meshes, lines, points and sprites have one; nothing else does.
+    const { material } = object as { material?: Material | Material[] };
+
+    if (!material) return;
+
+    for (const each of Array.isArray(material) ? material : [material]) {
+      const key = shaderOf(object, each);
+      const keys = swept.get(each) ?? new Set();
+
+      if (keys.has(key)) {
+        stale.add(each);
+        continue;
+      }
+
+      swept.set(each, keys.add(key));
+      fresh.add(each);
+      count++;
+
+      if (object.frustumCulled) {
+        object.frustumCulled = false;
+        culled.push(object);
+      }
+    }
+  });
+
+  const hidden = [...stale].filter((each) => !fresh.has(each) && each.visible);
+
+  for (const each of hidden) each.visible = false;
+
+  return {
+    fresh: count,
+    restore: () => {
+      for (const object of culled) object.frustumCulled = true;
+
+      for (const each of hidden) each.visible = true;
+    },
+  };
+}
+
+/**
+ * Has three build and compile the shaders in the scene that no sweep has
+ * yet, for what's out of the camera's view as well as what's in it, with
+ * its own compileAsync(): the node graphs built into WGSL a few
+ * milliseconds at a time between frames, and the pipelines compiled in the
+ * background. Resolves to how many there were, once they're done.
+ *
+ * compileAsync() lists the scene before it first waits, so the scene's put
+ * back as it was before anything's drawn.
+ */
+export async function precompile(
+  renderer: WebGPURenderer,
+  scenePass: Pick<PassNode, "compileAsync">,
+  scene: Object3D,
+  swept: WeakMap<Material, Set<string>>
+) {
+  const { fresh, restore } = listUnswept(scene, swept);
+
+  if (fresh === 0) {
+    restore();
+
+    return 0;
+  }
+
+  sweeping++;
+
+  try {
+    const done = scenePass.compileAsync(renderer);
+
+    restore();
+    await done;
+  } finally {
+    restore();
+    sweeping--;
+  }
+
+  return fresh;
+}
+
+/**
+ * Keeps what's in the scene precompiled (see precompile), once the first
+ * view's in: every second, whatever shaders have come into it since.
+ * ?off=precompile leaves them to be built as they're first drawn.
+ */
+export function usePrecompile(scenePass: PassNode) {
+  const renderer = useRenderer();
+  const scene = useThree((state) => state.scene);
+
+  useEffect(() => {
+    // SAFETY: the backend's internals are untyped.
+    const backend = renderer.backend as { isWebGPUBackend?: boolean };
+
+    if (backend.isWebGPUBackend !== true || switchedOff("precompile")) {
+      return;
+    }
+
+    const restore = drawNothingInPrecompile(renderer);
+
+    if (!restore) {
+      console.warn("precompile: three's changed under it, so it's off");
+
+      return;
+    }
+
+    const swept = new WeakMap<Material, Set<string>>();
+    let busy = false;
+
+    const timer = setInterval(() => {
+      if (busy || document.hidden || !hasFirstViewLoaded()) return;
+
+      busy = true;
+      void precompile(renderer, scenePass, scene, swept)
+        .catch(console.error)
+        .finally(() => {
+          busy = false;
+        });
+    }, LOOK_EVERY);
+
+    return () => {
+      clearInterval(timer);
+      restore();
+    };
+  }, [renderer, scene, scenePass]);
 }

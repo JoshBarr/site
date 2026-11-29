@@ -1,5 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BufferGeometry, Mesh, MeshBasicMaterial, Scene } from "three";
+import type { Material } from "three";
+import type { WebGPURenderer } from "three/webgpu";
 
 // The scene's pipelines compile in the background, a few at a time, and
 // count as loading while they do. What's loading is kept in a module, so
@@ -198,5 +201,171 @@ describe("compiling in the background", () => {
     l.compileInBackground(fake.renderer);
 
     expect(fake.backend.createRenderPipeline).toBe(createRenderPipeline);
+  });
+});
+
+describe("precompiling what's not been drawn", () => {
+  /** A mesh as the scene's are: culled when it's out of view. */
+  function mesh() {
+    return new Mesh(new BufferGeometry(), new MeshBasicMaterial());
+  }
+
+  /**
+   * A pass whose compileAsync() lists the scene as three's does, before it
+   * first waits: what's visible, and whether it'd be culled. It's done when
+   * the test says.
+   */
+  function fakePass(scene: Scene) {
+    const listed: { mesh: Mesh; culled: boolean }[][] = [];
+    let finish = () => {};
+
+    const pass = {
+      compileAsync() {
+        const list: { mesh: Mesh; culled: boolean }[] = [];
+
+        scene.traverseVisible((object) => {
+          if (!(object instanceof Mesh)) return;
+
+          // SAFETY: every mesh here has the one material.
+          if (!(object.material as MeshBasicMaterial).visible) return;
+
+          list.push({ mesh: object, culled: object.frustumCulled });
+        });
+
+        listed.push(list);
+
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    };
+
+    return {
+      pass,
+      listed,
+      finish: () => finish(),
+    };
+  }
+
+  // SAFETY: the fake pass doesn't look at it.
+  const renderer = {} as WebGPURenderer;
+
+  it("hands three what's in the scene, in view or not, and puts it back", async () => {
+    const { precompile, precompiling } = await load();
+    const scene = new Scene();
+    const [a, b] = [mesh(), mesh()];
+    scene.add(a, b);
+    const { pass, listed, finish } = fakePass(scene);
+
+    const done = precompile(renderer, pass, scene, new WeakMap());
+
+    expect(listed).toEqual([
+      [
+        { mesh: a, culled: false },
+        { mesh: b, culled: false },
+      ],
+    ]);
+    expect([a.frustumCulled, b.frustumCulled]).toEqual([true, true]);
+    expect(precompiling()).toBe(true);
+
+    finish();
+
+    expect(await done).toBe(2);
+    expect(precompiling()).toBe(false);
+  });
+
+  it("hands over only what's come since the last time", async () => {
+    const { precompile } = await load();
+    const scene = new Scene();
+    const swept = new WeakMap<Material, Set<string>>();
+    const old = mesh();
+    scene.add(old);
+    const { pass, listed, finish } = fakePass(scene);
+
+    const first = precompile(renderer, pass, scene, swept);
+    finish();
+    await first;
+
+    expect(await precompile(renderer, pass, scene, swept)).toBe(0);
+    expect(listed).toHaveLength(1);
+
+    const added = mesh();
+    scene.add(added);
+    const second = precompile(renderer, pass, scene, swept);
+    finish();
+
+    expect(await second).toBe(1);
+    expect(listed[1]).toEqual([{ mesh: added, culled: false }]);
+    // SAFETY: the one material it was made with.
+    expect((old.material as MeshBasicMaterial).visible).toBe(true);
+  });
+
+  it("builds a material again once it's changed", async () => {
+    const { precompile } = await load();
+    const scene = new Scene();
+    const swept = new WeakMap<Material, Set<string>>();
+    const only = mesh();
+    scene.add(only);
+    const { pass, finish } = fakePass(scene);
+
+    const first = precompile(renderer, pass, scene, swept);
+    finish();
+    await first;
+
+    // SAFETY: the one material it was made with.
+    (only.material as MeshBasicMaterial).needsUpdate = true;
+    const second = precompile(renderer, pass, scene, swept);
+    finish();
+
+    expect(await second).toBe(1);
+  });
+
+  /** As much of three's renderer as the guard touches. */
+  interface Three {
+    _precompilationState: object | null;
+    render: () => void;
+    copyFramebufferToTexture: () => void;
+  }
+
+  it("draws nothing while three's in the middle of a precompile", async () => {
+    const { drawNothingInPrecompile } = await load();
+    const drawn: string[] = [];
+
+    const three: Three = {
+      _precompilationState: null,
+      render: () => drawn.push("render"),
+      copyFramebufferToTexture: () => drawn.push("copy"),
+    };
+
+    const restore = drawNothingInPrecompile(three);
+
+    three._precompilationState = {};
+    three.render();
+    three.copyFramebufferToTexture();
+
+    expect(drawn).toEqual([]);
+
+    three._precompilationState = null;
+    three.render();
+    three.copyFramebufferToTexture();
+
+    expect(drawn).toEqual(["render", "copy"]);
+
+    restore?.();
+    three._precompilationState = {};
+    three.render();
+
+    expect(drawn).toEqual(["render", "copy", "render"]);
+  });
+
+  it("won't precompile with a three that can't tell it when it is", async () => {
+    const { drawNothingInPrecompile } = await load();
+
+    expect(
+      drawNothingInPrecompile({
+        render: () => {},
+        copyFramebufferToTexture: () => {},
+      })
+    ).toBeNull();
   });
 });

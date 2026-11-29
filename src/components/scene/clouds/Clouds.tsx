@@ -65,6 +65,7 @@ import { airGlow, glowInAir } from "../skyglow";
 import { createHazeVolume } from "../hazeVolume";
 import { meterSky, stopDown } from "../sky/skyModel";
 import { hasFirstViewLoaded } from "../loading";
+import { precompiling, usePrecompile } from "../pipelines";
 import { sceneShown } from "../visibility";
 
 /**
@@ -490,6 +491,8 @@ export function Clouds({
     );
   }, [drops, quality, conditions.precipitation]);
 
+  usePrecompile(scenePass);
+
   useFrame((_, delta) => {
     const { speed, direction } = conditions.windAloft;
 
@@ -563,6 +566,10 @@ export function Clouds({
     } else {
       glowInAir.value = 0;
     }
+
+    // Back to the canvas, where a precompile's left the renderer on the
+    // scene's pass.
+    if (precompiling()) renderer.setRenderTarget(null);
 
     pipeline.render();
   }, 1);
