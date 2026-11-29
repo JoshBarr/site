@@ -8,6 +8,7 @@ import {
 import { attribute, uniform } from "three/tsl";
 import { pixelAngle } from "../landmarks/common";
 import { castsNearShadow } from "../landmarks/nearShadow";
+import { send } from "../upload";
 
 // Vehicles in two levels of detail: everyone's low-poly shape, packed into
 // one instanced mesh per family, and, for the few close enough to see
@@ -82,9 +83,7 @@ export class NearModels {
   end() {
     const shown = this.count > 0;
 
-    if (shown || this.mesh.visible) {
-      this.mesh.instanceMatrix.needsUpdate = true;
-    }
+    send(this.mesh.instanceMatrix, this.count);
 
     this.mesh.count = this.count;
     this.mesh.visible = shown;

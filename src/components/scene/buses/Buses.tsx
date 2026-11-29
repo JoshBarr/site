@@ -32,6 +32,7 @@ import {
   useFollowSpots,
 } from "../follow/store";
 import { createModelMaterial, isNear, NearModels } from "../models/lod";
+import { send } from "../upload";
 import { highways } from "../traffic/shared";
 import { createLampMap, lampLight } from "../traffic/signs/matrix";
 import { seenUnderground } from "../tunnels/reveal";
@@ -562,10 +563,11 @@ function Fleet({
     }
 
     fleet.mesh.count = count;
-    fleet.mesh.instanceMatrix.needsUpdate = true;
+    send(fleet.mesh.instanceMatrix, count);
     sprites.sprite.count = lit;
     sprites.sprite.visible = lit > 0;
-    light.needsUpdate = tint.needsUpdate = true;
+    send(light, lit);
+    send(tint, lit);
   });
 
   return (

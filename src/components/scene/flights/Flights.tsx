@@ -64,6 +64,7 @@ import {
   TWIN_WING_Y,
 } from "./geometry";
 import { createModelMaterial, HIDDEN, isNear, NearModels } from "../models/lod";
+import { send } from "../upload";
 import {
   buildPath,
   EXTRAPOLATE,
@@ -1171,8 +1172,10 @@ export function Flights({
       }
     }
 
-    for (const shape of SHAPES)
-      planes.far[shape].instanceMatrix.needsUpdate = true;
+    for (const shape of SHAPES) {
+      const mesh = planes.far[shape];
+      send(mesh.instanceMatrix, mesh.count);
+    }
 
     for (const near of Object.values(planes.near)) near.end();
 
@@ -1186,13 +1189,16 @@ export function Flights({
     discs.mesh.visible = blurs > 0;
     sprites.sprite.count = lit;
     sprites.sprite.visible = lit > 0;
-    light.needsUpdate = style.needsUpdate = extra.needsUpdate = true;
+    send(light, lit);
+    send(style, lit);
+    send(extra, lit);
   });
 
   return (
     <>
       <primitive object={planes.far.jet} name="jets" />
       <primitive object={planes.far.prop} name="turboprops" />
+      <primitive object={planes.far.twin} name="twins" />
       <primitive object={planes.far.light} name="light aircraft" />
       <primitive object={planes.far.helicopter} name="helicopters" />
       {Object.entries(planes.near).map(([name, near]) => (

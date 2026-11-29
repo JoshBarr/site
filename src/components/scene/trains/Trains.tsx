@@ -63,6 +63,7 @@ import {
   createMatangiGeometry,
 } from "./models";
 import { createModelMaterial, isNear, NearModels } from "../models/lod";
+import { send } from "../upload";
 import { useTrains } from "./useTrains";
 import type { Watch } from "./crossingWatch";
 import { sceneNow, useSeek } from "../clock";
@@ -658,11 +659,12 @@ export function Trains({
     watch?.settle(target + DELAY / 1000);
 
     cars.mesh.count = count;
-    cars.mesh.instanceMatrix.needsUpdate = true;
-    cars.tints.needsUpdate = true;
+    send(cars.mesh.instanceMatrix, count);
+    send(cars.tints, count);
     sprites.sprite.count = lit;
     sprites.sprite.visible = lit > 0;
-    light.needsUpdate = tint.needsUpdate = true;
+    send(light, lit);
+    send(tint, lit);
   });
 
   return (

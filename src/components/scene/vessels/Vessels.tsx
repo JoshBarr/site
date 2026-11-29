@@ -57,6 +57,7 @@ import { sceneNow, useSeek } from "../clock";
 import { useShore } from "./shore";
 import { createShipModel, Kind, Lights, Point } from "./models";
 import { createModelMaterial, HIDDEN, isNear } from "../models/lod";
+import { send } from "../upload";
 import { switchedOff } from "../stats";
 import { Moored } from "./Moored";
 import { castsNearShadow } from "../landmarks/nearShadow";
@@ -1135,13 +1136,14 @@ export function Vessels({
     wakes.count = wakeCount;
 
     for (const mesh of [hulls, parts, wakes]) {
-      mesh.instanceMatrix.needsUpdate = true;
+      send(mesh.instanceMatrix, mesh.count);
     }
 
     sprites.sprite.count = lit;
     sprites.sprite.visible = lit > 0;
-    light.needsUpdate = tint.needsUpdate = true;
-    trails.heads.segments.needsUpdate = true;
+    send(light, lit);
+    send(tint, lit);
+    send(trails.heads.segments, ships.length);
     trails.heads.lines.geometry.instanceCount = ships.length;
     trails.past.lines.position.y = trails.heads.lines.position.y = sea;
   });
