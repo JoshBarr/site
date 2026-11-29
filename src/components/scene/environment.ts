@@ -152,6 +152,13 @@ export const NEAR_SHADOW_LAYER = 3;
 export const POOL_LAYER = 4;
 
 /**
+ * The sea's kept mirror (./ocean/keptMirror.ts): the one sheet the sea's
+ * mirror draws when the land and buildings are kept in a picture of their
+ * own, which it lays over the mirror's sky.
+ */
+export const KEPT_MIRROR_LAYER = 5;
+
+/**
  * Both shadow maps' resolution, half on touch screens. Set here, before three
  * first builds the maps, and never changed: three resizes a map by destroying
  * its depth texture mid-frame, and a draw still bound to the old one fails

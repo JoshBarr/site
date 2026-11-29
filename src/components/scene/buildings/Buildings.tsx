@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { REFLECTION_LAYER } from "../environment";
+import { NEAR_SHADOW_LAYER, REFLECTION_LAYER } from "../environment";
 import { addLoadingSource, hasFirstViewLoaded, track } from "../loading";
 import { castsNearShadow } from "../landmarks/nearShadow";
+import { MIRROR_WIDE } from "../ocean/keptMirror";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
 import { TileIndex } from "../terrain/manifest";
@@ -186,12 +187,28 @@ function BuildingTiles({
   const selected = useRef<BuildingTile[]>([]);
   const visible = useRef(new Set<TileObjects>());
 
+  // The sea's kept mirror (../ocean/keptMirror.ts) is wider than the view,
+  // and the tiles past the view's sides are drawn into it alone.
+  const wide = quality.reflections ? MIRROR_WIDE : 1;
+  const beside = useRef(new Set<BuildingTile>());
+  const mirrorOnly = useRef(new Set<TileObjects>());
+
   // With the vertical scale filled in per frame.
-  const options = useMemo(() => ({ ...quality, verticalScale: 1 }), [quality]);
+  const options = useMemo(
+    () => ({ ...quality, verticalScale: 1, wide }),
+    [quality, wide]
+  );
 
   useFrame(() => {
     options.verticalScale = verticalScale.value;
-    selectTiles(index, cache, camera, options, selected.current);
+    selectTiles(
+      index,
+      cache,
+      camera,
+      options,
+      selected.current,
+      beside.current
+    );
 
     // After the first view: on a cold cache it's hundreds of tiles.
     if (hasFirstViewLoaded()) {
@@ -202,10 +219,16 @@ function BuildingTiles({
 
     const next = new Set<TileObjects>();
 
+    mirrorOnly.current.clear();
+
     for (const tile of selected.current) {
       const objects = cache.use(tile);
 
-      if (objects) next.add(objects);
+      if (!objects) continue;
+
+      next.add(objects);
+
+      if (beside.current.has(tile)) mirrorOnly.current.add(objects);
     }
 
     for (const objects of visible.current) {
@@ -214,17 +237,34 @@ function BuildingTiles({
 
     const lit = windowLights.value > 0;
 
+    // EXPLORATION: ?off=mirrorbuildings, to cost the buildings in the mirror.
     const mirrored =
       quality.reflections &&
+      !switchedOff("mirrorbuildings") &&
       (alwaysMirrored || windowLights.value < MIRRORED_UNTIL);
 
-    for (const { object, mesh, lights } of next) {
+    for (const objects of next) {
+      const { object, mesh, lights } = objects;
+
       object.visible = true;
 
       if (mirrored) mesh?.layers.enable(REFLECTION_LAYER);
       else mesh?.layers.disable(REFLECTION_LAYER);
 
       if (lights) lights.visible = lit;
+
+      if (wide > 1) {
+        // Past the view's sides: in the mirror, and nowhere else.
+        const seen = !mirrorOnly.current.has(objects);
+
+        for (const layer of [0, NEAR_SHADOW_LAYER]) {
+          if (seen) mesh?.layers.enable(layer);
+          else mesh?.layers.disable(layer);
+        }
+
+        if (seen) lights?.layers.enable(0);
+        else lights?.layers.disable(0);
+      }
     }
 
     visible.current = next;

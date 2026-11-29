@@ -391,11 +391,19 @@ export interface SelectOptions {
   maxLevel?: number;
   /** Terrain height multiplier, for bounding boxes. */
   verticalScale: number;
+  /**
+   * The sea's kept mirror (../ocean/keptMirror.ts): tiles this much past
+   * the view's sides are taken too, for the sea's kept mirror, which is
+   * that much wider than the view.
+   */
+  wide?: number;
 }
 
 const box = new Box3();
 const frustum = new Frustum();
+const narrow = new Frustum();
 const projScreen = new Matrix4();
+const widened = new Matrix4();
 const cameraPosition = new Vector3();
 
 function setBox(tile: BuildingTile, verticalScale: number) {
@@ -415,15 +423,19 @@ export function selectTiles(
   index: BuildingIndex,
   cache: BuildingCache,
   camera: Camera,
-  { lodFactor, maxLevel = Infinity, verticalScale }: SelectOptions,
-  out: BuildingTile[]
+  { lodFactor, maxLevel = Infinity, verticalScale, wide = 1 }: SelectOptions,
+  out: BuildingTile[],
+  /** Filled with the tiles taken that are past the view's sides. */
+  beside?: Set<BuildingTile>
 ) {
   out.length = 0;
+  beside?.clear();
   camera.getWorldPosition(cameraPosition);
-  projScreen.multiplyMatrices(
-    camera.projectionMatrix,
-    camera.matrixWorldInverse
-  );
+  widened.copy(camera.projectionMatrix);
+
+  for (const i of [0, 5, 8, 9]) widened.elements[i] /= wide;
+
+  projScreen.multiplyMatrices(widened, camera.matrixWorldInverse);
   frustum.setFromProjectionMatrix(projScreen, camera.coordinateSystem);
 
   const inView = (tile: BuildingTile) =>
@@ -461,6 +473,18 @@ export function selectTiles(
 
   for (const root of index.roots) {
     if (inView(root)) visit(root);
+  }
+
+  if (beside && wide > 1) {
+    projScreen.multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse
+    );
+    narrow.setFromProjectionMatrix(projScreen, camera.coordinateSystem);
+
+    for (const tile of out) {
+      if (!narrow.intersectsBox(setBox(tile, verticalScale))) beside.add(tile);
+    }
   }
 
   return out;

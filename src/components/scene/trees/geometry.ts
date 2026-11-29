@@ -1,4 +1,5 @@
 import { BufferAttribute } from "three/webgpu";
+import { icosphere } from "./icosphere";
 
 // One tree, shaped per instance in the vertex shader (see material.ts): a
 // crown of lobes, each an icosahedron, so it reads as clumps of foliage
@@ -10,85 +11,6 @@ import { BufferAttribute } from "three/webgpu";
 export const LOBES = { near: 5, far: 3 };
 const LOBE_SUBDIVISIONS = { near: 1, far: 0 };
 const LOBE_TRUNK_SIDES = { near: 5, far: 3 };
-
-/** Unit icosahedron, subdivided `subdivisions` times (0 or 1). */
-function icosphere(subdivisions: number) {
-  const t = (1 + Math.sqrt(5)) / 2;
-
-  const points: number[][] = [
-    [-1, t, 0],
-    [1, t, 0],
-    [-1, -t, 0],
-    [1, -t, 0],
-    [0, -1, t],
-    [0, 1, t],
-    [0, -1, -t],
-    [0, 1, -t],
-    [t, 0, -1],
-    [t, 0, 1],
-    [-t, 0, -1],
-    [-t, 0, 1],
-  ].map(([x, y, z]) => {
-    const l = Math.hypot(x, y, z);
-
-    return [x / l, y / l, z / l];
-  });
-
-  const faces = [
-    [0, 11, 5],
-    [0, 5, 1],
-    [0, 1, 7],
-    [0, 7, 10],
-    [0, 10, 11],
-    [1, 5, 9],
-    [5, 11, 4],
-    [11, 10, 2],
-    [10, 7, 6],
-    [7, 1, 8],
-    [3, 9, 4],
-    [3, 4, 2],
-    [3, 2, 6],
-    [3, 6, 8],
-    [3, 8, 9],
-    [4, 9, 5],
-    [2, 4, 11],
-    [6, 2, 10],
-    [8, 6, 7],
-    [9, 8, 1],
-  ];
-
-  const midpoints = new Map<string, number>();
-
-  const midpoint = (a: number, b: number) => {
-    const key = a < b ? `${a}/${b}` : `${b}/${a}`;
-    const known = midpoints.get(key);
-
-    if (known !== undefined) return known;
-    const [x, y, z] = points[a].map((v, i) => v + points[b][i]);
-    const l = Math.hypot(x, y, z);
-    points.push([x / l, y / l, z / l]);
-    midpoints.set(key, points.length - 1);
-
-    return points.length - 1;
-  };
-
-  if (!subdivisions) return { points, faces };
-
-  const split = faces.flatMap(([a, b, c]) => {
-    const ab = midpoint(a, b);
-    const bc = midpoint(b, c);
-    const ca = midpoint(c, a);
-
-    return [
-      [a, ab, ca],
-      [b, bc, ab],
-      [c, ca, bc],
-      [ab, bc, ca],
-    ];
-  });
-
-  return { points, faces: split };
-}
 
 /**
  * "lobe" attribute: for the crown, a unit direction from the lobe's centre
@@ -237,6 +159,33 @@ export function treeAttributes(detail: "near" | "far") {
   return {
     lobe: new BufferAttribute(arrays.lobe, 4),
     index: new BufferAttribute(arrays.index, 1),
+  };
+}
+
+/** Sides of the impostor's outline. */
+const IMPOSTOR_SIDES = 8;
+
+// EXPLORATION (?treeimp): a far tree as one flat outline turned to the
+// camera (material.ts), each vertex (cos, sin) round it.
+const impostorArrays = (() => {
+  const lobe: number[] = [];
+  const index: number[] = [];
+
+  for (let s = 0; s < IMPOSTOR_SIDES; s++) {
+    const angle = ((s + 0.5) / IMPOSTOR_SIDES) * Math.PI * 2;
+    lobe.push(Math.cos(angle), Math.sin(angle), 0, 0);
+  }
+
+  for (let s = 1; s < IMPOSTOR_SIDES - 1; s++) index.push(0, s, s + 1);
+
+  return { lobe: new Float32Array(lobe), index: new Uint16Array(index) };
+})();
+
+/** Fresh attributes over the impostor's shared arrays, one set per geometry. */
+export function impostorAttributes() {
+  return {
+    lobe: new BufferAttribute(impostorArrays.lobe, 4),
+    index: new BufferAttribute(impostorArrays.index, 1),
   };
 }
 

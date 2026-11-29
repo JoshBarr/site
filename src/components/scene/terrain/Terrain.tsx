@@ -58,6 +58,7 @@ import {
   showAirfieldFor,
 } from "../airport/surface";
 import { FAR_LAND_EAST } from "../farland/mesh";
+import { canopyOption, createCanopyMaps } from "./canopyRelief";
 import { quakeGlow } from "../quakes/glow";
 import { switchedOff } from "../stats";
 
@@ -381,6 +382,7 @@ function createMaterial(
     building: ground.y,
     kerb: roadCode.mul(255).sub(ROAD_ZERO).div(ROAD_UNIT),
     cell,
+    stretch: verticalScale,
   });
 
   material.normalNode = transformNormalToView(
@@ -504,7 +506,11 @@ function useSurfaceMaps(index: TileIndex): SurfaceMaps {
 
     const airfield = createAirfieldMaps(index.manifest);
 
-    return { landcover, landcoverBounds, detail, tone, airfield };
+    // EXPLORATION (?canopy): see canopyRelief.ts.
+    const canopy =
+      canopyOption() === null ? undefined : createCanopyMaps(index.manifest);
+
+    return { landcover, landcoverBounds, detail, tone, airfield, canopy };
   }, [index]);
 
   useEffect(() => {
@@ -583,6 +589,9 @@ export function Terrain({
     );
 
     reflection.mesh.layers.set(REFLECTION_LAYER);
+
+    // EXPLORATION: ?off=mirrorterrain, to cost the land in the mirror.
+    if (switchedOff("mirrorterrain")) reflection.mesh.layers.disableAll();
 
     const caster = createPatches(
       SHADOW_CASTER.gridSize,

@@ -4,6 +4,7 @@ import {
   BufferAttribute,
   BufferGeometry,
   LinearFilter,
+  Matrix4,
   Mesh,
   MeshBasicNodeMaterial,
   NoColorSpace,
@@ -78,6 +79,7 @@ import {
   sparkle as sunSparkle,
   sunScatter,
 } from "./calm";
+import { keepMirror, MIRROR_KEEP } from "./keptMirror";
 import { OceanSimulation } from "./OceanSimulation";
 import { quakeGlow } from "../quakes/glow";
 import { hazeGlowAtNight } from "../skyglow";
@@ -223,6 +225,44 @@ function belowShare(share) {
       .div(t.mul(0.001308).add(0.189269).mul(t).add(1.432788).mul(t).add(1))
   );
 }
+
+/**
+ * EXPLORATION (?mirrorevery=2): the mirror is drawn every so many frames,
+ * and between them the last one's shown where the camera saw it from then:
+ * each point of the sea looked up at the place on screen it had when the
+ * mirror was drawn (`mirrorSeen`), so what's in it stays put on the water as
+ * the camera moves, and only what moves in it is a frame or two behind.
+ */
+const MIRROR_EVERY =
+  typeof location === "undefined"
+    ? 1
+    : Math.max(
+        Math.floor(
+          Number(new URLSearchParams(location.search).get("mirrorevery")) || 1
+        ),
+        1
+      );
+
+/**
+ * `&mirrorlook=screen` shows the last mirror where the screen is now
+ * instead: right for what's far off as the camera slides, where the
+ * looking up is right for what's at the water's edge and as it turns.
+ */
+const MIRROR_LOOKED_UP =
+  typeof location === "undefined" ||
+  new URLSearchParams(location.search).get("mirrorlook") !== "screen";
+
+declare global {
+  /** Set by mirror-test.mjs: keep the last mirror; show it unlooked-up. */
+  var __mirrorHold: boolean | undefined;
+  var __mirrorRaw: boolean | undefined;
+}
+
+/** The camera's view and projection when the mirror was last drawn. */
+const mirrorSeen = uniform(new Matrix4());
+
+/** Frames drawn, for the mirror's turn. */
+let mirrorTick = 0;
 
 /** A slope moves what the mirror shows this far, of the screen, for each 1. */
 const MIRROR_NUDGE = 0.12;
@@ -515,6 +555,17 @@ function createMaterial(
 
   mirror.target.rotateX(-Math.PI / 2);
 
+  if (MIRROR_EVERY > 1 && MIRROR_LOOKED_UP && !MIRROR_KEEP) {
+    // The mirror's picture is the screen's, left to right: where this point
+    // was on screen then, turned about.
+    const then = mirrorSeen.mul(vec4(positionWorld, 1));
+
+    mirror.uvNode = vec2(
+      float(0.5).sub(then.x.div(then.w).mul(0.5)),
+      float(0.5).sub(then.y.div(then.w).mul(0.5))
+    );
+  }
+
   // The mirror as a level, unruffled sea has it, for the water that runs
   // into this one (./calm.ts): taken before the waves move it, below.
   const level = mirror.uvNode!;
@@ -703,7 +754,7 @@ export function Ocean({
   const water = useLoader(TextureLoader, `${TERRAIN_URL}/water.png`);
   const coast = useLoader(TextureLoader, COAST_URL);
 
-  const { simulation, mesh, mirror, calm } = useMemo(() => {
+  const { simulation, mesh, mirror, calm, kept } = useMemo(() => {
     for (const map of [water, coast]) {
       map.colorSpace = NoColorSpace;
       // Row 0 is the northern edge, matching world -z.
@@ -728,11 +779,45 @@ export function Ocean({
 
     const mesh = new Mesh(createSurfaceGeometry(quality.segments), material);
     mirror.reflector.getVirtualCamera(camera).layers.set(REFLECTION_LAYER);
+
+    // The land and buildings kept, the sky new (?off=mirrorkeep for all of
+    // it drawn every frame).
+    const kept =
+      MIRROR_KEEP && supported && !switchedOff("reflection")
+        ? keepMirror(mirror, camera, quality.reflectionScale)
+        : null;
+
+    if (MIRROR_EVERY > 1 && !kept) {
+      const node = mirror.reflector;
+      const draw = node.updateBefore.bind(node);
+
+      node.updateBefore = (frame) => {
+        // `__mirrorHold` keeps the last one, to check it against a new one
+        // from the same place (.cache/shots/trees-octahedral/mirror-test.mjs).
+        const held = globalThis.__mirrorHold;
+
+        if (node.hasOutput && (held || mirrorTick % MIRROR_EVERY !== 0)) return;
+
+        // Taken first: drawing the mirror leaves the frame with its camera.
+        const seenBy = frame.camera;
+        const drawn = draw(frame);
+
+        if (seenBy) {
+          mirrorSeen.value.multiplyMatrices(
+            seenBy.projectionMatrix,
+            seenBy.matrixWorldInverse
+          );
+        }
+
+        return drawn;
+      };
+    }
+
     mesh.frustumCulled = false;
     // After the terrain, so the depth behind the water is known.
     mesh.renderOrder = 1;
 
-    return { simulation, mesh, mirror, calm };
+    return { simulation, mesh, mirror, calm, kept };
   }, [index, quality, water, coast, supported, camera]);
 
   // What runs out into the sea is shaded as it is, where they meet.
@@ -781,19 +866,31 @@ export function Ocean({
       simulation?.dispose();
       mesh.geometry.dispose();
       mesh.material.dispose();
+      kept?.dispose();
     },
-    [simulation, mesh]
+    [simulation, mesh, kept]
   );
 
   useFrame((state) => {
     simulation?.update(renderer, state.clock.elapsedTime);
     mirror.target.position.y = seaLevel.value;
+    mirrorTick++;
+
+    // `__mirrorRaw`: the held mirror shown where the screen is now, as it
+    // would be without looking up where each point was.
+    if (globalThis.__mirrorRaw) {
+      mirrorSeen.value.multiplyMatrices(
+        camera.projectionMatrix,
+        camera.matrixWorldInverse
+      );
+    }
   });
 
   return (
     <>
       <primitive object={mesh} name="ocean" />
       <primitive object={mirror.target} />
+      {kept && <primitive object={kept.sheet} />}
     </>
   );
 }
