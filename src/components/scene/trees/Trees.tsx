@@ -10,10 +10,16 @@ import {
   Material,
   Matrix4,
   Mesh,
+  Object3D,
+  StorageBufferAttribute,
   Vector3,
   Vector4,
 } from "three/webgpu";
+import { storage } from "three/tsl";
+import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
+import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
+import { useRenderer } from "../renderer";
 import { addLoadingSource, countLoaded, track } from "../loading";
 import { NearSpecies } from "./nearSpecies";
 import {
@@ -22,6 +28,7 @@ import {
   createSpeciesMaterial,
   fillAtlas,
   octOption,
+  type TreePool,
 } from "./octMaterial";
 import { TileIndex } from "../terrain/manifest";
 import { verticalScale } from "../terrain/Terrain";
@@ -125,7 +132,11 @@ interface Resident {
   data: Uint16Array;
   /** Bands loaded. */
   bands: number;
+  /** Its own mesh, drawn tile by tile. */
   mesh?: Mesh<InstancedBufferGeometry>;
+  /** Its first slot and slots in the shared buffer, drawn as one. */
+  start?: number;
+  slots?: number;
   lastUsed: number;
 }
 
@@ -204,14 +215,34 @@ function TreeTiles({
   quality: TreesQuality;
 }) {
   const camera = useThree((state) => state.camera);
+  const renderer = useRenderer();
 
-  const { group, material, near, atlas } = useMemo(() => {
+  const { group, material, near, atlas, draws } = useMemo(() => {
     const group = new Group();
     // Tiles are placed in the shader; their matrices never change.
     group.matrixAutoUpdate = false;
 
     if (OCT) {
       const atlas = createAtlas();
+
+      // One draw for all the tiles, unless each tree's drawn more than once.
+      const pool =
+        OCT.copies === 1 && canMultiDraw(renderer)
+          ? createPoolTable(index)
+          : null;
+
+      const material = createOctMaterial(
+        index.manifest,
+        atlas,
+        OCT,
+        pool?.node
+      );
+
+      const draws: TileDraws = pool
+        ? new PooledTiles(material, pool, index.tiles.length)
+        : new TileMeshes(material);
+
+      group.add(draws.object);
 
       const species = new NearSpecies(
         createSpeciesMaterial(index.manifest),
@@ -234,26 +265,19 @@ function TreeTiles({
         dispose: () => species.dispose(),
       };
 
-      return {
-        group,
-        material: createOctMaterial(index.manifest, atlas, OCT),
-        near,
-        atlas,
-      };
+      return { group, material, near, atlas, draws };
     }
 
     const lobed = new NearTrees(createTreeMaterial(index.manifest, "near"));
     lobed.groundEncoding = index.manifest.encoding.ground;
     group.add(lobed.mesh);
     const near: Near = lobed;
+    const material = createTreeMaterial(index.manifest, "far");
+    const draws = new TileMeshes(material);
+    group.add(draws.object);
 
-    return {
-      group,
-      material: createTreeMaterial(index.manifest, "far"),
-      near,
-      atlas: null,
-    };
-  }, [index]);
+    return { group, material, near, atlas: null, draws };
+  }, [index, renderer]);
 
   // The impostors' atlas is drawn in a worker; nothing shows of them before.
   useEffect(() => {
@@ -326,16 +350,14 @@ function TreeTiles({
     () => () => {
       state.disposed = true;
 
-      for (const entry of state.resident.values()) {
-        entry.mesh?.geometry.dispose();
-      }
+      draws.dispose();
 
       state.resident.clear();
       group.clear();
       material.dispose();
       near.dispose();
     },
-    [state, group, material, near]
+    [state, group, material, near, draws]
   );
 
   useFrame(() => {
@@ -355,6 +377,7 @@ function TreeTiles({
 
     const wanted: { tile: TreeTile; band: number; priority: number }[] = [];
     let loadedTrees = 0;
+    draws.begin();
 
     for (const tile of index.tiles) {
       const entry = resident.get(tile.key);
@@ -365,11 +388,7 @@ function TreeTiles({
       const inView = share > 0 && frustum.intersectsBox(box);
       const count = inView ? Math.ceil(tile.count * share) : 0;
 
-      if (!count) {
-        if (entry?.mesh) entry.mesh.visible = false;
-
-        continue;
-      }
+      if (!count) continue;
 
       const loaded = entry ? entry.data.length / 4 : 0;
       const bandsLoaded = entry?.bands ?? 0;
@@ -391,30 +410,16 @@ function TreeTiles({
       if (entry) {
         entry.lastUsed = state.frame;
 
-        if (entry.mesh && OCT) {
-          entry.mesh.visible = true;
-          entry.mesh.geometry.instanceCount =
-            Math.min(count, loaded) * OCT.copies;
-
-          if (quality.shadows) {
-            entry.mesh.castShadow = shadowFrustum.intersectsBox(box);
-          }
-        } else if (entry.mesh) {
-          const { mesh } = entry;
-          mesh.visible = true;
-          mesh.geometry.instanceCount = Math.min(count, loaded);
-
-          const { start, count: indices } =
-            FAR_RANGES[distance > DISTANT ? 1 : 0];
-
-          mesh.geometry.setDrawRange(start, indices);
-
-          if (quality.shadows) {
-            mesh.castShadow = shadowFrustum.intersectsBox(box);
-          }
-        }
+        draws.draw(
+          entry,
+          Math.min(count, loaded),
+          distance > DISTANT,
+          quality.shadows && shadowFrustum.intersectsBox(box)
+        );
       }
     }
+
+    draws.end();
 
     wanted.sort((a, b) => a.priority - b.priority);
 
@@ -451,10 +456,7 @@ function TreeTiles({
   });
 
   function remove(entry: Resident) {
-    if (!entry.mesh) return;
-
-    group.remove(entry.mesh);
-    entry.mesh.geometry.dispose();
+    draws.remove(entry);
   }
 
   async function load(tile: TreeTile, band: number) {
@@ -489,21 +491,15 @@ function TreeTiles({
 
       if (previous) remove(previous);
 
-      const mesh = !data.length
-        ? undefined
-        : OCT
-          ? createOctMesh(tile, data, material, OCT.copies, quality.shadows)
-          : createTileMesh(tile, data, material, quality.shadows);
-
-      if (mesh) group.add(mesh);
-
-      near.invalidate();
-      resident.set(tile.key, {
+      const entry: Resident = {
         data,
         bands: band + 1,
-        mesh,
         lastUsed: state.frame,
-      });
+      };
+
+      if (data.length) draws.add(tile, entry, quality.shadows);
+      near.invalidate();
+      resident.set(tile.key, entry);
     } catch (e) {
       console.warn(`trees ${tile.key}/${band}: ${e}`);
       failed.add(tile.key);
@@ -540,6 +536,272 @@ function createTileMesh(
   else mesh.receiveShadow = true;
 
   return mesh;
+}
+
+/** How the tiles' trees get to the GPU and are drawn. */
+interface TileDraws {
+  /** In the scene for the whole time. */
+  readonly object: Object3D;
+  /** A tile's trees as loaded (`entry.data`), to be drawn. */
+  add(tile: TreeTile, entry: Resident, shadows: boolean): void;
+  remove(entry: Resident): void;
+  /** Between `begin` and `end`, a frame's `draw` of each tile in view. */
+  begin(): void;
+  /** The first `count` of a tile's trees. `far`: octahedral lobes. */
+  draw(entry: Resident, count: number, far: boolean, castShadow: boolean): void;
+  end(): void;
+  dispose(): void;
+}
+
+/**
+ * A mesh a tile, each its own draw: three's WebGL fallback, the lobed trees
+ * (?off=treeoct) and trees drawn over (?treeoctx). About 8 µs of the main
+ * thread each, on an M1, and a view has 170 or so.
+ */
+class TileMeshes implements TileDraws {
+  readonly object = new Group();
+  private material: Material;
+  private drawn: Mesh<InstancedBufferGeometry>[] = [];
+
+  constructor(material: Material) {
+    this.material = material;
+    this.object.matrixAutoUpdate = false;
+  }
+
+  add(tile: TreeTile, entry: Resident, shadows: boolean) {
+    const mesh = OCT
+      ? createOctMesh(tile, entry.data, this.material, OCT.copies, shadows)
+      : createTileMesh(tile, entry.data, this.material, shadows);
+
+    this.object.add(mesh);
+    entry.mesh = mesh;
+  }
+
+  remove(entry: Resident) {
+    if (!entry.mesh) return;
+    this.object.remove(entry.mesh);
+    entry.mesh.geometry.dispose();
+    entry.mesh = undefined;
+  }
+
+  begin() {
+    for (const mesh of this.drawn) mesh.visible = false;
+    this.drawn.length = 0;
+  }
+
+  draw(entry: Resident, count: number, far: boolean, castShadow: boolean) {
+    const { mesh } = entry;
+
+    if (!mesh) return;
+    mesh.visible = true;
+
+    if (OCT) {
+      mesh.geometry.instanceCount = count * OCT.copies;
+    } else {
+      mesh.geometry.instanceCount = count;
+      const { start, count: indices } = FAR_RANGES[far ? 1 : 0];
+      mesh.geometry.setDrawRange(start, indices);
+    }
+
+    if (mesh.layers.isEnabled(NEAR_SHADOW_LAYER)) mesh.castShadow = castShadow;
+    this.drawn.push(mesh);
+  }
+
+  end() {}
+
+  dispose() {
+    for (const child of this.object.children) {
+      if (child instanceof Mesh) child.geometry.dispose();
+    }
+
+    this.object.clear();
+  }
+}
+
+/** Trees a slot of the shared buffer: tiles are given whole slots. */
+const SLOT_SHIFT = 8;
+const SLOT = 1 << SLOT_SHIFT;
+
+/**
+ * The shared buffer's table of slots, as many as twice the most trees kept
+ * loaded fill (?treecap= or the desktop's), for what's mid-load past the cap
+ * and the ends of tiles' last slots. Fixed, as the material reads it.
+ */
+function createPoolTable(index: TreeIndex) {
+  const cap = Number(new URLSearchParams(location.search).get("treecap"));
+  const most = Math.max(cap || 0, TREES_DESKTOP.models.maxTrees);
+  const slots = Math.ceil((most * 2) / SLOT);
+  const array = new Float32Array(slots * 4);
+  const attribute = new StorageBufferAttribute(array, 4);
+
+  const node: TreePool = {
+    table: storage(attribute, "vec4", slots).toReadOnly(),
+    slotShift: SLOT_SHIFT,
+    size: index.tiles[0]?.size ?? 1,
+  };
+
+  return { attribute, array, slots, node };
+}
+
+/**
+ * Every tile's trees in one buffer, a tile to a run of slots, drawn as one
+ * object: an indirect draw a tile in view, made new each frame, starting at
+ * the tile's first tree. The material finds each tree's tile from its slot
+ * in the table. The near shadow map gets an object of its own on its layer
+ * alone, drawing the tiles that cast into it.
+ */
+class PooledTiles implements TileDraws {
+  readonly object = new Group();
+  private readonly mesh: Mesh<InstancedBufferGeometry>;
+  private readonly shadowMesh: Mesh<InstancedBufferGeometry>;
+  private readonly list: DrawList;
+  private readonly shadowList: DrawList;
+  private readonly pool = new RangePool(0);
+  private readonly table: StorageBufferAttribute;
+  private readonly tableArray: Float32Array;
+  private readonly maxSlots: number;
+  private trees = new Uint16Array(0);
+  private treeAttribute?: InstancedBufferAttribute;
+  private full = false;
+
+  constructor(
+    material: Material,
+    {
+      attribute,
+      array,
+      slots,
+    }: {
+      attribute: StorageBufferAttribute;
+      array: Float32Array;
+      slots: number;
+    },
+    tiles: number
+  ) {
+    this.table = attribute;
+    this.tableArray = array;
+    this.maxSlots = slots;
+    this.list = new DrawList(tiles);
+    this.shadowList = new DrawList(tiles);
+    this.object.matrixAutoUpdate = false;
+    this.mesh = this.createMesh(material);
+    this.mesh.receiveShadow = true;
+    this.shadowMesh = this.createMesh(material);
+    this.shadowMesh.layers.set(NEAR_SHADOW_LAYER);
+    this.shadowMesh.castShadow = true;
+    this.shadowMesh.receiveShadow = true;
+    // A quarter of the table to start; it doubles as it fills.
+    this.resize(Math.ceil(slots / 4));
+  }
+
+  private createMesh(material: Material) {
+    const mesh = new Mesh(new InstancedBufferGeometry(), material);
+    mesh.matrixAutoUpdate = false;
+    // Culled per tile; there's no position attribute to bound.
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    this.object.add(mesh);
+
+    return mesh;
+  }
+
+  /** A bigger buffer, the trees in it so far kept where they were. */
+  private resize(slots: number) {
+    const trees = new Uint16Array(slots * SLOT * 4);
+    trees.set(this.trees);
+    this.trees = trees;
+    this.treeAttribute = new InstancedBufferAttribute(trees, 4, true);
+
+    for (const [mesh, list] of [
+      [this.mesh, this.list],
+      [this.shadowMesh, this.shadowList],
+    ] as const) {
+      // Disposing a geometry frees its attributes' buffers: the old ones
+      // go with the old geometries, and each new one has its own corners.
+      const old = mesh.geometry;
+      const geometry = new InstancedBufferGeometry();
+      geometry.setAttribute("corner", new BufferAttribute(CARD, 2));
+      geometry.setIndex(new BufferAttribute(CARD_INDEX, 1));
+      geometry.setAttribute("tree", this.treeAttribute);
+      list.attach(geometry);
+      mesh.geometry = geometry;
+      old.dispose();
+    }
+
+    this.pool.grow(slots);
+  }
+
+  add(tile: TreeTile, entry: Resident) {
+    const count = entry.data.length / 4;
+    const slots = Math.ceil(count / SLOT);
+    let start = this.pool.allocate(slots);
+
+    if (start === null) {
+      const wanted = Math.max(this.pool.capacity * 2, this.pool.used + slots);
+      const size = Math.min(wanted, this.maxSlots);
+
+      if (size > this.pool.capacity) {
+        this.resize(size);
+        start = this.pool.allocate(slots);
+      }
+    }
+
+    if (start === null) {
+      // Past twice the cap: the tile waits to be loaded again.
+      if (!this.full) console.warn("trees: shared buffer full");
+      this.full = true;
+
+      return;
+    }
+
+    const first = start * SLOT;
+    this.trees.set(entry.data, first * 4);
+    this.treeAttribute!.addUpdateRange(first * 4, count * 4);
+    this.treeAttribute!.needsUpdate = true;
+
+    const table = this.tableArray;
+
+    for (let s = start; s < start + slots; s++) {
+      table[s * 4] = tile.minX;
+      table[s * 4 + 1] = tile.minZ;
+      table[s * 4 + 2] = tile.count;
+      table[s * 4 + 3] = first;
+    }
+
+    this.table.addUpdateRange(start * 4, slots * 4);
+    this.table.needsUpdate = true;
+    entry.start = start;
+    entry.slots = slots;
+  }
+
+  remove(entry: Resident) {
+    if (entry.start === undefined) return;
+    this.pool.release(entry.start, entry.slots!);
+    entry.start = undefined;
+  }
+
+  begin() {
+    this.list.begin();
+    this.shadowList.begin();
+  }
+
+  draw(entry: Resident, count: number, _far: boolean, castShadow: boolean) {
+    if (entry.start === undefined) return;
+    const first = entry.start * SLOT;
+    this.list.push(0, CARD_INDEX.length, first, count);
+
+    if (castShadow) this.shadowList.push(0, CARD_INDEX.length, first, count);
+  }
+
+  end() {
+    this.mesh.visible = this.list.end() > 0;
+    this.shadowMesh.visible = this.shadowList.end() > 0;
+  }
+
+  dispose() {
+    this.mesh.geometry.dispose();
+    this.shadowMesh.geometry.dispose();
+    this.object.clear();
+  }
 }
 
 /** The corners of an impostor's card, and its two triangles. */

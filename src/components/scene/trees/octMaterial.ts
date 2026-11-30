@@ -181,6 +181,17 @@ function byKind(slim: any, values: number[]) {
 }
 
 /**
+ * Where a tree's tile is when every tile shares one buffer: `table` holds a
+ * vec4 for each run of 2^`slotShift` trees in it, (tile's min x, min z,
+ * its count, the instance it starts at), and every tile is `size` wide.
+ */
+export interface TreePool {
+  table: any;
+  slotShift: number;
+  size: number;
+}
+
+/**
  * A tile's trees as impostors: a card a tree, turned to the camera in the
  * tree's own space (so a tree stretched to its lidar height and width is
  * its model's impostor stretched the same), showing the three frames taken
@@ -190,23 +201,38 @@ function byKind(slim: any, values: number[]) {
 export function createOctMaterial(
   manifest: TreesManifest,
   atlas: DataTexture,
-  { single, copies }: { single: boolean; copies: number }
+  { single, copies }: { single: boolean; copies: number },
+  pool?: TreePool
 ) {
-  const tile = uniform(new Vector4()).onObjectUpdate(
-    ({ object }) => object?.userData.tile
-  );
-
   const tree = attribute("tree", "vec4");
   // A card's corner: (±1, ±1).
   const corner = attribute("corner", "vec2");
-  const card = float(instanceIndex);
-  const which = floor(card.div(copies));
+  let tile: any;
+  let which: any;
+  let copy: any;
+
+  if (pool) {
+    // Every tile in one buffer, drawn as one (Trees.tsx): the tile from the
+    // slot of it this tree's in, its place in the tile from where the
+    // tile starts. One copy a tree.
+    const slot = pool.table.element(instanceIndex.shiftRight(pool.slotShift));
+    tile = vec4(slot.x, slot.y, pool.size, slot.z);
+    which = float(instanceIndex).sub(slot.w);
+    copy = float(0);
+  } else {
+    tile = uniform(new Vector4()).onObjectUpdate(
+      ({ object }) => object?.userData.tile
+    );
+    const card = float(instanceIndex);
+    which = floor(card.div(copies));
+    // The copies stand round the tree itself, each turned its own way.
+    copy = card.sub(which.mul(copies));
+  }
+
   const rank = which.add(0.5).div(tile.w);
   const decoded = decodeTree(manifest, tile, tree, rank, false);
   const { slim, random, radius, height, turn } = decoded;
 
-  // The copies stand round the tree itself, each turned its own way.
-  const copy = card.sub(which.mul(copies));
   const moved = (k: number) => hash(decoded.seed.mul(1e5).add(copy.mul(7 + k)));
 
   const scatter = vec2(moved(1), moved(2))

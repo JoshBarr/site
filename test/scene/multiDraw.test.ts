@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { BufferGeometry, InstancedBufferGeometry } from "three/webgpu";
+import { DrawList, RangePool } from "../../src/components/scene/multiDraw";
+
+describe("RangePool", () => {
+  it("gives out runs first fit, end to end", () => {
+    const pool = new RangePool(100);
+    expect(pool.allocate(30)).toBe(0);
+    expect(pool.allocate(30)).toBe(30);
+    expect(pool.allocate(30)).toBe(60);
+    expect(pool.allocate(30)).toBeNull();
+    expect(pool.used).toBe(90);
+  });
+
+  it("reuses a run given back, and merges neighbours", () => {
+    const pool = new RangePool(100);
+    const a = pool.allocate(20)!;
+    const b = pool.allocate(20)!;
+    const c = pool.allocate(20)!;
+    pool.release(b, 20);
+    expect(pool.allocate(10)).toBe(20);
+    pool.release(20, 10);
+    pool.release(a, 20);
+    pool.release(c, 20);
+    // All of it free again, in one run.
+    expect(pool.used).toBe(0);
+    expect(pool.allocate(100)).toBe(0);
+  });
+
+  it("grows into a run that joins the free tail", () => {
+    const pool = new RangePool(50);
+    pool.allocate(40);
+    expect(pool.allocate(30)).toBeNull();
+    pool.grow(100);
+    expect(pool.allocate(30)).toBe(40);
+    expect(pool.allocate(30)).toBe(70);
+    expect(pool.used).toBe(100);
+  });
+
+  it("grows a full pool", () => {
+    const pool = new RangePool(10);
+    pool.allocate(10);
+    pool.grow(20);
+    expect(pool.allocate(10)).toBe(10);
+  });
+
+  it("gives an empty run nothing", () => {
+    const pool = new RangePool(0);
+    expect(pool.allocate(0)).toBe(0);
+    expect(pool.allocate(1)).toBeNull();
+  });
+});
+
+describe("DrawList", () => {
+  it("writes each draw's indices and instances, and points the geometry at them", () => {
+    const list = new DrawList(4);
+    const geometry = new InstancedBufferGeometry();
+    list.attach(geometry);
+    list.begin();
+    list.push(0, 36, 100, 7);
+    list.push(36, 18, 300, 0); // none: skipped
+    list.push(36, 18, 500, 3);
+    expect(list.end()).toBe(2);
+
+    const args = list.attribute.array;
+    expect([...args.subarray(0, 10)]).toEqual([
+      36, 7, 0, 0, 100, 18, 3, 36, 0, 500,
+    ]);
+    expect(geometry.indirectOffset).toEqual([0, 20]);
+    expect(geometry.instanceCount).toBe(1);
+    // Only the draws written are sent.
+    expect(list.attribute.updateRanges).toEqual([{ start: 0, count: 10 }]);
+  });
+
+  it("starts over each frame, and says when it's full", () => {
+    const list = new DrawList(1);
+    list.attach(new BufferGeometry());
+    list.begin();
+    expect(list.push(0, 3, 0, 1)).toBe(true);
+    expect(list.push(0, 3, 1, 1)).toBe(false);
+    expect(list.end()).toBe(1);
+    list.begin();
+    expect(list.end()).toBe(0);
+  });
+});

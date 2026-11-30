@@ -1,4 +1,4 @@
-import { MeshLambertNodeMaterial, Vector4 } from "three/webgpu";
+import { MeshLambertNodeMaterial } from "three/webgpu";
 import {
   attribute,
   clamp,
@@ -6,7 +6,6 @@ import {
   float,
   floor,
   hash,
-  instanceIndex,
   max,
   min,
   mix,
@@ -60,16 +59,15 @@ export function shrubShare(distance: number) {
 }
 
 /**
- * Chunk meshes carry `userData.chunk`: (count, 0, 0, 0). Each instance is
- * (x, ground, z, size): world position at its foot (ground scaled) and its
- * packed radius and height.
+ * Each instance is `shrub` (x, ground, z, size): world position at its foot
+ * (ground scaled) and its packed radius and height; and `shrubRank`, its
+ * place in its chunk's order, (i + 0.5) / count, which the thinning reads.
+ * Carried by each shrub, not the chunk, so all the chunks can be drawn as
+ * one object (multiDraw.ts).
  */
 export function createShrubMaterial() {
-  const chunk = uniform(new Vector4()).onObjectUpdate(
-    ({ object }) => object?.userData.chunk
-  );
-
   const shrub = attribute("shrub", "vec4");
+  const rank = attribute("shrubRank", "float");
   const lobe = attribute("lobe", "vec4");
 
   const base = shrub.xyz;
@@ -89,7 +87,6 @@ export function createShrubMaterial() {
     smoothstep(shrubMaxDistance, shrubMaxDistance.mul(0.8), distance)
   );
 
-  const rank = float(instanceIndex).add(0.5).div(max(chunk.x, 1));
   const kept = smoothstep(drawn, drawn.mul(0.8), rank);
   const fill = clamp(pow(max(drawn, 1e-3), -0.2), 1, FILL_MAX).mul(kept);
   radius = radius.mul(fill);

@@ -9,10 +9,13 @@ import {
   Material,
   Matrix4,
   Mesh,
+  Object3D,
   Vector3,
-  Vector4,
 } from "three/webgpu";
+import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
+import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
+import { useRenderer } from "../renderer";
 import { TERRAIN_URL, type TileIndex } from "../terrain/manifest";
 import { verticalScale } from "../terrain/Terrain";
 import type { TileCache } from "../terrain/TileCache";
@@ -182,7 +185,10 @@ interface Chunk {
   count: number;
   minY: number;
   maxY: number;
+  /** Its own mesh, drawn piece by piece (WebGL). */
   mesh?: Mesh<InstancedBufferGeometry>;
+  /** Its first instance in the shared buffer, drawn as one (WebGPU). */
+  start?: number;
 }
 
 const surface = { building: 0, kerb: 0 };
@@ -340,17 +346,21 @@ function ShrubChunks({
   quality: ShrubsQuality;
 }) {
   const camera = useThree((state) => state.camera);
+  const renderer = useRenderer();
 
-  const { group, material, chunks } = useMemo(() => {
+  const { group, material, chunks, draws } = useMemo(() => {
     const group = new Group();
     group.matrixAutoUpdate = false;
+    const material = createShrubMaterial();
 
-    return {
-      group,
-      material: createShrubMaterial(),
-      chunks: new Map<string, Chunk>(),
-    };
-  }, []);
+    const draws: ShrubDraws = canMultiDraw(renderer)
+      ? new PooledShrubs(material)
+      : new ShrubMeshes(material);
+
+    group.add(draws.object);
+
+    return { group, material, chunks: new Map<string, Chunk>(), draws };
+  }, [renderer]);
 
   useEffect(() => {
     shrubFullDistance.value = quality.fullDistance;
@@ -359,12 +369,12 @@ function ShrubChunks({
 
   useEffect(
     () => () => {
-      for (const chunk of chunks.values()) chunk.mesh?.geometry.dispose();
+      draws.dispose();
       chunks.clear();
       group.clear();
       material.dispose();
     },
-    [chunks, group, material]
+    [chunks, group, material, draws]
   );
 
   const recheck = useMemo(() => ({ next: 0 }), []);
@@ -401,11 +411,14 @@ function ShrubChunks({
 
     const above = Math.max(cameraPosition.y - ground, 0);
 
-    for (const chunk of chunks.values()) {
-      if (chunk.mesh) chunk.mesh.visible = false;
+    draws.begin();
+
+    if (above >= reach) {
+      draws.end();
+
+      return;
     }
 
-    if (above >= reach) return;
     const flat = Math.sqrt(reach * reach - above * above);
     const c0 = Math.floor((cameraPosition.x - flat) / CHUNK);
     const c1 = Math.floor((cameraPosition.x + flat) / CHUNK);
@@ -431,21 +444,20 @@ function ShrubChunks({
           continue;
         }
 
-        const mesh = chunk.mesh;
+        if (!chunk.count) continue;
 
-        if (!mesh) continue;
-        mesh.visible = true;
-        mesh.geometry.instanceCount = Math.ceil(chunk.count * share);
-        const range = SHRUB_RANGES[distance > DISTANT ? 1 : 0];
-        mesh.geometry.setDrawRange(range.start, range.count);
-
-        if (shadows) {
-          mesh.castShadow =
+        draws.draw(
+          chunk,
+          Math.ceil(chunk.count * share),
+          distance > DISTANT,
+          shadows &&
             distance < quality.shadowDistance &&
-            shadowFrustum.intersectsBox(box);
-        }
+            shadowFrustum.intersectsBox(box)
+        );
       }
     }
+
+    draws.end();
 
     // New chunks, nearest first, then chunks whose terrain has sharpened.
     wanted.sort((a, b) => a.distance - b.distance);
@@ -482,11 +494,7 @@ function ShrubChunks({
       const distance = setBox(chunk).distanceToPoint(cameraPosition);
 
       if (distance > reach * KEEP) {
-        if (chunk.mesh) {
-          group.remove(chunk.mesh);
-          chunk.mesh.geometry.dispose();
-        }
-
+        draws.remove(chunk);
         chunks.delete(key);
       }
     }
@@ -500,21 +508,12 @@ function ShrubChunks({
     const { data, minY, maxY } = scatter(cover, cache, cx, cz);
     const old = chunks.get(key);
 
-    if (old?.mesh) {
-      group.remove(old.mesh);
-      old.mesh.geometry.dispose();
-    }
-
+    if (old) draws.remove(old);
     const count = data.length / 4;
-
-    const mesh = count
-      ? createChunkMesh(data, count, material, quality.shadowDistance > 0)
-      : undefined;
-
-    if (mesh) group.add(mesh);
     // An empty chunk is boxed at its middle's ground, to be let go in time.
     const middle = (cache.heightAt(x, z) ?? 0) * verticalScale.value;
-    chunks.set(key, {
+
+    const chunk: Chunk = {
       key,
       cx,
       cz,
@@ -522,35 +521,253 @@ function ShrubChunks({
       count,
       minY: count ? minY : middle,
       maxY: count ? maxY : middle,
-      mesh,
-    });
+    };
+
+    if (count) draws.add(chunk, data, quality.shadowDistance > 0);
+    chunks.set(key, chunk);
   }
 
   return <primitive object={group} name="shrubs" />;
 }
 
-function createChunkMesh(
-  data: Float32Array,
-  count: number,
-  material: Material,
-  shadows: boolean
-) {
-  const geometry = new InstancedBufferGeometry();
-  const { lobe, index } = shrubAttributes();
-  geometry.setAttribute("lobe", lobe);
-  geometry.setIndex(index);
-  geometry.setAttribute("shrub", new InstancedBufferAttribute(data, 4));
-  geometry.instanceCount = 0;
+/** Each shrub's place in its chunk's order, for the thinning. */
+function ranks(count: number) {
+  const out = new Float32Array(count);
 
-  const mesh = new Mesh(geometry, material);
-  mesh.matrixAutoUpdate = false;
-  mesh.userData.chunk = new Vector4(count, 0, 0, 0);
-  // Culled per chunk above; there's no position attribute to bound.
-  mesh.frustumCulled = false;
-  mesh.visible = false;
+  for (let i = 0; i < count; i++) out[i] = (i + 0.5) / count;
 
-  if (shadows) castsNearShadow(mesh);
-  else mesh.receiveShadow = true;
+  return out;
+}
 
-  return mesh;
+/** How the chunks' shrubs get to the GPU and are drawn. */
+interface ShrubDraws {
+  /** In the scene for the whole time. */
+  readonly object: Object3D;
+  /** A chunk's shrubs, (x, ground, z, size) each, to be drawn. */
+  add(chunk: Chunk, data: Float32Array, shadows: boolean): void;
+  remove(chunk: Chunk): void;
+  /** Between `begin` and `end`, a frame's `draw` of each chunk in view. */
+  begin(): void;
+  draw(chunk: Chunk, count: number, far: boolean, castShadow: boolean): void;
+  end(): void;
+  dispose(): void;
+}
+
+/**
+ * A mesh per chunk, each its own draw: what three's WebGL fallback can do.
+ * About 7 µs of the main thread each, and a city view has 150 of them.
+ */
+class ShrubMeshes implements ShrubDraws {
+  readonly object = new Group();
+  private material: Material;
+  private drawn: Mesh[] = [];
+
+  constructor(material: Material) {
+    this.material = material;
+    this.object.matrixAutoUpdate = false;
+  }
+
+  add(chunk: Chunk, data: Float32Array, shadows: boolean) {
+    const geometry = new InstancedBufferGeometry();
+    const { lobe, index } = shrubAttributes();
+    geometry.setAttribute("lobe", lobe);
+    geometry.setIndex(index);
+    geometry.setAttribute("shrub", new InstancedBufferAttribute(data, 4));
+    geometry.setAttribute(
+      "shrubRank",
+      new InstancedBufferAttribute(ranks(chunk.count), 1)
+    );
+    geometry.instanceCount = 0;
+
+    const mesh = new Mesh(geometry, this.material);
+    mesh.matrixAutoUpdate = false;
+    // Culled per chunk; there's no position attribute to bound.
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+
+    if (shadows) castsNearShadow(mesh);
+    else mesh.receiveShadow = true;
+
+    this.object.add(mesh);
+    chunk.mesh = mesh;
+  }
+
+  remove(chunk: Chunk) {
+    if (!chunk.mesh) return;
+    this.object.remove(chunk.mesh);
+    chunk.mesh.geometry.dispose();
+    chunk.mesh = undefined;
+  }
+
+  begin() {
+    for (const mesh of this.drawn) mesh.visible = false;
+    this.drawn.length = 0;
+  }
+
+  draw(chunk: Chunk, count: number, far: boolean, castShadow: boolean) {
+    const { mesh } = chunk;
+
+    if (!mesh) return;
+    mesh.visible = true;
+    mesh.geometry.instanceCount = count;
+    const range = SHRUB_RANGES[far ? 1 : 0];
+    mesh.geometry.setDrawRange(range.start, range.count);
+
+    if (mesh.layers.isEnabled(NEAR_SHADOW_LAYER)) mesh.castShadow = castShadow;
+    this.drawn.push(mesh);
+  }
+
+  end() {}
+
+  dispose() {
+    for (const child of this.object.children) {
+      if (child instanceof Mesh) child.geometry.dispose();
+    }
+
+    this.object.clear();
+  }
+}
+
+/** Shrubs the shared buffer starts with room for; it doubles when full. */
+const POOL_START = 16384;
+
+/**
+ * Most chunks a frame can draw: every chunk within the far limit, which
+ * is shorter on phones.
+ */
+const MAX_CHUNKS = (2 * Math.ceil(SHRUBS_DESKTOP.maxDistance / CHUNK) + 2) ** 2;
+
+/**
+ * Every chunk's shrubs in one buffer, each chunk a run of it, drawn as one
+ * object: an indirect draw per chunk in view, made new each frame. The near
+ * shadow map gets an object of its own on its layer alone, drawing the
+ * chunks that cast into it.
+ */
+class PooledShrubs implements ShrubDraws {
+  readonly object = new Group();
+  private readonly mesh: Mesh<InstancedBufferGeometry>;
+  private readonly shadowMesh: Mesh<InstancedBufferGeometry>;
+  private readonly list = new DrawList(MAX_CHUNKS);
+  private readonly shadowList = new DrawList(MAX_CHUNKS);
+  private readonly pool = new RangePool(0);
+  private shrubs = new Float32Array(0);
+  private ranks = new Float32Array(0);
+  private shrubAttribute?: InstancedBufferAttribute;
+  private rankAttribute?: InstancedBufferAttribute;
+  /** Set if a chunk had no room in the lists (shouldn't happen). */
+  private overflowed = false;
+
+  constructor(material: Material) {
+    this.object.matrixAutoUpdate = false;
+    this.mesh = this.createMesh(material);
+    this.mesh.receiveShadow = true;
+    this.shadowMesh = this.createMesh(material);
+    this.shadowMesh.layers.set(NEAR_SHADOW_LAYER);
+    this.shadowMesh.castShadow = true;
+    this.shadowMesh.receiveShadow = true;
+    this.resize(POOL_START);
+  }
+
+  private createMesh(material: Material) {
+    const mesh = new Mesh(new InstancedBufferGeometry(), material);
+    mesh.matrixAutoUpdate = false;
+    // Culled per chunk; there's no position attribute to bound.
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    this.object.add(mesh);
+
+    return mesh;
+  }
+
+  /** A bigger buffer, the shrubs in it so far kept where they were. */
+  private resize(capacity: number) {
+    const shrubs = new Float32Array(capacity * 4);
+    const ranks = new Float32Array(capacity);
+    shrubs.set(this.shrubs);
+    ranks.set(this.ranks);
+    this.shrubs = shrubs;
+    this.ranks = ranks;
+    this.shrubAttribute = new InstancedBufferAttribute(shrubs, 4);
+    this.rankAttribute = new InstancedBufferAttribute(ranks, 1);
+
+    for (const [mesh, list] of [
+      [this.mesh, this.list],
+      [this.shadowMesh, this.shadowList],
+    ] as const) {
+      // Disposing a geometry frees its attributes' buffers: the old ones
+      // go with the old geometries, and each new one has its own lobes.
+      const old = mesh.geometry;
+      const geometry = new InstancedBufferGeometry();
+      const { lobe, index } = shrubAttributes();
+      geometry.setAttribute("lobe", lobe);
+      geometry.setIndex(index);
+      geometry.setAttribute("shrub", this.shrubAttribute);
+      geometry.setAttribute("shrubRank", this.rankAttribute);
+      list.attach(geometry);
+      mesh.geometry = geometry;
+      old.dispose();
+    }
+
+    this.pool.grow(capacity);
+  }
+
+  add(chunk: Chunk, data: Float32Array) {
+    const { count } = chunk;
+    let start = this.pool.allocate(count);
+
+    if (start === null) {
+      this.resize(Math.max(this.pool.capacity * 2, this.pool.used + count));
+      start = this.pool.allocate(count)!;
+    }
+
+    this.shrubs.set(data, start * 4);
+    this.ranks.set(ranks(count), start);
+    this.shrubAttribute!.addUpdateRange(start * 4, count * 4);
+    this.shrubAttribute!.needsUpdate = true;
+    this.rankAttribute!.addUpdateRange(start, count);
+    this.rankAttribute!.needsUpdate = true;
+    chunk.start = start;
+  }
+
+  remove(chunk: Chunk) {
+    if (chunk.start === undefined) return;
+    this.pool.release(chunk.start, chunk.count);
+    chunk.start = undefined;
+  }
+
+  begin() {
+    this.list.begin();
+    this.shadowList.begin();
+  }
+
+  draw(chunk: Chunk, count: number, far: boolean, castShadow: boolean) {
+    if (chunk.start === undefined) return;
+    const range = SHRUB_RANGES[far ? 1 : 0];
+    let room = this.list.push(range.start, range.count, chunk.start, count);
+
+    if (castShadow) {
+      room &&= this.shadowList.push(
+        range.start,
+        range.count,
+        chunk.start,
+        count
+      );
+    }
+
+    if (!room && !this.overflowed) {
+      this.overflowed = true;
+      console.warn(`shrubs: more than ${MAX_CHUNKS} chunks in view`);
+    }
+  }
+
+  end() {
+    this.mesh.visible = this.list.end() > 0;
+    this.shadowMesh.visible = this.shadowList.end() > 0;
+  }
+
+  dispose() {
+    this.mesh.geometry.dispose();
+    this.shadowMesh.geometry.dispose();
+    this.object.clear();
+  }
 }
