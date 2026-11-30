@@ -26,9 +26,29 @@ const BRAKING = 2;
 /** How hard anyone brakes at most, m/s². */
 const EMERGENCY = 8;
 
-/** Steps longer than this are split, s; a frame longer still is cut short. */
+/**
+ * Each car's stepped on its own, this often, s: where it can be seen (in
+ * view and near enough to draw: `Flow.seen`), and where it can't. Between
+ * steps it's drawn on at its speed and acceleration (`Flow.drawn`), and
+ * where cars meet, each is taken on to the same moment, so a car comes
+ * back into view where it would have been. Each has its own phase in the
+ * step, so about a third of those seen step each frame at 60 Hz.
+ */
 const STEP = 1 / 20;
+const UNSEEN_STEP = 1 / 4;
+
+/** A frame longer than this is cut short, s, and a car's step to the other. */
 const MAX_FRAME = 0.25;
+const MAX_STEP = 0.3;
+
+/** Seen or not by the stretch of road, m. */
+export const SECTION = 200;
+
+/** How often cars are stepped, s, seen and unseen: 0 for every frame. */
+export interface Pace {
+  seen: number;
+  unseen: number;
+}
 
 /** Drivers aim for the speed this far ahead, m, and a couple of seconds on. */
 const LOOKAHEAD = 40;
@@ -100,6 +120,12 @@ export interface Car {
   s: number;
   /** m/s. */
   v: number;
+  /** m/s², over its last step. */
+  a: number;
+  /** When it was last stepped, s on the sim's clock: what `s` and the rest are as of. */
+  t: number;
+  /** Its offset in the step, 0..1: cars step at different frames. */
+  phase: number;
   lane: number;
   /** Across from the road's line, m, easing to its lane's middle. */
   lateral: number;
@@ -139,10 +165,26 @@ export interface Car {
 
 /** What a car follows: the car ahead in its lane, or a bus. */
 interface Leader {
-  /** The front, m along. */
+  /** The front, m along, as of `t`. */
   s: number;
   length: number;
   v: number;
+  t: number;
+}
+
+/** Where `leader`'s front is at time `t`, on at its speed. */
+const frontAt = (leader: Leader, t: number) =>
+  leader.s + leader.v * (t - leader.t);
+
+/** Where a car's drawn: on the road it's on, or the one it's running into. */
+export interface Drawn {
+  road: Carriageway;
+  s: number;
+  /** Across, slide and all. */
+  lateral: number;
+  fade: number;
+  /** The road's segment to search from, or -1. */
+  hint: number;
 }
 
 /** A bus in the road, from the lowest lane it's in to the highest. */
@@ -208,6 +250,9 @@ function makeCar(town: boolean): Car {
   return {
     s: 0,
     v: 0,
+    a: 0,
+    t: 0,
+    phase: Math.random(),
     lane: 0,
     lateral: 0,
     slide: 0,
@@ -264,11 +309,21 @@ class Flow {
   fed = false;
   /** Buses in it, front first: those shared since the last step. */
   blocks: Block[] = [];
+  /** The sim's clock, s: now, for cars stepped before it. */
+  clock = 0;
+  /**
+   * By stretch of SECTION m: whether its cars can be seen, and so are
+   * stepped at the full pace. All, unless the layer drawing them says.
+   */
+  readonly seen: Uint8Array;
   /** Per lane: how far behind the last car the next starts, m. */
   private readonly spacing: number[];
 
   constructor(road: Carriageway, roads: Roads, index: TileIndex) {
     this.road = road;
+    this.seen = new Uint8Array(
+      Math.max(Math.ceil(road.length / SECTION), 1)
+    ).fill(1);
     this.bins = createBins(road, index);
     this.speed = new Float32Array(this.bins.count);
     this.target = new Float32Array(this.bins.count);
@@ -423,7 +478,67 @@ class Flow {
     return sum;
   }
 
-  /** The index of the first car at or behind `s`. */
+  /** Where `car`'s front is now, on at its speed since it was stepped. */
+  pos(car: Leader) {
+    return frontAt(car, this.clock);
+  }
+
+  /** The stretch `s` is in, for `seen`. */
+  section(s: number) {
+    return Math.min(Math.max(Math.floor(s / SECTION), 0), this.seen.length - 1);
+  }
+
+  /**
+   * Into `out`, where `car` is drawn now: on from its last step at its
+   * speed and acceleration, easing across and fading as it was; past the
+   * road's end, on the one it runs into, where its next step will put it.
+   */
+  drawn(car: Car, out: Drawn) {
+    const { road } = this;
+    const age = this.clock - car.t;
+    const v = car.v + car.a * age;
+
+    let s =
+      v < 0
+        ? car.s - (car.v * car.v) / (2 * car.a)
+        : car.s + ((car.v + v) / 2) * age;
+
+    const hint = car.hint < 0 ? road.locate(car.s) : car.hint;
+    const centre = road.laneCentre(hint, car.lane);
+    const sideways = LANE_CHANGE * age;
+
+    let lateral =
+      car.lateral +
+      Math.min(Math.max(centre - car.lateral, -sideways), sideways);
+
+    const slide = (SLIDE / FADE) * age;
+    let fade: number;
+
+    if (car.leaving) {
+      lateral += Math.max(car.slide - slide, -SLIDE);
+      fade = car.fade - age / FADE;
+    } else {
+      lateral += Math.min(car.slide + slide, 0);
+      fade = Math.min(car.fade + age / FADE, 1);
+    }
+
+    out.road = road;
+    out.hint = hint;
+
+    if (s > road.length && this.into && !car.leaving) {
+      const next = this.into.flow;
+      s = next.pastAdded(this.into.s + s - road.length);
+      out.road = next.road;
+      out.hint = next.road.locate(s);
+      lateral = next.road.laneCentre(out.hint, 0);
+    }
+
+    out.s = s;
+    out.lateral = lateral;
+    out.fade = fade;
+  }
+
+  /** The index of the first car at or behind `s`, now. */
   indexAt(s: number) {
     const cars = this.cars;
     let lo = 0;
@@ -432,7 +547,7 @@ class Flow {
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
 
-      if (cars[mid].s > s) lo = mid + 1;
+      if (this.pos(cars[mid]) > s) lo = mid + 1;
       else hi = mid;
     }
 
@@ -468,9 +583,10 @@ class Flow {
    * cut to `slack` of what's comfortable, for a lane that's ending.
    */
   fits(car: Car, lane: number, skip?: Car, slack = 1) {
-    const { ahead, behind } = this.neighbours(car.s, lane, skip);
-    const gapAhead = ahead ? ahead.s - ahead.length - car.s : Infinity;
-    const gapBehind = behind ? car.s - car.length - behind.s : Infinity;
+    const at = this.pos(car);
+    const { ahead, behind } = this.neighbours(at, lane, skip);
+    const gapAhead = ahead ? this.pos(ahead) - ahead.length - at : Infinity;
+    const gapBehind = behind ? at - car.length - this.pos(behind) : Infinity;
 
     if (
       gapAhead <= (MIN_GAP + car.v * 0.6) * slack ||
@@ -482,8 +598,8 @@ class Flow {
     // Nor in front of a bus, where it'd only have to make way again.
     for (const block of this.blocks) {
       if (lane < block.lo || lane > block.hi) continue;
-      const toBus = block.s - block.length - car.s;
-      const fromBus = car.s - car.length - block.s;
+      const toBus = block.s - block.length - at;
+      const fromBus = at - car.length - block.s;
 
       if (toBus < 0 && fromBus < 0) return false;
 
@@ -509,7 +625,7 @@ class Flow {
       const car = cars[i];
 
       if (car.lane < lo || car.lane > hi || car.leaving) continue;
-      const gap = car.s - car.length - front;
+      const gap = this.pos(car) - car.length - front;
 
       if (gap >= -0.5) return gap;
     }
@@ -520,10 +636,11 @@ class Flow {
   /** Puts a car in, in order. */
   insert(car: Car) {
     const cars = this.cars;
+    const at = this.pos(car);
     let i = cars.length;
     cars.push(car);
 
-    while (i > 0 && cars[i - 1].s < car.s) {
+    while (i > 0 && this.pos(cars[i - 1]) < at) {
       cars[i] = cars[i - 1];
       i--;
     }
@@ -535,6 +652,7 @@ class Flow {
   private start(s: number, lane: number) {
     const car = makeCar(this.isTown(s));
     car.s = s;
+    car.t = this.clock;
     car.lane = lane;
     car.v = this.speedAt(s) * car.keen;
     car.lateral = this.road.laneCentre(this.road.locate(s), lane);
@@ -606,7 +724,7 @@ class Flow {
           Math.max(1 / Math.max(k, 1e-4), 7) * random(0.6, 1.4);
       }
 
-      const room = last ? last.s - last.length : Infinity;
+      const room = last ? this.pos(last) - last.length : Infinity;
 
       if (room > this.spacing[lane]) {
         const car = this.start(0, lane);
@@ -635,10 +753,17 @@ export class Traffic {
     { flow: Flow; s: number; v: number; t: number }
   >();
   private readonly at: OnRoad = { carriageway: 0, s: 0, lateral: 0, i: 0 };
+  private readonly pace: Pace;
 
-  constructor(roads: Roads, index: TileIndex, maxCars: number) {
+  constructor(
+    roads: Roads,
+    index: TileIndex,
+    maxCars: number,
+    pace: Pace = { seen: STEP, unseen: UNSEEN_STEP }
+  ) {
     this.roads = roads;
     this.maxCars = maxCars;
+    this.pace = pace;
     this.flows = roads.carriageways.map((c) => new Flow(c, roads, index));
     const byName = new Map(this.flows.map((f) => [f.road.name, f]));
 
@@ -721,16 +846,35 @@ export class Traffic {
     }
   }
 
+  /**
+   * On by `frame`, s: each car that's due a step (see STEP) is stepped to
+   * now, the rest left where they were as of their last.
+   */
   step(frame: number) {
     if (!this.filled) return;
     const dt = Math.min(frame, MAX_FRAME);
-    const steps = Math.ceil(dt / STEP);
-
-    for (const flow of this.flows) flow.blocks.sort((a, b) => b.s - a.s);
-
-    for (let k = 0; k < steps; k++) this.advance(dt / steps);
-    this.sinceControl += dt;
     this.clock += dt;
+    this.sinceControl += dt;
+    const settle = Math.min(dt / SETTLE, 1);
+
+    for (const flow of this.flows) {
+      flow.clock = this.clock;
+      flow.blocks.sort((a, b) => b.s - a.s);
+      const { speed, target } = flow;
+
+      for (let b = 0; b < speed.length; b++) {
+        speed[b] += (target[b] - speed[b]) * settle;
+      }
+    }
+
+    const moving: [Flow, Car][] = [];
+
+    for (const flow of this.flows) this.drive(flow, moving);
+
+    for (const [flow, car] of moving) {
+      car.off = false;
+      flow.insert(car);
+    }
 
     for (const flow of this.flows) flow.blocks.length = 0;
 
@@ -796,6 +940,7 @@ export class Traffic {
       s: front,
       length: user.length,
       v: seen.v,
+      t: this.clock,
       lo,
       hi,
       speed: user.speed,
@@ -805,39 +950,36 @@ export class Traffic {
     return back;
   }
 
-  private advance(dt: number) {
-    const settle = Math.min(dt / SETTLE, 1);
+  /** Whether `car`, its front `now` along `flow`, is due a step. */
+  private due(flow: Flow, car: Car, now: number) {
+    const every = flow.seen[flow.section(now)]
+      ? this.pace.seen
+      : this.pace.unseen;
 
-    for (const { speed, target } of this.flows) {
-      for (let b = 0; b < speed.length; b++) {
-        speed[b] += (target[b] - speed[b]) * settle;
-      }
-    }
-
-    const moving: [Flow, Car][] = [];
-
-    for (const flow of this.flows) this.drive(flow, dt, moving);
-
-    for (const [flow, car] of moving) {
-      car.off = false;
-      flow.insert(car);
-    }
+    return (
+      every <= 0 ||
+      Math.floor(this.clock / every + car.phase) >
+        Math.floor(car.t / every + car.phase)
+    );
   }
 
   /**
-   * Every car on `flow` follows the one ahead in its lane, for `dt`. Cars
-   * onto other carriageways go into `moving`.
+   * Each car on `flow` that's due a step follows the one ahead in its
+   * lane, from when it was last stepped to now. Cars onto other
+   * carriageways go into `moving`.
    */
-  private drive(flow: Flow, dt: number, moving: [Flow, Car][]) {
-    const { road } = flow;
+  private drive(flow: Flow, moving: [Flow, Car][]) {
+    const { road, clock } = flow;
     const cars = flow.cars;
 
-    // Keep front-first order: cars only pass each other in other lanes.
+    // Keep front-first order, where each is now: cars only pass each other
+    // in other lanes.
     for (let i = 1; i < cars.length; i++) {
       const car = cars[i];
+      const at = flow.pos(car);
       let j = i;
 
-      while (j > 0 && cars[j - 1].s < car.s) {
+      while (j > 0 && flow.pos(cars[j - 1]) < at) {
         cars[j] = cars[j - 1];
         j--;
       }
@@ -845,7 +987,7 @@ export class Traffic {
       cars[j] = car;
     }
 
-    /** The car last moved in each lane, or a bus: ahead of the next one there. */
+    /** The car last passed in each lane, or a bus: ahead of the next one there. */
     const leaders: (Leader | null)[] = Array.from(
       { length: road.maxLanes },
       () => null
@@ -857,7 +999,9 @@ export class Traffic {
     let dropped = false;
 
     for (const car of cars) {
-      while (passed < blocks.length && blocks[passed].s >= car.s) {
+      const now = flow.pos(car);
+
+      while (passed < blocks.length && blocks[passed].s >= now) {
         const block = blocks[passed++];
 
         for (let lane = block.lo; lane <= block.hi; lane++) {
@@ -865,7 +1009,14 @@ export class Traffic {
         }
       }
 
-      if (blocks.length && !car.leaving) this.makeWay(flow, car, dt);
+      const dt = Math.min(clock - car.t, MAX_STEP);
+
+      if (dt <= 0 || !this.due(flow, car, now)) {
+        if (!car.leaving) leaders[car.lane] = car;
+        continue;
+      }
+
+      if (blocks.length && !car.leaving) this.makeWay(flow, car, now, dt);
 
       const lanesHere =
         road.lanes[car.hint < 0 ? road.locate(car.s) : car.hint];
@@ -905,13 +1056,15 @@ export class Traffic {
         0.5
       );
 
-      let gap = leader ? leader.s - leader.length - car.s : Infinity;
+      // The one ahead as it was when this one was last stepped.
+      const lead = leader ? frontAt(leader, car.t) : Infinity;
+      let gap = leader ? lead - leader.length - car.s : Infinity;
 
       // Fading out from under a bus, it carries on as it goes.
       if (car.leaving && gap < 0) gap = Infinity;
 
       car.spacing = leader
-        ? (leader.s - car.s) / Math.max(lanesHere, 1)
+        ? (lead - car.s) / Math.max(lanesHere, 1)
         : NO_ONE_AHEAD;
 
       // Still in a lane that's ending, with no room to leave it: stop short.
@@ -934,9 +1087,31 @@ export class Traffic {
           : -EMERGENCY;
 
       a = Math.min(Math.max(a, -EMERGENCY), ACCELERATION);
-      car.v = Math.max(car.v + a * dt, 0);
+      car.a = a;
       const before = car.s;
-      car.s += car.v * dt;
+      const v = car.v + a * dt;
+
+      // At constant acceleration over the step (the ballistic update),
+      // stopping where it stops: steady at a quarter second, unseen.
+      if (v < 0) {
+        car.s -= (car.v * car.v) / (2 * a);
+        car.v = 0;
+      } else {
+        car.s += ((car.v + v) / 2) * dt;
+        car.v = v;
+      }
+
+      // Never into the one ahead, where it'll be now.
+      if (leader && !car.leaving) {
+        const limit = frontAt(leader, clock) - leader.length - MIN_GAP / 4;
+
+        if (car.s > limit) {
+          car.s = Math.max(limit, before);
+          car.v = Math.min(car.v, leader.v);
+        }
+      }
+
+      car.t = clock;
       const braking = a < -0.6 || car.v < 1.5 ? 1 : 0;
       car.brake += (braking - car.brake) * Math.min(dt * 4, 1);
 
@@ -1057,14 +1232,14 @@ export class Traffic {
    * Out of the way of any bus `car` is in, or just ahead of and holding up:
    * into another lane, else off the road.
    */
-  private makeWay(flow: Flow, car: Car, dt: number) {
+  private makeWay(flow: Flow, car: Car, now: number, dt: number) {
     for (const block of flow.blocks) {
       if (car.lane < block.lo || car.lane > block.hi) continue;
-      const ahead = car.s - car.length - block.s;
+      const ahead = now - car.length - block.s;
 
       if (ahead < 0) {
         // In it, the bus having come along regardless.
-        if (car.s <= block.s - block.length) continue;
+        if (now <= block.s - block.length) continue;
       } else if (
         block.speed < BUS_MOVING ||
         ahead > MAKE_WAY + block.speed * MAKE_WAY_TIME
@@ -1101,7 +1276,7 @@ export class Traffic {
     const gapIn = (lane: number) => {
       const leader = leaders[lane];
 
-      return leader ? leader.s - leader.length - car.s : Infinity;
+      return leader ? frontAt(leader, car.t) - leader.length - car.s : Infinity;
     };
 
     const own = gapIn(car.lane);
@@ -1137,7 +1312,9 @@ export class Traffic {
     let z = zones.length - 1;
 
     for (const car of cars) {
-      while (z > 0 && car.s < zones[z].s0) z--;
+      const at = flow.pos(car);
+
+      while (z > 0 && at < zones[z].s0) z--;
 
       if (!car.leaving && car.exitAt === Infinity) zones[z].count++;
     }
@@ -1158,7 +1335,7 @@ export class Traffic {
         for (let i = flow.indexAt(zone.s1); i < cars.length; i++) {
           const car = cars[i];
 
-          if (car.s < zone.s0) break;
+          if (flow.pos(car) < zone.s0) break;
 
           if (car.leaving || car.exitAt !== Infinity) continue;
 

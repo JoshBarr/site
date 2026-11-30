@@ -233,3 +233,146 @@ describe("traffic on a public holiday", () => {
     expect(holiday.count).toBeLessThan(working.count / 2);
   });
 });
+
+describe("traffic stepped at its own pace, car by car", () => {
+  /** Three lanes each way at 100 for 2 km, the far end fading out. */
+  function motorway() {
+    const points: number[] = [];
+
+    for (let x = 0; x <= 2000; x += 50) {
+      points.push(ORIGIN[0] + x, ORIGIN[1], 0);
+    }
+
+    return new Roads(
+      {
+        flags: { tunnel: 1, bridge: 2, twoWay: 4 },
+        junction: { joins: 1, leaves: 2 },
+        links: [],
+        legs: [],
+        carriageways: {
+          EAST: {
+            road: "SH1",
+            points,
+            spans: [[0, 3, 6, 0, 100]],
+            junctions: [],
+            links: [],
+            legs: [],
+          },
+        },
+      },
+      index
+    );
+  }
+
+  const FRAME = 1 / 60;
+
+  it("steps cars seen 20 times a second and the rest 4, spread over frames", () => {
+    const sim = new Traffic(motorway(), index, 2000);
+    sim.setConditions(null, null, PEAK);
+    const [flow] = sim.flows;
+    // The first half of the road out of view.
+    flow.seen.fill(0, 0, flow.section(1000));
+    const steps = new Map(flow.cars.map((car) => [car, 0]));
+    const perFrame: number[] = [];
+
+    for (let frame = 0; frame < 120; frame++) {
+      const before = new Map(flow.cars.map((car) => [car, car.t]));
+      sim.step(FRAME);
+      let n = 0;
+
+      for (const [car, t] of before) {
+        if (car.t !== t) {
+          steps.set(car, (steps.get(car) ?? 0) + 1);
+          n++;
+        }
+      }
+
+      perFrame.push(n);
+    }
+
+    const rate = (seen: boolean) => {
+      const cars = [...steps].filter(
+        ([car]) =>
+          !car.off && car.s > 100 && car.s < 1900 && car.s >= 1000 === seen
+      );
+
+      return cars.reduce((sum, [, n]) => sum + n, 0) / cars.length / 2;
+    };
+
+    expect(rate(true)).toBeCloseTo(20, 0);
+    expect(rate(false)).toBeCloseTo(4, 0);
+    // No frame steps them all: a third or so at most, not every third frame.
+    expect(Math.max(...perFrame.slice(10))).toBeLessThan(
+      flow.cars.length * 0.5
+    );
+    expect(Math.min(...perFrame.slice(10))).toBeGreaterThan(0);
+  });
+
+  it("draws each car on smoothly between steps, into view and out", () => {
+    const sim = new Traffic(motorway(), index, 2000);
+    sim.setConditions(null, "jam", PEAK);
+    const [flow] = sim.flows;
+    const drawn = { road: null!, s: 0, lateral: 0, fade: 0, hint: -1 };
+    const last = new Map<object, { s: number; lateral: number }>();
+    let worst = 0;
+    let across = 0;
+
+    for (let frame = 0; frame < 60 * 30; frame++) {
+      // In and out of view every few seconds.
+      flow.seen.fill(Math.floor(frame / 200) % 2);
+      sim.step(FRAME);
+
+      for (const car of flow.cars) {
+        flow.drawn(car, drawn);
+        const was = last.get(car);
+
+        // Once the fill's settled: it can start a car into the one ahead.
+        if (was && frame > 600 && drawn.s < 1990) {
+          // Beyond its speed's travel in a frame, braking hard either side.
+          const off = Math.abs(drawn.s - was.s - car.v * FRAME);
+          worst = Math.max(worst, off);
+          across = Math.max(across, Math.abs(drawn.lateral - was.lateral));
+        }
+
+        last.set(car, { s: drawn.s, lateral: drawn.lateral });
+      }
+    }
+
+    // A car stepped at a quarter second lands within centimetres of where
+    // it was drawn going.
+    expect(worst).toBeLessThan(0.05);
+    // Across no faster than changing lanes (1.6 m/s) and sliding in (2.5).
+    expect(across).toBeLessThan((1.6 + 2.5) * FRAME * 1.05);
+  });
+
+  it("never puts a car into the one ahead, seen or not", () => {
+    for (const seen of [1, 0]) {
+      const sim = new Traffic(motorway(), index, 2000);
+      sim.setConditions(null, "jam", PEAK);
+      const [flow] = sim.flows;
+      flow.seen.fill(seen);
+      let worst = 0;
+
+      for (let frame = 0; frame < 60 * 60; frame++) {
+        sim.step(FRAME);
+
+        // Once the fill's settled: it can start a car into the one ahead.
+        if (frame < 600) continue;
+
+        for (let lane = 0; lane < 3; lane++) {
+          const cars = flow.cars
+            .filter((c) => c.lane === lane && !c.leaving && c.fade >= 1)
+            .map((c) => ({ s: flow.pos(c), length: c.length }))
+            .sort((a, b) => b.s - a.s);
+
+          for (let i = 1; i < cars.length; i++) {
+            const gap = cars[i - 1].s - cars[i - 1].length - cars[i].s;
+            worst = Math.min(worst, gap);
+          }
+        }
+      }
+
+      expect(worst).toBeGreaterThan(-0.5);
+    }
+  });
+});

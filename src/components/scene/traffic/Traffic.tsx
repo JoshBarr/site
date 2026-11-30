@@ -53,8 +53,10 @@ import { roadColor } from "./markings";
 import { loadRoads, Place, Roads } from "./roads";
 import { highways } from "./shared";
 import { seenUnderground } from "../tunnels/reveal";
-import { Traffic as TrafficSim } from "./sim";
+import { Drawn, Pace, Traffic as TrafficSim } from "./sim";
 import { overrideFromUrl } from "./speeds";
+import { markSeen, stretchBounds } from "./stretches";
+import { switchedOff } from "../stats";
 import { useHolidays } from "./useHolidays";
 import { useTraffic } from "./useTraffic";
 
@@ -337,6 +339,21 @@ const back: Place = { x: 0, y: 0, z: 0 };
 const frustum = new Frustum();
 const viewProjection = new Matrix4();
 const sphere = new Sphere();
+const drawn: Drawn = { road: null!, s: 0, lateral: 0, fade: 0, hint: -1 };
+
+/**
+ * How often cars are stepped, seen and unseen, s (see sim.ts): 20 and 4
+ * times a second. ?off=trafficpace steps those seen every frame, as it
+ * was; ?off=trafficcull steps those unseen as often as the rest, and
+ * places every car to draw, in view or not.
+ */
+function pace() {
+  const seen = switchedOff("trafficpace") ? 0 : 1 / 20;
+  const cull = !switchedOff("trafficcull");
+  const every: Pace = { seen, unseen: cull ? 1 / 4 : seen };
+
+  return { pace: every, cull };
+}
 
 /** Simulated traffic, at NZTA's speeds, drawn near the camera. */
 function Vehicles({
@@ -359,10 +376,16 @@ function Vehicles({
   );
 
   const limit = mobile ? MAX_VEHICLES_MOBILE : MAX_VEHICLES;
+  const { pace: every, cull } = useMemo(pace, []);
 
   const traffic = useMemo(
-    () => new TrafficSim(roads, index, limit),
-    [roads, index, limit]
+    () => new TrafficSim(roads, index, limit, every),
+    [roads, index, limit, every]
+  );
+
+  const bounds = useMemo(
+    () => traffic.flows.map((flow) => stretchBounds(flow.road)),
+    [traffic]
   );
 
   useEffect(() => {
@@ -418,24 +441,29 @@ function Vehicles({
   );
 
   useFrame(({ camera }, delta) => {
-    traffic.step(delta);
-
     camera.getWorldPosition(eye);
     viewProjection.multiplyMatrices(
       camera.projectionMatrix,
       camera.matrixWorldInverse
     );
     frustum.setFromProjectionMatrix(viewProjection);
+
+    if (cull) markSeen(traffic, bounds, frustum, eye, VEHICLE_RANGE);
+    traffic.step(delta);
+
     const range = VEHICLE_RANGE * VEHICLE_RANGE;
     const counts = [0, 0];
 
     for (const flow of traffic.flows) {
-      const { road } = flow;
+      const { seen } = flow;
 
       for (const car of flow.cars) {
-        const lateral = car.lateral + car.slide;
-        const hint = road.placeAt(car.s, lateral, front, car.hint);
-        road.placeAt(car.s - car.length, lateral, back, hint);
+        // Out of view, or too far to draw, for its whole stretch.
+        if (cull && !seen[flow.section(car.s)]) continue;
+        flow.drawn(car, drawn);
+        const { road, s, lateral } = drawn;
+        const hint = road.placeAt(s, lateral, front, drawn.hint);
+        road.placeAt(s - car.length, lateral, back, hint);
         const x = (front.x + back.x) / 2;
         const y = (front.y + back.y) / 2;
         const z = (front.z + back.z) / 2;
@@ -459,7 +487,7 @@ function Vehicles({
         p[n * 4 + 1] = y;
         p[n * 4 + 2] = z;
         p[n * 4 + 3] = Math.atan2(front.x - back.x, front.z - back.z);
-        const fade = Math.min(Math.max(car.fade, 0), 1);
+        const fade = Math.min(Math.max(drawn.fade, 0), 1);
         const scale = fade * (2 - fade);
         const sh = fleet.shape.array;
         sh[n * 4] = car.length * scale;
