@@ -4,13 +4,10 @@ import {
   BufferAttribute,
   BufferGeometry,
   Camera,
-  CustomBlending,
   LinearFilter,
   Mesh,
   MeshBasicNodeMaterial,
   NoColorSpace,
-  OneFactor,
-  OneMinusSrcAlphaFactor,
   Texture,
   TextureLoader,
   Vector2,
@@ -29,9 +26,7 @@ import {
   dot,
   exp,
   float,
-  Fn,
   fwidth,
-  If,
   ivec2,
   linearDepth,
   log,
@@ -103,8 +98,6 @@ import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { createStillView } from "../stillView";
 import { LAST_DEPTH, lastDepth, wantLastDepth } from "../lastDepth";
-import { SHALLOWS } from "./shallows";
-import { drawHullMirror, HULL_MIRROR, hullMirror } from "./hullMirror";
 import { loadSeaWind, openWhitecaps, openWind, seaWindiness } from "./seaWind";
 import { readDepths, seaStanding, setIncoming } from "./shelterMap";
 import { windVector } from "../weather";
@@ -346,8 +339,8 @@ function createMaterial(
   quality: OceanQuality
 ) {
   // The water's thickness from the last frame's depth, not a copy of this
-  // one's (?lastdepth, a trial).
-  const fromLast = !SHALLOWS && LAST_DEPTH && simulation !== null;
+  // one's (?off=lastdepth for the copy).
+  const fromLast = LAST_DEPTH && simulation !== null;
   const cascades = simulation?.cascades ?? [];
   const displacements = simulation?.displacement ?? [];
   const derivatives = simulation?.derivatives ?? [];
@@ -549,17 +542,11 @@ function createMaterial(
   };
 
   // Left out of the material, the mirror isn't rendered.
-  const mirrored = switchedOff("reflection")
+  const sky = switchedOff("reflection")
     ? vec3(0.04)
     : switchedOff("searough")
       ? roughMirrorBefore(mirror, slope)
       : roughMirror(mirror, slope, rough, view);
-
-  // The ships in it (./hullMirror.ts), soft.
-  const sky =
-    SHALLOWS && HULL_MIRROR && !switchedOff("reflection")
-      ? withShips(mirrored, level.add(slope.mul(MIRROR_NUDGE)))
-      : mirrored;
 
   const sunAmount = max(dot(reflected, sunDirection), 0);
 
@@ -645,13 +632,11 @@ function createMaterial(
 
   // Water thickness along the view ray, from the scene depth behind it: a
   // copy of the frame's depth as it stands when the sea's drawn.
-  const behind = fromLast || SHALLOWS ? null : viewportDepthTexture();
+  const behind = fromLast ? null : viewportDepthTexture();
 
   const thickness: any = behind
     ? linearDepth(behind).sub(linearDepth()).mul(cameraFar.sub(cameraNear))
-    : fromLast
-      ? thicknessLast()
-      : float(UNSEEN);
+    : thicknessLast();
 
   // With the last frame's depth, deep water's known by the map alone: what
   // the depth has there is the sheet that stands in for the sea's own
@@ -700,23 +685,6 @@ function createMaterial(
 
   const hazing = float(1).sub(seen).mul(outsideClearing(positionWorld));
 
-  if (SHALLOWS) {
-    shadeOverFloor(material, {
-      scatter,
-      reflection,
-      mirrorShare,
-      glint,
-      foam: whitecaps,
-      foamColor: vec3(irradiance.mul(0.5)),
-      glow: quakeGlow(surface),
-      hazed,
-      hazing,
-      opaque: max(gone, smoothstep(DEEP_FROM, DEEP_BY, depth)),
-    });
-
-    return { material, mirror, calm, behind };
-  }
-
   material.colorNode = mix(sea, hazed, hazing);
 
   // See the sea floor through the shallows.
@@ -734,9 +702,9 @@ function createMaterial(
 }
 
 /**
- * With ?lastdepth, the water's taken as deep from here to here by the depth
- * map, m, and the sheet that stands in for the sea's depth is laid where
- * it's deeper than this. Terrain wholly under 10 m isn't drawn
+ * Reading the last frame's depth, the water's taken as deep from here to
+ * here by the depth map, m, and the sheet that stands in for the sea's
+ * depth is laid where it's deeper than this. Terrain wholly under 10 m isn't drawn
  * (SEABED_HIDDEN in ../terrain/Terrain.tsx).
  */
 const DEEP_FROM = 6.5;
@@ -785,81 +753,9 @@ function thicknessLast() {
 }
 
 /**
- * `mirrored`, the sea's mirror at a pixel, with the ships laid over it
- * from their own picture (./hullMirror.ts), read at `at` and blurred over
- * a few of its texels: nothing's read while there are no ships in it.
- */
-function withShips(mirrored, at) {
-  const ships = Fn(() => {
-    const sum = vec4(0).toVar();
-
-    If(hullMirror.on.greaterThan(0.5), () => {
-      const { x, y } = hullMirror.texel;
-
-      for (const dx of [-1.2, 1.2]) {
-        for (const dy of [-1.5, 0, 1.5]) {
-          sum.addAssign(
-            texture(
-              hullMirror.target.texture,
-              at.add(vec2(x.mul(dx), y.mul(dy)))
-            ).div(6)
-          );
-        }
-      }
-    });
-
-    return sum;
-  })();
-
-  return mirrored.mul(float(1).sub(ships.a)).add(ships.rgb);
-}
-
-/**
- * Without the depth copy (./shallows.ts): the sea laid over the floor, which has
- * shaded itself as seen through the water. Where the floor's drawn the
- * sea's surface adds its mirror, its glints and its whitecaps; where the
- * depth map has the water deep, `opaque`, it's the sea's body as well, as
- * the floor's left out there. Premultiplied, so the glints add.
- */
-function shadeOverFloor(
-  material: MeshBasicNodeMaterial,
-  {
-    scatter,
-    reflection,
-    mirrorShare,
-    glint,
-    foam,
-    foamColor,
-    glow,
-    hazed,
-    hazing,
-    opaque,
-  }
-) {
-  const body = opaque.mul(float(1).sub(mirrorShare));
-  const surfaceColor = scatter.mul(body).add(reflection.mul(mirrorShare));
-  const surfaceAlpha = mirrorShare.add(body);
-
-  const alpha = mix(surfaceAlpha, 1, foam);
-
-  const color = mix(surfaceColor.add(glint), foamColor, foam).add(glow);
-
-  material.colorNode = color
-    .mul(float(1).sub(hazing))
-    .add(hazed.mul(hazing).mul(alpha));
-
-  material.opacityNode = alpha;
-  material.blending = CustomBlending;
-  material.blendSrc = OneFactor;
-  material.blendDst = OneMinusSrcAlphaFactor;
-  material.blendSrcAlpha = OneFactor;
-  material.blendDstAlpha = OneMinusSrcAlphaFactor;
-}
-
-/**
- * With ?lastdepth the sea leaves the frame's depth alone, and where there's
- * no sea floor drawn under it the frame would have none: taken for sky by
- * the clouds, the haze and the lens. This is a flat sheet at the sea's
+ * Reading the last frame's depth, the sea leaves the frame's own alone,
+ * and where there's no sea floor drawn under it the frame would have none:
+ * taken for sky by the clouds, the haze and the lens. This is a flat sheet at the sea's
  * level, drawn last, that writes depth and nothing else where the water's
  * deep.
  */
@@ -932,32 +828,6 @@ function holdDepth(
   };
 }
 
-/** Has the sea's mirror draw the ships' own picture each frame it's drawn. */
-function mirrorShips(mirror: ReturnType<typeof reflector>) {
-  const node = mirror.reflector;
-  const draw = node.updateBefore.bind(node);
-
-  node.updateBefore = (frame) => {
-    const { renderer, scene, camera, object, material } = frame;
-    const drawn = draw(frame);
-
-    if (renderer && camera) {
-      // SAFETY: the sea's only drawn by the scene's WebGPURenderer; the
-      // frame types its renderer as three's base Renderer.
-      drawHullMirror(renderer as WebGPURenderer, camera);
-
-      // Drawing it left the frame as its own.
-      frame.renderer = renderer;
-      frame.scene = scene;
-      frame.camera = camera;
-      frame.object = object;
-      frame.material = material;
-    }
-
-    return drawn;
-  };
-}
-
 function isWebGPU(renderer: WebGPURenderer) {
   return (
     "isWebGPUBackend" in renderer.backend &&
@@ -1006,7 +876,7 @@ export function Ocean({
     if (behind) holdDepth(behind, camera);
 
     const sheet =
-      LAST_DEPTH && !SHALLOWS && simulation
+      LAST_DEPTH && simulation
         ? createDeepSheet(calm, index.manifest.rootSize, 48)
         : null;
 
@@ -1019,10 +889,6 @@ export function Ocean({
       MIRROR_KEEP && supported && !switchedOff("reflection")
         ? keepMirror(mirror, camera, quality.reflectionScale)
         : null;
-
-    if (SHALLOWS && HULL_MIRROR && !switchedOff("reflection")) {
-      mirrorShips(mirror);
-    }
 
     mesh.frustumCulled = false;
     // After the terrain, so the depth behind the water is known.

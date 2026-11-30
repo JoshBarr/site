@@ -9,6 +9,7 @@ import {
   WebGPURenderer,
 } from "three/webgpu";
 import { uniform } from "three/tsl";
+import { switchedOff } from "./stats";
 
 // The scene's depth as the last frame left it, for what's drawn in this one
 // to read: a frame's own depth can't be read while it's being drawn to,
@@ -17,12 +18,12 @@ import { uniform } from "three/tsl";
 // Copied once the frame's done it's 0.3 ms, and whoever reads it looks
 // through the camera it was drawn by (`into`).
 //
-// A trial, behind ?lastdepth: see the sea (./ocean/Ocean.tsx).
+// The sea reads it (./ocean/Ocean.tsx); ?off=lastdepth has it copy the
+// frame's own depth instead, as it did.
 
-/** Whether the page asked for it. */
+/** On unless the page switched it off. */
 export const LAST_DEPTH =
-  typeof location !== "undefined" &&
-  new URLSearchParams(location.search).has("lastdepth");
+  typeof location !== "undefined" && !switchedOff("lastdepth");
 
 const copy = new DepthTexture(1, 1);
 

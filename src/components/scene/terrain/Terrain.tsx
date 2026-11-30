@@ -59,7 +59,6 @@ import {
 } from "../airport/surface";
 import { FAR_LAND_EAST } from "../farland/mesh";
 import { quakeGlow } from "../quakes/glow";
-import { SHALLOWS, underwater } from "../ocean/shallows";
 import { switchedOff } from "../stats";
 
 /** Must match ROAD_ZERO and ROAD_UNIT in build_tiles.py. */
@@ -373,18 +372,11 @@ function createMaterial(
 
   const onLand = smoothstep(-0.5, 0.5, height);
 
-  // As it's seen through the sea (../ocean/shallows.ts; ?off=shallows).
-  const wet = (color) => (SHALLOWS ? underwater(color) : { color, glow: null });
-
   if (!surface) {
+    material.normalNode = transformNormalToView(normal);
     // Flat tones, lighter with altitude.
     const land = mix(vec3(0.16), vec3(0.3), smoothstep(0, 600, height));
-    const seen = wet(mix(seabed, land, onLand));
-
-    material.normalNode = transformNormalToView(normal);
-    material.colorNode = seen.color;
-
-    if (seen.glow) material.emissiveNode = seen.glow;
+    material.colorNode = mix(seabed, land, onLand);
 
     return material;
   }
@@ -418,16 +410,12 @@ function createMaterial(
     cell,
   });
 
-  const seen = wet(mix(seabed, shaded.color, onLand));
-
   material.normalNode = transformNormalToView(
     normalize(mix(normal, shaded.normal, onLand))
   );
-  material.colorNode = seen.color;
+  material.colorNode = mix(seabed, shaded.color, onLand);
   material.aoNode = mix(float(1), shaded.occlusion, onLand);
-  material.emissiveNode = seen.glow
-    ? quakeGlow(world).add(seen.glow)
-    : quakeGlow(world);
+  material.emissiveNode = quakeGlow(world);
 
   return material;
 }

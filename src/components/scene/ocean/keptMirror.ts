@@ -161,12 +161,7 @@ const EDGES = [
  * each side, and nothing below the water: three's reflector's own camera
  * (ReflectorNode.updateBefore), widened.
  */
-export function place(
-  eye: Camera,
-  camera: Camera,
-  level: number,
-  wide: number
-) {
+function place(eye: Camera, camera: Camera, level: number, wide: number) {
   camera.getWorldPosition(position);
   camera.getWorldQuaternion(turn);
   forward.set(0, 0, -1).applyQuaternion(turn).add(position);

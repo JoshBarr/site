@@ -598,7 +598,7 @@ export function Clouds({
 
     pipeline.render();
 
-    // For what reads the frame's depth in the next one (?lastdepth).
+    // For what reads the frame's depth in the next one (the sea).
     keepLastDepth(renderer, scenePass.renderTarget, camera);
   }, 1);
 
