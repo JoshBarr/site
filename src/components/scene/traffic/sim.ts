@@ -92,8 +92,9 @@ const MIN_ZONE = 120;
 /** Off by more than this many vehicles, a stretch gains or loses one. */
 const TOLERANCE = 0.75;
 
-/** Speeds settle to new readings over this, s. */
+/** Speeds settle to new readings over this, s, a step this often. */
 const SETTLE = 20;
+const SETTLE_EVERY = 1 / 4;
 
 /**
  * Buses, from another layer, go where their fixes say, so traffic makes
@@ -126,6 +127,8 @@ export interface Car {
   t: number;
   /** Its offset in the step, 0..1: cars step at different frames. */
   phase: number;
+  /** Where its front is now, m along: as of this frame's order (Flow.pos). */
+  now: number;
   lane: number;
   /** Across from the road's line, m, easing to its lane's middle. */
   lateral: number;
@@ -252,6 +255,7 @@ function makeCar(town: boolean): Car {
     v: 0,
     a: 0,
     t: 0,
+    now: 0,
     phase: Math.random(),
     lane: 0,
     lateral: 0,
@@ -384,9 +388,17 @@ class Flow {
     return lo;
   }
 
-  /** A lane turning off ahead of `s` within `reach` that `lane` is in. */
-  turnAhead(s: number, lane: number, reach: number) {
-    for (let k = this.changeAfter(s); k < this.changes.length; k++) {
+  /**
+   * A lane turning off ahead of `s` within `reach` that `lane` is in;
+   * `from`, changeAfter(s) if it's known.
+   */
+  turnAhead(
+    s: number,
+    lane: number,
+    reach: number,
+    from = this.changeAfter(s)
+  ) {
+    for (let k = from; k < this.changes.length; k++) {
       const change = this.changes[k];
 
       if (change.s > s + reach) break;
@@ -453,8 +465,8 @@ class Flow {
    * Where `lane` next ends on the right, from `s` up to `reach` on; else
    * Infinity. (Lanes ending on the left turn off.)
    */
-  laneEnd(s: number, lane: number, reach: number) {
-    for (let k = this.changeAfter(s); k < this.changes.length; k++) {
+  laneEnd(s: number, lane: number, reach: number, from = this.changeAfter(s)) {
+    for (let k = from; k < this.changes.length; k++) {
       const change = this.changes[k];
 
       if (change.s > s + reach) break;
@@ -743,6 +755,7 @@ export class Traffic {
   readonly flows: Flow[];
   private readonly maxCars: number;
   private sinceControl = 0;
+  private sinceSettle = 0;
   private filled = false;
   readonly roads: Roads;
   /** Seconds stepped, for how fast buses go. */
@@ -855,11 +868,22 @@ export class Traffic {
     const dt = Math.min(frame, MAX_FRAME);
     this.clock += dt;
     this.sinceControl += dt;
-    const settle = Math.min(dt / SETTLE, 1);
+    this.sinceSettle += dt;
+
+    // Speeds settle over SETTLE (20 s): a few times a second will do, not
+    // every bin of every road every frame.
+    const settle =
+      this.sinceSettle >= SETTLE_EVERY
+        ? Math.min(this.sinceSettle / SETTLE, 1)
+        : 0;
+
+    if (settle) this.sinceSettle = 0;
 
     for (const flow of this.flows) {
       flow.clock = this.clock;
       flow.blocks.sort((a, b) => b.s - a.s);
+
+      if (!settle) continue;
       const { speed, target } = flow;
 
       for (let b = 0; b < speed.length; b++) {
@@ -974,12 +998,17 @@ export class Traffic {
 
     // Keep front-first order, where each is now: cars only pass each other
     // in other lanes.
+    // Where each is now, worked out once a frame here, for the loop too.
+    let now = cars.length ? flow.pos(cars[0]) : 0;
+
+    if (cars.length) cars[0].now = now;
+
     for (let i = 1; i < cars.length; i++) {
       const car = cars[i];
-      const at = flow.pos(car);
+      const at = (car.now = flow.pos(car));
       let j = i;
 
-      while (j > 0 && flow.pos(cars[j - 1]) < at) {
+      while (j > 0 && cars[j - 1].now < at) {
         cars[j] = cars[j - 1];
         j--;
       }
@@ -999,7 +1028,7 @@ export class Traffic {
     let dropped = false;
 
     for (const car of cars) {
-      const now = flow.pos(car);
+      now = car.now;
 
       while (passed < blocks.length && blocks[passed].s >= now) {
         const block = blocks[passed++];
@@ -1022,8 +1051,10 @@ export class Traffic {
         road.lanes[car.hint < 0 ? road.locate(car.s) : car.hint];
 
       if (car.lane >= lanesHere) car.lane = Math.max(lanesHere - 1, 0);
-      const end = flow.laneEnd(car.s, car.lane, MERGE_AHEAD);
-      const turn = flow.turnAhead(car.s, car.lane, MERGE_AHEAD);
+      // The lane changes from here on, found once.
+      const ahead0 = flow.changeAfter(car.s);
+      const end = flow.laneEnd(car.s, car.lane, MERGE_AHEAD, ahead0);
+      const turn = flow.turnAhead(car.s, car.lane, MERGE_AHEAD, ahead0);
 
       if (turn && turn.s !== car.plan) {
         car.plan = turn.s;
@@ -1068,7 +1099,7 @@ export class Traffic {
         : NO_ONE_AHEAD;
 
       // Still in a lane that's ending, with no room to leave it: stop short.
-      const stop = flow.laneEnd(car.s, car.lane, MERGE_AHEAD);
+      const stop = flow.laneEnd(car.s, car.lane, MERGE_AHEAD, ahead0);
 
       if (stop < Infinity) gap = Math.min(gap, stop - 3 - car.s);
       const dv = leader ? car.v - leader.v : 0;
@@ -1141,7 +1172,7 @@ export class Traffic {
       }
 
       // Past a change in lanes: renumbered, or off with the lane.
-      for (let k = flow.changeAfter(before); k < flow.changes.length; k++) {
+      for (let k = ahead0; k < flow.changes.length; k++) {
         const change = flow.changes[k];
 
         if (change.s > car.s) break;
