@@ -130,9 +130,13 @@ export function selectNodes(
   );
   frustum.setFromProjectionMatrix(projScreen, camera.coordinateSystem);
 
+  const half = index.manifest.rootSize / 2;
+
   const setBox = (level: number, x: number, y: number, data: TileInfo) => {
-    const [ox, oz] = index.tileOrigin(level, x, y);
+    // As index.tileOrigin, without an array a tile.
     const size = index.tileSize(level);
+    const ox = -half + x * size;
+    const oz = -half + y * size;
     box.min.set(ox, data.minHeight * verticalScale, oz);
     box.max.set(
       ox + size,
@@ -180,18 +184,14 @@ export function selectNodes(
     }
 
     const next = level + 1;
+    // The four children, k = 0..3: x * 2 + (k & 1), y * 2 + (k >> 1).
+    let finerData = false;
 
-    const children = [
-      [x * 2, y * 2],
-      [x * 2 + 1, y * 2],
-      [x * 2, y * 2 + 1],
-      [x * 2 + 1, y * 2 + 1],
-    ];
-
-    const finerData =
-      !borrowed &&
-      next <= index.maxLevel &&
-      children.some(([cx, cy]) => index.inRange(next, cx, cy));
+    if (!borrowed && next <= index.maxLevel) {
+      for (let k = 0; k < 4 && !finerData; k++) {
+        finerData = index.inRange(next, x * 2 + (k & 1), y * 2 + (k >> 1));
+      }
+    }
 
     if (!finerData && level >= tile.level + extraLevels) {
       draw(level, x, y, tile);
@@ -199,7 +199,10 @@ export function selectNodes(
       return;
     }
 
-    for (const [cx, cy] of children) {
+    for (let k = 0; k < 4; k++) {
+      const cx = x * 2 + (k & 1);
+      const cy = y * 2 + (k >> 1);
+
       if (!finerData || !index.inRange(next, cx, cy)) {
         visit(next, cx, cy, tile);
       } else if (index.get(next, cx, cy)) {

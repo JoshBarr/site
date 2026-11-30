@@ -3,6 +3,7 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { addLoadingSource } from "../loading";
 import {
   BufferAttribute,
+  Camera,
   DataArrayTexture,
   DataTexture,
   LinearFilter,
@@ -19,6 +20,7 @@ import {
   MeshStandardNodeMaterial,
   NodeMaterial,
   Texture,
+  Vector3,
 } from "three/webgpu";
 import {
   attribute,
@@ -420,6 +422,50 @@ function createMaterial(
   return material;
 }
 
+/**
+ * The mirror's patches are chosen by distance alone (no frustum), from
+ * tiles of 1 km and up, split at 1.5 km: the camera can go this far, m,
+ * before they're chosen again; a split that late doesn't show in a
+ * blurred reflection.
+ */
+const MIRROR_SLACK = 50;
+
+const eye = new Vector3();
+
+/**
+ * What the main view's patches were chosen from: the camera's place, aim
+ * and lens, what the cache holds and the vertical scale. The same again,
+ * so's the choice.
+ */
+class ViewInputs {
+  private readonly last = new Float64Array(34).fill(NaN);
+
+  /** Whether they're as they were last time; keeps them for the next. */
+  same(camera: Camera, version: number, scale: number) {
+    const { last } = this;
+    const world = camera.matrixWorld.elements;
+    const lens = camera.projectionMatrix.elements;
+    let same = last[32] === version && last[33] === scale;
+
+    for (let i = 0; i < 16; i++) {
+      if (last[i] !== world[i]) {
+        same = false;
+        last[i] = world[i];
+      }
+
+      if (last[16 + i] !== lens[i]) {
+        same = false;
+        last[16 + i] = lens[i];
+      }
+    }
+
+    last[32] = version;
+    last[33] = scale;
+
+    return same;
+  }
+}
+
 /** An instanced mesh of terrain patches, refilled from a selection each frame. */
 function createPatches(
   gridSize: number,
@@ -427,8 +473,10 @@ function createPatches(
   material: NodeMaterial
 ) {
   const geometry = createPatchGeometry(gridSize);
-  const tileA = new InstancedBufferAttribute(new Float32Array(maxNodes * 4), 4);
-  const tileB = new InstancedBufferAttribute(new Float32Array(maxNodes * 4), 4);
+  const a = new Float32Array(maxNodes * 4);
+  const b = new Float32Array(maxNodes * 4);
+  const tileA = new InstancedBufferAttribute(a, 4);
+  const tileB = new InstancedBufferAttribute(b, 4);
   geometry.setAttribute("tileA", tileA);
   geometry.setAttribute("tileB", tileB);
   geometry.instanceCount = 0;
@@ -437,27 +485,38 @@ function createPatches(
   mesh.frustumCulled = false;
   const nodes: DrawNode[] = [];
 
-  /** Refill from a selection that writes into the given list. */
+  /**
+   * Refill from a selection that writes into the given list: sent to the
+   * GPU only if it's come out different, as it mostly doesn't from one
+   * frame to the next.
+   */
   const update = (select: (out: DrawNode[]) => void) => {
     select(nodes);
-    const a = tileA.array;
-    const b = tileB.array;
+    let changed = nodes.length !== geometry.instanceCount;
+
+    const put = (array: Float32Array, o: number, value: number) => {
+      // Stored as float32, as compared.
+      if (array[o] !== Math.fround(value)) {
+        array[o] = value;
+        changed = true;
+      }
+    };
 
     nodes.forEach((node, i) => {
       const o = i * 4;
-      a[o] = node.originX;
-      a[o + 1] = node.originZ;
-      a[o + 2] = node.size;
-      a[o + 3] = node.slot;
-      b[o] = node.u0;
-      b[o + 1] = node.v0;
-      b[o + 2] = node.uvScale;
-      b[o + 3] = node.level;
+      put(a, o, node.originX);
+      put(a, o + 1, node.originZ);
+      put(a, o + 2, node.size);
+      put(a, o + 3, node.slot);
+      put(b, o, node.u0);
+      put(b, o + 1, node.v0);
+      put(b, o + 2, node.uvScale);
+      put(b, o + 3, node.level);
     });
 
     geometry.instanceCount = nodes.length;
 
-    if (!nodes.length) return;
+    if (!nodes.length || !changed) return;
 
     // Upload only the patches in use, not the whole buffer.
     tileA.clearUpdateRanges();
@@ -468,12 +527,17 @@ function createPatches(
     tileB.needsUpdate = true;
   };
 
+  /** Draws the last selection again, keeping its tiles in the cache. */
+  const keep = (cache: TileCache) => {
+    for (const node of nodes) cache.touch(node.slot);
+  };
+
   const dispose = () => {
     geometry.dispose();
     material.dispose();
   };
 
-  return { mesh, update, dispose };
+  return { mesh, update, keep, dispose };
 }
 
 /**
@@ -678,16 +742,64 @@ export function Terrain({
     []
   );
 
+  // Each selection is kept while what it's chosen from is as it was, and
+  // the cache has nothing coming that it'd ask for (?off=terrainkeep to
+  // choose them all afresh each frame): the view by the camera exactly, the
+  // mirror by where the camera is, the shadow's casters by the cache alone.
+  const keeping = useMemo(() => !switchedOff("terrainkeep"), []);
+  const view = useMemo(() => new ViewInputs(), []);
+
+  const mirror = useMemo(
+    () => ({ at: new Vector3(NaN), version: -1, scale: NaN }),
+    []
+  );
+
+  const casterVersion = useRef(-1);
+
   useFrame(() => {
     showAirfieldFor(surface.airfield, camera);
-    mainOptions.verticalScale = verticalScale.value;
-    reflectionOptions.verticalScale = verticalScale.value;
-    main.update((out) => selectNodes(index, cache, camera, mainOptions, out));
-    reflection.update((out) =>
-      selectNodes(index, cache, camera, reflectionOptions, out)
-    );
-    // Selected every frame so its tiles stay resident; the shadow map only
-    // re-renders when what it would draw changes.
+    const scale = verticalScale.value;
+    mainOptions.verticalScale = scale;
+    reflectionOptions.verticalScale = scale;
+    const { version } = cache;
+    // As of the last cache.update(): every tile asked for is in or failed.
+    const settled = keeping && cache.idle;
+
+    if (view.same(camera, version, scale) && settled) {
+      main.keep(cache);
+    } else {
+      main.update((out) => selectNodes(index, cache, camera, mainOptions, out));
+    }
+
+    // It asks for nothing, so needn't wait on the cache.
+    camera.getWorldPosition(eye);
+
+    if (
+      keeping &&
+      mirror.version === version &&
+      mirror.scale === scale &&
+      eye.distanceToSquared(mirror.at) < MIRROR_SLACK * MIRROR_SLACK
+    ) {
+      reflection.keep(cache);
+    } else {
+      reflection.update((out) =>
+        selectNodes(index, cache, camera, reflectionOptions, out)
+      );
+      mirror.at.copy(eye);
+      mirror.version = version;
+      mirror.scale = scale;
+    }
+
+    if (settled && casterVersion.current === version) {
+      caster.keep(cache);
+      cache.update();
+
+      return;
+    }
+
+    casterVersion.current = version;
+    // Selected so its tiles stay resident; the shadow map only re-renders
+    // when what it would draw changes.
     caster.update((out) => {
       selectLevel(index, cache, SHADOW_CASTER.level, out);
       const last = casterSignature.current;

@@ -49,8 +49,14 @@ export interface TileInfo {
   maxHeight: number;
 }
 
+/**
+ * A tile's key, as a number: Maps hash numbers without building a string,
+ * and the terrain's walked by key a few thousand times a frame. Exact for
+ * x and y under 2²¹ (a level's 2 million tiles across) and levels under
+ * 2¹¹.
+ */
 export function tileKey(level: number, x: number, y: number) {
-  return `${level}/${x}/${y}`;
+  return (level * 2 ** 21 + x) * 2 ** 21 + y;
 }
 
 /**
@@ -61,14 +67,18 @@ export class TileIndex {
   readonly manifest: TerrainManifest;
   readonly maxLevel: number;
   readonly samples: number;
-  private tiles = new Map<string, TileInfo>();
+  private tiles = new Map<number, TileInfo>();
+  /** Each level's generated range, [x0, x1, y0, y1], by level. */
+  private ranges: ([number, number, number, number] | undefined)[] = [];
 
   constructor(manifest: TerrainManifest) {
     this.manifest = manifest;
     this.maxLevel = Math.max(...manifest.levels.map((l) => l.level));
     this.samples = manifest.tileCells + 1 + 2 * manifest.apron;
 
-    for (const { level, tiles } of manifest.levels) {
+    for (const { level, tiles, range } of manifest.levels) {
+      this.ranges[level] = range;
+
       for (const [x, y, minHeight, maxHeight] of tiles) {
         this.tiles.set(tileKey(level, x, y), {
           level,
@@ -95,10 +105,10 @@ export class TileIndex {
 
   /** True when the level was generated over this tile's area. */
   inRange(level: number, x: number, y: number) {
-    const entry = this.manifest.levels.find((l) => l.level === level);
+    const range = this.ranges[level];
 
-    if (!entry) return false;
-    const [x0, x1, y0, y1] = entry.range;
+    if (!range) return false;
+    const [x0, x1, y0, y1] = range;
 
     return x >= x0 && x < x1 && y >= y0 && y < y1;
   }

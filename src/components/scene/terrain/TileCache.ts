@@ -56,17 +56,17 @@ export class TileCache {
   private roadFields: Uint8Array;
 
   private index: TileIndex;
-  private slotByKey = new Map<string, number>();
-  private keyBySlot: (string | null)[];
+  private slotByKey = new Map<number, number>();
+  private keyBySlot: (number | null)[];
   private tileBySlot: (TileInfo | null)[];
   private lastUsed: Int32Array;
   private frame = 0;
 
-  private wanted = new Map<string, Pending>();
+  private wanted = new Map<number, Pending>();
   /** Asked for last frame, but not started. */
   private waiting = 0;
-  private inFlight = new Set<string>();
-  private failed = new Set<string>();
+  private inFlight = new Set<number>();
+  private failed = new Set<number>();
   private maxInFlight: number;
 
   private workers: Worker[] = [];
@@ -273,6 +273,22 @@ export class TileCache {
     return slot;
   }
 
+  /**
+   * Marks a layer as in use, as `use` does: for a selection kept from an
+   * earlier frame, whose tiles must stay as long as it's drawn.
+   */
+  touch(slot: number) {
+    if (this.lastUsed[slot] < this.frame) this.lastUsed[slot] = this.frame;
+  }
+
+  /**
+   * Nothing loading, and nothing asked for last frame left waiting: a
+   * selection made again now would ask for nothing new.
+   */
+  get idle() {
+    return this.inFlight.size === 0 && this.waiting === 0;
+  }
+
   /** Ask for a tile this frame. Lower priority values load first. */
   request(tile: TileInfo, priority: number) {
     const key = tileKey(tile.level, tile.x, tile.y);
@@ -378,7 +394,7 @@ export class TileCache {
   }
 
   private store(
-    key: string,
+    key: number,
     tile: TileInfo,
     heights: Float32Array,
     ground: Uint8Array,
@@ -390,7 +406,7 @@ export class TileCache {
 
     const previous = this.keyBySlot[slot];
 
-    if (previous) this.slotByKey.delete(previous);
+    if (previous !== null) this.slotByKey.delete(previous);
 
     this.keyBySlot[slot] = key;
     this.tileBySlot[slot] = tile;
