@@ -192,6 +192,28 @@ describe("lens water", () => {
     expect(ran(wet)).toBeGreaterThan(dry * 1.5);
   });
 
+  it("dries a track in a few minutes, then runs drops as on dry glass", () => {
+    const ran = (glass: ReturnType<typeof water>) => {
+      glass.put(0.7, 0.1, 0.018);
+      run(glass, UPRIGHT, 0.3);
+
+      const radii = glass.radii();
+      const biggest = radii.indexOf(Math.max(...radii));
+
+      return glass.places()[biggest][1] - 0.1;
+    };
+
+    const dry = ran(water());
+    const wet = water();
+    wet.put(0.7, 0.1, 0.018);
+    run(wet, UPRIGHT, 8);
+    // Seven times its drying time on, it's under a thousandth wet: cleared
+    // then, not dried a step at a time.
+    run(wet, UPRIGHT, 215);
+
+    expect(ran(wet)).toBeCloseTo(dry, 2);
+  });
+
   it("draws a thread behind a running drop, which drains away", () => {
     const glass = water();
     glass.put(0.7, 0.1, 0.02);

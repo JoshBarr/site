@@ -63,6 +63,12 @@ const DRY_PACE = 0.35;
 /** Seconds a wet track takes to go mostly dry. */
 const TRACK_DRYING = 30;
 
+/**
+ * Tracks are as good as dry this long after the last was wet, s: under a
+ * thousandth (e⁻⁷). Then they're cleared and left, not dried every step.
+ */
+const TRACKS_DRY = TRACK_DRYING * 7;
+
 /** The wet tracks are kept on a grid this many cells to a screen height. */
 const TRACK_CELLS = 96;
 
@@ -274,6 +280,8 @@ export function createLensWater(
   // Wet tracks, over a frame up to 4 wide.
   const trackWidth = TRACK_CELLS * 4;
   const tracks = new Float32Array(trackWidth * TRACK_CELLS);
+  /** How long till every track's dry, s: 0 once they are. */
+  let tracksWet = 0;
 
   const cell = (px: number, py: number) => {
     const i = Math.floor(px * TRACK_CELLS);
@@ -475,7 +483,10 @@ export function createLensWater(
       if (step > 0) {
         const c = cell(x[i], y[i]);
 
-        if (c >= 0) tracks[c] = 1;
+        if (c >= 0) {
+          tracks[c] = 1;
+          tracksWet = TRACKS_DRY;
+        }
 
         run[i] += step;
 
@@ -699,6 +710,15 @@ export function createLensWater(
   }
 
   function dryTracks(dt: number) {
+    if (tracksWet <= 0) return;
+    tracksWet -= dt;
+
+    if (tracksWet <= 0) {
+      tracks.fill(0);
+
+      return;
+    }
+
     const keep = Math.exp(-dt / TRACK_DRYING);
 
     for (let i = 0; i < tracks.length; i++) tracks[i] *= keep;
@@ -737,6 +757,7 @@ export function createLensWater(
       count = 0;
       owed = 0;
       tracks.fill(0);
+      tracksWet = 0;
       pieces = 0;
       nextPiece = 0;
     },
