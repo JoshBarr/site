@@ -12,6 +12,7 @@ import { createLightsMaterial } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
 import { createBuildingMaterial, windowLights, windowsLit } from "./material";
 import { BuildingCache, selectTiles, TileObjects } from "./tiles";
+import { fillWeathering } from "./weathering";
 
 export interface BuildingsQuality {
   lodFactor: number;
@@ -70,6 +71,11 @@ export function Buildings({
   occupancy?: number;
 }) {
   const [index, setIndex] = useState<BuildingIndex | null>(null);
+
+  // The walls' weathering, a map filled off the main thread.
+  useEffect(() => {
+    fillWeathering().catch((e) => console.error("[weathering]", e));
+  }, []);
 
   useEffect(() => {
     windowLights.value = lights;

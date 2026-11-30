@@ -26,9 +26,11 @@ import {
   vec3,
 } from "three/tsl";
 import { createVenueGlow } from "../events/glow";
+import { switchedOff } from "../stats";
 import { verticalScale } from "../terrain/Terrain";
 import { createFloodlights } from "./floodlights";
 import type { BuildingsManifest, EncodedRange } from "./manifest";
+import { weathered } from "./weathering";
 
 // Buildings in the scene's greys: one tone per building, roofs from black
 // iron to pale membrane like the terrain's footprints, weathered with noise
@@ -235,7 +237,10 @@ export function createBuildingMaterial({
 
   // Broad patches everywhere; on walls, streaks running down.
   const p = positionWorld;
-  const patches = mx_noise_float(p.mul(vec3(0.08, 0.03, 0.08)));
+  // From the map of it (./weathering.ts); ?off=weathermap works each out in
+  // the shader, as it was.
+  const noise = switchedOff("weathermap") ? mx_noise_float : weathered;
+  const patches = noise(p.mul(vec3(0.08, 0.03, 0.08)));
 
   const fine = smoothstep(
     FINE_DETAIL_DISTANCE,
@@ -243,13 +248,24 @@ export function createBuildingMaterial({
     p.sub(cameraPosition).length()
   );
 
-  const streaks = mx_noise_float(
-    vec3(p.x.mul(0.9), p.y.mul(0.06), p.z.mul(0.9))
-  )
-    .mul(wall)
-    .mul(fine);
+  // (streaks down the walls, grain), read only where they still show.
+  const close = Fn(() => {
+    const read = vec2(0).toVar();
 
-  const grain = mx_noise_float(p.mul(0.6)).mul(fine);
+    If(fine.greaterThan(0), () => {
+      read.assign(
+        vec2(
+          noise(vec3(p.x.mul(0.9), p.y.mul(0.06), p.z.mul(0.9))).mul(wall),
+          noise(p.mul(0.6))
+        ).mul(fine)
+      );
+    });
+
+    return read;
+  })();
+
+  const streaks = close.x;
+  const grain = close.y;
   albedo = albedo.mul(
     float(1).add(patches.mul(0.14)).add(streaks.mul(0.1)).add(grain.mul(0.05))
   );
