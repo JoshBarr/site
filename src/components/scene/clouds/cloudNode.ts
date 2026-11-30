@@ -37,7 +37,6 @@ import {
   EXTINCTION,
   LayerColumn,
   layerColumn,
-  layerDensity,
   LayerStyle,
   LOW_STYLE,
   MID_STYLE,
@@ -48,6 +47,7 @@ import {
 import { rainfall, RainUniforms } from "./rain";
 import { rainDeck, rainField } from "./rainField";
 import { switchedOff } from "../stats";
+import { createSunward, SunDepth, sunSteps } from "./sunDepth";
 
 export interface CloudQuality {
   /** Steps along the view ray. */
@@ -167,6 +167,7 @@ export function createCloudNode({
   quality,
   offset = float(0),
   sub = null,
+  sunMap = null,
 }: {
   depth: any;
   cameraPosition: any;
@@ -192,6 +193,11 @@ export function createCloudNode({
    * ray goes through this frame. Null marches every pixel.
    */
   sub?: any;
+  /**
+   * The cloud toward the sun worked out ahead (./sunDepth.ts), for all but
+   * the first of the march's steps toward it. Null marches them all.
+   */
+  sunMap?: SunDepth | null;
 }) {
   // Whether there's any cloud in each layer at all. Uniforms, so under a
   // clear sky the march, which otherwise steps through both reading the
@@ -217,19 +223,7 @@ export function createCloudNode({
    * low's alone: the mid's shadow comes from the shadow map, which sees all
    * of it, where a few steps toward the sun mostly stop short.
    */
-  const sunwardDensity = (p, step, underMid) =>
-    layerDensity(p, low, LOW_STYLE, {
-      lid: lid(p.xz),
-      cheap: true,
-      step,
-      when: lowCloud,
-    }).add(
-      layerDensity(p, mid, MID_STYLE, {
-        cheap: true,
-        step,
-        when: midShadows ? midCloud.and(underMid.not()) : midCloud,
-      })
-    );
+  const sunwardDensity = createSunward(low, mid, midShadows);
 
   // A step is hundreds of metres long far off, and cloud that thick is
   // opaque: one sample to a step finds a small cloud, or a big one's edge,
@@ -366,7 +360,7 @@ export function createCloudNode({
     const scattering = !switchedOff("cloudoctaves");
     // The sun march's samples as they were: at stride·(i + ½), out past the
     // stretches they stood for (to 1120 m for 600 m of depth).
-    const oldSunMarch = switchedOff("cloudsunmarch");
+    const steps = sunSteps(quality.lightSteps, switchedOff("cloudsunmarch"));
 
     // Each octave's phase, by its share of the light: the same for the whole
     // ray, so worked out once. Their sum is scaled to the light scattered
@@ -440,18 +434,28 @@ export function createCloudNode({
             toSun.assign(0);
             throughMid.assign(1);
             const underMid = p.y.lessThan(mid.shape.x);
-            let stride = 40;
-            let reached = 0;
 
-            for (let i = 0; i < quality.lightSteps; i++) {
-              const along = oldSunMarch
-                ? stride * (i + 0.5)
-                : reached + stride / 2;
+            const toward = ({ along, stride }) =>
+              toSun.addAssign(
+                sunwardDensity(
+                  p.add(sunDirection.mul(along)),
+                  dt,
+                  underMid
+                ).mul(stride)
+              );
 
-              const q = p.add(sunDirection.mul(along));
-              toSun.addAssign(sunwardDensity(q, dt, underMid).mul(stride));
-              reached += stride;
-              stride *= 2;
+            if (sunMap && steps.length > 1) {
+              // The first here, the rest from the map where there's map.
+              toward(steps[0]);
+              const { inside, depth } = sunMap.read(p);
+
+              If(inside, () => {
+                toSun.addAssign(depth);
+              }).Else(() => {
+                for (const each of steps.slice(1)) toward(each);
+              });
+            } else {
+              for (const each of steps) toward(each);
             }
 
             // As on the ground: all of its shadow (../cloudLight.ts).

@@ -25,6 +25,7 @@ import {
   setCloudField,
 } from "./cloudField";
 import { CloudQuality, createCloudNode } from "./cloudNode";
+import { createSunDepth, SUN_MAP } from "./sunDepth";
 import {
   CloudLayerUniforms,
   cloudLayers as layers,
@@ -69,6 +70,7 @@ import { precompiling, usePrecompile } from "../pipelines";
 import { sceneShown } from "../visibility";
 import { createStillView } from "../stillView";
 import { keepLastDepth } from "../lastDepth";
+import { exposeForCost } from "../cost";
 
 /**
  * Clouds drift at the real wind speed times this. Real time reads as
@@ -275,7 +277,7 @@ export function Clouds({
   // The city's glow in the haze, from the haze's volume (see skyglow).
   const inAir = useMemo(() => !switchedOff("airglow"), []);
 
-  const { scenePass, pipeline, glow, history, drops, tv, volume } =
+  const { scenePass, pipeline, glow, history, drops, tv, volume, sunMap } =
     useMemo(() => {
       const pipeline = new RenderPipeline(renderer);
       // Tone mapped and dithered by hand, as its last node (see dithered).
@@ -314,6 +316,7 @@ export function Clouds({
           drops: null,
           tv,
           volume: null,
+          sunMap: null,
         };
       }
 
@@ -327,6 +330,15 @@ export function Clouds({
           ? uniform(new Vector2())
           : null;
 
+      const webgpu =
+        "isWebGPUBackend" in renderer.backend &&
+        renderer.backend.isWebGPUBackend === true;
+
+      // The cloud toward the sun, worked out ahead where there's compute to
+      // (?off=sunmap marches it, as the WebGL fallback does).
+      const sunMap =
+        webgpu && SUN_MAP ? createSunDepth(quality.lightSteps) : null;
+
       const cloudNode = createCloudNode({
         depth: scenePass.getTextureNode("depth"),
         cameraPosition: uniform(camera.position),
@@ -338,6 +350,7 @@ export function Clouds({
         quality,
         offset,
         sub,
+        sunMap,
       });
 
       // Relative to CSS pixels: on a 2x display the march would otherwise do
@@ -367,10 +380,6 @@ export function Clouds({
         cameraWorld: uniform(camera.matrixWorld),
         projectionInverse: uniform(camera.projectionMatrixInverse),
       };
-
-      const webgpu =
-        "isWebGPUBackend" in renderer.backend &&
-        renderer.backend.isWebGPUBackend === true;
 
       // From a volume over the view where there's compute to fill it
       // (?off=froxels for the march it replaced, as the WebGL fallback has).
@@ -403,6 +412,18 @@ export function Clouds({
       // Just enough blur to dissolve the march's jitter grain.
       const settled = history?.getTextureNode() ?? clouds;
       const soft = gaussianBlur(settled, 1, 0.4);
+
+      exposeForCost({
+        renderer,
+        scene,
+        camera,
+        scenePass,
+        clouds,
+        history,
+        soft,
+        volume,
+        sunMap,
+      });
 
       // Faded out by cloudsSeen; not drawn at all once it's 0.
       const cloudy = lit.mul(soft.a).add(soft.rgb);
@@ -459,7 +480,16 @@ export function Clouds({
 
       pipeline.outputNode = shown(tv.node);
 
-      return { scenePass, pipeline, glow, history, drops, tv, volume };
+      return {
+        scenePass,
+        pipeline,
+        glow,
+        history,
+        drops,
+        tv,
+        volume,
+        sunMap,
+      };
     }, [
       renderer,
       scene,
@@ -488,10 +518,11 @@ export function Clouds({
       glow?.dispose();
       history?.dispose();
       volume?.dispose();
+      sunMap?.dispose();
       drops?.geometry.dispose();
       drops?.material.dispose();
     },
-    [pipeline, tv, glow, history, drops, volume]
+    [pipeline, tv, glow, history, drops, volume, sunMap]
   );
 
   useEffect(() => {
@@ -552,6 +583,7 @@ export function Clouds({
       camera.position.z,
       delta
     );
+    sunMap?.update(renderer, camera.position.x, camera.position.z);
     tv.update(delta);
     meterSky(camera.getWorldDirection(facing), delta);
 

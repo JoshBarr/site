@@ -257,38 +257,47 @@ describe("the scene's signs", () => {
     scene = undefined;
   });
 
-  it("stand along the highways, those near the camera drawn", async () => {
-    scene = await renderScene(new Date("2026-11-02T00:00:00Z"));
-    const { drawn, until } = scene;
+  // The whole scene, so as long as the scene's own tests are given: it's
+  // past 5 s when the rest are running beside it.
+  it(
+    "stand along the highways, those near the camera drawn",
+    { timeout: 30_000 },
+    async () => {
+      scene = await renderScene(new Date("2026-11-02T00:00:00Z"));
+      const { drawn, until } = scene;
 
-    await until(() => drawn("signs").length > 0);
+      await until(() => drawn("signs").length > 0);
 
-    const [signs] = drawn("signs");
+      const [signs] = drawn("signs");
 
-    const meshes = signs.children.flatMap((child) =>
-      child instanceof Mesh ? [child] : []
-    );
+      const meshes = signs.children.flatMap((child) =>
+        child instanceof Mesh ? [child] : []
+      );
 
-    expect(meshes.length).toBeGreaterThan(3);
+      expect(meshes.length).toBeGreaterThan(3);
 
-    // A lamp quad for every message sign and lane sign there is.
-    const lamps = meshes.reduce((n, { geometry }) => {
-      const part = geometry.getAttribute("part");
-      let quads = 0;
+      // A lamp quad for every message sign and lane sign there is.
+      const lamps = meshes.reduce((n, { geometry }) => {
+        const part = geometry.getAttribute("part");
+        let quads = 0;
 
-      for (let i = 0; i < part.count; i++) if (part.getX(i) === LAMPS) quads++;
+        for (let i = 0; i < part.count; i++)
+          if (part.getX(i) === LAMPS) quads++;
 
-      return n + quads / 4;
-    }, 0);
+        return n + quads / 4;
+      }, 0);
 
-    expect(lamps).toBe(
-      built.structures.flatMap(({ panels }) =>
-        panels.filter(({ face }) => face.kind === "vms" || face.kind === "lane")
-      ).length
-    );
+      expect(lamps).toBe(
+        built.structures.flatMap(({ panels }) =>
+          panels.filter(
+            ({ face }) => face.kind === "vms" || face.kind === "lane"
+          )
+        ).length
+      );
 
-    // Over the city, the motorway's are drawn; Upper Hutt's aren't.
-    await until(() => meshes.some((mesh) => !shown(mesh)));
-    expect(meshes.some(shown)).toBe(true);
-  });
+      // Over the city, the motorway's are drawn; Upper Hutt's aren't.
+      await until(() => meshes.some((mesh) => !shown(mesh)));
+      expect(meshes.some(shown)).toBe(true);
+    }
+  );
 });

@@ -98,6 +98,7 @@ import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { createStillView } from "../stillView";
 import { LAST_DEPTH, lastDepth, wantLastDepth } from "../lastDepth";
+import { exposeForCost } from "../cost";
 import { loadSeaWind, openWhitecaps, openWind, seaWindiness } from "./seaWind";
 import { readDepths, seaStanding, setIncoming } from "./shelterMap";
 import { windVector } from "../weather";
@@ -893,6 +894,8 @@ export function Ocean({
     mesh.frustumCulled = false;
     // After the terrain, so the depth behind the water is known.
     mesh.renderOrder = 1;
+
+    exposeForCost({ sea: { simulation, mirror: mirror.reflector } });
 
     return { simulation, mesh, mirror, calm, kept, sheet };
   }, [index, quality, water, coast, supported, camera]);

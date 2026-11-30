@@ -63,7 +63,8 @@ export function keepLastDepth(
 ) {
   const source = target.depthTexture;
 
-  if (!wanted || !source) return;
+  // Not before there's a GPU to copy on (the tests' renderer never has one).
+  if (!wanted || !source || !renderer.hasInitialized()) return;
 
   if (
     copy.image.width !== target.width ||

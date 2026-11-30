@@ -153,6 +153,7 @@ import {
 import { sceneNow, useSeek } from "./clock";
 import { arcUnder, beneath, ceilingFor, DECK_CLEARANCE } from "./underDeck";
 import { attachInspector, showStats, Stats, switchedOff } from "./stats";
+import { exposeForCost } from "./cost";
 import { applyToneMapping } from "./tone";
 import { useFrameReport } from "./frames";
 
@@ -560,6 +561,12 @@ function Controls({
   const controls = useRef<Controller>(null);
   const orbit = useMemo(() => new Vector3(), []);
   const renderer = useRenderer();
+
+  // For the cost table's orbit (scripts/perf/cost.mjs), with ?cost.
+  useEffect(
+    () => exposeForCost({ controls: controls.current ?? undefined }),
+    []
+  );
 
   const connected = useThree((state) => state.events.connected);
   const events = connected instanceof HTMLElement ? connected : undefined;
