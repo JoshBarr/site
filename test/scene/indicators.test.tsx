@@ -86,6 +86,31 @@ describe("the corner spinner", () => {
     expect(showing(l)).toBe(false);
   });
 
+  it("turns only while it's shown and fading, not once it's gone", async () => {
+    const l = await load();
+    let inFlight = 0;
+
+    const turning = () =>
+      l.screen.getByRole("status").querySelector("animateTransform") !== null;
+
+    l.addLoadingSource(() => inFlight);
+    l.render(<l.SceneLoading started hidden={false} />);
+    await wait(l, 1000);
+    expect(turning()).toBe(false);
+
+    inFlight = 2;
+    await wait(l, 800);
+    expect(turning()).toBe(true);
+
+    // Gone after the hold, still turning as it fades, then still.
+    inFlight = 0;
+    await wait(l, 600);
+    expect(showing(l)).toBe(false);
+    expect(turning()).toBe(true);
+    await wait(l, 800);
+    expect(turning()).toBe(false);
+  });
+
   it("keeps away while the scene does", async () => {
     const l = await load();
 

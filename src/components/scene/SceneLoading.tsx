@@ -28,16 +28,26 @@ const UNSETTLED_PROGRESS = 0.99;
 const SHOW = 500;
 const HIDE = 300;
 
+/** The panel's fade, ms: as long as its `transition`. */
+const FADE = 600;
+
 export const panel: React.CSSProperties = {
   display: "flex",
   borderRadius: 6,
   background: "rgba(0, 0, 0, 0.55)",
   color: "#eee",
   pointerEvents: "none",
-  transition: "opacity 0.6s",
+  transition: `opacity ${FADE / 1000}s`,
 };
 
-export const Spinner: React.FC<{ size: number }> = ({ size }) => (
+/**
+ * `spinning` false holds it still: SVG animation runs on hidden, and costs
+ * a style, layout and paint pass every frame.
+ */
+export const Spinner: React.FC<{ size: number; spinning?: boolean }> = ({
+  size,
+  spinning = true,
+}) => (
   <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
     <circle
       cx="12"
@@ -55,14 +65,16 @@ export const Spinner: React.FC<{ size: number }> = ({ size }) => (
       strokeWidth="2.5"
       strokeLinecap="round"
     >
-      <animateTransform
-        attributeName="transform"
-        type="rotate"
-        from="0 12 12"
-        to="360 12 12"
-        dur="0.9s"
-        repeatCount="indefinite"
-      />
+      {spinning && (
+        <animateTransform
+          attributeName="transform"
+          type="rotate"
+          from="0 12 12"
+          to="360 12 12"
+          dur="0.9s"
+          repeatCount="indefinite"
+        />
+      )}
     </path>
   </svg>
 );
@@ -146,6 +158,20 @@ export const SceneLoading: React.FC<{
   }, [settled, onSettled]);
 
   const shown = busy && !hidden;
+  // Turning while it's shown and fading out, and not once it's gone.
+  const [spinning, setSpinning] = useState(false);
+
+  useEffect(() => {
+    if (shown) {
+      setSpinning(true);
+
+      return;
+    }
+
+    const id = setTimeout(() => setSpinning(false), FADE);
+
+    return () => clearTimeout(id);
+  }, [shown]);
 
   return (
     <div
@@ -163,7 +189,7 @@ export const SceneLoading: React.FC<{
         opacity: shown ? 1 : 0,
       }}
     >
-      <Spinner size={16} />
+      <Spinner size={16} spinning={spinning} />
     </div>
   );
 };

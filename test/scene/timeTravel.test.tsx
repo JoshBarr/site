@@ -166,6 +166,8 @@ describe("the time-travel drawer", () => {
 
     expect(asked).toEqual([]);
     expect(container.querySelector("[inert]")).not.toBeNull();
+    // Its spinner's still: it'd turn unseen for as long as the page is up.
+    expect(container.querySelector("animateTransform")).toBeNull();
     // What rides on it is there all the same.
     expect(screen.getByRole("button", { name: "Riding along" })).toBeTruthy();
   });
@@ -174,7 +176,8 @@ describe("the time-travel drawer", () => {
     const asked = timeline();
     const { screen, loaded } = await load(true);
 
-    expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();
+    const spinner = screen.getByRole("status", { name: "Loading" });
+    expect(spinner.querySelector("animateTransform")).not.toBeNull();
     await loaded();
 
     // Three days across, now most of the way, and the day before: today's

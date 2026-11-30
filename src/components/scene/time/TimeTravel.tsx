@@ -940,7 +940,8 @@ export const TimeTravel: React.FC<{
               color: MUTED,
             }}
           >
-            <Spinner size={20} />
+            {/* Days are only asked for open: shut, it'd turn unseen for good. */}
+            <Spinner size={20} spinning={open} />
           </div>
         )}
 
