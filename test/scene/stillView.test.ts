@@ -1,0 +1,99 @@
+import { describe, expect, it } from "vitest";
+import { PerspectiveCamera } from "three/webgpu";
+import { createStillView } from "../../src/components/scene/stillView";
+
+// What's made for a view kept while the camera's still, a few frames at most.
+
+/** A camera with its matrices as a frame would have them. */
+function camera() {
+  const made = new PerspectiveCamera(50, 16 / 9, 1, 1000);
+
+  made.position.set(0, 100, 200);
+  made.updateMatrixWorld();
+
+  return made;
+}
+
+/** How many of `frames` frames make it again, made whenever it won't stand. */
+function made(
+  view: ReturnType<typeof createStillView>,
+  frames: number,
+  each: (frame: number) => void = () => {},
+  size: (frame: number) => [number, number] = () => [1920, 1080]
+) {
+  const when: number[] = [];
+
+  for (let frame = 0; frame < frames; frame++) {
+    each(frame);
+
+    const [width, height] = size(frame);
+
+    if (!view.stands(width, height)) {
+      view.made(width, height);
+      when.push(frame);
+    }
+  }
+
+  return when;
+}
+
+describe("a still view", () => {
+  it("is made on the first frame, then every few with the camera still", () => {
+    expect(made(createStillView(camera(), 4), 12)).toEqual([0, 4, 8]);
+  });
+
+  it("is made every frame while the camera moves, and kept once it stops", () => {
+    const eye = camera();
+
+    const when = made(createStillView(eye, 4), 12, (frame) => {
+      if (frame >= 2 && frame < 6) {
+        eye.position.x += 1;
+        eye.updateMatrixWorld();
+      }
+    });
+
+    // Moved on frames 2 to 5: each of those, then four frames on from the
+    // last.
+    expect(when).toEqual([0, 2, 3, 4, 5, 9]);
+  });
+
+  it("is made again when the lens changes", () => {
+    const eye = camera();
+
+    const when = made(createStillView(eye, 8), 6, (frame) => {
+      if (frame === 3) {
+        eye.fov = 30;
+        eye.updateProjectionMatrix();
+      }
+    });
+
+    expect(when).toEqual([0, 3]);
+  });
+
+  it("is made again when the size it's drawn at changes", () => {
+    const when = made(
+      createStillView(camera(), 8),
+      6,
+      () => {},
+      (frame) => (frame < 2 ? [1920, 1080] : [1280, 720])
+    );
+
+    expect(when).toEqual([0, 2]);
+  });
+
+  it("is made every frame when it's kept for one", () => {
+    expect(made(createStillView(camera(), 1), 4)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("isn't taken as made until it's said to be", () => {
+    const view = createStillView(camera(), 4);
+
+    // Asked and not made, as while what makes it isn't ready.
+    expect(view.stands(1920, 1080)).toBe(false);
+    expect(view.stands(1920, 1080)).toBe(false);
+
+    view.made(1920, 1080);
+
+    expect(view.stands(1920, 1080)).toBe(true);
+  });
+});

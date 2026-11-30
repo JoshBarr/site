@@ -67,6 +67,8 @@ import { meterSky, stopDown } from "../sky/skyModel";
 import { hasFirstViewLoaded } from "../loading";
 import { precompiling, usePrecompile } from "../pipelines";
 import { sceneShown } from "../visibility";
+import { createStillView } from "../stillView";
+import { keepLastDepth } from "../lastDepth";
 
 /**
  * Clouds drift at the real wind speed times this. Real time reads as
@@ -78,6 +80,14 @@ const DRIFT_SPEED = 2;
 const MID_SPEED = 1.6;
 const CIRRUS_SPEED = 3;
 const CIRRUS_VEER = 25;
+
+/**
+ * With the camera still the haze's volume is filled this often, in frames:
+ * it's a grid over the view, and what changes in a still one is the clouds'
+ * shadow, which drifts slowly and is soft. Filling it is a quarter to half
+ * a millisecond of a frame on an M1. ?off=stillhaze fills it every frame.
+ */
+const HAZE_HELD = switchedOff("stillhaze") ? 1 : 4;
 
 /** How often the radar's showers are carried on downwind, ms. */
 const RAIN_STEP = 1000;
@@ -493,6 +503,13 @@ export function Clouds({
 
   usePrecompile(scenePass);
 
+  // Whether the haze's volume is filled, and for which view: a new volume
+  // starts empty.
+  const haze = useMemo(
+    () => ({ view: createStillView(camera, HAZE_HELD), filled: false }),
+    [camera, volume]
+  );
+
   useFrame((_, delta) => {
     const { speed, direction } = conditions.windAloft;
 
@@ -555,14 +572,22 @@ export function Clouds({
     if (volume) {
       camera.updateMatrixWorld();
 
-      const filled = volume.update(
-        renderer,
-        scenePass.getTexture("depth"),
-        scenePass.renderTarget.width,
-        scenePass.renderTarget.height
-      );
+      const { width, height } = scenePass.renderTarget;
 
-      glowInAir.value = filled && inAir ? 1 : 0;
+      // Kept while the camera's still: it's the view's, and all that moves
+      // in it is the clouds' shadow.
+      if (!haze.view.stands(width, height)) {
+        haze.filled = volume.update(
+          renderer,
+          scenePass.getTexture("depth"),
+          width,
+          height
+        );
+
+        if (haze.filled) haze.view.made(width, height);
+      }
+
+      glowInAir.value = haze.filled && inAir ? 1 : 0;
     } else {
       glowInAir.value = 0;
     }
@@ -572,6 +597,9 @@ export function Clouds({
     if (precompiling()) renderer.setRenderTarget(null);
 
     pipeline.render();
+
+    // For what reads the frame's depth in the next one (?lastdepth).
+    keepLastDepth(renderer, scenePass.renderTarget, camera);
   }, 1);
 
   return null;

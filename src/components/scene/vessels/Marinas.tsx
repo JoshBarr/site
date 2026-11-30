@@ -5,6 +5,7 @@ import { attribute, vec3 } from "three/tsl";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
 import { verticalScale } from "../terrain/Terrain";
 import { seaLevel } from "../environment";
+import { SHALLOWS, underwater } from "../ocean/shallows";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { BREAKWATERS, PONTOONS } from "./marinaOutlines";
 import { createSolidsGeometry, type Solid } from "./marinaGeometry";
@@ -38,7 +39,19 @@ const ROCK_TONE: Solid["tone"] = [0.26, 0.22];
 
 function createMaterial() {
   const material = new MeshStandardNodeMaterial({ roughness: 0.9 });
-  material.colorNode = vec3(attribute<"float">("tone", "float"));
+  const tone = vec3(attribute<"float">("tone", "float"));
+
+  // The sea no longer dims what's under it (../ocean/shallows.ts): what's under
+  // the water here dims itself, as the sea floor does, and takes the
+  // shore's foam where it meets the water.
+  if (SHALLOWS) {
+    const seen = underwater(tone);
+
+    material.colorNode = seen.color;
+    material.emissiveNode = seen.glow;
+  } else {
+    material.colorNode = tone;
+  }
 
   return material;
 }

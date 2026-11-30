@@ -10,6 +10,7 @@ import {
   InstancedMesh,
   InterleavedBufferAttribute,
   Matrix4,
+  MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
   NormalBlending,
   Quaternion,
@@ -61,7 +62,9 @@ import { send } from "../upload";
 import { switchedOff } from "../stats";
 import { Moored } from "./Moored";
 import { castsNearShadow } from "../landmarks/nearShadow";
-import { seaLevel } from "../environment";
+import { seaLevel, skylight, sunDirection, sunIntensity } from "../environment";
+import { SHALLOWS } from "../ocean/shallows";
+import { HULL_MIRROR, hullMirror } from "../ocean/hullMirror";
 import {
   Candidate,
   followed,
@@ -441,6 +444,57 @@ function createMeshes() {
   return { hulls, parts, wakes, hullColors, deckColors, partColors };
 }
 
+/**
+ * The hulls and their blocks again, for the sea's mirror of the ships
+ * (../ocean/hullMirror.ts): in their own scene, unlit but for
+ * the light on them, and placed where the ships are even when a detailed
+ * model's drawn in their place. Their colours are the ships'.
+ */
+function createTwins({
+  hulls,
+  parts,
+  hullColors,
+  deckColors,
+  partColors,
+}: ReturnType<typeof createMeshes>) {
+  const light = sunIntensity
+    .mul(1.5)
+    .mul(max(sunDirection.y, 0))
+    .add(skylight)
+    .div(Math.PI);
+
+  const hullMaterial = new MeshBasicNodeMaterial();
+  hullMaterial.fog = false;
+  hullMaterial.colorNode = mix(
+    instancedBufferAttribute<"vec3">(hullColors, "vec3"),
+    instancedBufferAttribute<"vec3">(deckColors, "vec3"),
+    attribute<"float">("deck", "float")
+  ).mul(light);
+
+  const partMaterial = new MeshBasicNodeMaterial();
+  partMaterial.fog = false;
+  partMaterial.colorNode = instancedBufferAttribute<"vec3">(
+    partColors,
+    "vec3"
+  ).mul(light);
+
+  const twins = {
+    hulls: new InstancedMesh(hulls.geometry, hullMaterial, MAX_VESSELS),
+    parts: new InstancedMesh(
+      parts.geometry,
+      partMaterial,
+      MAX_VESSELS * MAX_PARTS_PER_VESSEL
+    ),
+  };
+
+  for (const mesh of [twins.hulls, twins.parts]) {
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+  }
+
+  return twins;
+}
+
 interface Detailed {
   /** What it was built for: rebuilt if the ship's size or name changes. */
   key: string;
@@ -706,6 +760,27 @@ export function Vessels({
   const spots = useFollowSpots("ship");
   const detailed = useMemo(createDetailed, []);
   const tracks = useRef(new Map<number, Track>());
+
+  // The ships in the sea's mirror (../ocean/hullMirror.ts).
+  const twins = useMemo(
+    () => (SHALLOWS && HULL_MIRROR ? createTwins(meshes) : null),
+    [meshes]
+  );
+
+  useEffect(() => {
+    if (!twins) return;
+
+    hullMirror.scene.add(twins.hulls, twins.parts);
+
+    return () => {
+      hullMirror.scene.remove(twins.hulls, twins.parts);
+
+      for (const mesh of [twins.hulls, twins.parts]) {
+        mesh.material.dispose();
+        mesh.dispose();
+      }
+    };
+  }, [twins]);
 
   const waves = useMemo(() => {
     const period = peakPeriod(sea);
@@ -991,8 +1066,10 @@ export function Vessels({
         // Nowhere at sea to put it: keep its instances, out of sight.
         matrix.makeScale(0, 0, 0);
         hulls.setMatrixAt(i, matrix);
+        twins?.hulls.setMatrixAt(i, matrix);
 
         for (let p = 0; p < hull.parts.length; p++) {
+          twins?.parts.setMatrixAt(partCount, matrix);
           parts.setMatrixAt(partCount++, matrix);
         }
 
@@ -1054,6 +1131,8 @@ export function Vessels({
 
       matrix.multiplyMatrices(ship, local.makeScale(beam, freeboard, length));
       hulls.setMatrixAt(i, model ? HIDDEN : matrix);
+      twins?.hulls.setMatrixAt(i, matrix);
+
       spots.add(String(vessel.mmsi), cx, sea + heave + freeboard, cz, length);
 
       if (String(vessel.mmsi) === watched) {
@@ -1074,10 +1153,9 @@ export function Vessels({
           STILL,
           scale.set(width * beam, height, (to - from) * length)
         );
-        parts.setMatrixAt(
-          partCount++,
-          model ? HIDDEN : matrix.multiplyMatrices(ship, local)
-        );
+        matrix.multiplyMatrices(ship, local);
+        twins?.parts.setMatrixAt(partCount, matrix);
+        parts.setMatrixAt(partCount++, model ? HIDDEN : matrix);
       }
 
       const on = lights > hull.switchOn ? 1 : 0;
@@ -1137,6 +1215,13 @@ export function Vessels({
 
     for (const mesh of [hulls, parts, wakes]) {
       send(mesh.instanceMatrix, mesh.count);
+    }
+
+    if (twins) {
+      twins.hulls.count = hulls.count;
+      twins.parts.count = partCount;
+      send(twins.hulls.instanceMatrix, hulls.count);
+      send(twins.parts.instanceMatrix, partCount);
     }
 
     sprites.sprite.count = lit;

@@ -3,12 +3,17 @@ import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import {
   BufferAttribute,
   BufferGeometry,
+  Camera,
+  CustomBlending,
   LinearFilter,
   Mesh,
   MeshBasicNodeMaterial,
   NoColorSpace,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
   Texture,
   TextureLoader,
+  Vector2,
   Vector3,
   WebGPURenderer,
 } from "three/webgpu";
@@ -24,12 +29,17 @@ import {
   dot,
   exp,
   float,
+  Fn,
+  fwidth,
+  If,
+  ivec2,
   linearDepth,
   log,
   log2,
   max,
   mix,
   normalize,
+  perspectiveDepthToViewZ,
   positionGeometry,
   positionWorld,
   pow,
@@ -39,13 +49,15 @@ import {
   select,
   smoothstep,
   sqrt,
+  step,
   texture,
+  textureLoad,
   uniform,
   vec2,
   varying,
   vec3,
   vec4,
-  viewportLinearDepth,
+  viewportDepthTexture,
 } from "three/tsl";
 import { TERRAIN_URL, TileIndex } from "../terrain/manifest";
 import { verticalScale } from "../terrain/Terrain";
@@ -89,6 +101,10 @@ import {
 } from "./spectrum";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
+import { createStillView } from "../stillView";
+import { LAST_DEPTH, lastDepth, wantLastDepth } from "../lastDepth";
+import { SHALLOWS } from "./shallows";
+import { drawHullMirror, HULL_MIRROR, hullMirror } from "./hullMirror";
 import { loadSeaWind, openWhitecaps, openWind, seaWindiness } from "./seaWind";
 import { readDepths, seaStanding, setIncoming } from "./shelterMap";
 import { windVector } from "../weather";
@@ -329,6 +345,9 @@ function createMaterial(
   index: TileIndex,
   quality: OceanQuality
 ) {
+  // The water's thickness from the last frame's depth, not a copy of this
+  // one's (?lastdepth, a trial).
+  const fromLast = !SHALLOWS && LAST_DEPTH && simulation !== null;
   const cascades = simulation?.cascades ?? [];
   const displacements = simulation?.displacement ?? [];
   const derivatives = simulation?.derivatives ?? [];
@@ -530,11 +549,17 @@ function createMaterial(
   };
 
   // Left out of the material, the mirror isn't rendered.
-  const sky = switchedOff("reflection")
+  const mirrored = switchedOff("reflection")
     ? vec3(0.04)
     : switchedOff("searough")
       ? roughMirrorBefore(mirror, slope)
       : roughMirror(mirror, slope, rough, view);
+
+  // The ships in it (./hullMirror.ts), soft.
+  const sky =
+    SHALLOWS && HULL_MIRROR && !switchedOff("reflection")
+      ? withShips(mirrored, level.add(slope.mul(MIRROR_NUDGE)))
+      : mirrored;
 
   const sunAmount = max(dot(reflected, sunDirection), 0);
 
@@ -618,10 +643,20 @@ function createMaterial(
     switchedOff("whitecaps") ? float(0) : windCaps
   ).mul(shallow);
 
-  // Water thickness along the view ray, from the scene depth behind it.
-  const thickness = viewportLinearDepth
-    .sub(linearDepth())
-    .mul(cameraFar.sub(cameraNear));
+  // Water thickness along the view ray, from the scene depth behind it: a
+  // copy of the frame's depth as it stands when the sea's drawn.
+  const behind = fromLast || SHALLOWS ? null : viewportDepthTexture();
+
+  const thickness: any = behind
+    ? linearDepth(behind).sub(linearDepth()).mul(cameraFar.sub(cameraNear))
+    : fromLast
+      ? thicknessLast()
+      : float(UNSEEN);
+
+  // With the last frame's depth, deep water's known by the map alone: what
+  // the depth has there is the sheet that stands in for the sea's own
+  // (createDeepSheet), which would read as no water at all.
+  const deep: any = fromLast ? smoothstep(DEEP_FROM, DEEP_BY, depth) : float(0);
 
   // A continuous band that swells and recedes with the waves. Not past
   // the map: there's only the far land's coast behind the water there, too
@@ -629,7 +664,8 @@ function createMaterial(
   const shoreFoam = float(1)
     .sub(smoothstep(0, 1.2, thickness))
     .mul(mix(0.45, 1, smoothstep(-0.3, 0.6, heave.add(slope.x.mul(2)))))
-    .mul(float(1).sub(gone));
+    .mul(float(1).sub(gone))
+    .mul(float(1).sub(deep));
 
   const foam = max(whitecaps, shoreFoam.mul(0.8));
 
@@ -639,12 +675,9 @@ function createMaterial(
   // lost in it. This keeps the sea the darker of the two, as it is by the
   // nearer land.
   const reflection = sky.mul(mix(MIRROR_SHADED, 1, lit));
+  const mirrorShare = fresnel.mul(mix(MIRROR, FAR_MIRROR, gone));
 
-  const color = mix(
-    scatter,
-    reflection,
-    fresnel.mul(mix(MIRROR, FAR_MIRROR, gone))
-  ).add(glint);
+  const color = mix(scatter, reflection, mirrorShare).add(glint);
 
   const sea = mix(color, vec3(irradiance.mul(0.5)), foam).add(
     quakeGlow(surface)
@@ -665,21 +698,264 @@ function createMaterial(
     hazeGlowAtNight(cameraPosition, positionWorld, "surface")
   );
 
-  material.colorNode = mix(
-    sea,
-    hazed,
-    float(1).sub(seen).mul(outsideClearing(positionWorld))
-  );
+  const hazing = float(1).sub(seen).mul(outsideClearing(positionWorld));
+
+  if (SHALLOWS) {
+    shadeOverFloor(material, {
+      scatter,
+      reflection,
+      mirrorShare,
+      glint,
+      foam: whitecaps,
+      foamColor: vec3(irradiance.mul(0.5)),
+      glow: quakeGlow(surface),
+      hazed,
+      hazing,
+      opaque: max(gone, smoothstep(DEEP_FROM, DEEP_BY, depth)),
+    });
+
+    return { material, mirror, calm, behind };
+  }
+
+  material.colorNode = mix(sea, hazed, hazing);
 
   // See the sea floor through the shallows.
   // Slightly clear: the floor shows through the first few metres.
   material.opacityNode = mix(
     max(float(1).sub(exp(thickness.mul(-0.25))), foam),
     1,
-    gone
+    max(gone, deep)
   );
 
-  return { material, mirror, calm };
+  // The sea floor's depth is left in the frame for the next to read.
+  if (fromLast) material.depthWrite = false;
+
+  return { material, mirror, calm, behind };
+}
+
+/**
+ * With ?lastdepth, the water's taken as deep from here to here by the depth
+ * map, m, and the sheet that stands in for the sea's depth is laid where
+ * it's deeper than this. Terrain wholly under 10 m isn't drawn
+ * (SEABED_HIDDEN in ../terrain/Terrain.tsx).
+ */
+const DEEP_FROM = 6.5;
+const DEEP_BY = 8;
+const SHEET_FROM = 8.5;
+
+/** Water whose floor the last frame didn't show is this thick, m. */
+const UNSEEN = 1000;
+
+/**
+ * The water's thickness along the view ray, m, by the last frame's depth
+ * (../lastDepth.ts): the sea's point is found in that frame's view, and
+ * what was drawn there then is the sea floor now, unless it was something
+ * in front of the sea or off the screen.
+ */
+function thicknessLast() {
+  const was = lastDepth.into.mul(vec4(positionWorld, 1));
+  const at = was.xy.div(was.w);
+  const uv = vec2(at.x.mul(0.5).add(0.5), at.y.mul(-0.5).add(0.5));
+
+  const texel = ivec2(
+    uv.mul(lastDepth.size).clamp(vec2(0), lastDepth.size.sub(1))
+  );
+
+  // How far off, along that camera's axis, the scene was there, and the
+  // sea's point is.
+  const there = perspectiveDepthToViewZ(
+    textureLoad(lastDepth.map, texel).r,
+    lastDepth.near,
+    lastDepth.far
+  ).negate();
+
+  const here = was.w;
+
+  const onScreen = here
+    .greaterThan(0)
+    .and(abs(at.x).lessThan(1))
+    .and(abs(at.y).lessThan(1));
+
+  // A pixel's worth of the sea's own depth: the pixel read is the nearest,
+  // which at a shore may be the land a step up from the water.
+  const slack = fwidth(here).mul(1.5).add(0.2);
+  const behind = there.greaterThan(here.sub(slack));
+
+  return select(onScreen.and(behind), max(there.sub(here), 0), float(UNSEEN));
+}
+
+/**
+ * `mirrored`, the sea's mirror at a pixel, with the ships laid over it
+ * from their own picture (./hullMirror.ts), read at `at` and blurred over
+ * a few of its texels: nothing's read while there are no ships in it.
+ */
+function withShips(mirrored, at) {
+  const ships = Fn(() => {
+    const sum = vec4(0).toVar();
+
+    If(hullMirror.on.greaterThan(0.5), () => {
+      const { x, y } = hullMirror.texel;
+
+      for (const dx of [-1.2, 1.2]) {
+        for (const dy of [-1.5, 0, 1.5]) {
+          sum.addAssign(
+            texture(
+              hullMirror.target.texture,
+              at.add(vec2(x.mul(dx), y.mul(dy)))
+            ).div(6)
+          );
+        }
+      }
+    });
+
+    return sum;
+  })();
+
+  return mirrored.mul(float(1).sub(ships.a)).add(ships.rgb);
+}
+
+/**
+ * Without the depth copy (./shallows.ts): the sea laid over the floor, which has
+ * shaded itself as seen through the water. Where the floor's drawn the
+ * sea's surface adds its mirror, its glints and its whitecaps; where the
+ * depth map has the water deep, `opaque`, it's the sea's body as well, as
+ * the floor's left out there. Premultiplied, so the glints add.
+ */
+function shadeOverFloor(
+  material: MeshBasicNodeMaterial,
+  {
+    scatter,
+    reflection,
+    mirrorShare,
+    glint,
+    foam,
+    foamColor,
+    glow,
+    hazed,
+    hazing,
+    opaque,
+  }
+) {
+  const body = opaque.mul(float(1).sub(mirrorShare));
+  const surfaceColor = scatter.mul(body).add(reflection.mul(mirrorShare));
+  const surfaceAlpha = mirrorShare.add(body);
+
+  const alpha = mix(surfaceAlpha, 1, foam);
+
+  const color = mix(surfaceColor.add(glint), foamColor, foam).add(glow);
+
+  material.colorNode = color
+    .mul(float(1).sub(hazing))
+    .add(hazed.mul(hazing).mul(alpha));
+
+  material.opacityNode = alpha;
+  material.blending = CustomBlending;
+  material.blendSrc = OneFactor;
+  material.blendDst = OneMinusSrcAlphaFactor;
+  material.blendSrcAlpha = OneFactor;
+  material.blendDstAlpha = OneMinusSrcAlphaFactor;
+}
+
+/**
+ * With ?lastdepth the sea leaves the frame's depth alone, and where there's
+ * no sea floor drawn under it the frame would have none: taken for sky by
+ * the clouds, the haze and the lens. This is a flat sheet at the sea's
+ * level, drawn last, that writes depth and nothing else where the water's
+ * deep.
+ */
+function createDeepSheet(calm: CalmSea, rootSize: number, segments: number) {
+  const material = new MeshBasicNodeMaterial({
+    transparent: true,
+    colorWrite: false,
+  });
+
+  const world = positionGeometry.xz.add(cameraPosition.xz);
+
+  material.fog = false;
+  material.positionNode = vec3(
+    world.x,
+    seaLevel.sub(earthDrop(world, rootSize)),
+    world.y
+  );
+  material.colorNode = vec3(0);
+  material.opacityNode = step(SHEET_FROM, calm.depthAt(world));
+  material.alphaTest = 0.5;
+
+  const sheet = new Mesh(createSurfaceGeometry(segments), material);
+
+  sheet.name = "deep sea depth";
+  sheet.frustumCulled = false;
+  sheet.renderOrder = 1000;
+
+  return sheet;
+}
+
+/**
+ * The copy of the scene's depth is made this often with the camera still,
+ * in frames. Making it ends the scene's pass and starts it again, with all
+ * of the frame so far stored and loaded back: 0.9 ms of a city view's frame
+ * on an M1, the largest part of what the sea costs. What it's read for is
+ * how much water is over the sea floor and the shore, which stand still. A
+ * ship's hull is all that moves in it: where one's just been, the copy has
+ * it there still for these few frames (half a metre at a ferry's speed),
+ * which the sea shades as the foam at its stern. ?off=stilldepth copies it
+ * every frame, as it was.
+ */
+const DEPTH_HELD = switchedOff("stilldepth") ? 1 : 4;
+
+const drawn = new Vector2();
+
+/**
+ * Has `behind` (a viewportDepthTexture node) keep its copy while `camera`
+ * is still, for DEPTH_HELD frames.
+ */
+function holdDepth(
+  behind: ReturnType<typeof viewportDepthTexture>,
+  camera: Camera
+) {
+  if (DEPTH_HELD <= 1) return;
+
+  const view = createStillView(camera, DEPTH_HELD);
+  const copy = behind.updateBefore.bind(behind);
+
+  behind.updateBefore = (frame) => {
+    const target = frame.renderer?.getRenderTarget();
+
+    if (target) drawn.set(target.width, target.height);
+    else frame.renderer?.getDrawingBufferSize(drawn);
+
+    if (view.stands(drawn.x, drawn.y)) return;
+
+    view.made(drawn.x, drawn.y);
+
+    return copy(frame);
+  };
+}
+
+/** Has the sea's mirror draw the ships' own picture each frame it's drawn. */
+function mirrorShips(mirror: ReturnType<typeof reflector>) {
+  const node = mirror.reflector;
+  const draw = node.updateBefore.bind(node);
+
+  node.updateBefore = (frame) => {
+    const { renderer, scene, camera, object, material } = frame;
+    const drawn = draw(frame);
+
+    if (renderer && camera) {
+      // SAFETY: the sea's only drawn by the scene's WebGPURenderer; the
+      // frame types its renderer as three's base Renderer.
+      drawHullMirror(renderer as WebGPURenderer, camera);
+
+      // Drawing it left the frame as its own.
+      frame.renderer = renderer;
+      frame.scene = scene;
+      frame.camera = camera;
+      frame.object = object;
+      frame.material = material;
+    }
+
+    return drawn;
+  };
 }
 
 function isWebGPU(renderer: WebGPURenderer) {
@@ -704,7 +980,7 @@ export function Ocean({
   const water = useLoader(TextureLoader, `${TERRAIN_URL}/water.png`);
   const coast = useLoader(TextureLoader, COAST_URL);
 
-  const { simulation, mesh, mirror, calm, kept } = useMemo(() => {
+  const { simulation, mesh, mirror, calm, kept, sheet } = useMemo(() => {
     for (const map of [water, coast]) {
       map.colorSpace = NoColorSpace;
       // Row 0 is the northern edge, matching world -z.
@@ -719,13 +995,20 @@ export function Ocean({
       ? new OceanSimulation(quality.fftSize, createCascades(CASCADE_SIZES))
       : null;
 
-    const { material, mirror, calm } = createMaterial(
+    const { material, mirror, calm, behind } = createMaterial(
       simulation,
       water,
       coast,
       index,
       quality
     );
+
+    if (behind) holdDepth(behind, camera);
+
+    const sheet =
+      LAST_DEPTH && !SHALLOWS && simulation
+        ? createDeepSheet(calm, index.manifest.rootSize, 48)
+        : null;
 
     const mesh = new Mesh(createSurfaceGeometry(quality.segments), material);
     mirror.reflector.getVirtualCamera(camera).layers.set(REFLECTION_LAYER);
@@ -737,12 +1020,19 @@ export function Ocean({
         ? keepMirror(mirror, camera, quality.reflectionScale)
         : null;
 
+    if (SHALLOWS && HULL_MIRROR && !switchedOff("reflection")) {
+      mirrorShips(mirror);
+    }
+
     mesh.frustumCulled = false;
     // After the terrain, so the depth behind the water is known.
     mesh.renderOrder = 1;
 
-    return { simulation, mesh, mirror, calm, kept };
+    return { simulation, mesh, mirror, calm, kept, sheet };
   }, [index, quality, water, coast, supported, camera]);
+
+  // The frame's depth kept for the next, while the sea reads it.
+  useEffect(() => (sheet ? wantLastDepth() : undefined), [sheet]);
 
   // What runs out into the sea is shaded as it is, where they meet.
   useEffect(() => {
@@ -791,8 +1081,10 @@ export function Ocean({
       mesh.geometry.dispose();
       mesh.material.dispose();
       kept?.dispose();
+      sheet?.geometry.dispose();
+      sheet?.material.dispose();
     },
-    [simulation, mesh, kept]
+    [simulation, mesh, kept, sheet]
   );
 
   useFrame((state) => {
@@ -805,6 +1097,7 @@ export function Ocean({
       <primitive object={mesh} name="ocean" />
       <primitive object={mirror.target} />
       {kept && <primitive object={kept.sheet} />}
+      {sheet && <primitive object={sheet} />}
     </>
   );
 }
