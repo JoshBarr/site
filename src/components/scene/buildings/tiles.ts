@@ -17,6 +17,7 @@ import {
 } from "three/webgpu";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { countLoaded } from "../loading";
+import { switchedOff } from "../stats";
 import { createLights } from "./lights";
 import { BuildingIndex, BuildingsManifest, BuildingTile } from "./manifest";
 
@@ -175,6 +176,8 @@ export class BuildingCache {
   private failed = new Set<string>();
   private frame = 0;
   private disposed = false;
+  /** ?off=tiledetach: hidden tiles stay in the group (see show). */
+  private readonly keepHidden: boolean;
 
   constructor(
     index: BuildingIndex,
@@ -198,6 +201,8 @@ export class BuildingCache {
     this.maxInFlight = maxInFlight;
     this.setup = setup;
     this.group.matrixAutoUpdate = false;
+    this.keepHidden =
+      typeof location !== "undefined" && switchedOff("tiledetach");
   }
 
   /** Tiles on their way for the view, not in the background. */
@@ -267,6 +272,25 @@ export class BuildingCache {
     return entry;
   }
 
+  /**
+   * Puts a resident tile's objects in the scene, or takes them out. Hidden
+   * tiles are left out of the group, not just hidden: three walks every
+   * object in the scene for its world matrices each frame, hidden or not,
+   * and a city view keeps some 1,500 tiles' objects resident out of sight,
+   * 0.2 ms of the main thread an M1 frame. Their matrices are set once, so
+   * nothing's stale when they're back. ?off=tiledetach keeps them in,
+   * hidden, as it was.
+   */
+  show({ object }: TileObjects, shown: boolean) {
+    if (this.keepHidden) {
+      object.visible = shown;
+    } else if (!shown) {
+      if (object.parent) this.group.remove(object);
+    } else if (object.parent !== this.group) {
+      this.group.add(object);
+    }
+  }
+
   /** Starts the most wanted loads and evicts. Call once per frame. */
   update() {
     const queue = [...this.wanted.values()].sort(
@@ -330,9 +354,14 @@ export class BuildingCache {
       }
 
       object.matrixAutoUpdate = false;
-      object.visible = false;
       this.setup({ object, mesh, lights });
-      this.group.add(object);
+
+      // In the group only while shown (see show), unless kept in hidden.
+      if (this.keepHidden) {
+        object.visible = false;
+        this.group.add(object);
+      }
+
       this.resident.set(tile.key, {
         object,
         mesh,

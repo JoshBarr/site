@@ -238,7 +238,7 @@ function BuildingTiles({
     }
 
     for (const objects of visible.current) {
-      if (!next.has(objects)) objects.object.visible = false;
+      if (!next.has(objects)) cache.show(objects, false);
     }
 
     const lit = windowLights.value > 0;
@@ -248,9 +248,9 @@ function BuildingTiles({
       (alwaysMirrored || windowLights.value < MIRRORED_UNTIL);
 
     for (const objects of next) {
-      const { object, mesh, lights } = objects;
+      const { mesh, lights } = objects;
 
-      object.visible = true;
+      cache.show(objects, true);
 
       if (mirrored) mesh?.layers.enable(REFLECTION_LAYER);
       else mesh?.layers.disable(REFLECTION_LAYER);
