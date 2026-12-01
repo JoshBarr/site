@@ -91,6 +91,10 @@ const hold = (name) =>
 
 const PASSES = {
   "(nothing)": `return () => {};`,
+  // Under an empty sky (?cloud=0&rain=0) the three cloud passes and the
+  // sun's map rest: kept going here, so negative is what resting saves, and
+  // the cloud rows after it read nothing while they do.
+  "clear sky rest": `const r = C.skyRest; if (!r) return null; r.settle = 0; r.allowed = false; return () => { r.allowed = true; };`,
   "cloud march": `const n = C.clouds; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
   "cloud history": `const n = C.history; if (!n) return null; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
   "cloud blur": `const n = C.soft; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
@@ -99,6 +103,15 @@ const PASSES = {
   "cloud sun map": `const m = C.sunMap; if (!m) return null; const f = m.update; m.update = () => {}; m.ready.value = 0; return () => { m.ready.value = 1; m.update = f; };`,
   "haze volume": `const v = C.volume; if (!v) return null; const f = v.update; v.update = () => true; return () => { v.update = f; };`,
   "sea waves": `const s = C.sea?.simulation; if (!s) return null; const f = s.update; s.update = () => {}; return () => { s.update = f; };`,
+  // The whole disc drawn, not the wedge in view: negative is what the
+  // wedge saves.
+  "sea wedge": `const v = C.sea?.seaView; if (!v?.wedge) return null; v.wedge = false; return () => { v.wedge = true; };`,
+  // Drawn and its waves worked out though the view has no sea in it (a
+  // view down on the land): negative is what going without saves there.
+  "sea skip": `const v = C.sea?.seaView; if (!v?.skip) return null; v.skip = false; return () => { v.skip = true; };`,
+  // Every tower and wire drawn, not the squares of them in view: negative
+  // is what drawing by the view saves.
+  "power in view": `const p = C.power; if (!p?.on) return null; p.on = false; return () => { p.on = true; };`,
   "sea mirror": `const n = C.sea?.mirror; if (!n) return null; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
   // Its blur passes not drawn; the sum still reads the last glow (one
   // lookup), so this is the bloom less that read. Only at night.

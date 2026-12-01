@@ -22,9 +22,13 @@ interface CostParts {
   soft?: object;
   volume?: object | null;
   sunMap?: object | null;
+  /** Whether the clouds' passes may rest under an empty sky (clearSky.ts). */
+  skyRest?: object;
   /** The night's bloom (glow.ts), null by day. */
   glow?: object | null;
-  sea?: { simulation: object | null; mirror: object };
+  sea?: { simulation: object | null; mirror: object; seaView: object };
+  /** Whether the grid's towers and wires are drawn by the view (cells.ts). */
+  power?: object;
   controls?: object;
   /** Shadow maps outside the scene's lights (see cost.mjs). */
   shadows?: { near: object; mid: object };

@@ -144,7 +144,12 @@ export class OceanSimulation {
     return spectrum;
   }
 
-  update(renderer: WebGPURenderer, time: number) {
+  /**
+   * The sea at `time`, s. Not `run`, its pipelines are still made ready,
+   * but it's left as it last was: it's a function of the time alone, so
+   * the next run is right whatever was missed.
+   */
+  update(renderer: WebGPURenderer, time: number, run = true) {
     this.time.value = time;
 
     if (!this.ready) {
@@ -158,7 +163,7 @@ export class OceanSimulation {
     }
 
     // One compute pass; WebGPU orders its dispatches.
-    renderer.compute(this.passes);
+    if (run) renderer.compute(this.passes);
   }
 
   private build() {

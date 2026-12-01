@@ -220,6 +220,15 @@ class CloudHistoryNode extends Node {
   private previousWorld = new Matrix4();
   private size = new Vector2();
   private frame = 0;
+  private rested = false;
+
+  /**
+   * Set while there's nothing for the march to draw (./clearSky.ts): the
+   * history's kept as it stands, not drawn. The frame it's drawn again
+   * takes the march's as it finds it, as a first frame does: where the
+   * camera was when it last drew is long gone.
+   */
+  resting = false;
 
   constructor(
     private march: any,
@@ -343,6 +352,17 @@ class CloudHistoryNode extends Node {
 
   updateBefore({ renderer }: NodeFrame): undefined {
     if (!renderer) return;
+
+    if (this.resting) {
+      this.rested = true;
+
+      return;
+    }
+
+    if (this.rested) {
+      this.rested = false;
+      this.reset.value = 1;
+    }
 
     const { width, height } = this.march.value.image;
 

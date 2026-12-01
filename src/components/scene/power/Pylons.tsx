@@ -1,7 +1,16 @@
 import { useEffect, useMemo } from "react";
-import { InstancedBufferAttribute, Mesh } from "three/webgpu";
+import { useFrame, useThree } from "@react-three/fiber";
+import {
+  type BufferGeometry,
+  InstancedBufferAttribute,
+  Mesh,
+} from "three/webgpu";
+import { VIEW_PRIORITY } from "../frameOrder";
 import { castsNearShadow } from "../landmarks/nearShadow";
+import { canMultiDraw, DrawList, joinGeometries } from "../multiDraw";
 import { useRenderer } from "../renderer";
+import { switchedOff } from "../stats";
+import { type Cell, cellSeen, intoCells, lookFrom } from "./cells";
 import type { PlacedTower } from "./network";
 import {
   BODY,
@@ -11,11 +20,56 @@ import {
 import { SPECS, TowerKind } from "./towers";
 
 /**
- * Transpower's towers, poles and gantries: one instanced mesh to a kind,
- * all sharing a material. `carrying` is for when the grid's lit (see
- * energise.ts): how hard each one's line is working (`levels`, 0..1) and
- * whether it's the HVDC link's (`link`), in the towers' order. Without it,
- * they're any line's at its most.
+ * A square of towers out of view is drawn all the same while it's this
+ * near the view's edge, m: a tower's shadow at a low sun is several times
+ * its height long, and falls into views the tower stands out of.
+ */
+const SHADOW_REACH = 400;
+
+/**
+ * Gives `geometry` its instances: the `towers` listed in `those`, in that
+ * order. Returns the attribute their levels are set in.
+ */
+function stand(
+  geometry: BufferGeometry,
+  towers: PlacedTower[],
+  those: number[],
+  link?: Uint8Array
+) {
+  const place = new Float32Array(those.length * 4);
+  const stands = new Float32Array(those.length * 3);
+
+  those.forEach((tower, i) => {
+    const { position, yaw, height, kind } = towers[tower];
+
+    place.set([...position, yaw], i * 4);
+    // Its level's filled in after, and again whenever it changes.
+    stands.set(
+      [(height - SPECS[kind].head) / BODY, 1, link?.[tower] ?? 0],
+      i * 3
+    );
+  });
+
+  const attribute = new InstancedBufferAttribute(stands, 3);
+
+  geometry.setAttribute("place", new InstancedBufferAttribute(place, 4));
+  geometry.setAttribute("stands", attribute);
+
+  return attribute;
+}
+
+/**
+ * Transpower's towers, poles and gantries, all sharing a material. As one
+ * object where the renderer can (../multiDraw.ts): every kind's geometry in
+ * one buffer and every tower an instance in one more, each kind's in the
+ * order of the squares of the map they stand in, and a frame draws the
+ * squares of each kind that the view takes in (./cells.ts; 0.3 ms of an
+ * M1's frame at a city view for all of them, 2026-12-02). Otherwise (the
+ * WebGL fallback, or ?off=towercull) an instanced mesh to a kind, every
+ * tower drawn. `carrying` is for when the grid's lit (see energise.ts): how
+ * hard each one's line is working (`levels`, 0..1) and whether it's the
+ * HVDC link's (`link`), in the towers' order. Without it, they're any
+ * line's at its most.
  */
 export function Pylons({
   towers,
@@ -28,64 +82,134 @@ export function Pylons({
   const levels = carrying?.levels;
 
   const renderer = useRenderer();
+  const camera = useThree((state) => state.camera);
   const msaa = renderer.samples > 1;
 
-  const kinds = useMemo(() => {
+  const standing = useMemo(() => {
     const material = createTowerMaterial(msaa);
-    const standing = new Map<TowerKind, number[]>();
+    const kinds = new Map<TowerKind, number[]>();
 
     towers.forEach(({ kind }, i) => {
-      standing.set(kind, [...(standing.get(kind) ?? []), i]);
+      kinds.set(kind, [...(kinds.get(kind) ?? []), i]);
     });
 
-    return [...standing].map(([kind, those]) => {
-      const spec = SPECS[kind];
-      const place = new Float32Array(those.length * 4);
-      const stands = new Float32Array(those.length * 3);
-
-      those.forEach((tower, i) => {
-        const { position, yaw, height } = towers[tower];
-
-        place.set([...position, yaw], i * 4);
-        // Its level's filled in below, and again whenever it changes.
-        stands.set([(height - spec.head) / BODY, 1, link?.[tower] ?? 0], i * 3);
-      });
-
-      const geometry = createTowerGeometry(spec);
-      geometry.setAttribute("place", new InstancedBufferAttribute(place, 4));
-      geometry.setAttribute("stands", new InstancedBufferAttribute(stands, 3));
-
+    const mesh = (geometry: BufferGeometry, name: string) => {
       const mesh = new Mesh(geometry, material);
-      mesh.name = `${kind} towers`;
-      mesh.count = those.length;
+
+      mesh.name = name;
       // Towers are placed in the shader; the geometry's bounds mean nothing.
       mesh.frustumCulled = false;
       castsNearShadow(mesh);
 
-      return { mesh, towers: those };
+      return mesh;
+    };
+
+    if (!canMultiDraw(renderer) || switchedOff("towercull")) {
+      const runs = [...kinds].map(([kind, those]) => {
+        const geometry = createTowerGeometry(SPECS[kind]);
+        const stands = stand(geometry, towers, those, link);
+        const one = mesh(geometry, `${kind} towers`);
+
+        one.count = those.length;
+
+        return { mesh: one, stands, towers: those };
+      });
+
+      return {
+        material,
+        meshes: runs.map((run) => run.mesh),
+        runs: runs.map(({ stands, towers }) => ({ stands, towers })),
+        squares: null,
+      };
+    }
+
+    const models = [...kinds].map(([kind]) => createTowerGeometry(SPECS[kind]));
+    const geometry = joinGeometries(models);
+
+    const groups = geometry.groups.map(({ start, count }) => ({
+      start,
+      count,
+    }));
+
+    for (const model of models) model.dispose();
+
+    geometry.clearGroups();
+
+    // Which tower's at each place among the instances, and each square of
+    // each kind: its run of them, and its kind's run of the indices.
+    const places: number[] = [];
+    const draws: { cell: Cell; start: number; count: number }[] = [];
+
+    [...kinds.values()].forEach((those, k) => {
+      const { order, cells } = intoCells(
+        those.map((tower) => {
+          const { position, height } = towers[tower];
+          const [x, y, z] = position;
+
+          return { x, y: y + height / 2, z, radius: height };
+        })
+      );
+
+      for (const cell of cells) {
+        draws.push({
+          cell: { ...cell, first: places.length + cell.first },
+          ...groups[k],
+        });
+      }
+
+      places.push(...order.map((i) => those[i]));
     });
-  }, [towers, link, msaa]);
+
+    const stands = stand(geometry, towers, places, link);
+    const list = new DrawList(draws.length);
+
+    list.attach(geometry);
+
+    return {
+      material,
+      meshes: [mesh(geometry, "towers")],
+      runs: [{ stands, towers: places }],
+      squares: { list, draws },
+    };
+  }, [towers, link, msaa, renderer]);
+
+  const { meshes, runs, squares } = standing;
 
   useEffect(() => {
-    for (const { mesh, towers: those } of kinds) {
-      const stands = mesh.geometry.getAttribute("stands");
-
+    for (const { stands, towers: those } of runs) {
       those.forEach((tower, i) => stands.setY(i, levels?.[tower] ?? 1));
       stands.needsUpdate = true;
     }
-  }, [kinds, levels]);
+  }, [runs, levels]);
 
   useEffect(
     () => () => {
-      kinds.forEach(({ mesh }) => mesh.geometry.dispose());
-      kinds[0]?.mesh.material.dispose();
+      standing.meshes.forEach((mesh) => mesh.geometry.dispose());
+      standing.material.dispose();
     },
-    [kinds]
+    [standing]
   );
+
+  // The squares in view, for the camera the frame's drawn from.
+  useFrame(() => {
+    if (!squares) return;
+
+    camera.updateMatrixWorld();
+    lookFrom(camera);
+    squares.list.begin();
+
+    for (const { cell, start, count } of squares.draws) {
+      if (cellSeen(cell, SHADOW_REACH)) {
+        squares.list.push(start, count, cell.first, cell.count);
+      }
+    }
+
+    meshes[0].visible = squares.list.end() > 0;
+  }, VIEW_PRIORITY);
 
   return (
     <>
-      {kinds.map(({ mesh }) => (
+      {meshes.map((mesh) => (
         <primitive key={mesh.uuid} object={mesh} />
       ))}
     </>

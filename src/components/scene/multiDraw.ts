@@ -1,6 +1,8 @@
 import {
+  BufferAttribute,
   type BufferGeometry,
   IndirectStorageBufferAttribute,
+  InstancedBufferGeometry,
   type Renderer,
 } from "three/webgpu";
 import { switchedOff } from "./stats";
@@ -201,4 +203,44 @@ export class DrawList {
 
     return this.count;
   }
+}
+
+/**
+ * Each model's geometry, one after another in one buffer, a group each: for
+ * instances of several models drawn as one object, a draw a model. They
+ * need the same attributes, and an index each.
+ */
+export function joinGeometries(geometries: BufferGeometry[]) {
+  const joined = new InstancedBufferGeometry();
+  const vertices = geometries.map((g) => g.getAttribute("position").count);
+  const total = vertices.reduce((sum, n) => sum + n, 0);
+  const indices = geometries.reduce((sum, g) => sum + g.index!.count, 0);
+  const index = new Uint32Array(indices);
+  let v = 0;
+  let i = 0;
+
+  geometries.forEach((g, k) => {
+    joined.addGroup(i, g.index!.count);
+
+    for (const at of g.index!.array) index[i++] = at + v;
+    v += vertices[k];
+  });
+
+  for (const name of Object.keys(geometries[0].attributes)) {
+    const { itemSize } = geometries[0].getAttribute(name);
+    const array = new Float32Array(total * itemSize);
+    let at = 0;
+
+    for (const g of geometries) {
+      const values = g.getAttribute(name).array;
+      array.set(values, at);
+      at += values.length;
+    }
+
+    joined.setAttribute(name, new BufferAttribute(array, itemSize));
+  }
+
+  joined.setIndex(new BufferAttribute(index, 1));
+
+  return joined;
 }

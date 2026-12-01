@@ -99,8 +99,11 @@ import { createStillView } from "../stillView";
 import { LAST_DEPTH, lastDepth, wantLastDepth } from "../lastDepth";
 import { exposeForCost } from "../cost";
 import { loadSeaWind, openWhitecaps, openWind, seaWindiness } from "./seaWind";
-import { readDepths, seaStanding, setIncoming } from "./shelterMap";
+import { readDepths, seaStanding, seaWithin, setIncoming } from "./shelterMap";
 import { windVector } from "../weather";
+import { hasFirstViewLoaded } from "../loading";
+import { VIEW_PRIORITY } from "../frameOrder";
+import { seaInView, seaWedge, wedgeSlices } from "./seaWedge";
 
 export interface OceanQuality {
   /** FFT resolution per cascade. */
@@ -160,8 +163,12 @@ const OPEN_OVER = 0.1;
 /**
  * Disc of rings around the origin. Ring spacing grows with radius so cells
  * stay roughly square, which keeps vertex density matched to screen size.
+ * Its triangles are kept a slice of the disc at a time, each from the
+ * middle out, `perSlice` indices to a slice: a run of slices is a wedge of
+ * it. `twice` has them all a second time after the first, so a wedge that
+ * runs on past the last slice is one run still.
  */
-function createSurfaceGeometry(segments: number) {
+function createSurfaceGeometry(segments: number, twice = false) {
   const radii = [0];
   const minStep = 1.5;
 
@@ -195,10 +202,8 @@ function createSurfaceGeometry(segments: number) {
 
   for (let s = 0; s < segments; s++) {
     indices.push(0, vertex(1, s + 1), vertex(1, s));
-  }
 
-  for (let ring = 1; ring < radii.length - 1; ring++) {
-    for (let s = 0; s < segments; s++) {
+    for (let ring = 1; ring < radii.length - 1; ring++) {
       const a = vertex(ring, s);
       const b = vertex(ring, s + 1);
       const c = vertex(ring + 1, s);
@@ -207,15 +212,34 @@ function createSurfaceGeometry(segments: number) {
     }
   }
 
+  const once = indices.length;
+
   const geometry = new BufferGeometry();
   geometry.setAttribute(
     "position",
     new BufferAttribute(new Float32Array(positions), 3)
   );
-  geometry.setIndex(indices);
+  geometry.setIndex(twice ? indices.concat(indices) : indices);
+  geometry.setDrawRange(0, once);
 
-  return geometry;
+  return { geometry, perSlice: once / segments };
 }
+
+/**
+ * How much of the sea a view's given (./seaWedge.ts), each for the cost
+ * table to switch (scripts/perf/cost.mjs).
+ *
+ * `wedge`: only the wedge of the disc the view takes in is drawn, not all
+ * of it (?off=seawedge).
+ *
+ * `skip`: a view with no sea in it (looking down on the land: the map, a
+ * street) goes without the sea altogether: its waves aren't worked out, nor
+ * its mesh, mirror and depth sheet drawn (?off=seaskip).
+ */
+const seaView = {
+  wedge: !switchedOff("seawedge"),
+  skip: !switchedOff("seaskip"),
+};
 
 /**
  * How many standard deviations up a normal distribution leaves `share` of
@@ -774,7 +798,7 @@ function createDeepSheet(calm: CalmSea, rootSize: number, segments: number) {
   material.opacityNode = step(SHEET_FROM, calm.depthAt(world));
   material.alphaTest = 0.5;
 
-  const sheet = new Mesh(createSurfaceGeometry(segments), material);
+  const sheet = new Mesh(createSurfaceGeometry(segments).geometry, material);
 
   sheet.name = "deep sea depth";
   sheet.frustumCulled = false;
@@ -882,7 +906,19 @@ export function Ocean({
         ? createDeepSheet(calm, index.manifest.rootSize, 48)
         : null;
 
-    const mesh = new Mesh(createSurfaceGeometry(quality.segments), material);
+    const { segments } = quality;
+    const { geometry, perSlice } = createSurfaceGeometry(segments, true);
+    const mesh = new Mesh(geometry, material);
+
+    // The slices the camera it's drawn for can see, and no more.
+    mesh.onBeforeRender = (_renderer, _scene, viewer) => {
+      const { start, count } = seaView.wedge
+        ? wedgeSlices(seaWedge(viewer, seaLevel.value), segments)
+        : { start: 0, count: segments };
+
+      geometry.setDrawRange(start * perSlice, count * perSlice);
+    };
+
     mirror.reflector.getVirtualCamera(camera).layers.set(REFLECTION_LAYER);
 
     // The land and buildings kept, the sky new (?off=mirrorkeep for all of
@@ -896,7 +932,7 @@ export function Ocean({
     // After the terrain, so the depth behind the water is known.
     mesh.renderOrder = 1;
 
-    exposeForCost({ sea: { simulation, mirror: mirror.reflector } });
+    exposeForCost({ sea: { simulation, mirror: mirror.reflector, seaView } });
 
     return { simulation, mesh, mirror, calm, kept, sheet };
   }, [index, quality, water, coast, supported, camera]);
@@ -958,9 +994,30 @@ export function Ocean({
   );
 
   useFrame((state) => {
-    simulation?.update(renderer, state.clock.elapsedTime);
     mirror.target.position.y = seaLevel.value;
-  });
+
+    // The waves are a function of the time, not of the frame before: left
+    // alone while there's no sea in view, they're right the frame there is.
+    camera.updateMatrixWorld();
+
+    // Not before the first view's in: the sea's shaders are made ready
+    // under that, drawn or not. Nor without the kept mirror, which squares
+    // three's account of a frame with no mirror drawn in it (see
+    // ./keptMirror.ts): the fallbacks draw the sea always.
+    const skipped =
+      seaView.skip &&
+      kept !== null &&
+      hasFirstViewLoaded() &&
+      !seaInView(camera, seaLevel.value, seaWithin);
+
+    const seen = !skipped;
+
+    mesh.visible = seen;
+
+    if (sheet) sheet.visible = seen;
+
+    simulation?.update(renderer, state.clock.elapsedTime, seen);
+  }, VIEW_PRIORITY);
 
   return (
     <>

@@ -51,6 +51,7 @@ import {
   stepRainField,
 } from "./rainField";
 import { cloudHistory } from "./temporal";
+import { createSkyRest, skyEmpty, skyMarched, skyRest } from "./clearSky";
 import { lensRain } from "./lensWater";
 import { dryLens, updateWetLens, wetLens } from "./wetLens";
 import { useRenderer } from "../renderer";
@@ -466,6 +467,17 @@ export function Clouds({
       const settled = history?.getTextureNode() ?? clouds;
       const soft = gaussianBlur(settled, 1, 0.4);
 
+      // Under an empty sky neither the march nor the blur is drawn, nor
+      // what they last drew read (./clearSky.ts); the history's told in
+      // the frame.
+      for (const drawn of [clouds, soft]) {
+        const draw = drawn.updateBefore.bind(drawn);
+
+        drawn.updateBefore = (frame) => {
+          if (skyMarched.value > 0) draw(frame);
+        };
+      }
+
       exposeForCost({
         renderer,
         scene,
@@ -477,14 +489,20 @@ export function Clouds({
         volume,
         sunMap,
         glow,
+        skyRest,
       });
 
-      // Faded out by cloudsSeen; not drawn at all once it's 0.
+      // Faded out by cloudsSeen; not drawn at all once it's 0, nor while
+      // there's none to draw.
       const cloudy = lit.mul(soft.a).add(soft.rgb);
 
       const composite: any = depthOfField(
         vec4(
-          select(cloudsSeen.greaterThan(0), mix(lit, cloudy, cloudsSeen), lit),
+          select(
+            cloudsSeen.mul(skyMarched).greaterThan(0),
+            mix(lit, cloudy, cloudsSeen),
+            lit
+          ),
           1
         ),
         depth
@@ -497,7 +515,11 @@ export function Clouds({
         under.mul(layer.a.oneMinus()).add(layer.rgb);
 
       const behind = (uv) => {
-        const sky = settled.sample(uv);
+        const sky = select(
+          skyMarched.greaterThan(0),
+          settled.sample(uv),
+          vec4(0, 0, 0, 1)
+        );
 
         return output.sample(uv).rgb.mul(sky.a).add(sky.rgb);
       };
@@ -597,6 +619,10 @@ export function Clouds({
 
   usePrecompile(scenePass);
 
+  // Whether the clouds' passes rest, under an empty sky: a new pipeline's
+  // are drawn to begin with.
+  const resting = useMemo(createSkyRest, [pipeline]);
+
   // Whether the haze's volume is filled, and for which view: a new volume
   // starts empty.
   const haze = useMemo(
@@ -649,7 +675,17 @@ export function Clouds({
       camera.position.z,
       delta
     );
-    sunMap?.update(renderer, camera.position.x, camera.position.z);
+
+    // With nothing in the sky for the march to draw, it and what follows it
+    // rest (./clearSky.ts), and the sun's map with them.
+    const clear = resting(skyEmpty(layers, rain));
+
+    skyMarched.value = clear ? 0 : 1;
+
+    if (history) history.resting = clear;
+
+    if (!clear) sunMap?.update(renderer, camera.position.x, camera.position.z);
+
     tv.update(delta);
     meterSky(camera.getWorldDirection(facing), delta);
 

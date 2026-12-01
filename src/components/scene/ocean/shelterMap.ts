@@ -156,6 +156,32 @@ export function readDepths(
 }
 
 /**
+ * Whether there's any sea in the box of the world from (x0, z0) to
+ * (x1, z1), by the depths: in any of the map's cells it touches, or the
+ * cells next to those (a cell that's nearly all land reads as dry). Past
+ * the map it's taken to be sea, and everywhere until the depths are read.
+ */
+export function seaWithin(x0: number, z0: number, x1: number, z1: number) {
+  if (!depths) return true;
+
+  const { depth, cell } = depths;
+  const half = (SHELTER_SIZE * cell) / 2;
+  const from = (v: number) => Math.floor((v + half) / cell) - 1;
+  const to = (v: number) => Math.floor((v + half) / cell) + 1;
+  const [c0, r0, c1, r1] = [from(x0), from(z0), to(x1), to(z1)];
+
+  if (c0 < 0 || r0 < 0 || c1 >= SHELTER_SIZE || r1 >= SHELTER_SIZE) return true;
+
+  for (let row = r0; row <= r1; row++) {
+    for (let col = c0; col <= c1; col++) {
+      if (depth[row * SHELTER_SIZE + col] > 0) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * How high the longest cascade stands at world `xz`, against the open
  * sea's. For the vertex stage; pass it on to the fragment's in a varying.
  */

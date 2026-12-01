@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
-  BufferAttribute,
   BufferGeometry,
   Group,
   InstancedBufferAttribute,
@@ -20,7 +19,12 @@ import {
   transformNormalToView,
   vec3,
 } from "three/tsl";
-import { canMultiDraw, DrawList, POOLED_ORDER } from "../multiDraw";
+import {
+  canMultiDraw,
+  DrawList,
+  joinGeometries,
+  POOLED_ORDER,
+} from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { pixelAngle, random, rotateX, rotateY, rotateZ } from "./common";
@@ -355,42 +359,6 @@ export function createTurbineObject(farms: TurbineFarm[], multiDraw: boolean) {
       material.dispose();
     },
   };
-}
-
-/** Each model's geometry, one after another, a group each. */
-function joinGeometries(geometries: BufferGeometry[]) {
-  const joined = new InstancedBufferGeometry();
-  const vertices = geometries.map((g) => g.getAttribute("position").count);
-  const total = vertices.reduce((sum, n) => sum + n, 0);
-  const indices = geometries.reduce((sum, g) => sum + g.index!.count, 0);
-  const index = new Uint32Array(indices);
-  let v = 0;
-  let i = 0;
-
-  geometries.forEach((g, k) => {
-    joined.addGroup(i, g.index!.count);
-
-    for (const at of g.index!.array) index[i++] = at + v;
-    v += vertices[k];
-  });
-
-  for (const name of Object.keys(geometries[0].attributes)) {
-    const { itemSize } = geometries[0].getAttribute(name);
-    const array = new Float32Array(total * itemSize);
-    let at = 0;
-
-    for (const g of geometries) {
-      const values = g.getAttribute(name).array;
-      array.set(values, at);
-      at += values.length;
-    }
-
-    joined.setAttribute(name, new BufferAttribute(array, itemSize));
-  }
-
-  joined.setIndex(new BufferAttribute(index, 1));
-
-  return joined;
 }
 
 /** Each turbine's instance: its tower base, and its pose; the pose's returned. */

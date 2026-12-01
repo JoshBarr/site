@@ -1,0 +1,115 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createSkyRest,
+  SETTLE,
+  skyEmpty,
+} from "../../src/components/scene/clouds/clearSky";
+import {
+  cloudLayers,
+  deckLid,
+} from "../../src/components/scene/clouds/density";
+import { shapesFor } from "../../src/components/scene/clouds/layers";
+import {
+  applyRain,
+  createRainUniforms,
+} from "../../src/components/scene/clouds/rain";
+import { rainField } from "../../src/components/scene/clouds/rainField";
+import type { Conditions } from "../../src/components/scene/weather";
+
+// When the clouds' passes rest: under a sky with nothing in it for the
+// march to draw, once it's been that way long enough for the history to
+// have let go of what it held.
+
+const sky = (cloudCover: number, precipitation = 0): Conditions => ({
+  time: new Date(0).toISOString(),
+  cloudCover,
+  cloudBase: 900,
+  visibility: 30000,
+  humidity: 0.7,
+  precipitation,
+  wind: { speed: 7, direction: 340 },
+  windAloft: { speed: 10, direction: 340 },
+});
+
+const rain = createRainUniforms();
+
+/** Sets the sky's uniforms as Clouds does, `shown` or hidden (the map). */
+function set(conditions: Conditions, shown = true) {
+  const shapes = shapesFor(conditions, shown);
+
+  deckLid.value = shown ? shapes.lid : 0;
+  cloudLayers.low.shape.value.set(...shapes.low);
+  cloudLayers.mid.shape.value.set(...shapes.mid);
+  cloudLayers.cirrus.shape.value.set(...shapes.cirrus);
+  applyRain(shown ? conditions : { ...conditions, precipitation: 0 }, rain);
+}
+
+afterEach(() => {
+  set(sky(0));
+  rainField.deck.value = 0;
+});
+
+describe("skyEmpty", () => {
+  it("is a sky with no cloud and no rain", () => {
+    set(sky(0));
+
+    expect(skyEmpty(cloudLayers, rain)).toBe(true);
+  });
+
+  it("isn't with a trace of cloud", () => {
+    set(sky(0.02));
+
+    expect(skyEmpty(cloudLayers, rain)).toBe(false);
+  });
+
+  it("isn't with only a sheet of cirrus", () => {
+    set(sky(0));
+    cloudLayers.cirrus.shape.value.y = 0.15;
+
+    expect(skyEmpty(cloudLayers, rain)).toBe(false);
+  });
+
+  it("isn't while rain's falling, or a deck's closed over where it's measured", () => {
+    set(sky(0, 2));
+
+    expect(skyEmpty(cloudLayers, rain)).toBe(false);
+
+    set(sky(0));
+    rainField.deck.value = 1;
+
+    expect(skyEmpty(cloudLayers, rain)).toBe(false);
+  });
+
+  it("is an overcast sky that's hidden", () => {
+    set(sky(1, 4), false);
+
+    expect(skyEmpty(cloudLayers, rain)).toBe(true);
+  });
+});
+
+describe("createSkyRest", () => {
+  it("rests once the sky's been empty long enough for the history to settle", () => {
+    const resting = createSkyRest();
+
+    for (let frame = 0; frame < SETTLE; frame++) {
+      expect(resting(true)).toBe(false);
+    }
+
+    expect(resting(true)).toBe(true);
+    expect(resting(true)).toBe(true);
+  });
+
+  it("stops the frame there's cloud again, and waits as long the next time", () => {
+    const resting = createSkyRest();
+
+    for (let frame = 0; frame <= SETTLE; frame++) resting(true);
+
+    expect(resting(false)).toBe(false);
+    expect(resting(true)).toBe(false);
+
+    for (let frame = 1; frame < SETTLE; frame++) resting(true);
+
+    expect(resting(true)).toBe(true);
+  });
+});

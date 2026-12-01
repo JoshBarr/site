@@ -21,6 +21,8 @@ import { SPANS, STRUCTURES } from "./grid";
 import { layOut } from "./network";
 import { Pylons } from "./Pylons";
 import { Wires } from "./Wires";
+import { culling } from "./cells";
+import { exposeForCost } from "../cost";
 
 /** What autofocus takes a tower for: a post about this wide, m. */
 const FOCUS_RADIUS = 3;
@@ -70,6 +72,8 @@ export function Power({ index }: { index: TileIndex }) {
       ),
     [network]
   );
+
+  useEffect(() => exposeForCost({ power: culling }), []);
 
   // Clicked, a tower lights the grid.
   useEffect(() => standTowers(network.towers), [network]);
