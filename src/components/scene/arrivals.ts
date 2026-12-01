@@ -1,3 +1,4 @@
+import { longFrames } from "./longFrames";
 import { switchedOff } from "./stats";
 
 // A tile that's been fetched and decoded still has to be put in the scene:
@@ -97,6 +98,7 @@ export function createArrivals({ on = queued() }: { on?: boolean } = {}) {
       if (!room) {
         const count = waiting.length;
         flush();
+        longFrames.note(`tiles ${count} (all waiting)`);
 
         return count;
       }
@@ -117,6 +119,13 @@ export function createArrivals({ on = queued() }: { on?: boolean } = {}) {
         count++;
 
         if (now() - started >= room.ms) break;
+      }
+
+      if (longFrames.on) {
+        longFrames.note(
+          `tiles ${count} (${(sent / 1024).toFixed(0)} KB, ` +
+            `${(now() - started).toFixed(1)} ms, ${waiting.length} left)`
+        );
       }
 
       return count;

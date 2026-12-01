@@ -39,7 +39,8 @@ export function createStagger({ on = staggered() }: { on?: boolean } = {}) {
   let drivers = 0;
   /** The job let through this frame, until it's asked and gone. */
   let granted: Job | null = null;
-  let busy = false;
+  /** The job let through this frame, asked for yet or not. */
+  let going: Job | null = null;
   const asking = new Set<Job>();
   /** The frame each waiting job first asked on. */
   const since = new Map<Job, number>();
@@ -54,7 +55,7 @@ export function createStagger({ on = staggered() }: { on?: boolean } = {}) {
 
         if (drivers > 0) return;
         granted = null;
-        busy = false;
+        going = null;
         asking.clear();
         since.clear();
       };
@@ -75,7 +76,7 @@ export function createStagger({ on = staggered() }: { on?: boolean } = {}) {
       }
 
       asking.clear();
-      busy = granted !== null;
+      going = granted;
     },
 
     /**
@@ -117,7 +118,12 @@ export function createStagger({ on = staggered() }: { on?: boolean } = {}) {
 
     /** Whether a job was let through this frame. */
     get busy() {
-      return busy;
+      return going !== null;
+    },
+
+    /** The job let through this frame, if one was. */
+    get going() {
+      return going;
     },
   };
 }

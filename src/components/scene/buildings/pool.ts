@@ -10,6 +10,7 @@ import {
   NEAR_SHADOW_LAYER,
   REFLECTION_LAYER,
 } from "../environment";
+import { longFrames } from "../longFrames";
 import { DrawList, POOLED_ORDER, RangePool } from "../multiDraw";
 import { type BuildingData, EXTRA_SIZE } from "./decode";
 
@@ -91,7 +92,16 @@ interface Chunk {
   index: BufferAttribute;
   /** As the pool's passes run. */
   views: View[];
+  /** Whether its buffers have gone to the GPU: it's been drawn. */
+  sent: boolean;
 }
+
+/** What a chunk's buffers come to, MB. */
+const megabytes = ({ positions, extras, indexArray }: Chunk) =>
+  (
+    (positions.byteLength + extras.byteLength + indexArray.byteLength) /
+    2 ** 20
+  ).toFixed(1);
 
 export class PooledBuildings {
   readonly object = new Group();
@@ -165,6 +175,7 @@ export class PooledBuildings {
       extra,
       index,
       views,
+      sent: false,
     };
 
     this.chunks.push(chunk);
@@ -273,8 +284,19 @@ export class PooledBuildings {
   }
 
   end() {
-    for (const { views } of this.chunks) {
-      for (const { mesh, list } of views) mesh.visible = list.end() > 0;
+    for (const chunk of this.chunks) {
+      let shown = false;
+
+      for (const { mesh, list } of chunk.views) {
+        mesh.visible = list.end() > 0;
+        shown ||= mesh.visible;
+      }
+
+      // The frame its buffers go to the GPU, all of them (?longframes).
+      if (shown && !chunk.sent) {
+        chunk.sent = true;
+        longFrames.note(`chunk first drawn (${megabytes(chunk)} MB)`);
+      }
     }
   }
 

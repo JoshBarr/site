@@ -9,6 +9,7 @@ import {
   Matrix4,
   Mesh,
 } from "three/webgpu";
+import { longFrames } from "./longFrames";
 import { DrawList, POOLED_ORDER, RangePool } from "./multiDraw";
 
 // Pieces of geometry that share a material (the road's chunks, a set of
@@ -99,6 +100,11 @@ export class GeometryPool {
 
   /** Bigger buffers, what's in them so far kept where it was. */
   private resize(vertices: number) {
+    // All of it goes to the GPU again (see buildings/pool.ts).
+    if (this.vertices.capacity > 0) {
+      longFrames.note(`pool grows (${vertices} vertices)`);
+    }
+
     for (const [name, size] of Object.entries(this.layout)) {
       const array = new Float32Array(vertices * size);
       const old = this.arrays.get(name);
