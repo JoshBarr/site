@@ -505,7 +505,16 @@ export function Clouds({
         const tv = tvScreen(wetLens(lay(composite), behind));
         pipeline.outputNode = shown(tv.node);
 
-        return { scenePass, pipeline, glow, history, drops: null, tv, volume };
+        return {
+          scenePass,
+          pipeline,
+          glow,
+          history,
+          drops: null,
+          tv,
+          volume,
+          sunMap,
+        };
       }
 
       // Drops go over the clouds: from under them, they're in front.
