@@ -2,21 +2,16 @@ import { HalfFloatType } from "three/webgpu";
 import {
   abs,
   dot,
-  exp,
   float,
   floor,
-  fract,
   Fn,
   hash,
   If,
-  min,
   mix,
   mx_noise_float,
   rtt,
   screenCoordinate,
   sin,
-  smoothstep,
-  step,
   uniform,
   uv,
   vec2,
@@ -26,21 +21,18 @@ import {
 import { switchedOff } from "../stats";
 import { isTravelling } from "./jump";
 
-// While the scene's travelling to another time (./jump.ts), the frame plays
-// like a television losing its signal: the picture slips its vertical hold
-// and rolls, jerks now and then, wobbles side to side in bands, the colours
-// pull apart, and snow and scanlines come up over it, worst along the
-// tracking band at the bottom. Off, the frame goes straight through, and
-// the copy of it the effect bends isn't drawn.
+// While the scene's travelling to another time (./jump.ts), the frame goes
+// low-fi, like an old television: the picture wobbles side to side in
+// bands with a jitter on every line, the colours pull apart and wash out,
+// and snow and scanlines come up over it. Nothing rolls or scrolls
+// vertically. Off, the frame goes straight through, and the copy of
+// it the effect reads isn't drawn.
 
 /** 0 for a clean picture, 1 for the worst of it. */
 const strength = uniform(0);
 
-/** Seconds, wrapped, for the noise to move by. */
+/** Seconds, wrapped, for the wobble to move by. */
 const time = uniform(0);
-
-/** How far the picture's rolled, in frame heights (only its fraction shows). */
-const roll = uniform(0);
 
 /** A new frame of snow 60 times a second, wrapped. */
 const frame = uniform(0);
@@ -49,31 +41,21 @@ const frame = uniform(0);
 const RISE = 0.15;
 const FALL = 0.4;
 
-/** Frame heights a second the picture rolls at full strength. */
-const ROLL_SPEED = 0.35;
-
 /** Smooth noise along `x`, about -1..1; `seed` picks a different line of it. */
 const noise = (x, seed: number) => mx_noise_float(vec2(x, seed));
 
-/** The frame `screen` (an rtt of it), bent by `strength`. */
+/** The frame `screen` (an rtt of it), made low-fi by `strength`. */
 function distort(screen) {
   const s = strength;
   const at = uv();
 
-  // Now and then the picture jumps a little, then settles.
-  const jerking = step(0.5, noise(time.mul(1.7), 1));
-  const jerk = jerking.mul(noise(time.mul(40), 2)).mul(s.mul(0.04));
-  const y = fract(at.y.add(roll).add(jerk));
-
-  // The tracking band at the bottom: lines torn sideways.
-  const band = smoothstep(0.12, 0, y).mul(s);
+  const y = at.y;
 
   // Wide, slow bands of sideways wobble, and a jitter on every line.
   const line = floor(y.mul(240)).add(frame.mul(1031));
   const fuzz = hash(line).sub(0.5).mul(0.004);
   const wobble = noise(y.mul(4).add(time.mul(0.9)), 3).mul(0.012);
-  const tear = noise(y.mul(90).add(time.mul(25)), 4).mul(band.mul(0.06));
-  const x = at.x.add(wobble.add(fuzz).mul(s)).add(tear);
+  const x = at.x.add(wobble.add(fuzz).mul(s));
 
   // Red and blue pulled either way, more where it wobbles.
   const split = s.mul(0.003).add(abs(wobble).mul(0.4).mul(s));
@@ -86,7 +68,7 @@ function distort(screen) {
   const grey = dot(picture, vec3(0.2126, 0.7152, 0.0722));
   picture.assign(mix(picture, vec3(grey), s.mul(0.35)));
 
-  // Snow, on the picture and over it: thickest in the tracking band.
+  // Snow, on the picture and over it.
   const pixel = floor(screenCoordinate.xy);
 
   const snow = hash(
@@ -94,38 +76,22 @@ function distort(screen) {
   );
 
   picture.assign(
-    picture
-      .mul(snow.sub(0.5).mul(s.mul(0.6)).add(1))
-      .add(snow.mul(s.mul(0.03).add(band.mul(0.25))))
+    picture.mul(snow.sub(0.5).mul(s.mul(0.6)).add(1)).add(snow.mul(s.mul(0.03)))
   );
 
-  // Scanlines, fixed to the screen, and a dark bar where the frames meet as
-  // it rolls.
+  // Scanlines, fixed to the screen.
   const scan = sin(screenCoordinate.y.mul(Math.PI * (2 / 3)))
     .mul(0.5)
     .add(0.5);
 
-  const seam = smoothstep(0, 0.025, min(y, float(1).sub(y)));
-
-  // A broad shadow drifting up the screen.
-  const shadow = exp(
-    fract(at.y.sub(time.mul(0.23)))
-      .sub(0.5)
-      .pow(2)
-      .mul(-40)
-  );
-
-  const shade = float(1)
-    .sub(scan.mul(0.3).mul(s))
-    .mul(mix(float(1), seam, s))
-    .mul(float(1).sub(shadow.mul(0.25).mul(s)));
+  const shade = float(1).sub(scan.mul(0.3).mul(s));
 
   return vec4(picture.mul(shade), 1);
 }
 
 /**
  * The frame's last pass: `output` straight through, or while travelling,
- * a copy of it bent as a TV losing its signal. `update` each frame before
+ * a low-fi copy of it, snowy and scanlined. `update` each frame before
  * rendering; `dispose` with the pipeline.
  */
 export function tvScreen(output) {
@@ -162,10 +128,6 @@ export function tvScreen(output) {
       if (!on && strength.value < 0.002) strength.value = 0;
 
       time.value = (time.value + delta) % 1000;
-      // Clearing, the picture's caught back on the nearest whole frame.
-      roll.value = on
-        ? (roll.value + delta * ROLL_SPEED * strength.value ** 2) % 1
-        : roll.value + (Math.round(roll.value) - roll.value) * ease;
       frame.value = Math.floor(performance.now() / (1000 / 60)) % 1000;
       // The copy's only drawn while it's shown.
       screen.autoUpdate = strength.value > 0;
