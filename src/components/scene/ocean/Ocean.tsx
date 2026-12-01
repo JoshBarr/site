@@ -8,6 +8,7 @@ import {
   Mesh,
   MeshBasicNodeMaterial,
   NoColorSpace,
+  RedFormat,
   Texture,
   TextureLoader,
   Vector2,
@@ -853,6 +854,8 @@ export function Ocean({
 
   const { simulation, mesh, mirror, calm, kept, sheet } = useMemo(() => {
     for (const map of [water, coast]) {
+      // Greys, read for .r: one byte a texel, where the image would be four.
+      map.format = RedFormat;
       map.colorSpace = NoColorSpace;
       // Row 0 is the northern edge, matching world -z.
       map.flipY = false;

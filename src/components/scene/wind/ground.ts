@@ -18,7 +18,7 @@ import {
   vec2,
 } from "three/tsl";
 import type { TileIndex } from "../terrain/manifest";
-import type { TileCache } from "../terrain/TileCache";
+import { decodeHeight, type TileCache } from "../terrain/TileCache";
 import { verticalScale } from "../terrain/Terrain";
 
 /**
@@ -96,7 +96,7 @@ export function groundHeight(
   index: TileIndex,
   xz
 ) {
-  const { rootSize, tileCells, apron } = index.manifest;
+  const { rootSize, tileCells, apron, encoding } = index.manifest;
   const last = index.samples - 1;
   const cellSize = rootSize / lookup.cells;
 
@@ -115,10 +115,13 @@ export function groundHeight(
   const f = t.sub(i);
 
   const load = (offset: [number, number]) =>
-    textureLoad(
-      heights,
-      ivec2(clamp(i.add(vec2(...offset)), vec2(0), vec2(last)))
-    ).depth(slot).r;
+    decodeHeight(
+      textureLoad(
+        heights,
+        ivec2(clamp(i.add(vec2(...offset)), vec2(0), vec2(last)))
+      ).depth(slot),
+      encoding
+    );
 
   const height = mix(
     mix(load([0, 0]), load([1, 0]), f.x),

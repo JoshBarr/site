@@ -1,7 +1,9 @@
 import {
   ComputeNode,
+  FloatType,
   HalfFloatType,
   LinearFilter,
+  RedFormat,
   Storage3DTexture,
   Vector2,
   WebGPURenderer,
@@ -145,11 +147,20 @@ export function createSunward(
  * has the cloud toward the sun past the first of them (optical depth, in
  * density × m) at p, and whether p's in the map at all; `update` keeps it.
  */
-export function createSunDepth(lightSteps: number) {
+export function createSunDepth(lightSteps: number, filterable32: boolean) {
   const { low, mid } = cloudLayers;
   const volume = new Storage3DTexture(SIZE, SIZE, SLICES);
 
-  volume.type = HalfFloatType;
+  // One channel's read. A single float where 32-bit floats can be filtered
+  // (half the bytes of four halves); without, r16float can't be written
+  // from compute in core WebGPU, so it stays four halves.
+  if (filterable32) {
+    volume.format = RedFormat;
+    volume.type = FloatType;
+  } else {
+    volume.type = HalfFloatType;
+  }
+
   volume.magFilter = volume.minFilter = LinearFilter;
   volume.generateMipmaps = false;
 

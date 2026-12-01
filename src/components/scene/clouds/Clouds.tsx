@@ -337,7 +337,12 @@ export function Clouds({
       // The cloud toward the sun, worked out ahead where there's compute to
       // (?off=sunmap marches it, as the WebGL fallback does).
       const sunMap =
-        webgpu && SUN_MAP ? createSunDepth(quality.lightSteps) : null;
+        webgpu && SUN_MAP
+          ? createSunDepth(
+              quality.lightSteps,
+              renderer.hasFeature("float32-filterable")
+            )
+          : null;
 
       const cloudNode = createCloudNode({
         depth: scenePass.getTextureNode("depth"),

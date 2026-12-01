@@ -1,8 +1,10 @@
 // Fetches and decodes terrain tiles off the main thread.
-// Request: { id, url, offset, scale }
-// Response: { id, heights: Float32Array, ground: Uint8Array, roads: Uint8Array }
+// Request: { id, url }
+// Response: { id, heights: Uint8Array, ground: Uint8Array, roads: Uint8Array }
 //   | { id, error: string }
 //
+// heights is each sample's encoded height as it came, high byte then low:
+// the GPU keeps them so, two bytes a sample (see TileCache's `texture`).
 // ground interleaves relief (0..254, 127 level) and building cover (0 or 255).
 // roads is each sample's distance from the nearest kerb, from the grey rows
 // stacked under the heights on finer tiles (see ROAD_ZERO in build_tiles.py);
@@ -11,14 +13,12 @@
 interface DecodeRequest {
   id: number;
   url: string;
-  offset: number;
-  scale: number;
 }
 
 let canvas: OffscreenCanvas | null = null;
 let ctx: OffscreenCanvasRenderingContext2D | null = null;
 
-async function decode({ url, offset, scale }: DecodeRequest) {
+async function decode({ url }: DecodeRequest) {
   const response = await fetch(url);
 
   if (!response.ok) {
@@ -47,13 +47,13 @@ async function decode({ url, offset, scale }: DecodeRequest) {
   const rgba = ctx.getImageData(0, 0, width, height).data;
   // Square without streets, twice as tall with them.
   const samples = width * width;
-  const heights = new Float32Array(samples);
+  const heights = new Uint8Array(samples * 2);
   const ground = new Uint8Array(samples * 2);
   const roads = new Uint8Array(samples).fill(255);
 
-  for (let i = 0; i < heights.length; i++) {
-    const q = (rgba[i * 4] << 8) | rgba[i * 4 + 1];
-    heights[i] = q / scale - offset;
+  for (let i = 0; i < samples; i++) {
+    heights[i * 2] = rgba[i * 4];
+    heights[i * 2 + 1] = rgba[i * 4 + 1];
     // B packs 7 bits of relief over a building bit.
     const b = rgba[i * 4 + 2];
     ground[i * 2] = (b >> 1) * 2;

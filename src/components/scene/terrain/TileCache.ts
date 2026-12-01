@@ -1,7 +1,6 @@
 import {
   DataArrayTexture,
   LinearFilter,
-  FloatType,
   NearestFilter,
   RedFormat,
   RGFormat,
@@ -26,6 +25,20 @@ function bspline(f: number, out: Float64Array) {
   out[3] = f3 / 6;
 }
 
+/**
+ * TSL: a height (metres, unscaled) from a texel of TileCache's `texture`,
+ * whose R and G hold the tile's encoded height, high byte then low.
+ */
+export function decodeHeight(
+  texel: any,
+  { offset, scale }: { offset: number; scale: number }
+) {
+  return texel.r
+    .mul((255 * 256) / scale)
+    .add(texel.g.mul(255 / scale))
+    .sub(offset);
+}
+
 const wu = new Float64Array(4);
 const wv = new Float64Array(4);
 
@@ -38,6 +51,11 @@ const PINNED_LEVEL = 1;
  * important ones and evicts least-recently-used layers.
  */
 export class TileCache {
+  /**
+   * Each sample's encoded height, as the tiles carry it: high byte (R) then
+   * low (G), two bytes a sample against a float's four, and exact. Read it
+   * with decodeHeight().
+   */
   readonly texture: DataArrayTexture;
   /**
    * In the same layers: relief (R; ridges and gullies, 0.5 level) and
@@ -51,7 +69,7 @@ export class TileCache {
   version = 0;
 
   /** What `texture` and `ground` hold, slot after slot. */
-  private heights: Float32Array;
+  private heights: Uint8Array;
   private grounds: Uint8Array;
   private roadFields: Uint8Array;
 
@@ -75,7 +93,7 @@ export class TileCache {
   private callbacks = new Map<
     number,
     (result: {
-      heights?: Float32Array;
+      heights?: Uint8Array;
       ground?: Uint8Array;
       roads?: Uint8Array;
       error?: string;
@@ -91,11 +109,11 @@ export class TileCache {
     this.maxInFlight = workers * 2;
 
     const size = index.samples;
-    this.heights = new Float32Array(size * size * slots);
+    this.heights = new Uint8Array(size * size * 2 * slots);
 
     this.texture = new DataArrayTexture(this.heights, size, size, slots);
-    this.texture.format = RedFormat;
-    this.texture.type = FloatType;
+    this.texture.format = RGFormat;
+    this.texture.type = UnsignedByteType;
     this.texture.magFilter = NearestFilter;
     this.texture.minFilter = NearestFilter;
     this.texture.generateMipmaps = false;
@@ -142,7 +160,7 @@ export class TileCache {
    */
   heightAt(x: number, z: number): number | undefined {
     const { manifest, samples } = this.index;
-    const { rootSize, tileCells, apron } = manifest;
+    const { rootSize, tileCells, apron, encoding } = manifest;
     const data = this.heights;
     const last = samples - 1;
 
@@ -168,12 +186,13 @@ export class TileCache {
         const row = base + Math.min(Math.max(j + b - 1, 0), last) * samples;
 
         for (let a = 0; a < 4; a++) {
-          const column = Math.min(Math.max(i + a - 1, 0), last);
-          height += data[row + column] * wu[a] * wv[b];
+          const at = (row + Math.min(Math.max(i + a - 1, 0), last)) * 2;
+          height += ((data[at] << 8) | data[at + 1]) * wu[a] * wv[b];
         }
       }
 
-      return height;
+      // The weights come to 1, so the encoding's undone once, on the sum.
+      return height / encoding.scale - encoding.offset;
     }
 
     return undefined;
@@ -365,7 +384,6 @@ export class TileCache {
 
   private load(tile: TileInfo) {
     const key = tileKey(tile.level, tile.x, tile.y);
-    const { offset, scale } = this.index.manifest.encoding;
     const id = this.nextId++;
 
     const url = new URL(
@@ -390,13 +408,13 @@ export class TileCache {
 
     const worker = this.workers[this.nextWorker];
     this.nextWorker = (this.nextWorker + 1) % this.workers.length;
-    worker.postMessage({ id, url, offset, scale });
+    worker.postMessage({ id, url });
   }
 
   private store(
     key: number,
     tile: TileInfo,
-    heights: Float32Array,
+    heights: Uint8Array,
     ground: Uint8Array,
     roads: Uint8Array
   ) {

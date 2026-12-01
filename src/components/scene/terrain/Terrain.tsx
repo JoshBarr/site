@@ -45,7 +45,7 @@ import {
   vec4,
 } from "three/tsl";
 import { TERRAIN_URL, TileIndex, nztmToWorld } from "./manifest";
-import { TileCache } from "./TileCache";
+import { decodeHeight, TileCache } from "./TileCache";
 import { DrawNode, selectLevel, selectNodes } from "./quadtree";
 import { REFLECTION_LAYER, SHADOW_LAYER, shadowCasters } from "../environment";
 import {
@@ -261,7 +261,7 @@ function createMaterial(
     };
   }
 ) {
-  const { tileCells, apron } = index.manifest;
+  const { tileCells, apron, encoding } = index.manifest;
   const last = index.samples - 1;
 
   // originX, originZ, size, slot
@@ -276,13 +276,17 @@ function createMaterial(
   const texel = tileB.xy.add(local.mul(tileB.z)).mul(tileCells).add(apron);
 
   const load = (t) =>
-    textureLoad(heights, ivec2(clamp(t, vec2(0), vec2(last)))).depth(slot).r;
+    decodeHeight(
+      textureLoad(heights, ivec2(clamp(t, vec2(0), vec2(last)))).depth(slot),
+      encoding
+    );
 
   /**
    * Height and its gradient (per texel) at a continuous texel coordinate.
    * Cubic B-spline over a 4x4 neighbourhood: smooth and with continuous
    * slopes, so no texel grid shows in the shading or along the coast.
-   * Float textures aren't filterable everywhere, so this filters by hand.
+   * Heights are split across two bytes, which the GPU can't filter, so this
+   * filters by hand.
    */
   const sample = (t) => {
     const i = floor(t);
