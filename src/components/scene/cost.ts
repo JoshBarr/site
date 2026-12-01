@@ -24,6 +24,8 @@ interface CostParts {
   sunMap?: object | null;
   sea?: { simulation: object | null; mirror: object };
   controls?: object;
+  /** Shadow maps outside the scene's lights (see cost.mjs). */
+  shadows?: { near: object; mid: object };
 }
 
 declare global {

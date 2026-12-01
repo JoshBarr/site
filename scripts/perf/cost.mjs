@@ -86,6 +86,9 @@ const OBJECTS = [
  * is shaded the same): run in the page with `C`, what ?cost handed over.
  * Each returns how to put it back.
  */
+const hold = (name) =>
+  `const s = C.shadows?.${name}; if (!s) return null; const auto = s.autoUpdate; s.autoUpdate = false; Object.defineProperty(s, "needsUpdate", { configurable: true, get: () => false, set() {} }); return () => { delete s.needsUpdate; s.needsUpdate = true; s.autoUpdate = auto; };`;
+
 const PASSES = {
   "(nothing)": `return () => {};`,
   "cloud march": `const n = C.clouds; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
@@ -97,6 +100,9 @@ const PASSES = {
   "haze volume": `const v = C.volume; if (!v) return null; const f = v.update; v.update = () => true; return () => { v.update = f; };`,
   "sea waves": `const s = C.sea?.simulation; if (!s) return null; const f = s.update; s.update = () => {}; return () => { s.update = f; };`,
   "sea mirror": `const n = C.sea?.mirror; if (!n) return null; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
+  // Held as last rendered: three re-renders a map only when it's asked to.
+  "near shadow": hold("near"),
+  "mid shadow": hold("mid"),
   "shadow maps": `const lights = []; C.scene.traverse((o) => { if (o.isLight && o.castShadow && o.shadow) lights.push([o.shadow, o.shadow.autoUpdate]); }); for (const [s] of lights) { s.autoUpdate = false; s.needsUpdate = false; } return () => { for (const [s, auto] of lights) s.autoUpdate = auto; };`,
 };
 

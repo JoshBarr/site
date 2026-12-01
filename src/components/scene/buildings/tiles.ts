@@ -482,13 +482,16 @@ const projScreen = new Matrix4();
 const widened = new Matrix4();
 const cameraPosition = new Vector3();
 
-function setBox(tile: BuildingTile) {
+/** A tile's buildings' bounds, ground to roofs, into `out`. */
+export function tileBounds(tile: BuildingTile, out: Box3) {
   const b = tile.bounds;
-  box.min.set(b.minX, b.minGround * VERTICAL_SCALE - 50, b.minZ);
-  box.max.set(b.maxX, b.maxGround * VERTICAL_SCALE + b.maxRel, b.maxZ);
+  out.min.set(b.minX, b.minGround * VERTICAL_SCALE - 50, b.minZ);
+  out.max.set(b.maxX, b.maxGround * VERTICAL_SCALE + b.maxRel, b.maxZ);
 
-  return box;
+  return out;
 }
+
+const setBox = (tile: BuildingTile) => tileBounds(tile, box);
 
 /**
  * Walks the tile tree from the coarsest level, choosing tiles to draw by

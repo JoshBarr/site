@@ -1,8 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { NEAR_SHADOW_LAYER, REFLECTION_LAYER } from "../environment";
+import { Box3, Frustum } from "three/webgpu";
+import {
+  MID_SHADOW_LAYER,
+  midShadowCasters,
+  NEAR_SHADOW_LAYER,
+  REFLECTION_LAYER,
+} from "../environment";
 import { addLoadingSource, hasFirstViewLoaded, track } from "../loading";
-import { castsNearShadow } from "../landmarks/nearShadow";
+import {
+  castsNearShadow,
+  midShadowFrustum,
+  nearShadowFrustum,
+} from "../landmarks/nearShadow";
 import { canMultiDraw } from "../multiDraw";
 import { MIRROR_WIDE } from "../ocean/keptMirror";
 import { useRenderer } from "../renderer";
@@ -12,8 +22,8 @@ import { TileIndex } from "../terrain/manifest";
 import { createLightsMaterial } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
 import { createBuildingMaterial, windowLights, windowsLit } from "./material";
-import { PooledBuildings, PoolRange } from "./pool";
-import { BuildingCache, selectTiles, TileObjects } from "./tiles";
+import { PooledBuildings, PoolRange, TileDraw } from "./pool";
+import { BuildingCache, selectTiles, tileBounds, TileObjects } from "./tiles";
 import { fillWeathering } from "./weathering";
 
 export interface BuildingsQuality {
@@ -135,6 +145,10 @@ export function Buildings({
  */
 const MIRRORED_UNTIL = 1;
 
+const bounds = new Box3();
+const nearFrustum = new Frustum();
+const midFrustum = new Frustum();
+
 function BuildingTiles({
   index,
   quality,
@@ -159,7 +173,10 @@ function BuildingTiles({
     const cache = new BuildingCache(index, material, lightsMaterial, {
       maxTriangles: quality.maxTriangles,
       setup: ({ mesh, lights }) => {
-        if (mesh) castsNearShadow(mesh);
+        if (mesh) {
+          castsNearShadow(mesh);
+          mesh.layers.enable(MID_SHADOW_LAYER);
+        }
 
         // The lights are in the sea's mirror always; the buildings by the
         // frame (see MIRRORED_UNTIL).
@@ -212,8 +229,12 @@ function BuildingTiles({
   const wide = quality.reflections ? MIRROR_WIDE : 1;
   const beside = useRef(new Set<BuildingTile>());
   const mirrorOnly = useRef(new Set<TileObjects>());
+
   /** The pooled tiles shown this frame, and how far each is: nearest first. */
-  const pooled = useRef<{ range: PoolRange; seen: boolean; far: number }[]>([]);
+  const pooled = useRef<(TileDraw & { range: PoolRange; far: number })[]>([]);
+
+  /** What's cast into the mid shadow map, summed up, last frame. */
+  const midSum = useRef(0);
 
   // With the vertical scale filled in per frame.
   const options = useMemo(() => ({ ...quality, wide }), [quality, wide]);
@@ -241,6 +262,12 @@ function BuildingTiles({
     mirrorOnly.current.clear();
     order.length = 0;
 
+    // Each shadow map takes the tiles in its square, in view or beside it.
+    nearShadowFrustum(nearFrustum);
+    midShadowFrustum(midFrustum);
+    const midOn = !switchedOff("midshadow");
+    let sum = 0;
+
     for (const tile of selected.current) {
       const objects = cache.use(tile);
 
@@ -251,15 +278,32 @@ function BuildingTiles({
 
       if (only) mirrorOnly.current.add(objects);
 
+      tileBounds(tile, bounds);
+      const mid = midOn && midFrustum.intersectsBox(bounds);
+
+      // Its place stands for it: a tile's the only one at its level there.
+      if (mid) {
+        sum += Math.round(tile.minX) * 3 + Math.round(tile.minZ) * 7;
+        sum += tile.level * 11 + 1;
+      }
+
       if (objects.range) {
         const dx = (tile.minX + tile.maxX) / 2 - camera.position.x;
         const dz = (tile.minZ + tile.maxZ) / 2 - camera.position.z;
         order.push({
           range: objects.range,
           seen: !only,
+          mirrored: false,
+          near: !only && nearFrustum.intersectsBox(bounds),
+          mid,
           far: dx * dx + dz * dz,
         });
       }
+    }
+
+    if (sum !== midSum.current) {
+      midSum.current = sum;
+      midShadowCasters.version++;
     }
 
     for (const objects of visible.current) {
@@ -302,7 +346,11 @@ function BuildingTiles({
       order.sort((a, b) => a.far - b.far);
       pool.begin();
 
-      for (const { range, seen } of order) pool.draw(range, seen, mirrored);
+      for (const draw of order) {
+        draw.mirrored = mirrored;
+        pool.draw(draw.range, draw);
+      }
+
       pool.end();
     }
 

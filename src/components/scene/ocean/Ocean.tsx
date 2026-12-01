@@ -58,14 +58,12 @@ import {
 import { TERRAIN_URL, TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import {
-  cloudShadow,
-  nearShadow,
   REFLECTION_LAYER,
   seaLevel,
   skylight,
   sunDirection,
   sunIntensity,
-  sunShadow,
+  sunlit,
 } from "../environment";
 import { COAST_URL, openSea } from "../farland/coast";
 import { clearTo, earthDrop } from "../farland/air";
@@ -555,10 +553,7 @@ function createMaterial(
   // In a hill's, a ship's or a cloud's shadow the sun's glint and direct light
   // go; skylight stays, so the body of the water only dims and its reflection
   // barely changes.
-  // SAFETY: shadow() makes a float node; see environment.ts.
-  const lit = float(sunShadow as any)
-    .mul(nearShadow as any)
-    .mul(cloudShadow);
+  const lit = sunlit;
 
   // The sun's glint off each facet that mirrors it.
   const sparkle = sunSparkle(sunAmount);

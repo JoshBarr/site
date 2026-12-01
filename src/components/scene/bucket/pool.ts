@@ -23,14 +23,7 @@ import {
   vec2,
   vec3,
 } from "three/tsl";
-import {
-  cloudShadow,
-  nearShadow,
-  skylight,
-  sunDirection,
-  sunIntensity,
-  sunShadow,
-} from "../environment";
+import { skylight, sunDirection, sunIntensity, sunlit } from "../environment";
 import { hazeColor } from "../haze";
 import { WATER_LEVEL } from "./layout";
 import { MALL_BEARING, POOL, toLocal } from "./site";
@@ -144,10 +137,7 @@ export function createPoolMaterial({
   const fresnel = float(0.02).add(pow(float(1).sub(facing), 5).mul(0.98));
   const reflected = reflect(view.negate(), normal);
 
-  // SAFETY: shadow() makes a float node; see environment.ts.
-  const lit = float(sunShadow as any)
-    .mul(nearShadow as any)
-    .mul(cloudShadow);
+  const lit = sunlit;
 
   const irradiance = sunIntensity
     .mul(3)

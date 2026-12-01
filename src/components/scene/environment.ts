@@ -2,14 +2,22 @@ import {
   Color,
   DirectionalLight,
   HemisphereLight,
+  Matrix4,
   Vector3,
 } from "three/webgpu";
 import {
   BasicShadowFilter,
+  Fn,
+  If,
+  abs,
   float,
+  max,
+  mix,
   positionWorld,
   shadow,
+  smoothstep,
   uniform,
+  vec4,
 } from "three/tsl";
 import { createCloudShadowMap } from "./clouds/shadow";
 
@@ -159,6 +167,15 @@ export const POOL_LAYER = 4;
 export const KEPT_MIRROR_LAYER = 5;
 
 /**
+ * The buildings again, for the mid shadow map alone: it takes them out past
+ * the near map's square, where only the terrain's map reached before.
+ */
+export const MID_SHADOW_LAYER = 6;
+
+/** Bumped when what casts into the mid shadow map changes. */
+export const midShadowCasters = { version: 0 };
+
+/**
  * Both shadow maps' resolution, half on touch screens. Set here, before three
  * first builds the maps, and never changed: three resizes a map by destroying
  * its depth texture mid-frame, and a draw still bound to the old one fails
@@ -179,7 +196,7 @@ sunLight.shadow.mapSize.setScalar(SHADOW_MAP_SIZE);
  * the light; self-shaded ones like the water sample it directly. One node, so
  * one shadow map, rendered once.
  */
-export const sunShadow = shadow(sunLight, sunLight.shadow);
+const sunShadow = shadow(sunLight, sunLight.shadow);
 
 /**
  * Filters a light's shadow with one hardware-filtered tap (the depth compare
@@ -200,24 +217,77 @@ function filterOnce(light: DirectionalLight) {
 filterOnce(sunLight);
 
 /**
- * Stands in for the sun to cast the near shadow map. Never added to the
- * scene, so it lights nothing; whoever owns the casters aims and fits it.
+ * A map that stands in for the sun, never added to the scene, so it lights
+ * nothing: whoever owns its casters aims and fits it.
  */
-export const nearShadowLight = new DirectionalLight();
+function standIn(layer: number) {
+  const light = new DirectionalLight();
+  light.shadow.camera.layers.set(layer);
+  light.shadow.mapSize.setScalar(SHADOW_MAP_SIZE);
+  light.shadow.autoUpdate = false;
+  // Once, empty, so it reads as lit until something fits it.
+  light.shadow.needsUpdate = true;
+  filterOnce(light);
 
-nearShadowLight.shadow.camera.layers.set(NEAR_SHADOW_LAYER);
+  return light;
+}
 
-nearShadowLight.shadow.mapSize.setScalar(SHADOW_MAP_SIZE);
+/** Casts the near shadow map: fine, following the view, everything in it. */
+export const nearShadowLight = standIn(NEAR_SHADOW_LAYER);
 
-nearShadowLight.shadow.autoUpdate = false;
+/** The near map's shadow factor (1 lit, 0 shadowed). */
+const nearShadow = shadow(nearShadowLight, nearShadowLight.shadow);
 
-// Once, empty, so it reads as lit until something fits it.
-nearShadowLight.shadow.needsUpdate = true;
+/**
+ * Casts the mid shadow map: the buildings alone, over what's in view out to
+ * several kilometres, coarser and re-rendered only as they or its fit
+ * change (see ./landmarks/nearShadow.ts).
+ */
+export const midShadowLight = standIn(MID_SHADOW_LAYER);
 
-/** The near map's shadow factor, for lit and self-shaded materials alike. */
-export const nearShadow = shadow(nearShadowLight, nearShadowLight.shadow);
+/** The mid map's shadow factor. */
+const midShadow = shadow(midShadowLight, midShadowLight.shadow);
 
-filterOnce(nearShadowLight);
+/**
+ * World to the near map's clip space, as last fitted: where a surface is in
+ * its square (−1 to 1 across). Identity until it's fitted, which puts
+ * everything outside it.
+ */
+export const nearShadowClip = uniform(new Matrix4());
+
+// SAFETY: shadow() makes a float node, the light's shadow factor; it's typed
+// as a ShadowNode, which TSL's operators don't take.
+const nearFactor = float(nearShadow as any);
+
+// SAFETY: as nearFactor.
+const midFactor = float(midShadow as any);
+
+/** How far in from the near square's edge the mid map takes over, of half. */
+const HANDOVER = 0.08;
+
+/**
+ * The near map inside its square and the mid map outside it, handed over
+ * across a band at its edge so the line between them doesn't show. Both
+ * maps hold the buildings, so multiplied they'd darken the near square with
+ * the mid map's coarse edges; branched, a surface looks up only the one
+ * (both in the band).
+ */
+const localShadow = Fn(() => {
+  const across = nearShadowClip.mul(vec4(positionWorld, 1)).xy;
+  const edge = max(abs(across.x), abs(across.y));
+  const near = float(1).sub(smoothstep(1 - HANDOVER, 1, edge));
+  const lit = float(1).toVar();
+
+  If(near.greaterThan(0), () => {
+    lit.assign(nearFactor);
+  });
+
+  If(near.lessThan(1), () => {
+    lit.assign(mix(midFactor, lit, near));
+  });
+
+  return lit;
+})();
 
 /**
  * The sun let through the clouds at a surface (1 clear, 0 shadowed). With
@@ -228,11 +298,17 @@ filterOnce(nearShadowLight);
  */
 export const cloudShadowMap = createCloudShadowMap(sunDirection);
 
-export const cloudShadow = cloudShadowMap.sample(positionWorld);
+const cloudShadow = cloudShadowMap.sample(positionWorld);
 
-// Lit materials get all three; outside the near map's square it reads as lit.
-// SAFETY: shadow() makes a float node, the light's shadow factor; it's typed
-// as a ShadowNode, which TSL's operators don't take.
-sunLight.shadow.shadowNode = float(sunShadow as any)
-  .mul(nearShadow as any)
+/**
+ * The sun at a surface, every shadow on it: the terrain's (the sun's own
+ * map), the buildings' and the small things' (near or mid), the clouds'.
+ * Lit materials get it through the light; self-shaded ones (the water)
+ * multiply it in themselves.
+ */
+// SAFETY: as above.
+export const sunlit = float(sunShadow as any)
+  .mul(localShadow)
   .mul(cloudShadow);
+
+sunLight.shadow.shadowNode = sunlit;

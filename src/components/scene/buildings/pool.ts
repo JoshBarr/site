@@ -5,7 +5,11 @@ import {
   Material,
   Mesh,
 } from "three/webgpu";
-import { NEAR_SHADOW_LAYER, REFLECTION_LAYER } from "../environment";
+import {
+  MID_SHADOW_LAYER,
+  NEAR_SHADOW_LAYER,
+  REFLECTION_LAYER,
+} from "../environment";
 import { DrawList, POOLED_ORDER, RangePool } from "../multiDraw";
 
 // Every building tile as one object a pass, not one a tile: each tile's
@@ -34,6 +38,14 @@ export interface PoolRange {
   indices: number;
 }
 
+/** Where a tile's drawn this frame (see PooledBuildings.draw). */
+export interface TileDraw {
+  seen: boolean;
+  mirrored: boolean;
+  near: boolean;
+  mid: boolean;
+}
+
 /** Vertices and indices the buffers start with; each doubles as it fills. */
 const FIRST_VERTICES = 1 << 19;
 const FIRST_INDICES = 1 << 21;
@@ -53,6 +65,7 @@ export class PooledBuildings {
   private readonly main: View;
   private readonly mirror?: View;
   private readonly shadow: View;
+  private readonly midShadow: View;
   private readonly vertices = new RangePool(0);
   private readonly indices = new RangePool(0);
   private positions = new Float32Array(0);
@@ -72,10 +85,12 @@ export class PooledBuildings {
     this.shadow = this.createView(material, NEAR_SHADOW_LAYER);
     this.shadow.mesh.castShadow = true;
     this.shadow.mesh.receiveShadow = true;
+    this.midShadow = this.createView(material, MID_SHADOW_LAYER);
+    this.midShadow.mesh.castShadow = true;
     this.mirror = mirrored
       ? this.createView(material, REFLECTION_LAYER)
       : undefined;
-    this.views.push(this.main, this.shadow);
+    this.views.push(this.main, this.shadow, this.midShadow);
 
     if (this.mirror) this.views.push(this.mirror);
     this.resize(FIRST_VERTICES, FIRST_INDICES);
@@ -197,15 +212,16 @@ export class PooledBuildings {
   }
 
   /**
-   * A tile this frame: in the view and the near shadow map if `seen` (not
-   * only past the view's sides, for the mirror), and in the mirror if
-   * `mirrored`.
+   * A tile this frame: in the view if `seen` (not only past the view's
+   * sides, for the mirror), in the mirror if `mirrored`, and in the near
+   * and mid shadow maps if they take it in.
    */
-  draw({ index, indices }: PoolRange, seen: boolean, mirrored: boolean) {
-    if (seen) {
-      this.main.list.push(index, indices, 0, 1);
-      this.shadow.list.push(index, indices, 0, 1);
-    }
+  draw({ index, indices }: PoolRange, { seen, mirrored, near, mid }: TileDraw) {
+    if (seen) this.main.list.push(index, indices, 0, 1);
+
+    if (near) this.shadow.list.push(index, indices, 0, 1);
+
+    if (mid) this.midShadow.list.push(index, indices, 0, 1);
 
     if (mirrored) this.mirror?.list.push(index, indices, 0, 1);
   }

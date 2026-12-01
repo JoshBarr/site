@@ -17,15 +17,13 @@ import {
   vec3,
 } from "three/tsl";
 import {
-  cloudShadow,
-  nearShadow,
   seaLevel,
   skyBrightness,
   skylight,
   skyZenith,
   sunDirection,
   sunIntensity,
-  sunShadow,
+  sunlit,
 } from "../environment";
 import { hazeColor } from "../haze";
 import {
@@ -161,10 +159,7 @@ function createWaterMaterial({
   const fresnel = float(0.02).add(pow(float(1).sub(facing), 5).mul(0.98));
   const reflected = reflect(view.negate(), normal);
 
-  // SAFETY: shadow() makes a float node; see environment.ts.
-  const lit = float(sunShadow as any)
-    .mul(nearShadow as any)
-    .mul(cloudShadow);
+  const lit = sunlit;
 
   // Lit like the land, as the sea is.
   const irradiance = sunIntensity

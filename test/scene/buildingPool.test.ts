@@ -6,6 +6,7 @@ import {
   MeshBasicNodeMaterial,
 } from "three/webgpu";
 import {
+  MID_SHADOW_LAYER,
   NEAR_SHADOW_LAYER,
   REFLECTION_LAYER,
 } from "../../src/components/scene/environment";
@@ -79,27 +80,39 @@ describe("pooled buildings", () => {
     expect(attribute(main, "extra")[11]).toBe(2);
   });
 
-  it("draws a tile in the view and the near shadows, and past the sides in the mirror alone", () => {
+  it("draws a tile in the view, the mirror and each shadow map it's in", () => {
     const pool = new PooledBuildings(new MeshBasicNodeMaterial(), true);
     const a = pool.add(tile(4))!;
     const b = pool.add(tile(5))!;
+    const both = { near: true, mid: true };
 
     pool.begin();
-    pool.draw(a, true, true);
-    pool.draw(b, false, true);
+    pool.draw(a, { seen: true, mirrored: true, ...both });
+    // Past the view's sides: in the mirror, and the mid map alone.
+    pool.draw(b, { seen: false, mirrored: true, near: false, mid: true });
     pool.end();
 
     expect(draws(on(pool, 0))).toEqual([[0, 6]]);
     expect(draws(on(pool, NEAR_SHADOW_LAYER))).toEqual([[0, 6]]);
+    expect(draws(on(pool, MID_SHADOW_LAYER))).toEqual([
+      [0, 6],
+      [6, 9],
+    ]);
     expect(draws(on(pool, REFLECTION_LAYER))).toEqual([
       [0, 6],
       [6, 9],
     ]);
 
+    // Out of the near map's square: in the view, not its shadow.
+    pool.begin();
+    pool.draw(a, { seen: true, mirrored: true, near: false, mid: true });
+    pool.end();
+    expect(on(pool, NEAR_SHADOW_LAYER).visible).toBe(false);
+
     // Not mirrored (at night), and nothing past the sides: no mirror draw,
     // and its mesh hidden, or three would draw it once regardless.
     pool.begin();
-    pool.draw(a, true, false);
+    pool.draw(a, { seen: true, mirrored: false, ...both });
     pool.end();
     expect(on(pool, REFLECTION_LAYER).visible).toBe(false);
     expect(on(pool, 0).visible).toBe(true);
@@ -111,6 +124,7 @@ describe("pooled buildings", () => {
     expect(meshes(pool).map((mesh) => mesh.layers.mask)).toEqual([
       1,
       1 << NEAR_SHADOW_LAYER,
+      1 << MID_SHADOW_LAYER,
     ]);
   });
 
