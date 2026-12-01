@@ -3,7 +3,11 @@
 // Tiles can be served from elsewhere (e.g. Vercel Blob) without code changes.
 export const TREES_URL = process.env.NEXT_PUBLIC_TREES_URL ?? "/trees";
 
-/** Bytes per tree: x, z, ground, height << 8 | radius, as u16s. */
+/**
+ * Bytes per tree: x, z, ground, height << 8 | radius, as u16s. The ground
+ * word holds the tree's kind (species.ts) in its top `kindBits`, where the
+ * build's decided it (scripts/trees/build_species.py).
+ */
 export const TREE_BYTES = 8;
 
 export interface TreesManifest {
@@ -18,14 +22,36 @@ export interface TreesManifest {
    * a weighted random order, so any prefix is an even thinning of the tile.
    */
   bands: number[];
-  encoding: {
-    /** As the terrain: metres = q / scale - offset. */
-    ground: { offset: number; scale: number };
-    heightStep: number;
-    radiusStep: number;
-  };
+  encoding: TreeEncoding;
+  /** The kinds the build named, in species.ts's order. */
+  kinds?: string[];
+  /** Changes whenever the tiles are written, for their URLs. */
+  version?: string;
   /** [x, y, count, minGround, maxGround, maxHeight] */
   tiles: [number, number, number, number, number, number][];
+}
+
+export interface TreeEncoding {
+  /** metres = q / scale - offset, q the ground word's low bits. */
+  ground: { offset: number; scale: number };
+  heightStep: number;
+  radiusStep: number;
+  /** Top bits of the ground word holding the tree's kind; none if absent. */
+  kindBits?: number;
+}
+
+/** The ground under a tree, metres, from its ground word. */
+export function groundOf(word: number, encoding: TreeEncoding) {
+  const q = word & (0xffff >> (encoding.kindBits ?? 0));
+
+  return q / encoding.ground.scale - encoding.ground.offset;
+}
+
+/** A tree's kind as the build decided it, or null if it didn't. */
+export function kindOf(word: number, encoding: TreeEncoding) {
+  const bits = encoding.kindBits ?? 0;
+
+  return bits ? word >> (16 - bits) : null;
 }
 
 export interface TreeTile {
@@ -73,12 +99,14 @@ export class TreeIndex {
   }
 
   /**
-   * Versioned by the tile's tree count: tiles are cached for an hour and
-   * served stale for a day after (next.config.ts), so a rebuilt one needs
-   * a new URL to be seen. Unchanged tiles keep theirs.
+   * Versioned by the tile's tree count and the build's version: tiles are
+   * cached for an hour and served stale for a day after (next.config.ts),
+   * so a rebuilt one needs a new URL to be seen.
    */
   url({ x, y, count }: TreeTile, band: number) {
-    return `${TREES_URL}/${band}/${x}/${y}.bin?v=${count}`;
+    const { version } = this.manifest;
+
+    return `${TREES_URL}/${band}/${x}/${y}.bin?v=${count}${version ? `.${version}` : ""}`;
   }
 }
 

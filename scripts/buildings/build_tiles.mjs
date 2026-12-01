@@ -9,10 +9,12 @@
 // run build_tiles.py first. Downloads are cached in .cache/buildings.
 //
 // Past the city (Porirua, the Hutt, Wainuiomata) there are no models; there,
-// OpenStreetMap footprints (LINZ's building outlines) are extruded, flat
-// roofed, to heights from the lidar (build_footprints.py, which writes
-// .cache/buildings/footprints.json). They're all suburban, and left out
-// wherever the council's models stand.
+// OpenStreetMap footprints (LINZ's building outlines) are extruded to
+// heights from the lidar (build_footprints.py, which writes
+// .cache/buildings/footprints.json), with the roof the 1m lidar shows where
+// fit_roofs.mjs could read one (.cache/buildings/roofs.json: single-pitch,
+// gabled or hipped, see roofs.mjs) and flat where not. They're all
+// suburban, and left out wherever the council's models stand.
 //
 // The council's models take in some of the cable car's own structures: its
 // upper line as one long block, and the shelter at Talavera. The scene lays
@@ -43,7 +45,12 @@
 // straight down from the roof's outline to below the ground. The source's
 // walls (window reveals, ledges, balconies) are most of its triangles and
 // none of its silhouette; rebuilt, they're two triangles per roof edge and
-// exactly vertical.
+// exactly vertical. On the finest level, under a sloping roof's edges, they
+// stand in half a metre, under eaves: one face sloping from the roof's edge
+// down and in to the wall's top, two triangles more an edge (see EAVE).
+// The council's models have their walls flush with the roof's edge, and the
+// outline LINZ's footprints have is the roof's too, as the aerial photos see
+// it.
 //
 // Output (public/buildings/):
 //   manifest.json          levels, per-tile bounds, vertex encoding
@@ -90,6 +97,7 @@ import zlib from "node:zlib";
 import draco3d from "draco3d";
 import { MeshoptEncoder, MeshoptSimplifier } from "meshoptimizer";
 import { ShapeUtils, Vector2 } from "three";
+import { ROOF, wingRoofs, wingsOf } from "./roofs.mjs";
 import { createGroundSampler, fromWebMercator, toNztm } from "../lib/geo.mjs";
 import {
   BARING_HEAD,
@@ -106,9 +114,15 @@ const ROOT = path.resolve(
 );
 
 const TERRAIN = path.join(ROOT, "public/terrain");
-const OUT_DIR = path.join(ROOT, "public/buildings");
+
+// BUILDINGS_OUT builds somewhere else, to compare or swap in whole.
+const OUT_DIR = process.env.BUILDINGS_OUT
+  ? path.resolve(process.env.BUILDINGS_OUT)
+  : path.join(ROOT, "public/buildings");
+
 const CACHE_DIR = path.join(ROOT, ".cache/buildings");
 const FOOTPRINTS = path.join(CACHE_DIR, "footprints.json");
+const ROOFS = path.join(CACHE_DIR, "roofs.json");
 const CABLE_CAR = path.join(ROOT, "public/rail/cablecar.json");
 const ROADS = path.join(ROOT, "public/roads/roads.json");
 const RAIL = path.join(ROOT, "public/rail/network.json");
@@ -227,6 +241,36 @@ const WALL_SINK = 2;
 const HIDDEN_PROBE = 0.03;
 const HIDDEN_STEP = 0.05;
 const HIDDEN_SPACING = 0.5;
+
+/**
+ * Eaves, on the finest level: the walls stand EAVE in from a sloping roof's
+ * edge (the outline the council's models and LINZ's footprints have is the
+ * roof's, seen from above), or EAVE_SHARE of a short edge, and none under
+ * one shorter than EAVE_MIN_EDGE (a jog in the outline); a corner where
+ * the walls meet at a sharp angle moves no more than EAVE_MITRE times that.
+ * The eave's underside slopes from the roof's edge to the wall's top, a
+ * FASCIA below it, and faces down, taking the roof's tone. With
+ * EAVES_FASCIA=1 it's a fascia and a soffit instead (twice the triangles,
+ * about 0.2 ms more of the GPU over Newtown, 2026-12-01, for a slightly
+ * crisper edge): a FASCIA deep, its foot out FASCIA_FLARE: enough off
+ * upright that the material gives it no windows, not so far as to give it
+ * the roof's tone (material.ts: |normal.y| about 0.3), and facing a little
+ * up, to the sky, so it shows as a pale line along the roof's edge; then a
+ * soffit back to the wall, which faces down and takes the roof's tone. A roof flatter than EAVE_FLAT (|normal.z|,
+ * about 4°) has a parapet, not eaves; nor do buildings taller than
+ * EAVE_MAX_HEIGHT, m.
+ */
+const EAVE = 0.5;
+const EAVE_SHARE = 0.3;
+const EAVE_MIN_EDGE = 1.2;
+const EAVE_MITRE = 2.5;
+const FASCIA = 0.2;
+const FASCIA_FLARE = 0.065;
+const EAVE_FLAT = 0.9976;
+const EAVE_MAX_HEIGHT = 40;
+
+/** EAVES_FASCIA=1: a fascia and a soffit under each eave, not one face. */
+const EAVES_BEVEL = process.env.EAVES_FASCIA !== "1";
 
 /** Slack for the terrain's vertical exaggeration on sloping sites. */
 const MAX_VERTICAL_SCALE = 1.3;
@@ -675,10 +719,17 @@ function prepareBuilding({ id, soup }) {
  * The building at one level of detail: simplified roof, plus walls from each
  * outline edge down to `bottom` (NZTM height). Where `deckAt(e, n, h)` gives
  * a height instead (over a highway's lanes), the wall stops there, and the
- * roof gets an underside that far down. Returns positions (e, n, h) and
- * triangles wound counter-clockwise seen from outside.
+ * roof gets an underside that far down. With `eaves`, the walls stand in
+ * under each sloping edge of the roof (see eaveOffsets). Returns positions
+ * (e, n, h) and triangles wound counter-clockwise seen from outside.
  */
-function lodMesh(building, { error, islandArea }, bottom, deckAt) {
+function lodMesh(
+  building,
+  { error, islandArea },
+  bottom,
+  deckAt,
+  eaves = false
+) {
   const { positions, local, roof } = building;
 
   const [simplified] = MeshoptSimplifier.simplify(roof, local, 3, 0, error, [
@@ -732,7 +783,7 @@ function lodMesh(building, { error, islandArea }, bottom, deckAt) {
       const edge = edges.get(key);
 
       if (edge) edge.count++;
-      else edges.set(key, { a, b, count: 1 });
+      else edges.set(key, { a, b, count: 1, t });
     }
   }
 
@@ -752,14 +803,84 @@ function lodMesh(building, { error, islandArea }, bottom, deckAt) {
 
   let wallLength = 0;
   let decked = false;
+  // Those the eaves add, over plain walls.
+  let eaveTriangles = 0;
 
-  for (const { a, b, count } of edges.values()) {
-    if (count !== 1 || hidden(out, triangles, roofCount, a, b)) continue;
+  const outline = [...edges.values()].filter(({ count }) => count === 1);
+
+  for (const edge of outline) {
+    edge.hidden = hidden(out, triangles, roofCount, edge.a, edge.b);
+  }
+
+  const offsets =
+    eaves && !deckAt ? eaveOffsets(out, triangles, roofCount, outline) : null;
+
+  // Under an eave: the fascia's foot, tucked in a little; the wall's top,
+  // in under the soffit; and its foot.
+  const fasciaFoot = new Map();
+  const wallTop = new Map();
+  const wallFoot = new Map();
+
+  const at = (map, v, inset, height) => {
+    let id = map.get(v);
+
+    if (id === undefined) {
+      id = out.length / 3;
+      map.set(v, id);
+      out.push(out[v * 3] + inset[0], out[v * 3 + 1] + inset[1], height);
+    }
+
+    return id;
+  };
+
+  for (const { a, b, hidden: inside, eave } of outline) {
+    if (inside) continue;
     const [ax, ay, ah] = out.slice(a * 3, a * 3 + 3);
     const [bx, by, bh] = out.slice(b * 3, b * 3 + 3);
     const length = Math.hypot(bx - ax, by - ay);
 
     wallLength += length;
+
+    const ia = offsets?.get(a);
+    const ib = offsets?.get(b);
+
+    if (eave && (ia || ib)) {
+      // Out from the corner, the opposite way to the wall.
+      const flare = (inset) => {
+        const size = Math.hypot(...inset);
+
+        return size < 1e-6
+          ? [0, 0]
+          : inset.map((c) => (-c / size) * FASCIA_FLARE);
+      };
+
+      const [oa, ob] = [ia ?? [0, 0], ib ?? [0, 0]];
+
+      if (EAVES_BEVEL) {
+        const ta = at(wallTop, a, oa, ah - FASCIA);
+        const tb = at(wallTop, b, ob, bh - FASCIA);
+        const wa = at(wallFoot, a, oa, bottom);
+        const wb = at(wallFoot, b, ob, bottom);
+        // One face from the roof's edge down and in to the wall; the wall.
+        triangles.push(a, tb, b, a, ta, tb);
+        triangles.push(ta, wb, tb, ta, wa, wb);
+        eaveTriangles += 2;
+        continue;
+      }
+
+      const fa = at(fasciaFoot, a, flare(oa), ah - FASCIA);
+      const fb = at(fasciaFoot, b, flare(ob), bh - FASCIA);
+      const ta = at(wallTop, a, oa, ah - FASCIA);
+      const tb = at(wallTop, b, ob, bh - FASCIA);
+      const wa = at(wallFoot, a, oa, bottom);
+      const wb = at(wallFoot, b, ob, bottom);
+      // Fascia, facing out; soffit, facing down; wall, facing out.
+      triangles.push(a, fb, b, a, fa, fb);
+      triangles.push(fa, tb, fb, fa, ta, tb);
+      triangles.push(ta, wb, tb, ta, wa, wb);
+      eaveTriangles += 4;
+      continue;
+    }
 
     // Along the edge in steps, each with its own foot: the ground's, or a
     // deck's over the lanes.
@@ -821,7 +942,7 @@ function lodMesh(building, { error, islandArea }, bottom, deckAt) {
     }
   }
 
-  return { positions: out, triangles, wallLength };
+  return { positions: out, triangles, wallLength, eaveTriangles };
 }
 
 /**
@@ -854,6 +975,111 @@ function hidden(p, triangles, roofCount, a, b) {
   }
 
   return true;
+}
+
+/**
+ * Where the walls stand in under the eaves. An outline edge has an eave
+ * when its wall shows (not `hidden`), its roof slopes (a flat roof's edge is
+ * a parapet, its wall flush), and the roof doesn't fall away inward from it,
+ * where a soffit would come up through it. Each such edge's wall moves EAVE
+ * in, less on short edges; each corner moves to where its two edges' walls
+ * meet. Sets `eave` on the edges; returns each moved corner's offset,
+ * [east, north].
+ */
+function eaveOffsets(p, triangles, roofCount, outline) {
+  for (const edge of outline) {
+    edge.eave = 0;
+
+    if (edge.hidden) continue;
+    const { a, b, t } = edge;
+    const dx = p[b * 3] - p[a * 3];
+    const dy = p[b * 3 + 1] - p[a * 3 + 1];
+    const length = Math.hypot(dx, dy);
+
+    if (length < EAVE_MIN_EDGE) continue;
+
+    const [nx, ny, nz] = triangleNormal(
+      p,
+      triangles[t],
+      triangles[t + 1],
+      triangles[t + 2]
+    );
+
+    const size = Math.hypot(nx, ny, nz);
+
+    if (nz <= 0 || nz / size > EAVE_FLAT) continue;
+    const depth = Math.min(EAVE, length * EAVE_SHARE);
+    // The roof's rise going in from the edge, over the eave's depth.
+    const rise = ((-nx / nz) * -dy + (-ny / nz) * dx) / length;
+
+    if (rise * depth < -FASCIA / 2) continue;
+    edge.eave = depth;
+  }
+
+  const into = new Map();
+  const from = new Map();
+
+  for (const edge of outline) {
+    into.set(edge.b, [...(into.get(edge.b) ?? []), edge]);
+    from.set(edge.a, [...(from.get(edge.a) ?? []), edge]);
+  }
+
+  const offsets = new Map();
+
+  for (const [v, ins] of into) {
+    const outs = from.get(v);
+
+    // Where outlines touch at a corner, it stays put.
+    if (ins.length !== 1 || outs?.length !== 1) continue;
+    const [e1] = ins;
+    const [e2] = outs;
+
+    if (!e1.eave && !e2.eave) continue;
+    const n1 = inwardOf(p, e1);
+    const n2 = inwardOf(p, e2);
+    const det = n1[0] * n2[1] - n1[1] * n2[0];
+    const most = Math.max(e1.eave, e2.eave);
+    let offset;
+
+    if (Math.abs(det) < 0.2) {
+      // Nearly straight on (or doubling back, where it stays put).
+      if (n1[0] * n2[0] + n1[1] * n2[1] < 0) continue;
+      const mx = n1[0] + n2[0];
+      const my = n1[1] + n2[1];
+      const m = Math.hypot(mx, my);
+      offset = [(mx / m) * most, (my / m) * most];
+    } else {
+      // Each wall its own depth in from its edge.
+      offset = [
+        (e1.eave * n2[1] - e2.eave * n1[1]) / det,
+        (n1[0] * e2.eave - n2[0] * e1.eave) / det,
+      ];
+    }
+
+    const size = Math.hypot(...offset);
+
+    if (size > most * EAVE_MITRE) {
+      offset = offset.map((c) => (c / size) * most * EAVE_MITRE);
+    }
+
+    // It has to stay under the roof.
+    const x = p[v * 3] + offset[0];
+    const y = p[v * 3 + 1] + offset[1];
+
+    if (!roofAbove(p, triangles, roofCount, x, y, -Infinity)) continue;
+    offsets.set(v, offset);
+  }
+
+  return offsets;
+}
+
+/** The unit normal into the roof from outline edge a→b. */
+function inwardOf(p, { a, b }) {
+  const dx = p[b * 3] - p[a * 3];
+  const dy = p[b * 3 + 1] - p[a * 3 + 1];
+  const length = Math.hypot(dx, dy) || 1;
+
+  return [-dy / length, dx / length];
 }
 
 /** True when a roof triangle covers x, y no more than HIDDEN_STEP below height. */
@@ -922,6 +1148,16 @@ async function loadFootprints(modelled) {
   const { buildings } = JSON.parse(await readFile(FOOTPRINTS, "utf8"));
   const found = [];
 
+  // Their roofs, read from the lidar by fit_roofs.mjs; flat where it isn't
+  // run, or found none.
+  const { roofs } = existsSync(ROOFS)
+    ? JSON.parse(await readFile(ROOFS, "utf8"))
+    : { roofs: {} };
+
+  if (!existsSync(ROOFS)) {
+    console.log("no roofs: run fit_roofs.mjs for pitched footprints");
+  }
+
   for (const [id, height, flat] of buildings) {
     const ring = [];
 
@@ -956,6 +1192,7 @@ async function loadFootprints(modelled) {
     found.push({
       id,
       ring,
+      fitted: roofs[`${id}@${Math.round(flat[0])},${Math.round(flat[1])}`],
       height,
       area: Math.abs(area),
       centre,
@@ -1213,6 +1450,9 @@ function highwayStructure(b, highways) {
  * prepareBuilding's. Null when the outline won't triangulate.
  */
 function raiseFootprint(b) {
+  const pitched = b.fitted && pitchedRoof(b);
+
+  if (pitched) return pitched;
   const top = b.ground + b.height;
   // Triangulated from the first corner, for the same reason as the centre.
   const [o] = b.ring;
@@ -1234,6 +1474,76 @@ function raiseFootprint(b) {
     roof.push(a, c, d);
   }
 
+  return withLocal(b, positions, roof, top);
+}
+
+/**
+ * A footprint's roof as the lidar read it (fit_roofs.mjs, built by
+ * ./roofs.mjs): a single pitch over the outline, or each wing of the plan
+ * gabled or hipped, the wings' solids overlapping. Null if it can't be
+ * built, for a flat one instead.
+ */
+function pitchedRoof(b) {
+  const [o] = b.ring;
+  const local = b.ring.map((p) => [p.x - o.x, p.y - o.y]);
+  const [type, ...fit] = b.fitted;
+  const soup = [];
+
+  if (type === ROOF.skillion) {
+    const [a, gx, gy] = fit;
+
+    const triangles = ShapeUtils.triangulateShape(
+      local.map(([x, y]) => new Vector2(x, y)),
+      []
+    );
+
+    for (const triangle of triangles) {
+      for (const k of triangle) {
+        const [x, y] = local[k];
+        soup.push(x, y, a + gx * x + gy * y);
+      }
+    }
+  } else {
+    const [eave, slope] = fit;
+    const { wings } = wingsOf(local);
+
+    if (!wings.length) return null;
+    soup.push(...wingRoofs(wings, type, eave, slope));
+  }
+
+  if (!soup.length) return null;
+
+  // Into NZTM, on the ground.
+  for (let i = 0; i < soup.length; i += 3) {
+    soup[i] += o.x;
+    soup[i + 1] += o.y;
+    soup[i + 2] += b.ground;
+  }
+
+  const { positions, index } = weld(soup);
+  const roof = [];
+
+  for (let t = 0; t < index.length; t += 3) {
+    let [a, c, d] = index.slice(t, t + 3);
+
+    if (triangleNormal(positions, a, c, d)[2] < 0) [c, d] = [d, c];
+    roof.push(a, c, d);
+  }
+
+  if (!roof.length) return null;
+  let top = -Infinity;
+
+  for (let i = 2; i < positions.length; i += 3) {
+    top = Math.max(top, positions[i]);
+  }
+
+  b.height = top - b.ground;
+
+  return withLocal(b, positions, roof, top);
+}
+
+/** The building with its roof, and a local copy for the simplifier. */
+function withLocal(b, positions, roof, top) {
   const [e0, n0, h0] = positions;
   const local = new Float32Array(positions.length);
 
@@ -1491,6 +1801,8 @@ async function main() {
     const size = rootSize / 2 ** lod.level;
     const tiles = new Map();
     let triangles = 0;
+    let eaveTriangles = 0;
+    let fittedTriangles = 0;
     let kept = 0;
     let lights = 0;
 
@@ -1546,7 +1858,13 @@ async function main() {
         WALL_SINK -
         shift;
 
-      const mesh = lodMesh(b, lod, bottom, b.deckAt);
+      const mesh = lodMesh(
+        b,
+        lod,
+        bottom,
+        b.deckAt,
+        lod.level === finest && b.top - b.base < EAVE_MAX_HEIGHT
+      );
 
       if (!mesh) {
         light();
@@ -1561,6 +1879,9 @@ async function main() {
 
       tileFor(b).parts.push({ building: b, mesh, shift });
       triangles += mesh.triangles.length / 3;
+      eaveTriangles += mesh.eaveTriangles;
+
+      if (b.fitted) fittedTriangles += mesh.triangles.length / 3;
 
       // Blank walls keep their lamps, which the material draws at any range.
       if (!windowless(b)) {
@@ -1588,7 +1909,9 @@ async function main() {
     });
     const bytes = entries.reduce((sum, t) => sum + t[10], 0);
     console.log(
-      `level ${lod.level}: ${kept} buildings, ${triangles} triangles, ` +
+      `level ${lod.level}: ${kept} buildings, ${triangles} triangles ` +
+        `(${eaveTriangles} more for eaves, ${fittedTriangles} in pitched ` +
+        `footprints), ` +
         `${lights} lights, ${entries.length} tiles, ` +
         `${(bytes / 1e6).toFixed(2)} MB`
     );
@@ -1601,7 +1924,7 @@ async function main() {
     JSON.stringify({
       attribution:
         "3D buildings © Wellington City Council and AAM Ltd, CC BY 4.0; " +
-        "footprints © OpenStreetMap contributors, heights from LINZ LiDAR",
+        "footprints © OpenStreetMap contributors, heights and roofs from LINZ LiDAR",
       origin,
       rootSize,
       encoding: ENCODING,

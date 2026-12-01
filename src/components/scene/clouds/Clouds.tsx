@@ -71,6 +71,8 @@ import { sceneShown } from "../visibility";
 import { createStillView } from "../stillView";
 import { keepLastDepth } from "../lastDepth";
 import { exposeForCost } from "../cost";
+import { unpackCloudNoise } from "./noiseGen";
+import noiseBake from "./noiseBake.json";
 
 /**
  * Clouds drift at the real wind speed times this. Real time reads as
@@ -100,28 +102,71 @@ const RAIN_STEP = 1000;
  */
 const shown = (frame) => dithered(vec4(frame.rgb.mul(stopDown), frame.a));
 
+/** The baked noise (scripts/clouds/bake_noise.ts), in public/. */
+const CLOUD_NOISE_URL = "/clouds/noise.bin";
+
 /**
- * Fills the shared noise textures off the main thread. True once they hold
+ * Fills the shared noise textures: from the baked copy
+ * (scripts/clouds/bake_noise.ts), or where that can't be had, or with
+ * ?off=noisebake, worked out in a worker as before. True once they hold
  * the noise.
  */
 function useCloudNoise() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const worker = new Worker(new URL("./noiseWorker.ts", import.meta.url));
-    worker.onmessage = ({ data }) => {
-      const { shape, weather, shapeData, weatherData } = cloudNoise;
-      shapeData.set(data.shape);
+    const { shape, weather, shapeData, weatherData } = cloudNoise;
+    let worker: Worker | null = null;
+    let cancelled = false;
+
+    const filled = () => {
       shape.needsUpdate = true;
-      weatherData.set(data.weather);
       weather.needsUpdate = true;
       setReady(true);
-      worker.terminate();
     };
 
-    worker.postMessage({ size: NOISE_SIZE, weatherSize: WEATHER_SIZE });
+    const work = () => {
+      if (cancelled) return;
+      worker = new Worker(new URL("./noiseWorker.ts", import.meta.url));
+      worker.onmessage = ({ data }) => {
+        shapeData.set(data.shape);
+        weatherData.set(data.weather);
+        filled();
+        worker?.terminate();
+      };
 
-    return () => worker.terminate();
+      worker.postMessage({ size: NOISE_SIZE, weatherSize: WEATHER_SIZE });
+    };
+
+    if (switchedOff("noisebake")) work();
+    else {
+      fetch(`${CLOUD_NOISE_URL}?v=${noiseBake.file.slice(0, 12)}`)
+        .then((response) => {
+          if (!response.ok) throw new Error(`${response.status}`);
+
+          return response.arrayBuffer();
+        })
+        .then((buffer) => {
+          if (cancelled) return;
+
+          if (
+            !unpackCloudNoise(new Uint8Array(buffer), shapeData, weatherData)
+          ) {
+            throw new Error("the baked noise isn't the size it was baked at");
+          }
+
+          filled();
+        })
+        .catch((error) => {
+          console.warn("clouds: baked noise not loaded, working it out", error);
+          work();
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      worker?.terminate();
+    };
   }, []);
 
   return ready;

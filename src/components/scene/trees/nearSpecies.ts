@@ -10,9 +10,14 @@ import {
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
-import type { TreesManifest, TreeTile } from "./manifest";
+import {
+  groundOf,
+  kindOf,
+  type TreesManifest,
+  type TreeTile,
+} from "./manifest";
 import { buildTree, SPECIES, TreeModel, VARIANTS } from "./species";
-import { speciesOf } from "./speciesOf";
+import { bakedKinds, speciesOf } from "./speciesOf";
 
 // The trees close to the camera as models
 // (species.ts), copied out of the loaded tiles whenever the camera has moved
@@ -219,7 +224,9 @@ export class NearSpecies {
     this.gatheredAt.copy(camera);
     const reach = nearDistance + SLACK;
     const scale = VERTICAL_SCALE;
-    const { ground, heightStep, radiusStep } = this.encoding;
+    const { encoding } = this;
+    const { heightStep, radiusStep } = encoding;
+    const baked = bakedKinds(encoding);
 
     for (const bucket of this.buckets) bucket.count = 0;
 
@@ -233,8 +240,7 @@ export class NearSpecies {
         const dx = tile.minX + data[i] * unit - camera.x;
         const dz = tile.minZ + data[i + 1] * unit - camera.z;
 
-        const dy =
-          (data[i + 2] / ground.scale - ground.offset) * scale - camera.y;
+        const dy = groundOf(data[i + 2], encoding) * scale - camera.y;
 
         const far = dx * dx + dy * dy + dz * dz;
 
@@ -244,7 +250,8 @@ export class NearSpecies {
           data[i],
           data[i + 1],
           (data[i + 3] >> 8) * heightStep,
-          (data[i + 3] & 255) * radiusStep
+          (data[i + 3] & 255) * radiusStep,
+          baked ? kindOf(data[i + 2], encoding) : null
         );
 
         const detail = far < CLOSE * CLOSE ? 0 : 1;

@@ -1,0 +1,652 @@
+// Builds public/details/fences: the fences, walls, hedges, retaining
+// walls and guard rails OpenStreetMap has round Wellington (© OpenStreetMap
+// contributors, ODbL), each a line of points on the ground with a kind and a
+// height, cut into 256 m chunks for the scene to build and draw near the
+// camera (src/components/scene/fences).
+//
+//   node scripts/details/build_fences.mjs [--refresh]
+//
+// Ground heights come from public/terrain (so run build_tiles.py first): the
+// finest published level, as the scene draws close up. The Overpass answer
+// is cached in .cache/details/osm_barriers.json; --refresh fetches it again.
+//
+// What's guessed: OpenStreetMap rarely says how tall a fence is or what it's
+// made of. A fence with no `fence_type` is a timber boundary fence where
+// there are houses near it, and post-and-wire on farmland; heights are
+// typical ones (HEIGHTS) unless tagged. A retaining wall's height is the
+// step the lidar's ground makes across it. Segments inside a building's
+// footprint (OSM), or over the sea, are left out.
+//
+// Output: fences.json, {chunk, tile: sizes m, tiles: [[tx, tz, hash], ...]}
+// (tiles in world x east and z south from the terrain's origin, over the
+// tile size), and fences/{tx}_{tz}.bin, one a tile, little-endian:
+//   u32 magic "FNC1", f32 chunk size m, u32 chunks, lines, points, f32 PAD
+//   chunks, 12 bytes each: i16 cx, cz (world x east and z south from the
+//     terrain's origin, over the chunk size), u32 first line, u32 lines
+//   lines, 8 bytes each: u32 first point, u16 points, u8 kind,
+//     u8 height (decimetres above the ground)
+//   points, 6 bytes each: u16 x, z across their chunk and PAD m round it
+//     (0..65535 over size + 2 PAD), u16 ground (terrain encoding:
+//     (h + offset) * scale)
+//   padded to 4 bytes.
+
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { createGroundSampler, toNztm } from "../lib/geo.mjs";
+
+const ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../.."
+);
+
+const TERRAIN = path.join(ROOT, "public/terrain");
+const OUT_DIR = path.join(ROOT, "public/details");
+const TILE_DIR = path.join(OUT_DIR, "fences");
+const CACHE_DIR = path.join(ROOT, ".cache/details");
+const OSM = path.join(CACHE_DIR, "osm_barriers.json");
+const BUILDINGS = path.join(ROOT, ".cache/terrain/osm_buildings.json");
+
+/** The terrain's level-5 region and a little over: south, west, north, east. */
+const BOUNDS = [-41.44, 174.57, -41.04, 175.18];
+
+const QUERY = `[out:json][timeout:240];
+(
+  way["barrier"~"^(fence|wall|hedge|retaining_wall|guard_rail|city_wall|handrail|jersey_barrier|cable_barrier)$"](${BOUNDS});
+);
+out body geom;`;
+
+const MIRRORS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+];
+
+/** Kinds, as the scene draws them (fences/kinds.ts has the same numbers). */
+const KIND = {
+  paling: 0,
+  wire: 1,
+  chain: 2,
+  railing: 3,
+  wall: 4,
+  retaining: 5,
+  hedge: 6,
+  guard: 7,
+};
+
+/** Heights, m, when OSM doesn't say. */
+const HEIGHTS = {
+  paling: 1.8,
+  picket: 1.0,
+  wire: 1.1,
+  chain: 1.8,
+  predator: 2.2,
+  railing: 1.1,
+  wall: 1.2,
+  cityWall: 3,
+  jersey: 0.8,
+  hedge: 1.6,
+  guard: 0.75,
+};
+
+/** Tallest believed from a tag, m: past it a tag's a typo, or a building. */
+const MAX_HEIGHT = 6;
+
+/** A retaining wall's height is its step, within these, m. */
+const RETAINING_MIN = 0.6;
+const RETAINING_MAX = 4;
+
+/** Ground is read this far either side of a retaining wall, m. */
+const RETAINING_PROBE = 3;
+
+/**
+ * A fence with no type is a boundary fence if a building's within this
+ * many metres of it, else a farm's post-and-wire.
+ */
+const TOWN_REACH = 40;
+
+/** Lines are cut into pieces no longer than this, m, to follow the ground. */
+const STEP = 4;
+
+/** Chunks, m. */
+const CHUNK = 256;
+
+/**
+ * Points are stored across their chunk and this far round it, m: a line's
+ * piece is in the chunk its middle is, so its ends reach up to STEP past.
+ */
+const PAD = 8;
+
+/** Files are tiles this many chunks across. */
+const TILE = 8;
+
+/** Lower than this, m, the ground's the sea's (or a lake's) floor. */
+const SEA = -0.2;
+
+// --- Fetching ---
+
+async function fetchOsm() {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    for (const mirror of MIRRORS) {
+      try {
+        const response = await fetch(mirror, {
+          method: "POST",
+          headers: {
+            "User-Agent": "joshbarr.com scene builder",
+            Accept: "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({ data: QUERY }),
+          signal: AbortSignal.timeout(300_000),
+        });
+
+        if (response.ok) return await response.json();
+        console.log(`${mirror}: ${response.status}`);
+      } catch (error) {
+        console.log(`${mirror}: ${error.message}`);
+      }
+    }
+
+    // Busy: back off, and try them all again.
+    await new Promise((resolve) => setTimeout(resolve, 15_000 * 2 ** attempt));
+  }
+
+  throw new Error("overpass: every mirror failed");
+}
+
+async function loadOsm() {
+  if (existsSync(OSM) && !process.argv.includes("--refresh")) {
+    return JSON.parse(await readFile(OSM, "utf8"));
+  }
+
+  const osm = await fetchOsm();
+  await mkdir(CACHE_DIR, { recursive: true });
+  await writeFile(OSM, JSON.stringify(osm));
+
+  return osm;
+}
+
+// --- Tags ---
+
+/** Metres from an OSM height ("1.8", "1.8 m", "180 cm", "6'"), or null. */
+export function parseHeight(value) {
+  if (!value) return null;
+  const match = /^\s*([\d.]+)\s*(m|cm|'|ft)?\s*$/i.exec(value);
+
+  if (!match) return null;
+  let metres = Number(match[1]);
+  const unit = match[2]?.toLowerCase();
+
+  if (unit === "cm") metres /= 100;
+
+  if (unit === "'" || unit === "ft") metres *= 0.3048;
+
+  return metres > 0 && metres <= MAX_HEIGHT ? metres : null;
+}
+
+/**
+ * A barrier's kind and height, m (null for a retaining wall's, which the
+ * ground gives), from its tags; `town`, whether there are buildings near.
+ */
+export function classify(tags, town) {
+  const barrier = tags.barrier;
+  const type = (tags.fence_type ?? tags.material ?? "").toLowerCase();
+  const tagged = parseHeight(tags.height);
+
+  if (barrier === "retaining_wall")
+    return { kind: "retaining", height: tagged };
+
+  if (barrier === "hedge")
+    return { kind: "hedge", height: tagged ?? HEIGHTS.hedge };
+
+  if (barrier === "guard_rail" || barrier === "cable_barrier") {
+    return { kind: "guard", height: tagged ?? HEIGHTS.guard };
+  }
+
+  if (barrier === "jersey_barrier") {
+    return { kind: "wall", height: tagged ?? HEIGHTS.jersey };
+  }
+
+  if (barrier === "city_wall") {
+    return { kind: "wall", height: tagged ?? HEIGHTS.cityWall };
+  }
+
+  if (barrier === "wall")
+    return { kind: "wall", height: tagged ?? HEIGHTS.wall };
+
+  if (barrier === "handrail") {
+    return { kind: "railing", height: tagged ?? HEIGHTS.railing };
+  }
+
+  // A fence, by what it's made of.
+  // Zealandia's predator fence: steel mesh with a hood, 2.2 m.
+  if (/predator/.test(type)) {
+    return { kind: "chain", height: tagged ?? HEIGHTS.predator };
+  }
+
+  if (/chain|mesh|welded|net/.test(type)) {
+    return { kind: "chain", height: tagged ?? HEIGHTS.chain };
+  }
+
+  if (/wire|barbed|electric|pole|post|deer|split_rail|rail$|farm/.test(type)) {
+    return { kind: "wire", height: tagged ?? HEIGHTS.wire };
+  }
+
+  if (/metal|railing|bars|pipe|steel|iron|aluminium|glass/.test(type)) {
+    return { kind: "railing", height: tagged ?? HEIGHTS.railing };
+  }
+
+  if (/concrete|brick|stone|block|masonry|gabion|wall/.test(type)) {
+    return { kind: "wall", height: tagged ?? HEIGHTS.wall };
+  }
+
+  if (/picket/.test(type)) {
+    return { kind: "paling", height: tagged ?? HEIGHTS.picket };
+  }
+
+  if (/wood|timber|board|paling|panel|plank|lattice|bamboo/.test(type)) {
+    return { kind: "paling", height: tagged ?? HEIGHTS.paling };
+  }
+
+  return town
+    ? { kind: "paling", height: tagged ?? HEIGHTS.paling }
+    : { kind: "wire", height: tagged ?? HEIGHTS.wire };
+}
+
+// --- Buildings ---
+
+/** Cell size of the buildings' grid, m. */
+const CELL = 50;
+
+/** OSM building footprints, outer rings in NZTM, on a grid for lookups. */
+async function loadBuildings() {
+  const { elements } = JSON.parse(await readFile(BUILDINGS, "utf8"));
+  const grid = new Map();
+  let count = 0;
+
+  for (const element of elements) {
+    if (element.type !== "way" || !element.geometry) continue;
+    const ring = element.geometry.map(({ lat, lon }) => toNztm(lat, lon));
+
+    if (ring.length < 4) continue;
+    let [minE, minN, maxE, maxN] = [Infinity, Infinity, -Infinity, -Infinity];
+
+    for (const [e, n] of ring) {
+      minE = Math.min(minE, e);
+      maxE = Math.max(maxE, e);
+      minN = Math.min(minN, n);
+      maxN = Math.max(maxN, n);
+    }
+
+    const building = { ring, box: [minE, minN, maxE, maxN] };
+
+    for (
+      let cx = Math.floor(minE / CELL);
+      cx <= Math.floor(maxE / CELL);
+      cx++
+    ) {
+      for (
+        let cy = Math.floor(minN / CELL);
+        cy <= Math.floor(maxN / CELL);
+        cy++
+      ) {
+        const key = `${cx},${cy}`;
+        let list = grid.get(key);
+
+        if (!list) grid.set(key, (list = []));
+        list.push(building);
+      }
+    }
+
+    count++;
+  }
+
+  console.log(`buildings: ${count}`);
+
+  return grid;
+}
+
+/** Whether (e, n) is inside ring, by crossings; worked from its first corner. */
+export function inside(ring, e, n) {
+  const [oe, on] = ring[0];
+  const x = e - oe;
+  const y = n - on;
+  let within = false;
+
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0] - oe;
+    const yi = ring[i][1] - on;
+    const xj = ring[j][0] - oe;
+    const yj = ring[j][1] - on;
+
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+      within = !within;
+    }
+  }
+
+  return within;
+}
+
+function inBuilding(grid, e, n) {
+  const list = grid.get(`${Math.floor(e / CELL)},${Math.floor(n / CELL)}`);
+
+  return (
+    list?.some(
+      ({ ring, box }) =>
+        e >= box[0] &&
+        e <= box[2] &&
+        n >= box[1] &&
+        n <= box[3] &&
+        inside(ring, e, n)
+    ) ?? false
+  );
+}
+
+function nearBuilding(grid, e, n, reach) {
+  for (
+    let cx = Math.floor((e - reach) / CELL);
+    cx <= Math.floor((e + reach) / CELL);
+    cx++
+  ) {
+    for (
+      let cy = Math.floor((n - reach) / CELL);
+      cy <= Math.floor((n + reach) / CELL);
+      cy++
+    ) {
+      for (const { box } of grid.get(`${cx},${cy}`) ?? []) {
+        if (
+          e >= box[0] - reach &&
+          e <= box[2] + reach &&
+          n >= box[1] - reach &&
+          n <= box[3] + reach
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+// --- Lines ---
+
+/** `points` ([e, n]) with extra points so no piece is longer than `step`. */
+export function densify(points, step) {
+  const out = [points[0]];
+
+  for (let i = 1; i < points.length; i++) {
+    const [ae, an] = points[i - 1];
+    const [be, bn] = points[i];
+    const pieces = Math.max(1, Math.ceil(Math.hypot(be - ae, bn - an) / step));
+
+    for (let k = 1; k <= pieces; k++) {
+      out.push([ae + ((be - ae) * k) / pieces, an + ((bn - an) * k) / pieces]);
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Runs of `points` whose pieces all pass `keep(a, b)`: a line broken where
+ * it crosses a building, or the sea.
+ */
+export function runs(points, keep) {
+  const out = [];
+  let run = [points[0]];
+
+  for (let i = 1; i < points.length; i++) {
+    if (keep(points[i - 1], points[i])) {
+      run.push(points[i]);
+    } else {
+      if (run.length > 1) out.push(run);
+      run = [points[i]];
+    }
+  }
+
+  if (run.length > 1) out.push(run);
+
+  return out;
+}
+
+async function main() {
+  const osm = await loadOsm();
+  const { manifest, groundHeight } = await createGroundSampler(TERRAIN);
+  const { origin, encoding } = manifest;
+  // Past the terrain, as the sea: left out.
+  const ground = async (e, n) => (await groundHeight(e, n)) ?? -Infinity;
+  const buildings = await loadBuildings();
+
+  const ways = osm.elements.filter(
+    (e) => e.type === "way" && e.geometry?.length > 1 && e.tags?.barrier
+  );
+
+  // Bridges' and decks' rails would hang off the ground under them.
+  const grounded = ways.filter(
+    ({ tags }) => !tags.bridge && !(Number(tags.layer) > 0) && !tags.tunnel
+  );
+
+  console.log(
+    `ways: ${ways.length}, ${ways.length - grounded.length} off the ground`
+  );
+
+  /** Pieces of line, each in one chunk: { chunk, kind, height, points }. */
+  const pieces = [];
+  const tally = {};
+  const skipped = { building: 0, sea: 0 };
+
+  for (const way of grounded) {
+    const outline = way.geometry.map(({ lat, lon }) => toNztm(lat, lon));
+    const [me, mn] = outline[Math.floor(outline.length / 2)];
+    const town = nearBuilding(buildings, me, mn, TOWN_REACH);
+    let { kind, height } = classify(way.tags, town);
+    const points = densify(outline, STEP);
+
+    // Ground under every point; a retaining wall's step from either side.
+    const heights = await Promise.all(points.map(([e, n]) => ground(e, n)));
+    let step = 0;
+
+    if (kind === "retaining") {
+      const steps = [];
+
+      for (let i = 1; i < points.length; i++) {
+        const [ae, an] = points[i - 1];
+        const [be, bn] = points[i];
+        const length = Math.hypot(be - ae, bn - an);
+
+        if (length < 1e-3) continue;
+        const ne = ((bn - an) / length) * RETAINING_PROBE;
+        const nn = (-(be - ae) / length) * RETAINING_PROBE;
+        const [ce, cn] = [(ae + be) / 2, (an + bn) / 2];
+
+        const [left, right] = await Promise.all([
+          ground(ce - ne, cn - nn),
+          ground(ce + ne, cn + nn),
+        ]);
+
+        steps.push(Math.abs(left - right));
+      }
+
+      steps.sort((a, b) => a - b);
+      step = steps[Math.floor(steps.length / 2)] ?? 0;
+      height ??= Math.min(RETAINING_MAX, Math.max(RETAINING_MIN, step));
+    }
+
+    const kept = runs(
+      points.map((p, i) => [...p, heights[i]]),
+      (a, b) => {
+        const [e, n] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+
+        if (a[2] < SEA || b[2] < SEA) {
+          skipped.sea++;
+
+          return false;
+        }
+
+        if (inBuilding(buildings, e, n)) {
+          skipped.building++;
+
+          return false;
+        }
+
+        return true;
+      }
+    );
+
+    tally[kind] = (tally[kind] ?? 0) + 1;
+
+    for (const run of kept) {
+      // Cut into chunks, by each piece's middle; a point on a chunk's edge
+      // starts the next one too, so the line stays whole.
+      let current = null;
+      let line = null;
+
+      for (let i = 1; i < run.length; i++) {
+        const [ae, an] = run[i - 1];
+        const [be, bn] = run[i];
+        const x = (ae + be) / 2 - origin[0];
+        const z = -((an + bn) / 2 - origin[1]);
+        const chunk = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`;
+
+        if (chunk !== current) {
+          current = chunk;
+          line = { chunk, kind: KIND[kind], height, points: [run[i - 1]] };
+          pieces.push(line);
+        }
+
+        line.points.push(run[i]);
+      }
+    }
+  }
+
+  console.log("kinds:", tally, "skipped pieces:", skipped);
+
+  // Chunks in order, their lines together.
+  const byChunk = new Map();
+
+  for (const piece of pieces) {
+    let list = byChunk.get(piece.chunk);
+
+    if (!list) byChunk.set(piece.chunk, (list = []));
+    list.push(piece);
+  }
+
+  const chunks = [...byChunk.entries()]
+    .map(([key, lines]) => ({ cell: key.split(",").map(Number), lines }))
+    .sort((a, b) => a.cell[1] - b.cell[1] || a.cell[0] - b.cell[0]);
+
+  // Tiles of TILE × TILE chunks, each its own file, fetched as the camera
+  // comes near; the manifest says which there are, by a hash of each, so a
+  // rebuilt tile gets a new URL.
+  const tiles = new Map();
+
+  for (const chunk of chunks) {
+    const key = chunk.cell.map((c) => Math.floor(c / TILE)).join(",");
+    let list = tiles.get(key);
+
+    if (!list) tiles.set(key, (list = []));
+    list.push(chunk);
+  }
+
+  await rm(TILE_DIR, { recursive: true, force: true });
+  await rm(path.join(OUT_DIR, "fences.bin"), { force: true });
+  await mkdir(TILE_DIR, { recursive: true });
+  const listed = [];
+  let total = 0;
+
+  for (const [key, list] of tiles) {
+    const [tx, tz] = key.split(",").map(Number);
+    const bytes = encodeChunks(list, origin, encoding);
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 8);
+    await writeFile(path.join(TILE_DIR, `${tx}_${tz}.bin`), bytes);
+    listed.push([tx, tz, hash]);
+    total += bytes.length;
+  }
+
+  listed.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+  await writeFile(
+    path.join(OUT_DIR, "fences.json"),
+    JSON.stringify({ chunk: CHUNK, tile: TILE * CHUNK, tiles: listed })
+  );
+
+  const lines = pieces.length;
+  const points = pieces.reduce((sum, p) => sum + p.points.length, 0);
+  console.log(
+    `fences: ${listed.length} tiles, ${chunks.length} chunks, ${lines} lines, ${points} points, ${(total / 1e6).toFixed(2)} MB`
+  );
+}
+
+/** One tile's file: its chunks' lines, as the header describes. */
+export function encodeChunks(chunks, origin, encoding) {
+  const lineCount = chunks.reduce((sum, c) => sum + c.lines.length, 0);
+
+  const pointCount = chunks.reduce(
+    (sum, c) => sum + c.lines.reduce((s, l) => s + l.points.length, 0),
+    0
+  );
+
+  const pointBytes = Math.ceil((pointCount * 6) / 4) * 4;
+  const bytes = 24 + chunks.length * 12 + lineCount * 8 + pointBytes;
+  const buffer = new ArrayBuffer(bytes);
+  const view = new DataView(buffer);
+
+  view.setUint32(0, 0x31434e46, true); // "FNC1"
+  view.setFloat32(4, CHUNK, true);
+  view.setUint32(8, chunks.length, true);
+  view.setUint32(12, lineCount, true);
+  view.setUint32(16, pointCount, true);
+  view.setFloat32(20, PAD, true);
+  let at = 24;
+  let lineIndex = 0;
+
+  for (const { cell, lines } of chunks) {
+    view.setInt16(at, cell[0], true);
+    view.setInt16(at + 2, cell[1], true);
+    view.setUint32(at + 4, lineIndex, true);
+    view.setUint32(at + 8, lines.length, true);
+    at += 12;
+    lineIndex += lines.length;
+  }
+
+  let pointIndex = 0;
+
+  for (const { lines } of chunks) {
+    for (const line of lines) {
+      view.setUint32(at, pointIndex, true);
+      view.setUint16(at + 4, line.points.length, true);
+      view.setUint8(at + 6, line.kind);
+      view.setUint8(at + 7, Math.min(255, Math.round(line.height * 10)));
+      at += 8;
+      pointIndex += line.points.length;
+    }
+  }
+
+  const quantise = (value) => Math.min(65535, Math.max(0, Math.round(value)));
+  const span = CHUNK + 2 * PAD;
+
+  for (const { cell, lines } of chunks) {
+    const [x0, z0] = [cell[0] * CHUNK, cell[1] * CHUNK];
+
+    for (const line of lines) {
+      for (const [e, n, h] of line.points) {
+        const x = e - origin[0] - x0;
+        const z = -(n - origin[1]) - z0;
+        view.setUint16(at, quantise(((x + PAD) / span) * 65535), true);
+        view.setUint16(at + 2, quantise(((z + PAD) / span) * 65535), true);
+        view.setUint16(
+          at + 4,
+          quantise((h + encoding.offset) * encoding.scale),
+          true
+        );
+        at += 6;
+      }
+    }
+  }
+
+  return Buffer.from(buffer);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

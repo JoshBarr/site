@@ -21,7 +21,7 @@ export const FRAMES = 8;
 export const FRAME = 128;
 
 /** Kinds across the atlas; the rest go below. */
-export const COLUMNS = 3;
+export const COLUMNS = 4;
 
 export const ROWS = Math.ceil((SPECIES.length * VARIANTS) / COLUMNS);
 

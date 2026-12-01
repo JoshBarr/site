@@ -54,6 +54,32 @@ const AT_SUN = "cam=1750000,5427800,140,1760000,5428300,5900";
 const AT_SUNSET = "cam=1751500,5428900,400,1745730,5427250,900";
 const GLOW = "cloud=30&rain=0&vis=20000";
 
+/** A street of houses from ~80 m up and ~250 m off. */
+const HOUSES_NEWTOWN = "cam=1749300,5424900,120,1749450,5425100,33";
+const HOUSES_MT_VICTORIA = "cam=1749800,5426800,150,1749950,5427000,97";
+const HOUSES_TITAHI = "cam=1754100,5447350,120,1754250,5447550,12";
+const HOUSES_CANNONS_CREEK = "cam=1757700,5445550,170,1757850,5445750,78";
+const HOUSES_PETONE = "cam=1758000,5434150,90,1758150,5434350,2";
+
+/** Closer, ~60 m off and ~30 m up: eaves, fascias, gables. */
+const EAVES_NEWTOWN = "cam=1749370,5425030,62,1749440,5425110,36";
+const EAVES_TITAHI = "cam=1754190,5447490,45,1754250,5447560,14";
+
+/**
+ * Trees of the kinds the build names (scripts/trees/build_species.py): the
+ * row of Norfolk Island pines OpenStreetMap has in Titahi Bay, the most
+ * kānuka on the land cover's mānuka/kānuka land (above Belmont), and the
+ * most tree ferns, in the native bush west of Karori.
+ */
+const TREES_NORFOLK = "cam=1754290,5445350,45,1754140,5445450,8";
+const TREES_KANUKA = "cam=1764300,5443800,420,1764600,5444200,305";
+const TREES_FERN = "cam=1742750,5426850,330,1742600,5427000,300";
+
+/** Where OpenStreetMap's fences are densest, from ~50 m up and ~230 m off. */
+const FENCES_MIRAMAR = "cam=1751975,5424700,50,1752125,5424875,3";
+const FENCES_CANNONS_CREEK = "cam=1756725,5445450,150,1756875,5445625,72";
+const FENCES_SEAVIEW = "cam=1760225,5433575,50,1760375,5433750,2";
+
 /** [name, shot id (or a cam=…), time, weather, wind if not WIND]. */
 const LIST = [
   ["overview-noon-clear", "overview", NOON, CLEAR],
@@ -92,6 +118,30 @@ const LIST = [
   ["harbour-noon-gale", "harbour", NOON, CLEAR, GALE],
   ["oriental-bay-noon-gale", "oriental-bay", NOON, CLEAR, GALE],
   ["mt-victoria-noon-gale", "mt-victoria", NOON, CLEAR, GALE],
+  // Close over houses, for roofs, eaves, fences and garden trees: the
+  // council's models (Newtown, Mt Victoria) and lidar-fitted footprints
+  // past them (Titahi Bay and Cannons Creek in Porirua, Petone).
+  ["houses-newtown-noon-fine", HOUSES_NEWTOWN, NOON, FINE],
+  ["houses-newtown-evening-fine", HOUSES_NEWTOWN, EVENING, FINE],
+  ["houses-mt-victoria-noon-fine", HOUSES_MT_VICTORIA, NOON, FINE],
+  ["houses-titahi-noon-fine", HOUSES_TITAHI, NOON, FINE],
+  [
+    "houses-cannons-creek-noon-half",
+    HOUSES_CANNONS_CREEK,
+    NOON,
+    "cloud=50&rain=0",
+  ],
+  ["houses-petone-noon-fine", HOUSES_PETONE, NOON, FINE],
+  ["houses-petone-night-fine", HOUSES_PETONE, NIGHT, FINE],
+  ["eaves-newtown-noon-fine", EAVES_NEWTOWN, NOON, FINE],
+  ["eaves-newtown-night-fine", EAVES_NEWTOWN, NIGHT, FINE],
+  ["eaves-titahi-noon-fine", EAVES_TITAHI, NOON, FINE],
+  ["fences-miramar-noon-fine", FENCES_MIRAMAR, NOON, FINE],
+  ["fences-cannons-creek-evening-fine", FENCES_CANNONS_CREEK, EVENING, FINE],
+  ["fences-seaview-noon-fine", FENCES_SEAVIEW, NOON, FINE],
+  ["trees-norfolk-titahi-noon-fine", TREES_NORFOLK, NOON, FINE],
+  ["trees-kanuka-belmont-noon-fine", TREES_KANUKA, NOON, FINE],
+  ["trees-fern-karori-noon-fine", TREES_FERN, NOON, FINE],
 ];
 
 export const VIEWS = LIST.map(([name, shot, t, weather, wind = WIND]) => ({

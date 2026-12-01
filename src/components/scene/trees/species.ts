@@ -1,7 +1,7 @@
 import { perlin } from "../noise";
 import { icosphere } from "./icosphere";
 
-// Three kinds of tree, modelled here in code, each a
+// The kinds of tree, modelled here in code, each a
 // unit tall on the origin: the crown's clumps of foliage as lumpy balls, and
 // the trunk and stems under them. One model serves three ways: close up, a
 // plainer one further off, and a fine one that's only ever drawn into the
@@ -11,9 +11,12 @@ import { icosphere } from "./icosphere";
 // by the council's and the Botanical Society's accounts, not by a count:
 // māhoe, which the regenerating bush is; the pines and macrocarpa planted
 // over the Town Belt; and pōhutukawa, down the streets and round the coast.
-// The lidar doesn't say which tree is which, so a tree is given the kind its
-// proportions fit: tall and narrow a pine, wider than it's tall a
-// pōhutukawa, the rest māhoe.
+// The lidar doesn't say which tree is which. The build decides
+// (scripts/trees/build_species.py): from the land cover, kānuka over
+// mānuka/kānuka and scrub land and tree ferns among native forest's small
+// trees, and from OpenStreetMap's tagged trees, Norfolk Island pines and
+// the rest by name. Otherwise a tree's the kind its proportions fit: tall
+// and narrow a pine, wider than it's tall a pōhutukawa, the rest māhoe.
 
 export type Detail = "close" | "mid" | "bake";
 
@@ -38,11 +41,18 @@ export interface Species {
 export const MAHOE = 0;
 export const PINE = 1;
 export const POHUTUKAWA = 2;
+export const KANUKA = 3;
+export const FERN = 4;
+export const NORFOLK = 5;
 
+/** In the order the build numbers them (build_species.py). */
 export const SPECIES: Species[] = [
   { name: "māhoe", aspect: 0.4, girth: 0.46 },
   { name: "pine", aspect: 0.22, girth: 0.26 },
   { name: "pōhutukawa", aspect: 0.75, girth: 0.85 },
+  { name: "kānuka", aspect: 0.32, girth: 0.36 },
+  { name: "tree fern", aspect: 0.42, girth: 0.5 },
+  { name: "Norfolk Island pine", aspect: 0.2, girth: 0.24 },
 ];
 
 /** Shapes of each kind, so a stand isn't one tree over and over. */
@@ -58,8 +68,8 @@ export const BROAD_UNDER = 0.9;
 /** Stems start this far under the ground, units. */
 export const STEM_ROOT = 0.06;
 
-const FOLIAGE = [0.075, 0.042, 0.058];
-const BARK = [0.09, 0.045, 0.05];
+const FOLIAGE = [0.075, 0.042, 0.058, 0.066, 0.07, 0.038];
+const BARK = [0.09, 0.045, 0.05, 0.085, 0.04, 0.06];
 
 /** A clump's radius varies by this much round it, ±. */
 const LUMP = 0.16;
@@ -79,6 +89,12 @@ interface Clump {
   /** Radius across, and its height as a share of that. */
   size: number;
   flat: number;
+  /**
+   * Drawn out along one way, for a frond or a branch's pad: that many times
+   * as long, the long way `yaw` round the axis and `droop` radians under
+   * level at its middle.
+   */
+  long?: { length: number; yaw: number; droop: number };
 }
 
 interface Stem {
@@ -270,7 +286,160 @@ function pohutukawa(random: () => number): Plan {
   };
 }
 
-const PLANS = [mahoe, pine, pohutukawa];
+/**
+ * Kānuka: slim and upright on a few thin, leaning stems, its fine foliage in
+ * a deep, uneven crown of small clumps, between pōhutukawa and māhoe in tone.
+ */
+function kanuka(random: () => number): Plan {
+  const R = SPECIES[KANUKA].aspect;
+  const between = (a: number, b: number) => mix(a, b, random());
+  const phase = random() * Math.PI * 2;
+  const stems = 3;
+
+  return {
+    clumps: [
+      crownTop(random, R * 0.15, R * between(0.4, 0.46), 0.75),
+      ...ring(random, 5, phase, () => ({
+        out: R * between(0.52, 0.62),
+        up: between(0.72, 0.8),
+        size: R * between(0.36, 0.44),
+        flat: 0.72,
+      })),
+      ...ring(random, 4, phase + 0.8, () => ({
+        out: R * between(0.45, 0.6),
+        up: between(0.55, 0.63),
+        size: R * between(0.32, 0.4),
+        flat: 0.75,
+      })),
+      ...ring(random, 3, phase + 1.9, () => ({
+        out: R * between(0.3, 0.42),
+        up: between(0.42, 0.48),
+        size: R * between(0.24, 0.3),
+        flat: 0.8,
+      })),
+    ],
+    stems: Array.from({ length: stems }, (_, i) => {
+      const angle = ((i + between(-0.2, 0.2)) / stems) * Math.PI * 2 + phase;
+      const [c, s] = [Math.cos(angle), Math.sin(angle)];
+
+      return {
+        points: [
+          [c * 0.02, -STEM_ROOT, s * 0.02],
+          [c * R * 0.2, 0.4, s * R * 0.2],
+          [c * R * 0.42, 0.76, s * R * 0.42],
+        ] satisfies Point[],
+        radii: [0.016, 0.011, 0.005],
+      };
+    }),
+    base: 0.4,
+    depth: 0.6,
+  };
+}
+
+/**
+ * A tree fern, ponga or mamaku: a bare, dark trunk most of the way up, and a
+ * rosette of long fronds arching out and down from its top.
+ */
+function fern(random: () => number): Plan {
+  const R = SPECIES[FERN].aspect;
+  const between = (a: number, b: number) => mix(a, b, random());
+  const phase = random() * Math.PI * 2;
+  const crown = between(0.8, 0.84);
+  const fronds = 11;
+
+  const frond = (i: number, low: boolean): Clump => {
+    const yaw = ((i + between(-0.25, 0.25)) / fronds) * Math.PI * 2 + phase;
+    const droop = low ? between(0.5, 0.75) : between(0.1, 0.3);
+    const length = R * (low ? 0.48 : 0.54);
+    // Its middle, out from the crown along the way it droops.
+    const out = length * Math.cos(droop);
+
+    return {
+      centre: [
+        Math.cos(yaw) * out,
+        crown - length * Math.sin(droop) + (low ? 0 : 0.06),
+        Math.sin(yaw) * out,
+      ],
+      size: R * 0.15,
+      flat: 0.3,
+      long: { length: length / (R * 0.15), yaw, droop },
+    };
+  };
+
+  return {
+    clumps: [
+      crownTop(random, 0.01, R * 0.16, 0.7),
+      ...Array.from({ length: fronds }, (_, i) => frond(i, false)),
+      ...Array.from({ length: 7 }, (_, i) => frond(i * 1.57 + 0.5, true)),
+    ],
+    stems: [
+      {
+        points: [
+          [0, -STEM_ROOT, 0],
+          [between(-0.02, 0.02), crown * 0.5, between(-0.02, 0.02)],
+          [0, crown, 0],
+        ],
+        radii: [0.045, 0.04, 0.036],
+      },
+    ],
+    base: crown - 0.25,
+    depth: 0.4,
+  };
+}
+
+/**
+ * A Norfolk Island pine: a straight trunk to the top, and whorls of level
+ * branches, each a flat pad, in tiers with sky between them, shorter up to
+ * a spire.
+ */
+function norfolk(random: () => number): Plan {
+  const R = SPECIES[NORFOLK].aspect;
+  const between = (a: number, b: number) => mix(a, b, random());
+  const phase = random() * Math.PI * 2;
+  const tiers = 8;
+  const clumps: Clump[] = [crownTop(random, 0, R * 0.12, 1.4)];
+
+  for (let tier = 0; tier < tiers; tier++) {
+    const up = mix(0.3, 0.9, tier / (tiers - 1));
+    const reach = R * mix(1.08, 0.36, tier / (tiers - 1)) * between(0.92, 1);
+    const branches = 5;
+
+    for (let b = 0; b < branches; b++) {
+      const yaw =
+        ((b + between(-0.15, 0.15)) / branches) * Math.PI * 2 +
+        phase +
+        tier * 0.6;
+
+      const size = reach * 0.22;
+      const half = reach * 0.5;
+
+      clumps.push({
+        centre: [Math.cos(yaw) * half, up, Math.sin(yaw) * half],
+        size,
+        flat: 0.42,
+        long: { length: half / size, yaw, droop: between(-0.05, 0.08) },
+      });
+    }
+  }
+
+  return {
+    clumps,
+    stems: [
+      {
+        points: [
+          [0, -STEM_ROOT, 0],
+          [0, 0.5, 0],
+          [0, 0.96, 0],
+        ],
+        radii: [0.02, 0.014, 0.004],
+      },
+    ],
+    base: 0.28,
+    depth: 0.72,
+  };
+}
+
+const PLANS = [mahoe, pine, pohutukawa, kanuka, fern, norfolk];
 
 /** Splits of a clump's faces, and sides of a stem, at each detail. */
 const SPLITS: Record<Detail, number> = { close: 1, mid: 0, bake: 3 };
@@ -310,29 +479,43 @@ export function buildTree(
   const girth = SPECIES[kind].girth;
   const middle = plan.base + plan.depth / 2;
 
-  plan.clumps.forEach(({ centre, size, flat }, k) => {
+  plan.clumps.forEach(({ centre, size, flat, long }, k) => {
     const first = at.length / 3;
     const seed = kind * 31 + variant * 57 + k * 13;
+    const stretch = long ? elongate(long) : null;
 
     for (const [dx, dy, dz] of shape.points) {
       let reach = size * lump(dx, dy, dz, seed);
-      let x = centre[0] + dx * reach;
-      let y = centre[1] + dy * reach * flat;
-      let z = centre[2] + dz * reach;
+
+      const place = (by: number): Point => {
+        if (!stretch) {
+          return [
+            centre[0] + dx * by,
+            centre[1] + dy * by * flat,
+            centre[2] + dz * by,
+          ];
+        }
+
+        const [ox, oy, oz] = stretch.place(dx * by, dy * by * flat, dz * by);
+
+        return [centre[0] + ox, centre[1] + oy, centre[2] + oz];
+      };
+
+      let [x, y, z] = place(reach);
       // Leaves: the surface in and out, at a twentieth of the tree.
       let leaves = 0;
 
       if (rough) {
         leaves = perlin(x * 22 + 40, y * 22 + 40, z * 22 + 40, 256, seed);
         reach *= 1 + leaves * 0.12;
-        x = centre[0] + dx * reach;
-        y = centre[1] + dy * reach * flat;
-        z = centre[2] + dz * reach;
+        [x, y, z] = place(reach);
       }
 
       // Its normal: the clump's, leaned toward the whole crown's so the
       // crown still reads as one mass under the sun.
-      const own = unit(dx, dy / flat, dz);
+      const own = stretch
+        ? stretch.normal(dx, dy / flat, dz)
+        : unit(dx, dy / flat, dz);
 
       const whole = unit(
         x / (girth * girth),
@@ -411,6 +594,37 @@ export function buildTree(
     facing: new Float32Array(facing),
     paint: new Float32Array(paint),
     index: new Uint32Array(index),
+  };
+}
+
+/**
+ * A clump drawn out `length` times along its x, then turned `droop` under
+ * level and `yaw` round the axis: where its points go, and its normals.
+ */
+function elongate({
+  length,
+  yaw,
+  droop,
+}: {
+  length: number;
+  yaw: number;
+  droop: number;
+}) {
+  const [cy, sy] = [Math.cos(yaw), Math.sin(yaw)];
+  const [cd, sd] = [Math.cos(droop), Math.sin(droop)];
+
+  /** Tipped down, then turned round to `yaw`, from along x. */
+  const turn = (x: number, y: number, z: number): Point => {
+    const tx = x * cd + y * sd;
+    const ty = -x * sd + y * cd;
+
+    return [tx * cy - z * sy, ty, tx * sy + z * cy];
+  };
+
+  return {
+    place: (x: number, y: number, z: number) => turn(x * length, y, z),
+    normal: (x: number, y: number, z: number) =>
+      unit(...turn(x / length, y, z)),
   };
 }
 

@@ -37,7 +37,7 @@ const ODBL: Licence = {
 /** What the scene's built from: the ground, the city, the map. */
 export const MAP_CREDITS: Credit[] = [
   {
-    what: "elevation, tree canopy and building heights",
+    what: "elevation, tree canopy, and building heights and roofs",
     who: [
       {
         name: "Toitū Te Whenua Land Information New Zealand",
@@ -62,6 +62,16 @@ export const MAP_CREDITS: Credit[] = [
     licence: CC_BY,
   },
   {
+    what: "which kinds of tree grow where",
+    who: [
+      {
+        name: "Land Cover Database (LCDB v3), Manaaki Whenua – Landcare Research and the Ministry for the Environment, via Greater Wellington",
+        href: "https://lris.scinfo.org.nz/layer/48304",
+      },
+    ],
+    licence: CC_BY_NZ,
+  },
+  {
     what: "pylons and power lines",
     who: [
       {
@@ -72,7 +82,7 @@ export const MAP_CREDITS: Credit[] = [
     licence: CC_BY,
   },
   {
-    what: "map data and building footprints",
+    what: "map data, building footprints, fences and named trees",
     who: [
       {
         name: "© OpenStreetMap contributors",

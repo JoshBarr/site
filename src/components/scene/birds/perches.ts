@@ -1,5 +1,10 @@
 import { crownTop, LOBE_FLAT, onLobe } from "../trees/crown";
-import { bandEnd, type TreeIndex, type TreeTile } from "../trees/manifest";
+import {
+  bandEnd,
+  groundOf,
+  type TreeIndex,
+  type TreeTile,
+} from "../trees/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 
 // Trees for the hoppers to perch in: the lidar's (../trees), as the trees
@@ -156,7 +161,8 @@ export function decodeTrees(
   reach: number,
   verticalScale: number
 ) {
-  const { ground, heightStep, radiusStep } = index.manifest.encoding;
+  const { encoding } = index.manifest;
+  const { heightStep, radiusStep } = encoding;
   const out: number[] = [];
 
   for (let o = 0; o + 3 < data.length; o += 4) {
@@ -165,7 +171,7 @@ export function decodeTrees(
 
     if (Math.hypot(tx - x, tz - z) > reach) continue;
 
-    const metres = data[o + 2] / ground.scale - ground.offset;
+    const metres = groundOf(data[o + 2], encoding);
     const packed = data[o + 3];
     const height = (packed >> 8) * heightStep;
     const radius = (packed & 255) * radiusStep;

@@ -39,6 +39,12 @@ Usage:
   .venv-terrain/bin/python -I scripts/trees/build_trees.py
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py landcover
   .venv-terrain/bin/python -I scripts/trees/build_trees.py scrub
+  .venv-terrain/bin/python -I scripts/trees/build_species.py fetch
+  .venv-terrain/bin/python -I scripts/trees/build_species.py
+
+The tiles this writes carry no kinds (the scene then guesses each tree's
+from its proportions); build_species.py decides them and stores them in
+each tree's ground word.
 """
 
 import importlib.util

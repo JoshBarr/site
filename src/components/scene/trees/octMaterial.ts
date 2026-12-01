@@ -1,6 +1,7 @@
 import {
   CompressedTexture,
   DataTexture,
+  type Node,
   DoubleSide,
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -69,9 +70,10 @@ import {
   STEM_ROOT,
   VARIANTS,
 } from "./species";
+import { bakedKinds } from "./speciesOf";
 import { switchedOff } from "../stats";
 
-// The trees as models of three kinds close by (species.ts) and as
+// The trees as models of their kinds close by (species.ts) and as
 // octahedral impostors past them (impostor.ts). Both read the same records
 // as the lobed trees (material.ts) and swap at the same distance, so each
 // tree is drawn by exactly one.
@@ -113,8 +115,8 @@ const LOD_BIAS = -0.5;
 const CUT = [0.5, 0.3];
 
 /** Where a crown's middle is up each kind of tree, and how deep it is. */
-const CROWN_MIDDLE = [0.65, 0.72, 0.65];
-const CROWN_DEPTH = [0.7, 0.55, 0.7];
+const CROWN_MIDDLE = [0.65, 0.72, 0.65, 0.7, 0.84, 0.62];
+const CROWN_DEPTH = [0.7, 0.55, 0.7, 0.6, 0.34, 0.7];
 
 /** Copies of a tree (?treeoctx) stand within this of it, m. */
 const SCATTER = 9;
@@ -187,17 +189,32 @@ export function setAtlas(atlas: AtlasNode, map: Texture) {
   was.dispose();
 }
 
-/** A value for each kind of tree, picked by a tree's proportions. */
-function byKind(slim: any, values: number[]) {
-  return select(
-    slim.greaterThan(PINE_FROM),
-    float(values[PINE]),
-    select(
-      slim.lessThan(BROAD_UNDER),
-      float(values[POHUTUKAWA]),
-      float(values[MAHOE])
-    )
-  );
+/**
+ * A tree's value of `values`, one a kind: by the kind the build decided
+ * (`kind`), or, when it didn't, by the tree's proportions.
+ */
+function kindPicker(slim: any, kind: any, baked: boolean) {
+  return (values: number[]): Node<"float"> => {
+    if (!baked) {
+      return select(
+        slim.greaterThan(PINE_FROM),
+        float(values[PINE]),
+        select(
+          slim.lessThan(BROAD_UNDER),
+          float(values[POHUTUKAWA]),
+          float(values[MAHOE])
+        )
+      );
+    }
+
+    let picked: Node<"float"> = float(values[0]);
+
+    for (let k = 1; k < values.length; k++) {
+      picked = select(kind.equal(k), float(values[k]), picked);
+    }
+
+    return picked;
+  };
 }
 
 /**
@@ -252,6 +269,7 @@ export function createOctMaterial(
   const rank = which.add(0.5).div(tile.w);
   const decoded = decodeTree(manifest, tile, tree, rank, false);
   const { slim, random, radius, height, turn } = decoded;
+  const byKind = kindPicker(slim, decoded.kind, bakedKinds(manifest.encoding));
 
   const moved = (k: number) => hash(decoded.seed.mul(1e5).add(copy.mul(7 + k)));
 
@@ -264,19 +282,12 @@ export function createOctMaterial(
   const c = cos(spin);
   const s = sin(spin);
 
-  const aspect = byKind(
-    slim,
-    SPECIES.map((species) => species.aspect)
-  );
-
-  const girth = byKind(
-    slim,
-    SPECIES.map((species) => species.girth)
-  );
+  const aspect = byKind(SPECIES.map((species) => species.aspect));
+  const girth = byKind(SPECIES.map((species) => species.girth));
 
   const variant = min(floor(random(9).mul(VARIANTS)), VARIANTS - 1);
 
-  const layer = byKind(slim, [MAHOE, PINE, POHUTUKAWA])
+  const layer = byKind(SPECIES.map((_, kind) => kind))
     .mul(VARIANTS)
     .add(variant);
 
@@ -494,8 +505,8 @@ export function createOctMaterial(
   material.alphaTestNode = mix(CUT[0], CUT[1], level.div(LEVELS - 1));
 
   // Its shadow: the crown as a ball, a round card turned to the sun.
-  const crownAt = byKind(slim, CROWN_MIDDLE).mul(tall);
-  const crownHalf = byKind(slim, CROWN_DEPTH).mul(tall).mul(0.5);
+  const crownAt = byKind(CROWN_MIDDLE).mul(tall);
+  const crownHalf = byKind(CROWN_DEPTH).mul(tall).mul(0.5);
   const level0 = max(length(sunDirection.xz), 1e-4);
   const sunRight = vec3(sunDirection.z, 0, sunDirection.x.negate()).div(level0);
   const sunUp = cross(sunDirection, sunRight);

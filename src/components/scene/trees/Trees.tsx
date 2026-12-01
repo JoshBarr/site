@@ -40,8 +40,10 @@ import { windVector } from "../weather";
 import { FAR_RANGES, treeAttributes } from "./geometry";
 import {
   bandEnd,
+  groundOf,
   loadTreeIndex,
   TREE_BYTES,
+  type TreeEncoding,
   TreeIndex,
   TreeTile,
 } from "./manifest";
@@ -274,7 +276,7 @@ function TreeTiles({
     }
 
     const lobed = new NearTrees(createTreeMaterial(index.manifest, "near"));
-    lobed.groundEncoding = index.manifest.encoding.ground;
+    lobed.groundEncoding = index.manifest.encoding;
     group.add(lobed.mesh);
     const near: Near = lobed;
     const material = createTreeMaterial(index.manifest, "far");
@@ -929,12 +931,13 @@ class NearTrees implements Near {
       const { data } = entry;
       const { minX, minZ, size } = tile;
       const unit = size / 65535;
-      const { scale: groundScale, offset } = this.groundEncoding;
 
       for (let i = 0; i < data.length; i += 4) {
         const dx = minX + data[i] * unit - camera.x;
         const dz = minZ + data[i + 1] * unit - camera.z;
-        const dy = (data[i + 2] / groundScale - offset) * scale - camera.y;
+
+        const dy =
+          groundOf(data[i + 2], this.groundEncoding) * scale - camera.y;
 
         if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
 
@@ -964,7 +967,11 @@ class NearTrees implements Near {
   }
 
   /** Set by the owner from the manifest. */
-  groundEncoding = { scale: 1, offset: 0 };
+  groundEncoding: TreeEncoding = {
+    ground: { scale: 1, offset: 0 },
+    heightStep: 1,
+    radiusStep: 1,
+  };
 
   /** A geometry for `capacity` trees, keeping the first `keep` of the old. */
   private allocate(capacity: number, keep = 0) {

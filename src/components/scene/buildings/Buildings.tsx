@@ -33,8 +33,10 @@ export interface BuildingsQuality {
 
 export const BUILDINGS_DESKTOP: BuildingsQuality = {
   lodFactor: 2.5,
-  // A whole turn over Newtown or Kilbirnie needs ~1.7M.
-  maxTriangles: 2_500_000,
+  // A whole turn over Newtown or Kilbirnie needed ~1.7M before the eaves
+  // and the pitched footprints (scripts/buildings/build_tiles.mjs), which
+  // took the finest level from 6.0M triangles to 10.8M: ~3.1M now.
+  maxTriangles: 4_500_000,
   reflections: true,
   // ~4 MB.
   preloadLevel: 6,
@@ -43,7 +45,8 @@ export const BUILDINGS_DESKTOP: BuildingsQuality = {
 // Houses are only in the finest level, so mobile keeps it, just closer in.
 export const BUILDINGS_MOBILE: BuildingsQuality = {
   lodFactor: 1.2,
-  maxTriangles: 1_000_000,
+  // As the desktop's, ×1.8 for the eaves.
+  maxTriangles: 1_800_000,
   reflections: false,
   // ~1.3 MB.
   preloadLevel: 5,

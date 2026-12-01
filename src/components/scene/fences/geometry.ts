@@ -1,0 +1,430 @@
+import { BufferAttribute, BufferGeometry } from "three/webgpu";
+import { type FenceChunk, type FenceLine, KIND, type Kind } from "./file";
+
+// A chunk's fences as one geometry, built as it comes near (./Fences.tsx):
+// boards and walls as thin slabs along their lines, wire and chain-link
+// fences, railings and guard rails as posts and rails. Every vertex is at
+// its point's ground, on the exaggerated terrain, and carries `lift`, how
+// far above that it stands (real metres), so the shader can sink a fence
+// into the ground as it goes out of range rather than pop it away; and
+// `reach`, the range of its kind, since a post goes under a pixel well
+// before a wall does. Greys only: `tone` is the albedo, negative where it's
+// chain-link mesh, which the shader draws a share of the pixels of.
+
+/** What each kind is drawn as. Sizes in metres, tones as albedo. */
+interface Style {
+  /** A slab this thick along the line, or 0 for none. */
+  slab: number;
+  /** Posts this far apart (0 for none), this wide. */
+  postSpacing: number;
+  post: number;
+  /** Rails: [bottom, top] above the ground, as fractions of the height. */
+  rails: [number, number][];
+  /** Rails are this thick. */
+  rail: number;
+  tone: number;
+  /** Fully sunk by this distance from the camera, m. */
+  reach: number;
+}
+
+const STYLES: Record<Kind, Style> = {
+  // Timber boundary fences: a weathered board slab.
+  [KIND.paling]: {
+    slab: 0.06,
+    postSpacing: 0,
+    post: 0,
+    rails: [],
+    rail: 0,
+    tone: 0.2,
+    reach: 650,
+  },
+  // Farm post-and-wire: the posts, since wire's under a pixel past a few
+  // metres anyway.
+  [KIND.wire]: {
+    slab: 0,
+    postSpacing: 3.5,
+    post: 0.1,
+    rails: [],
+    rail: 0,
+    tone: 0.22,
+    reach: 180,
+  },
+  // Chain-link: posts and a top rail, and the mesh, drawn a share of.
+  [KIND.chain]: {
+    slab: 0.02,
+    postSpacing: 3,
+    post: 0.06,
+    rails: [[0.96, 1]],
+    rail: 0.05,
+    tone: -0.32,
+    reach: 300,
+  },
+  [KIND.railing]: {
+    slab: 0,
+    postSpacing: 2,
+    post: 0.05,
+    rails: [
+      [0.08, 0.13],
+      [0.94, 1],
+    ],
+    rail: 0.05,
+    tone: 0.3,
+    reach: 220,
+  },
+  [KIND.wall]: {
+    slab: 0.22,
+    postSpacing: 0,
+    post: 0,
+    rails: [],
+    rail: 0,
+    tone: 0.28,
+    reach: 700,
+  },
+  [KIND.retaining]: {
+    slab: 0.3,
+    postSpacing: 0,
+    post: 0,
+    rails: [],
+    rail: 0,
+    tone: 0.24,
+    reach: 700,
+  },
+  [KIND.hedge]: {
+    slab: 0.9,
+    postSpacing: 0,
+    post: 0,
+    rails: [],
+    rail: 0,
+    tone: 0.07,
+    reach: 700,
+  },
+  // Galvanised W-beam on posts.
+  [KIND.guard]: {
+    slab: 0,
+    postSpacing: 2,
+    post: 0.12,
+    rails: [[0.55, 0.95]],
+    rail: 0.08,
+    tone: 0.38,
+    reach: 350,
+  },
+};
+
+/** The farthest any kind's drawn, m. */
+export const MAX_REACH = Math.max(
+  ...Object.values(STYLES).map(({ reach }) => reach)
+);
+
+/** Everything stands this far into the ground, so slopes show no gap, m. */
+const SINK = 0.3;
+
+/** A hedge's top is rounded off over this much of its height, m. */
+const HEDGE_SHOULDER = 0.3;
+
+/** A hedge's top wanders up and down by this much, m. */
+const HEDGE_LUMPS = 0.15;
+
+/** Deterministic 0..1 from a number. */
+function hash(n: number) {
+  const s = Math.sin(n * 12.9898) * 43758.5453;
+
+  return s - Math.floor(s);
+}
+
+class Builder {
+  position: number[] = [];
+  normal: number[] = [];
+  lift: number[] = [];
+  tone: number[] = [];
+  reach: number[] = [];
+
+  constructor(private readonly verticalScale: number) {}
+
+  /**
+   * A quad from a to b (x, ground, z, lift each), up to their tops: a, b,
+   * b's top, a's top, facing `n`.
+   */
+  quad(
+    corners: [number, number, number, number][],
+    n: [number, number, number],
+    tone: number,
+    reach: number
+  ) {
+    for (const i of [0, 1, 2, 0, 2, 3]) {
+      const [x, ground, z, lift] = corners[i];
+      this.position.push(x, ground * this.verticalScale, z);
+      this.normal.push(...n);
+      this.lift.push(lift);
+      this.tone.push(tone);
+      this.reach.push(reach);
+    }
+  }
+
+  geometry() {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute(
+      "position",
+      new BufferAttribute(new Float32Array(this.position), 3)
+    );
+    geometry.setAttribute(
+      "normal",
+      new BufferAttribute(new Float32Array(this.normal), 3)
+    );
+    geometry.setAttribute(
+      "lift",
+      new BufferAttribute(new Float32Array(this.lift), 1)
+    );
+    geometry.setAttribute(
+      "tone",
+      new BufferAttribute(new Float32Array(this.tone), 1)
+    );
+    geometry.setAttribute(
+      "reach",
+      new BufferAttribute(new Float32Array(this.reach), 1)
+    );
+
+    return geometry;
+  }
+}
+
+/**
+ * A box along the line from a to b (x, ground, z): `half` either side of
+ * it, from `bottom` to `top` above the ground at each end (top may differ
+ * per end), with its top and, if asked, its ends. `shoulder` rounds a
+ * hedge's top in by that much.
+ */
+function slab(
+  out: Builder,
+  a: [number, number, number],
+  b: [number, number, number],
+  half: number,
+  bottom: number,
+  top: [number, number],
+  tone: number,
+  reach: number,
+  ends: [boolean, boolean],
+  shoulder = 0
+) {
+  const dx = b[0] - a[0];
+  const dz = b[2] - a[2];
+  const length = Math.hypot(dx, dz);
+
+  if (length < 1e-3) return;
+  // Across the line, to its right as seen from above.
+  const nx = -dz / length;
+  const nz = dx / length;
+
+  const at = (
+    p: [number, number, number],
+    side: number,
+    lift: number,
+    inset = 0
+  ): [number, number, number, number] => [
+    p[0] + nx * (half - inset) * side,
+    p[1],
+    p[2] + nz * (half - inset) * side,
+    lift,
+  ];
+
+  const [ta, tb] = top;
+  const [sa, sb] = [ta - shoulder, tb - shoulder];
+
+  // Sides.
+  out.quad(
+    [at(a, 1, bottom), at(b, 1, bottom), at(b, 1, sb), at(a, 1, sa)],
+    [nx, 0, nz],
+    tone,
+    reach
+  );
+  out.quad(
+    [at(b, -1, bottom), at(a, -1, bottom), at(a, -1, sa), at(b, -1, sb)],
+    [-nx, 0, -nz],
+    tone,
+    reach
+  );
+
+  // A hedge's shoulders, leaning in to its top.
+  const inset = shoulder ? half * 0.45 : 0;
+
+  if (shoulder) {
+    const lean = Math.hypot(inset, shoulder);
+    const [h, v] = [shoulder / lean, inset / lean];
+    out.quad(
+      [at(a, 1, sa), at(b, 1, sb), at(b, 1, tb, inset), at(a, 1, ta, inset)],
+      [nx * h, v, nz * h],
+      tone,
+      reach
+    );
+    out.quad(
+      [
+        at(b, -1, sb),
+        at(a, -1, sa),
+        at(a, -1, ta, inset),
+        at(b, -1, tb, inset),
+      ],
+      [-nx * h, v, -nz * h],
+      tone,
+      reach
+    );
+  }
+
+  // Top.
+  out.quad(
+    [
+      at(a, 1, ta, inset),
+      at(b, 1, tb, inset),
+      at(b, -1, tb, inset),
+      at(a, -1, ta, inset),
+    ],
+    [0, 1, 0],
+    tone,
+    reach
+  );
+
+  // Ends, where the line starts or stops.
+  if (ends[0]) {
+    out.quad(
+      [at(a, -1, bottom), at(a, 1, bottom), at(a, 1, sa), at(a, -1, sa)],
+      [-dx / length, 0, -dz / length],
+      tone,
+      reach
+    );
+  }
+
+  if (ends[1]) {
+    out.quad(
+      [at(b, 1, bottom), at(b, -1, bottom), at(b, -1, sb), at(b, 1, sb)],
+      [dx / length, 0, dz / length],
+      tone,
+      reach
+    );
+  }
+}
+
+/** A square post at p (x, ground, z), `width` across, `height` tall. */
+function post(
+  out: Builder,
+  p: [number, number, number],
+  width: number,
+  height: number,
+  tone: number,
+  reach: number
+) {
+  const h = width / 2;
+  const a: [number, number, number] = [p[0] - h, p[1], p[2]];
+  const b: [number, number, number] = [p[0] + h, p[1], p[2]];
+  slab(out, a, b, h, -SINK, [height, height], tone, reach, [true, true]);
+}
+
+/** Point i of a line, as (x, ground, z). */
+function pointOf(line: FenceLine, i: number): [number, number, number] {
+  const { points } = line;
+
+  return [points[i * 3], points[i * 3 + 1], points[i * 3 + 2]];
+}
+
+function addLine(out: Builder, line: FenceLine, seed: number) {
+  const style: Style | undefined = STYLES[line.kind];
+  const count = line.points.length / 3;
+
+  // A kind from a newer build than this code: nothing.
+  if (!style || count < 2) return;
+  const { reach } = style;
+  // Each line its own shade, a little either side of its kind's.
+  const shade = 0.85 + hash(seed) * 0.3;
+  const tone = style.tone * shade;
+
+  // A retaining wall's ground at its line is halfway down its step: it
+  // stands that far above it and reaches that far below.
+  const retaining = line.kind === KIND.retaining;
+  const height = retaining ? line.height / 2 + 0.15 : line.height;
+  const bottom = retaining ? -line.height / 2 - SINK : -SINK;
+  const hedge = line.kind === KIND.hedge;
+
+  const top = (i: number) =>
+    hedge ? height + (hash(seed + i * 7.31) - 0.5) * 2 * HEDGE_LUMPS : height;
+
+  if (style.slab > 0) {
+    for (let i = 1; i < count; i++) {
+      slab(
+        out,
+        pointOf(line, i - 1),
+        pointOf(line, i),
+        style.slab / 2,
+        bottom,
+        [top(i - 1), top(i)],
+        tone,
+        reach,
+        [i === 1, i === count - 1],
+        hedge ? Math.min(HEDGE_SHOULDER, height * 0.3) : 0
+      );
+    }
+  }
+
+  // Rails: thin slabs along the line between fractions of the height.
+  for (const [from, to] of style.rails) {
+    for (let i = 1; i < count; i++) {
+      slab(
+        out,
+        pointOf(line, i - 1),
+        pointOf(line, i),
+        style.rail / 2,
+        height * from,
+        [height * to, height * to],
+        Math.abs(tone),
+        reach,
+        [i === 1, i === count - 1]
+      );
+    }
+  }
+
+  if (style.postSpacing > 0) {
+    // Posts every so far along, carried over from piece to piece, and one
+    // at each end.
+    let next = 0;
+    let travelled = 0;
+
+    for (let i = 1; i < count; i++) {
+      const a = pointOf(line, i - 1);
+      const b = pointOf(line, i);
+      const length = Math.hypot(b[0] - a[0], b[2] - a[2]);
+
+      while (next <= travelled + length) {
+        const f = length > 0 ? (next - travelled) / length : 0;
+
+        const p: [number, number, number] = [
+          a[0] + (b[0] - a[0]) * f,
+          a[1] + (b[1] - a[1]) * f,
+          a[2] + (b[2] - a[2]) * f,
+        ];
+
+        post(out, p, style.post, height, Math.abs(tone), reach);
+        next += style.postSpacing;
+      }
+
+      travelled += length;
+    }
+
+    if (next - style.postSpacing < travelled - style.postSpacing * 0.3) {
+      post(
+        out,
+        pointOf(line, count - 1),
+        style.post,
+        height,
+        Math.abs(tone),
+        reach
+      );
+    }
+  }
+}
+
+/** A chunk's fences as one non-indexed geometry, or null if it has none. */
+export function createChunkGeometry(chunk: FenceChunk, verticalScale: number) {
+  const out = new Builder(verticalScale);
+
+  chunk.lines.forEach((line, l) => {
+    addLine(out, line, chunk.cx * 7919 + chunk.cz * 104729 + l * 31);
+  });
+
+  return out.position.length ? out.geometry() : null;
+}

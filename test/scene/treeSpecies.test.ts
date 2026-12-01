@@ -11,7 +11,10 @@ import {
   frameDirection,
 } from "../../src/components/scene/trees/impostor";
 import {
+  FERN,
+  KANUKA,
   MAHOE,
+  NORFOLK,
   PINE,
   POHUTUKAWA,
   SPECIES,
@@ -20,6 +23,7 @@ import {
   buildTree,
 } from "../../src/components/scene/trees/species";
 import { speciesOf } from "../../src/components/scene/trees/speciesOf";
+import { groundOf, kindOf } from "../../src/components/scene/trees/manifest";
 
 const details = ["close", "mid", "bake"] as const;
 
@@ -113,6 +117,40 @@ describe("a tree's kind", () => {
     expect(kinds(30, 4)).toEqual([PINE]);
     expect(kinds(8, 8)).toEqual([POHUTUKAWA]);
     expect(kinds(10, 3.6)).toEqual([MAHOE]);
+  });
+
+  it("is the one the build decided, where it did", () => {
+    // A tall, narrow tree the build found on kānuka land.
+    expect(speciesOf(311, 5, 30, 4, KANUKA).kind).toBe(KANUKA);
+    expect(speciesOf(311, 5, 30, 4, null).kind).toBe(PINE);
+    // The shape's the tree's own either way.
+    expect(speciesOf(311, 5, 30, 4, NORFOLK).variant).toBe(
+      speciesOf(311, 5, 30, 4).variant
+    );
+  });
+
+  it("and the ground under it share the record's ground word", () => {
+    const encoding = {
+      ground: { offset: 8, scale: 4 },
+      heightStep: 0.25,
+      radiusStep: 0.1,
+      kindBits: 4,
+    };
+
+    const word = (FERN << 12) | Math.round((212.25 + 8) * 4);
+
+    expect(kindOf(word, encoding)).toBe(FERN);
+    expect(groundOf(word, encoding)).toBeCloseTo(212.25);
+
+    // Tiles from before the build stored kinds: the whole word's the ground.
+    const plain = {
+      ground: { offset: 1000, scale: 32 },
+      heightStep: 0.25,
+      radiusStep: 0.1,
+    };
+
+    expect(kindOf(40_000, plain)).toBeNull();
+    expect(groundOf(40_000, plain)).toBeCloseTo(250);
   });
 
   it("comes in every shape", () => {

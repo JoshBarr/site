@@ -88,6 +88,7 @@ import { Shrubs, SHRUBS_DESKTOP, SHRUBS_MOBILE } from "./trees/Shrubs";
 import { Trees, TREES_DESKTOP, TREES_MOBILE } from "./trees/Trees";
 import { Vessels } from "./vessels/Vessels";
 import { Marinas } from "./vessels/Marinas";
+import { Fences, FENCES_DESKTOP, FENCES_MOBILE } from "./fences/Fences";
 import { Flights } from "./flights/Flights";
 import { Railway } from "./trains/Railway";
 import { Birds } from "./birds/Birds";
@@ -2017,6 +2018,7 @@ export const LAYERS = [
   "buildings",
   "trees",
   "shrubs",
+  "fences",
   "landmarks",
   "events",
   "power",
@@ -2236,6 +2238,12 @@ export function Scene({
           terrain={index}
           cache={cache}
           quality={mobile ? SHRUBS_MOBILE : SHRUBS_DESKTOP}
+        />
+      )}
+      {shown("fences") && (
+        <Fences
+          index={index}
+          quality={mobile ? FENCES_MOBILE : FENCES_DESKTOP}
         />
       )}
       {shown("airfield") && <AirfieldLights index={index} lights={lights} />}

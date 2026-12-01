@@ -15,11 +15,16 @@
 #   trees      public/trees: lidar-found trees, and scrub.png, the scrub
 #              cover the scene scatters shrubs by (needs terrain's caches;
 #              clears the highways' lanes and the railway's bridges, so
-#              reads roads.json and the trains step's network.json)
+#              reads roads.json and the trains step's network.json); then
+#              each tree's kind, from the land cover (LCDB) and
+#              OpenStreetMap's named trees (build_species.py)
 #   impostors  public/trees/impostors.ktx2: the trees' impostor atlas, drawn
 #              from their models (trees/impostor.ts) and compressed (needs
 #              basisu: brew install basis_universal). Not from data: run it
 #              when the models change (test/scene/impostorBake.test.ts says)
+#   clouds     public/clouds/noise.bin: the clouds' tiling noise, baked
+#              (clouds/noiseGen.ts). Not from data: run it when the noise
+#              changes (test/scene/cloudNoiseBake.test.ts says)
 #   landcover  public/terrain/landcover.png, with the trees' canopy folded in
 #   farland    public/farland/land.bin: the South Island on the horizon, a
 #              coarse mesh of NIWA's grid, and coast.png: how far to the
@@ -31,6 +36,10 @@
 #   wind       public/wind/field.png: how the land turns and slows the wind
 #   footprints .cache/buildings/footprints.json: OSM footprints with lidar
 #              heights, for past the city (needs the trees' caches)
+#   roofs      .cache/buildings/roofs.json: each footprint's roof (flat,
+#              single-pitch, gabled or hipped) fitted to the 1m lidar, which
+#              it fetches into .cache/buildings/chm1m (~1 GB); run after
+#              footprints, before buildings
 #   cablecar   public/rail/cablecar.json: the cable car's track (OSM)
 #   buildings  public/buildings (WCC I3S, and the footprints past it; less
 #              what's on the cable car's track, the highways' own
@@ -59,6 +68,9 @@
 #              for, in scripts/traffic/signs.evidence.json
 #   tunnels    public/tunnels/tunnels.json: the road tunnels (the highways'
 #              from roads.json, the rest OSM)
+#   fences     public/details/fences: OSM's fences, walls, hedges, retaining
+#              walls and guard rails, on the terrain's ground, in tiles (needs
+#              terrain's OSM buildings cache, to leave out what's inside them)
 #   buses      public/buses/routes.json (Metlink GTFS), through the tunnels
 #   trains     public/rail/network.json, public/rail/crossings.json: the
 #              level crossings on it (OSM), and public/rail/stations.json:
@@ -75,7 +87,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic trees impostors landcover farland wind-stations wind footprints cablecar buildings heroes venues airport landmarks port berths playground power signs tunnels buses trains stars)
+ALL=(terrain traffic trees impostors clouds landcover farland wind-stations wind footprints roofs cablecar buildings heroes venues airport landmarks port berths playground power signs tunnels fences buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -118,12 +130,17 @@ wants traffic && run traffic node scripts/traffic/build_roads.mjs
 wants traffic && run decks "$PY" -I scripts/traffic/build_decks.py
 wants trees && run trees "$PY" -I scripts/trees/build_trees.py
 wants trees && run scrub "$PY" -I scripts/trees/build_trees.py scrub
+wants trees && run species-fetch "$PY" -I scripts/trees/build_species.py fetch
+wants trees && run species "$PY" -I scripts/trees/build_species.py
 wants impostors && run impostors npx jiti scripts/trees/bake_atlas.ts
+wants clouds && run clouds npx jiti scripts/clouds/bake_noise.ts
 wants landcover && run landcover "$PY" -I scripts/terrain/build_tiles.py landcover
 wants farland && run farland "$PY" -I scripts/farland/build_farland.py
 wants wind-stations && run wind-stations "$PY" -I scripts/wind/build_stations.py
 wants wind && run wind "$PY" -I scripts/wind/build_wind.py
 wants footprints && run footprints "$PY" -I scripts/buildings/build_footprints.py
+wants roofs && run roofs "$PY" -I scripts/buildings/fetch_roof_lidar.py
+wants roofs && run roofs node scripts/buildings/fit_roofs.mjs
 wants cablecar && run cablecar node scripts/trains/build_cablecar.mjs
 wants buildings && run buildings node scripts/buildings/build_tiles.mjs
 wants heroes && run heroes node scripts/buildings/build_heroes.mjs
@@ -136,6 +153,7 @@ wants playground && run playground node scripts/playground/build_playground.mjs
 wants power && run power "$PY" -I scripts/power/build_power.py
 wants signs && run signs node scripts/traffic/build_signs.mjs
 wants tunnels && run tunnels node scripts/tunnels/build_tunnels.mjs
+wants fences && run fences node scripts/details/build_fences.mjs
 wants buses && run buses node scripts/buses/build_routes.mjs
 wants trains && run trains node scripts/trains/build_rail.mjs
 wants trains && run crossings node scripts/trains/build_crossings.mjs

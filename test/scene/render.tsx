@@ -107,6 +107,11 @@ function serve(aircraft: Aircraft[], trains: Train[]) {
         ],
       })
     ),
+    // The clouds' baked noise isn't there, so they fall back to their
+    // worker, which never answers (IdleWorker): no GPU, no clouds.
+    http.get(`${ORIGIN}/clouds/noise.bin`, () =>
+      HttpResponse.json(null, { status: 404 })
+    ),
     http.get(`${ORIGIN}/*`, async ({ request }) => {
       const path = decodeURIComponent(new URL(request.url).pathname);
 

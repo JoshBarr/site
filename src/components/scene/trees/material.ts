@@ -112,8 +112,14 @@ export function decodeTree(
   const x = tile.x.add(tree.x.mul(tile.z));
   const z = tile.y.add(tree.y.mul(tile.z));
 
-  const ground = tree.z
-    .mul(65535)
+  // The ground word: the tree's kind in its top bits, if the build stored
+  // one (manifest.ts groundOf, kindOf), the ground's height under them.
+  const word = tree.z.mul(65535).add(0.5).floor();
+  const below = 2 ** (16 - (encoding.kindBits ?? 0));
+  const kind = floor(word.div(below));
+
+  const ground = word
+    .sub(kind.mul(below))
     .div(encoding.ground.scale)
     .sub(encoding.ground.offset);
 
@@ -177,6 +183,7 @@ export function decodeTree(
     radius,
     depth,
     crownBase,
+    kind,
     slim,
     conical,
     trunkRadius,
