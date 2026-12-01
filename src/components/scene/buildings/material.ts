@@ -4,7 +4,6 @@ import {
   If,
   abs,
   attribute,
-  cameraPosition,
   dot,
   exp,
   float,
@@ -15,7 +14,6 @@ import {
   max,
   min,
   mix,
-  mx_noise_float,
   normalWorld,
   positionWorld,
   select,
@@ -31,11 +29,11 @@ import { switchedOff } from "../stats";
 import { createFloodlights } from "./floodlights";
 import type { BuildingsManifest } from "./manifest";
 import { ABOVE_GROUND } from "./decode";
-import { weathered } from "./weathering";
 
 // Buildings in the scene's greys: one tone per building, roofs from black
-// iron to pale membrane like the terrain's footprints, weathered with noise
-// in world space, darker toward the street.
+// iron to pale membrane like the terrain's footprints, darker toward the
+// street. A face is plain otherwise: noise laid over it (patches, streaks
+// down the walls, grain) read worse than none.
 
 /** Wall albedo range: dark brick and glass to pale concrete. */
 const WALL = [0.12, 0.3];
@@ -49,9 +47,6 @@ const WALL_ROUGHNESS = 0.85;
 
 /** Walls darken over this many metres above the ground. */
 const STREET_SHADE = 10;
-
-/** Fine weathering fades out by this distance, where it would shimmer. */
-const FINE_DETAIL_DISTANCE = 900;
 
 /**
  * 0..1: how far through lighting-up, for night. Each window comes on at its
@@ -252,46 +247,12 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
     roof
   );
 
-  // Broad patches everywhere; on walls, streaks running down.
-  const p = positionWorld;
-  // From the map of it (./weathering.ts); ?off=weathermap works each out in
-  // the shader, as it was.
-  const noise = switchedOff("weathermap") ? mx_noise_float : weathered;
-  const patches = noise(p.mul(vec3(0.08, 0.03, 0.08)));
-
-  const fine = smoothstep(
-    FINE_DETAIL_DISTANCE,
-    FINE_DETAIL_DISTANCE * 0.3,
-    p.sub(cameraPosition).length()
-  );
-
-  // (streaks down the walls, grain), read only where they still show.
-  const close = Fn(() => {
-    const read = vec2(0).toVar();
-
-    If(fine.greaterThan(0), () => {
-      read.assign(
-        vec2(
-          noise(vec3(p.x.mul(0.9), p.y.mul(0.06), p.z.mul(0.9))).mul(wall),
-          noise(p.mul(0.6))
-        ).mul(fine)
-      );
-    });
-
-    return read;
-  })();
-
-  const streaks = close.x;
-  const grain = close.y;
-  albedo = albedo.mul(
-    float(1).add(patches.mul(0.14)).add(streaks.mul(0.1)).add(grain.mul(0.05))
-  );
-
   albedo = albedo.mul(
     mix(1, mix(0.55, 1, smoothstep(0, STREET_SHADE, aboveGround)), wall)
   );
 
   // Bays along each wall and storeys up it, each with a pane of glass.
+  const p = positionWorld;
   const across = vec2(normalWorld.z.negate(), normalWorld.x);
   const bay = dot(p.xz, across).div(max(across.length(), 1e-4)).div(BAY);
   const storey = aboveGround.div(STOREY);
