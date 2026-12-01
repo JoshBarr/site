@@ -229,9 +229,10 @@ function TreeTiles({
     if (OCT) {
       const atlas = createAtlas();
 
-      // One draw for all the tiles, unless each tree's drawn more than once.
+      // One draw for all the tiles, unless each tree's drawn more than once
+      // (?off=treepool, a mesh a tile).
       const pool =
-        OCT.copies === 1 && canMultiDraw(renderer)
+        OCT.copies === 1 && canMultiDraw(renderer) && !switchedOff("treepool")
           ? createPoolTable(index)
           : null;
 

@@ -16,6 +16,7 @@ import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
 import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
 import { useRenderer } from "../renderer";
+import { switchedOff } from "../stats";
 import { TERRAIN_URL, type TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import type { TileCache } from "../terrain/TileCache";
@@ -353,9 +354,11 @@ function ShrubChunks({
     group.matrixAutoUpdate = false;
     const material = createShrubMaterial();
 
-    const draws: ShrubDraws = canMultiDraw(renderer)
-      ? new PooledShrubs(material)
-      : new ShrubMeshes(material);
+    // ?off=shrubpool, a mesh a chunk.
+    const draws: ShrubDraws =
+      canMultiDraw(renderer) && !switchedOff("shrubpool")
+        ? new PooledShrubs(material)
+        : new ShrubMeshes(material);
 
     group.add(draws.object);
 

@@ -43,10 +43,11 @@ export function canMultiDraw(renderer: Renderer) {
  * trees, shading all that it then covered. Measured 2026-12-01 at the city
  * view on an M1 (scripts/perf/cost.mjs): the buildings as one object, drawn
  * last, cost 0.8 ms of GPU a frame more than a mesh a tile; first, 0.05.
- * Not the trees: drawn first they cost more again (their cards cut out),
- * and drawn last, about 0.35 ms more than a mesh a tile (with the shrubs,
- * 0.6), which nothing tried got back (sorting their list, sorting them at
- * their nearest tile).
+ * Not the trees and shrubs: drawn first, the trees cost more (their cards
+ * cut out). As one object each, drawn where three sorts them, they cost the
+ * GPU what a mesh a piece does, within noise, switched one at a time
+ * (?off=treepool, ?off=shrubpool; two rounds each, 2026-12-01); both at once
+ * read about 0.25 ms dearer as one object, within what loads differ by.
  */
 export const POOLED_ORDER = -1;
 
