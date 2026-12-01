@@ -14,9 +14,12 @@
         "tools/oxlint/anti-slop/**",
         // Agents' skills and their scripts, not the site's.
         ".claude/**",
+        // three's Basis transcoder, served for KTX2Loader (trees/bakedAtlas.ts).
+        "public/basis/**",
       ],
-      // macOS's, read by scripts/perf/cost.mjs for the GPU's busy share.
-      "ignoreBinaries": ["ioreg"],
+      // macOS's, read by scripts/perf/cost.mjs for the GPU's busy share;
+      // basis_universal's encoder (brew), run by scripts/trees/bake_atlas.ts.
+      "ignoreBinaries": ["ioreg", "basisu"],
     },
     // The AWS stack and poller: its own package, so Alchemy stays out of the
     // site's dependencies. The poller runs src/lib's feeds.

@@ -12,6 +12,7 @@ import {
   Mesh,
   Object3D,
   StorageBufferAttribute,
+  Texture,
   Vector3,
   Vector4,
 } from "three/webgpu";
@@ -20,14 +21,17 @@ import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
 import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
 import { useRenderer } from "../renderer";
+import { switchedOff } from "../stats";
 import { addLoadingSource, countLoaded, track } from "../loading";
 import { NearSpecies } from "./nearSpecies";
+import { loadBakedAtlas } from "./bakedAtlas";
 import {
+  atlasFromLevels,
   createAtlas,
   createOctMaterial,
   createSpeciesMaterial,
-  fillAtlas,
   octOption,
+  setAtlas,
   type TreePool,
 } from "./octMaterial";
 import { TileIndex } from "../terrain/manifest";
@@ -279,28 +283,48 @@ function TreeTiles({
     return { group, material, near, atlas: null, draws };
   }, [index, renderer]);
 
-  // The impostors' atlas is drawn in a worker; nothing shows of them before.
+  // The impostors' atlas, baked ahead and compressed; drawn in a worker as
+  // it was if that can't be had, or with ?off=atlasbake. Nothing shows of
+  // them before.
   useEffect(() => {
     if (!atlas) return;
 
-    const worker = new Worker(new URL("./impostorWorker.ts", import.meta.url));
+    let live = true;
+    let worker: Worker | null = null;
+
+    const drawn = () =>
+      new Promise<Texture>((resolve) => {
+        worker = new Worker(new URL("./impostorWorker.ts", import.meta.url));
+
+        worker.onmessage = ({ data }) => {
+          worker?.terminate();
+          resolve(atlasFromLevels(data.levels));
+        };
+
+        worker.postMessage(0);
+      });
+
+    const map = switchedOff("atlasbake")
+      ? drawn()
+      : loadBakedAtlas(renderer).catch((error) => {
+          console.warn("[trees] the baked atlas:", error);
+
+          return drawn();
+        });
 
     track(
-      new Promise<void>((resolve) => {
-        worker.onmessage = ({ data }) => {
-          fillAtlas(atlas, data.levels);
-          worker.terminate();
-          resolve();
-        };
+      map.then((map) => {
+        if (live) setAtlas(atlas, map);
+        else map.dispose();
       })
     );
-    worker.postMessage(0);
 
     return () => {
-      worker.terminate();
-      atlas.dispose();
+      live = false;
+      worker?.terminate();
+      atlas.value.dispose();
     };
-  }, [atlas]);
+  }, [atlas, renderer]);
 
   // ?treefull=, ?treemax=, ?treenear= try other distances, m,
   // and ?treecap= another count kept loaded.

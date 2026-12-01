@@ -16,6 +16,10 @@
 #              cover the scene scatters shrubs by (needs terrain's caches;
 #              clears the highways' lanes and the railway's bridges, so
 #              reads roads.json and the trains step's network.json)
+#   impostors  public/trees/impostors.ktx2: the trees' impostor atlas, drawn
+#              from their models (trees/impostor.ts) and compressed (needs
+#              basisu: brew install basis_universal). Not from data: run it
+#              when the models change (test/scene/impostorBake.test.ts says)
 #   landcover  public/terrain/landcover.png, with the trees' canopy folded in
 #   farland    public/farland/land.bin: the South Island on the horizon, a
 #              coarse mesh of NIWA's grid, and coast.png: how far to the
@@ -71,7 +75,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic trees landcover farland wind-stations wind footprints cablecar buildings heroes venues airport landmarks port berths playground power signs tunnels buses trains stars)
+ALL=(terrain traffic trees impostors landcover farland wind-stations wind footprints cablecar buildings heroes venues airport landmarks port berths playground power signs tunnels buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -114,6 +118,7 @@ wants traffic && run traffic node scripts/traffic/build_roads.mjs
 wants traffic && run decks "$PY" -I scripts/traffic/build_decks.py
 wants trees && run trees "$PY" -I scripts/trees/build_trees.py
 wants trees && run scrub "$PY" -I scripts/trees/build_trees.py scrub
+wants impostors && run impostors npx jiti scripts/trees/bake_atlas.ts
 wants landcover && run landcover "$PY" -I scripts/terrain/build_tiles.py landcover
 wants farland && run farland "$PY" -I scripts/farland/build_farland.py
 wants wind-stations && run wind-stations "$PY" -I scripts/wind/build_stations.py

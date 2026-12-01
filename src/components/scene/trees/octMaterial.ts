@@ -1,4 +1,5 @@
 import {
+  CompressedTexture,
   DataTexture,
   DoubleSide,
   LinearFilter,
@@ -7,6 +8,7 @@ import {
   NoColorSpace,
   PerspectiveCamera,
   RGBAFormat,
+  Texture,
   UnsignedByteType,
   Vector2,
   Vector4,
@@ -135,36 +137,54 @@ const mipLevels = (data: (level: number) => Uint8Array) =>
     height: ATLAS_HEIGHT >> level,
   }));
 
-/** The impostors' atlas, empty until `fillAtlas`: nothing's drawn from it. */
-export function createAtlas() {
-  const mipmaps = mipLevels(
-    (level) =>
-      new Uint8Array((ATLAS_WIDTH >> level) * (ATLAS_HEIGHT >> level) * 4)
-  );
+/** How the atlas is read, whatever holds it. */
+function asAtlas<T extends Texture>(map: T) {
+  map.generateMipmaps = false;
+  map.minFilter = LinearMipmapLinearFilter;
+  map.magFilter = LinearFilter;
+  map.colorSpace = NoColorSpace;
+  map.needsUpdate = true;
 
-  const atlas = new DataTexture(
-    mipmaps[0].data,
+  return map;
+}
+
+/**
+ * The impostors' atlas as the material reads it: one clear texel, so
+ * nothing's drawn, until `setAtlas` gives it the atlas. Filtered as the atlas
+ * is, or three would build the shader to load texels rather than sample.
+ */
+export function createAtlas(): AtlasNode {
+  return texture(asAtlas(new DataTexture(new Uint8Array(4), 1, 1)));
+}
+
+export type AtlasNode = ReturnType<typeof texture>;
+
+/** The atlas, as the worker drew it (bakeAtlas), each level RGBA bytes. */
+export function atlasFromLevels(levels: Uint8Array[]) {
+  const map = new DataTexture(
+    levels[0],
     ATLAS_WIDTH,
     ATLAS_HEIGHT,
     RGBAFormat,
     UnsignedByteType
   );
 
-  atlas.mipmaps = mipmaps;
-  atlas.generateMipmaps = false;
-  atlas.minFilter = LinearMipmapLinearFilter;
-  atlas.magFilter = LinearFilter;
-  atlas.colorSpace = NoColorSpace;
-  atlas.needsUpdate = true;
+  map.mipmaps = mipLevels((level) => levels[level]);
 
-  return atlas;
+  return asAtlas(map);
 }
 
-/** The atlas's mip levels, as the worker drew them. */
-export function fillAtlas(atlas: DataTexture, levels: Uint8Array[]) {
-  atlas.mipmaps = mipLevels((level) => levels[level]);
-  atlas.image.data = levels[0];
-  atlas.needsUpdate = true;
+/** The atlas baked ahead (scripts/trees/bake_atlas.ts), as transcoded. */
+export function atlasFromBake(map: CompressedTexture) {
+  // Its mip levels are the bake's own, as the worker's would be.
+  return asAtlas(map);
+}
+
+/** Gives the material the atlas, letting go of what it had. */
+export function setAtlas(atlas: AtlasNode, map: Texture) {
+  const was = atlas.value;
+  atlas.value = map;
+  was.dispose();
 }
 
 /** A value for each kind of tree, picked by a tree's proportions. */
@@ -200,7 +220,7 @@ export interface TreePool {
  */
 export function createOctMaterial(
   manifest: TreesManifest,
-  atlas: DataTexture,
+  atlas: AtlasNode,
   { single, copies }: { single: boolean; copies: number },
   pool?: TreePool
 ) {
@@ -429,13 +449,14 @@ export function createOctMaterial(
   // in the atlas would show.
   const inset = pow(float(2), level).mul(0.5 / FRAME);
 
-  const read = (origin: any, at: any) =>
-    texture(
-      atlas,
-      origin
-        .add(clamp(at, inset, float(1).sub(inset)))
-        .div(vec2(COLUMNS * FRAMES, ROWS * FRAMES))
-    ).level(level);
+  const read = (origin: any, at: any): any =>
+    atlas
+      .sample(
+        origin
+          .add(clamp(at, inset, float(1).sub(inset)))
+          .div(vec2(COLUMNS * FRAMES, ROWS * FRAMES))
+      )
+      .level(level);
 
   let mixed: any = read(origins.xy, places.xy).mul(shares.x);
 
