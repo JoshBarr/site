@@ -34,6 +34,7 @@ import {
   MID_STYLE,
 } from "./density";
 import { sunUnderCloud } from "../cloudLight";
+import { stagger } from "../stagger";
 import { rainDeck } from "./rainField";
 
 // The clouds' shadows, worked out once a frame into a small map over the
@@ -201,7 +202,14 @@ export function createCloudShadowMap(toSun) {
     update(renderer: WebGPURenderer, x: number, z: number, delta: number) {
       sinceDrawn += delta;
 
-      if (sinceDrawn < REFRESH) return;
+      // It takes its turn among the frame's occasional work (../stagger.ts),
+      // which is a frame coming at least, so it's asked for a frame ahead.
+      const ahead = stagger.waits ? delta : 0;
+
+      if (sinceDrawn + ahead < REFRESH) return;
+
+      // But for the first, which the clouds can't be lit without.
+      if (sinceDrawn !== Infinity && !stagger.ask("cloudShadow")) return;
       sinceDrawn = 0;
       // On whole texels, so the shadows don't crawl as the camera moves.
       centre.value.set(

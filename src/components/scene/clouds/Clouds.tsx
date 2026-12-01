@@ -93,6 +93,9 @@ const CIRRUS_VEER = 25;
  */
 const HAZE_HELD = switchedOff("stillhaze") ? 1 : 4;
 
+/** Which of those frames is its turn (see ../stillView.ts). */
+const HAZE_TURN = 1;
+
 /** How often the radar's showers are carried on downwind, ms. */
 const RAIN_STEP = 1000;
 
@@ -587,7 +590,10 @@ export function Clouds({
   // Whether the haze's volume is filled, and for which view: a new volume
   // starts empty.
   const haze = useMemo(
-    () => ({ view: createStillView(camera, HAZE_HELD), filled: false }),
+    () => ({
+      view: createStillView(camera, HAZE_HELD, HAZE_TURN),
+      filled: false,
+    }),
     [camera, volume]
   );
 

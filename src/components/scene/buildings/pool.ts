@@ -11,27 +11,28 @@ import {
   REFLECTION_LAYER,
 } from "../environment";
 import { DrawList, POOLED_ORDER, RangePool } from "../multiDraw";
+import { type BuildingData, EXTRA_SIZE } from "./decode";
 
 // Every building tile as one object a pass, not one a tile: each tile's
 // vertices and indices kept in their own ranges of shared buffers, and a
 // list of indirect draws made each frame, one per tile shown (see
 // ../multiDraw.ts, as the trees do). A tile's vertices are in world space
-// (see tiles.ts), so a draw needs nothing of its tile but where its
+// (see decode.ts), so a draw needs nothing of its tile but where its
 // indices are. three spends 7–9 µs of the main thread on each object it
 // draws on an M1; the city view drew 34 tiles in the view alone, more in
 // the sea's mirror and the near shadow map.
-
-/** A tile's buildings as decoded: world-space vertices, and indices. */
-export interface BuildingData {
-  /** x, y, z a vertex, m. */
-  position: Float32Array;
-  /** Height above the ground and seed a vertex, 0..65535 (see ABOVE_GROUND). */
-  extra: Uint16Array;
-  index: Uint16Array | Uint32Array;
-}
+//
+// The buffers come in chunks of a fixed size, a new one made when a tile
+// fits in none: one set of buffers that doubled as it filled was sent to
+// the GPU whole each time it grew, in one frame, and by the 3.1M triangles
+// a turn over the suburbs loads that was 150 MB of them. A new chunk is
+// 9.5 MB of nothing, and what's loaded stays where it is. So it's an object
+// a pass for each chunk with a tile in that pass, not one.
 
 /** Where a tile's buildings are in the shared buffers. */
 export interface PoolRange {
+  /** Which chunk of them. */
+  chunk: number;
   vertex: number;
   vertices: number;
   index: number;
@@ -46,169 +47,209 @@ export interface TileDraw {
   mid: boolean;
 }
 
-/** Vertices and indices the buffers start with; each doubles as it fills. */
-const FIRST_VERTICES = 1 << 19;
-const FIRST_INDICES = 1 << 21;
+/**
+ * Vertices and indices a chunk holds: about 350,000 triangles, as the tiles
+ * run (0.74 vertices a triangle), in 5 MB of vertices and 4 MB of indices.
+ * Making one is a long frame, as three sends a new buffer whole: at twice
+ * this size, 133 ms of a main thread slowed four times (an M1's missed a
+ * refresh at most), so they're no bigger; and the smaller they are, the
+ * more objects a view's tiles are spread over.
+ */
+const CHUNK_VERTICES = 1 << 18;
+const CHUNK_INDICES = 1 << 20;
 
-/** Tiles drawn a frame, at most, in any one pass. */
+/** Tiles drawn a frame, at most, from one chunk in any one pass. */
 const MAX_DRAWS = 1024;
 
-/** One pass's object: its mesh, on its layer, and its draws. */
+/** One pass's object for one chunk: its mesh, on its layer, and its draws. */
 interface View {
   mesh: Mesh<InstancedBufferGeometry>;
   list: DrawList;
 }
 
+/** A pass: its layer, and how its meshes take shadows. */
+interface Pass {
+  layer: number;
+  castShadow: boolean;
+  receiveShadow: boolean;
+}
+
+const MAIN = 0;
+const SHADOW = 1;
+const MID_SHADOW = 2;
+const MIRROR = 3;
+
+/** One set of buffers, and the objects drawn from it, one a pass. */
+interface Chunk {
+  vertices: RangePool;
+  indices: RangePool;
+  positions: Float32Array;
+  extras: Uint16Array;
+  indexArray: Uint32Array;
+  position: BufferAttribute;
+  extra: BufferAttribute;
+  index: BufferAttribute;
+  /** As the pool's passes run. */
+  views: View[];
+}
+
 export class PooledBuildings {
   readonly object = new Group();
-  private readonly views: View[] = [];
-  private readonly main: View;
-  private readonly mirror?: View;
-  private readonly shadow: View;
-  private readonly midShadow: View;
-  private readonly vertices = new RangePool(0);
-  private readonly indices = new RangePool(0);
-  private positions = new Float32Array(0);
-  private extras = new Uint16Array(0);
-  private indexArray = new Uint32Array(0);
-  private positionAttribute = new BufferAttribute(this.positions, 3);
-  private extraAttribute = new BufferAttribute(this.extras, 2, true);
-  private indexAttribute = new BufferAttribute(this.indexArray, 1);
-  private full = false;
+  private readonly passes: Pass[];
+  private readonly chunks: Chunk[] = [];
 
   /** `mirrored`: a mesh for the sea's mirror too. */
-  constructor(material: Material, mirrored: boolean) {
+  constructor(
+    private readonly material: Material,
+    mirrored: boolean
+  ) {
     this.object.matrixAutoUpdate = false;
     this.object.name = "pooled buildings";
-    this.main = this.createView(material, 0);
-    this.main.mesh.receiveShadow = true;
-    this.shadow = this.createView(material, NEAR_SHADOW_LAYER);
-    this.shadow.mesh.castShadow = true;
-    this.shadow.mesh.receiveShadow = true;
-    this.midShadow = this.createView(material, MID_SHADOW_LAYER);
-    this.midShadow.mesh.castShadow = true;
-    this.mirror = mirrored
-      ? this.createView(material, REFLECTION_LAYER)
-      : undefined;
-    this.views.push(this.main, this.shadow, this.midShadow);
+    this.passes = [
+      { layer: 0, castShadow: false, receiveShadow: true },
+      { layer: NEAR_SHADOW_LAYER, castShadow: true, receiveShadow: true },
+      { layer: MID_SHADOW_LAYER, castShadow: true, receiveShadow: false },
+    ];
 
-    if (this.mirror) this.views.push(this.mirror);
-    this.resize(FIRST_VERTICES, FIRST_INDICES);
-  }
-
-  private createView(material: Material, layer: number): View {
-    const mesh = new Mesh(new InstancedBufferGeometry(), material);
-    mesh.layers.set(layer);
-    mesh.matrixAutoUpdate = false;
-    // Culled a tile at a time by the selection; the buffers' bounds would
-    // be the whole city's.
-    mesh.frustumCulled = false;
-    mesh.renderOrder = POOLED_ORDER;
-    mesh.visible = false;
-    this.object.add(mesh);
-
-    return { mesh, list: new DrawList(MAX_DRAWS) };
-  }
-
-  /** Bigger buffers, what's in them so far kept where it was. */
-  private resize(vertices: number, indices: number) {
-    if (vertices > this.vertices.capacity) {
-      const positions = new Float32Array(vertices * 3);
-      positions.set(this.positions);
-      this.positions = positions;
-      const extras = new Uint16Array(vertices * 2);
-      extras.set(this.extras);
-      this.extras = extras;
-      this.vertices.grow(vertices);
+    if (mirrored) {
+      this.passes[MIRROR] = {
+        layer: REFLECTION_LAYER,
+        castShadow: false,
+        receiveShadow: false,
+      };
     }
 
-    if (indices > this.indices.capacity) {
-      const index = new Uint32Array(indices);
-      index.set(this.indexArray);
-      this.indexArray = index;
-      this.indices.grow(indices);
-    }
+    this.addChunk(CHUNK_VERTICES, CHUNK_INDICES);
+  }
 
-    this.positionAttribute = new BufferAttribute(this.positions, 3);
-    this.extraAttribute = new BufferAttribute(this.extras, 2, true);
-    this.indexAttribute = new BufferAttribute(this.indexArray, 1);
+  /** A new chunk of buffers, empty, and its object in each pass. */
+  private addChunk(vertices: number, indices: number) {
+    const positions = new Float32Array(vertices * 3);
+    const extras = new Uint16Array(vertices * EXTRA_SIZE);
+    const indexArray = new Uint32Array(indices);
+    const position = new BufferAttribute(positions, 3);
+    const extra = new BufferAttribute(extras, EXTRA_SIZE, true);
+    const index = new BufferAttribute(indexArray, 1);
 
-    for (const view of this.views) {
-      // Disposing a geometry frees its attributes' buffers: the old ones go
-      // with the old geometries, all of them replaced here.
-      const old = view.mesh.geometry;
+    const views = this.passes.map(({ layer, castShadow, receiveShadow }) => {
       const geometry = new InstancedBufferGeometry();
-      geometry.setAttribute("position", this.positionAttribute);
-      geometry.setAttribute("extra", this.extraAttribute);
-      geometry.setIndex(this.indexAttribute);
-      view.list.attach(geometry);
-      view.mesh.geometry = geometry;
-      old.dispose();
-    }
+      geometry.setAttribute("position", position);
+      geometry.setAttribute("extra", extra);
+      geometry.setIndex(index);
+
+      const mesh = new Mesh(geometry, this.material);
+      mesh.layers.set(layer);
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = receiveShadow;
+      mesh.matrixAutoUpdate = false;
+      // Culled a tile at a time by the selection; the buffers' bounds would
+      // be the whole city's.
+      mesh.frustumCulled = false;
+      mesh.renderOrder = POOLED_ORDER;
+      mesh.visible = false;
+      this.object.add(mesh);
+
+      const list = new DrawList(MAX_DRAWS);
+      list.attach(geometry);
+
+      return { mesh, list };
+    });
+
+    const chunk: Chunk = {
+      vertices: new RangePool(vertices),
+      indices: new RangePool(indices),
+      positions,
+      extras,
+      indexArray,
+      position,
+      extra,
+      index,
+      views,
+    };
+
+    this.chunks.push(chunk);
+
+    return chunk;
   }
 
-  /** Takes a run of `size` from `pool`, growing it (and the buffers) to fit. */
-  private take(pool: RangePool, size: number, grow: (to: number) => void) {
-    let start = pool.allocate(size);
+  /** Runs of `vertices` and `indices` in a chunk, if it has them free. */
+  private take(chunk: Chunk, vertices: number, indices: number) {
+    const vertex = chunk.vertices.allocate(vertices);
 
-    if (start === null) {
-      grow(Math.max(pool.capacity * 2, pool.used + size));
-      start = pool.allocate(size);
-    }
+    if (vertex === null) return null;
 
-    return start;
-  }
+    const index = chunk.indices.allocate(indices);
 
-  /** Puts a tile's buildings in the buffers; where, or null if they won't go. */
-  add({ position, extra, index }: BuildingData): PoolRange | null {
-    const vertices = position.length / 3;
-    const indices = index.length;
-
-    const vertex = this.take(this.vertices, vertices, (to) =>
-      this.resize(to, this.indices.capacity)
-    );
-
-    const first =
-      vertex === null
-        ? null
-        : this.take(this.indices, indices, (to) =>
-            this.resize(this.vertices.capacity, to)
-          );
-
-    if (vertex === null || first === null) {
-      if (vertex !== null) this.vertices.release(vertex, vertices);
-
-      if (!this.full) console.warn("buildings: shared buffers full");
-      this.full = true;
+    if (index === null) {
+      chunk.vertices.release(vertex, vertices);
 
       return null;
     }
 
-    this.positions.set(position, vertex * 3);
-    this.positionAttribute.addUpdateRange(vertex * 3, vertices * 3);
-    this.positionAttribute.needsUpdate = true;
-    this.extras.set(extra, vertex * 2);
-    this.extraAttribute.addUpdateRange(vertex * 2, vertices * 2);
-    this.extraAttribute.needsUpdate = true;
+    return { vertex, index };
+  }
+
+  /**
+   * Puts a tile's buildings in the buffers, and says where: in the first
+   * chunk with room, or a new one (as big as the tile, should one ever be
+   * bigger than a chunk).
+   */
+  add({ position, extra, index }: BuildingData): PoolRange {
+    const vertices = position.length / 3;
+    const indices = index.length;
+    let at = 0;
+    let taken: ReturnType<PooledBuildings["take"]> = null;
+
+    for (; at < this.chunks.length && !taken; at++) {
+      taken = this.take(this.chunks[at], vertices, indices);
+    }
+
+    if (taken) {
+      at--;
+    } else {
+      const chunk = this.addChunk(
+        Math.max(CHUNK_VERTICES, vertices),
+        Math.max(CHUNK_INDICES, indices)
+      );
+
+      taken = this.take(chunk, vertices, indices)!;
+    }
+
+    const chunk = this.chunks[at];
+    const { vertex, index: first } = taken;
+
+    chunk.positions.set(position, vertex * 3);
+    chunk.position.addUpdateRange(vertex * 3, vertices * 3);
+    chunk.position.needsUpdate = true;
+    chunk.extras.set(extra, vertex * EXTRA_SIZE);
+    chunk.extra.addUpdateRange(vertex * EXTRA_SIZE, vertices * EXTRA_SIZE);
+    chunk.extra.needsUpdate = true;
 
     // Each tile's indices count from its own first vertex.
-    const out = this.indexArray;
+    const out = chunk.indexArray;
 
     for (let i = 0; i < indices; i++) out[first + i] = index[i] + vertex;
 
-    this.indexAttribute.addUpdateRange(first, indices);
-    this.indexAttribute.needsUpdate = true;
+    chunk.index.addUpdateRange(first, indices);
+    chunk.index.needsUpdate = true;
 
-    return { vertex, vertices, index: first, indices };
+    return { chunk: at, vertex, vertices, index: first, indices };
   }
 
-  remove({ vertex, vertices, index, indices }: PoolRange) {
-    this.vertices.release(vertex, vertices);
-    this.indices.release(index, indices);
+  /** What `add` sends to the GPU for a tile, bytes. */
+  static bytes({ position, extra, index }: BuildingData) {
+    return position.byteLength + extra.byteLength + index.length * 4;
+  }
+
+  remove({ chunk, vertex, vertices, index, indices }: PoolRange) {
+    this.chunks[chunk].vertices.release(vertex, vertices);
+    this.chunks[chunk].indices.release(index, indices);
   }
 
   begin() {
-    for (const { list } of this.views) list.begin();
+    for (const { views } of this.chunks) {
+      for (const { list } of views) list.begin();
+    }
   }
 
   /**
@@ -216,22 +257,33 @@ export class PooledBuildings {
    * sides, for the mirror), in the mirror if `mirrored`, and in the near
    * and mid shadow maps if they take it in.
    */
-  draw({ index, indices }: PoolRange, { seen, mirrored, near, mid }: TileDraw) {
-    if (seen) this.main.list.push(index, indices, 0, 1);
+  draw(
+    { chunk, index, indices }: PoolRange,
+    { seen, mirrored, near, mid }: TileDraw
+  ) {
+    const { views } = this.chunks[chunk];
 
-    if (near) this.shadow.list.push(index, indices, 0, 1);
+    if (seen) views[MAIN].list.push(index, indices, 0, 1);
 
-    if (mid) this.midShadow.list.push(index, indices, 0, 1);
+    if (near) views[SHADOW].list.push(index, indices, 0, 1);
 
-    if (mirrored) this.mirror?.list.push(index, indices, 0, 1);
+    if (mid) views[MID_SHADOW].list.push(index, indices, 0, 1);
+
+    if (mirrored) views[MIRROR]?.list.push(index, indices, 0, 1);
   }
 
   end() {
-    for (const { mesh, list } of this.views) mesh.visible = list.end() > 0;
+    for (const { views } of this.chunks) {
+      for (const { mesh, list } of views) mesh.visible = list.end() > 0;
+    }
   }
 
   dispose() {
-    for (const { mesh } of this.views) mesh.geometry.dispose();
+    for (const { views } of this.chunks) {
+      for (const { mesh } of views) mesh.geometry.dispose();
+    }
+
+    this.chunks.length = 0;
     this.object.clear();
   }
 }

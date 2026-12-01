@@ -44,6 +44,8 @@ import { hazeGlowAtNight } from "./skyglow";
 import { Conditions, lowCloudBase, useConditions } from "./weather";
 import { loadManifest, nztmToWorld, TileIndex } from "./terrain/manifest";
 import { addLoadingSource, track } from "./loading";
+import { usePacing } from "./pacing";
+import { stagger } from "./stagger";
 import { SceneLoading } from "./SceneLoading";
 import { CompileInBackground } from "./pipelines";
 import { Travelling } from "./time/Travelling";
@@ -1941,9 +1943,13 @@ function Sun({
     environment.moonlit.value = moon ? 1 : 0;
   }, [direction, intensity, moon]);
 
-  // The sun moves as the scene's clock runs; its shadows follow.
+  // The sun moves as the scene's clock runs; its shadows follow, on the
+  // frame that's their turn (./stagger.ts): the near and mid maps want
+  // rendering for the same move.
+  const stale = useRef(false);
+
   useEffect(() => {
-    light.current.shadow.needsUpdate = true;
+    stale.current = true;
   }, [direction]);
 
   // One shadow map over the core, independent of the camera. The terrain and
@@ -1977,6 +1983,11 @@ function Sun({
   useFrame(() => {
     if (environment.shadowCasters.version !== casterVersion.current) {
       casterVersion.current = environment.shadowCasters.version;
+      stale.current = true;
+    }
+
+    if (stale.current && stagger.ask("far")) {
+      stale.current = false;
       light.current.shadow.needsUpdate = true;
     }
   });
@@ -2148,6 +2159,7 @@ export function Scene({
   }, [lights, light]);
 
   useTide();
+  usePacing();
   useFrameReport(mobile ? "mobile" : "desktop");
 
   const placed = useMemo(

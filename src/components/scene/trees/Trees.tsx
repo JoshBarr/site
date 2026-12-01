@@ -17,6 +17,7 @@ import {
   Vector4,
 } from "three/webgpu";
 import { storage } from "three/tsl";
+import { arrivals } from "../arrivals";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
 import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
@@ -102,6 +103,9 @@ export const TREES_MOBILE: TreesQuality = {
 /** Thinned crowns grow up to this much, so tile bounds allow for it, m. */
 const BOUNDS_MARGIN = 30;
 const MAX_IN_FLIGHT = 6;
+
+/** Among what's arrived, trees go in last (../arrivals.ts). */
+const ARRIVAL_RANK = 2;
 
 /**
  * Near trees are gathered this far past the near distance, and again once
@@ -235,7 +239,7 @@ function TreeTiles({
       // (?off=treepool, a mesh a tile).
       const pool =
         OCT.copies === 1 && canMultiDraw(renderer) && !switchedOff("treepool")
-          ? createPoolTable(index)
+          ? createPoolTable(index, quality.models.maxTrees)
           : null;
 
       const material = createOctMaterial(
@@ -284,7 +288,7 @@ function TreeTiles({
     group.add(draws.object);
 
     return { group, material, near, atlas: null, draws };
-  }, [index, renderer]);
+  }, [index, renderer, quality]);
 
   // The impostors' atlas, baked ahead and compressed; drawn in a worker as
   // it was if that can't be had, or with ?off=atlasbake. Nothing shows of
@@ -452,9 +456,9 @@ function TreeTiles({
 
     let started = 0;
 
-    for (const { tile, band } of wanted) {
+    for (const { tile, band, priority } of wanted) {
       if (inFlight.size >= MAX_IN_FLIGHT) break;
-      load(tile, band);
+      load(tile, band, priority);
       started++;
     }
 
@@ -486,28 +490,23 @@ function TreeTiles({
     draws.remove(entry);
   }
 
-  async function load(tile: TreeTile, band: number) {
+  async function load(tile: TreeTile, band: number, priority: number) {
     const { resident, inFlight, failed } = state;
     const { bands } = index.manifest;
     inFlight.add(tile.key);
 
-    try {
-      const start = band ? bandEnd(tile.count, bands[band - 1]) : 0;
-      const end = bandEnd(tile.count, bands[band]);
-      let added = new Uint16Array(0);
+    const landed = () => {
+      inFlight.delete(tile.key);
+      countLoaded();
+    };
 
-      // Small tiles can have an empty band, with no file.
-      if (end > start) {
-        const response = await fetch(index.url(tile, band));
+    const fail = (why: string) => {
+      console.warn(`trees ${tile.key}/${band}: ${why}`);
+      failed.add(tile.key);
+    };
 
-        if (!response.ok) throw new Error(`${response.status}`);
-        added = new Uint16Array(await response.arrayBuffer());
-
-        if (added.length * 2 !== (end - start) * TREE_BYTES) {
-          throw new Error("unexpected size");
-        }
-      }
-
+    /** The band into the scene, after the tile's bands so far. */
+    const place = (added: Uint16Array) => {
       if (state.disposed) return;
 
       const previous = resident.get(tile.key);
@@ -527,12 +526,46 @@ function TreeTiles({
       if (data.length) draws.add(tile, entry, quality.shadows);
       near.invalidate();
       resident.set(tile.key, entry);
+    };
+
+    try {
+      const start = band ? bandEnd(tile.count, bands[band - 1]) : 0;
+      const end = bandEnd(tile.count, bands[band]);
+      let added = new Uint16Array(0);
+
+      // Small tiles can have an empty band, with no file.
+      if (end > start) {
+        const response = await fetch(index.url(tile, band));
+
+        if (!response.ok) throw new Error(`${response.status}`);
+        added = new Uint16Array(await response.arrayBuffer());
+
+        if (added.length * 2 !== (end - start) * TREE_BYTES) {
+          throw new Error("unexpected size");
+        }
+      }
+
+      // Fetched, and put in the scene on a frame with room for it: on its
+      // way until then (and so not dropped, nor its next band asked for).
+      // The tile's trees are all sent again, in a new place.
+      arrivals.arrived({
+        rank: ARRIVAL_RANK,
+        priority,
+        bytes:
+          (resident.get(tile.key)?.data.byteLength ?? 0) + added.byteLength,
+        apply: () => {
+          try {
+            place(added);
+          } catch (e) {
+            fail(String(e));
+          } finally {
+            landed();
+          }
+        },
+      });
     } catch (e) {
-      console.warn(`trees ${tile.key}/${band}: ${e}`);
-      failed.add(tile.key);
-    } finally {
-      inFlight.delete(tile.key);
-      countLoaded();
+      fail(String(e));
+      landed();
     }
   }
 
@@ -650,14 +683,24 @@ const SLOT_SHIFT = 8;
 const SLOT = 1 << SLOT_SHIFT;
 
 /**
+ * The shared buffer starts with room for the trees kept loaded here
+ * (`kept`, or ?treecap=) and this much over, for the ends of tiles' last
+ * slots and what's mid-load past the cap: 25 MB on a desktop, 12.5 MB on a
+ * phone. It was a quarter of the table and doubled as it filled, and each
+ * time it grew all of it was sent to the GPU again, in one frame.
+ */
+const HEADROOM = 1.25;
+
+/**
  * The shared buffer's table of slots, as many as twice the most trees kept
  * loaded fill (?treecap= or the desktop's), for what's mid-load past the cap
  * and the ends of tiles' last slots. Fixed, as the material reads it.
  */
-function createPoolTable(index: TreeIndex) {
+function createPoolTable(index: TreeIndex, kept: number) {
   const cap = Number(new URLSearchParams(location.search).get("treecap"));
   const most = Math.max(cap || 0, TREES_DESKTOP.models.maxTrees);
   const slots = Math.ceil((most * 2) / SLOT);
+  const first = Math.min(slots, Math.ceil(((cap || kept) * HEADROOM) / SLOT));
   const array = new Float32Array(slots * 4);
   const attribute = new StorageBufferAttribute(array, 4);
 
@@ -667,7 +710,7 @@ function createPoolTable(index: TreeIndex) {
     size: index.tiles[0]?.size ?? 1,
   };
 
-  return { attribute, array, slots, node };
+  return { attribute, array, slots, first, node };
 }
 
 /**
@@ -697,10 +740,13 @@ class PooledTiles implements TileDraws {
       attribute,
       array,
       slots,
+      first,
     }: {
       attribute: StorageBufferAttribute;
       array: Float32Array;
       slots: number;
+      /** Slots the buffer starts with. */
+      first: number;
     },
     tiles: number
   ) {
@@ -716,8 +762,8 @@ class PooledTiles implements TileDraws {
     this.shadowMesh.layers.set(NEAR_SHADOW_LAYER);
     this.shadowMesh.castShadow = true;
     this.shadowMesh.receiveShadow = true;
-    // A quarter of the table to start; it doubles as it fills.
-    this.resize(Math.ceil(slots / 4));
+    // It doubles if it fills all the same, up to the table's size.
+    this.resize(first);
   }
 
   private createMesh(material: Material) {

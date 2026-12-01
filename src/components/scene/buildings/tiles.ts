@@ -13,147 +13,86 @@ import {
   SpriteNodeMaterial,
   Vector3,
 } from "three/webgpu";
-import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
+import {
+  type BuildingData,
+  type Decoded,
+  EXTRA_SIZE,
+  fetchTile,
+  type TileAnswer,
+  type TileFrame,
+  type TileRequest,
+} from "./decode";
 import { createLights } from "./lights";
-import { BuildingIndex, BuildingsManifest, BuildingTile } from "./manifest";
-import { BuildingData, PooledBuildings, PoolRange } from "./pool";
+import { BuildingIndex, BuildingTile } from "./manifest";
+import { PooledBuildings, PoolRange } from "./pool";
 
-/** "BLD3": see scripts/buildings/build_tiles.mjs for the format. */
-const MAGIC = 0x33444c42;
-const HEADER_BYTES = 32;
-const VERTEX_BYTES = 12;
-const LIGHT_BYTES = 16;
+/** Workers decoding tiles: the cache has four on their way at most. */
+const WORKERS = 2;
 
-const padded = (bytes: number) => Math.ceil(bytes / 4) * 4;
+/** Among what's arrived, buildings go in after the ground (../arrivals.ts). */
+const ARRIVAL_RANK = 1;
 
 /**
- * A vertex's height above its building's ground, m, as it's kept: 0..1 of
- * this range. Walls run on below the ground on a slope, and the tallest
- * roofs are 555 m up the encoding's range; 1.2 cm a step.
+ * Fetches and decodes tiles in workers (./tileWorker.ts), or here on the
+ * main thread where there are none to be had, or with ?off=buildingworker.
  */
-export const ABOVE_GROUND = { min: -160, range: 800 };
+class TileDecoder {
+  private workers: Worker[] = [];
+  private next = 0;
+  private nextId = 0;
+  private waiting = new Map<
+    number,
+    { resolve: (decoded: Decoded) => void; reject: (error: Error) => void }
+  >();
 
-/**
- * Decodes a tile file: its buildings, if it has any, with each vertex in
- * world space (see BuildingData), and lights as world-space floats (see
- * createLights), if it has those. The file's vertices are x and z across
- * the tile, the height of the roof or wall over the ground and how far the
- * ground drops under the building, its ground and its seed, six u16s
- * (scripts/buildings/build_tiles.mjs); the terrain's drawn exaggerated, and
- * the buildings stand on it at their real height.
- */
-async function decodeTile(
-  buffer: ArrayBuffer,
-  tile: BuildingTile,
-  { encoding }: BuildingsManifest
-) {
-  await MeshoptDecoder.ready;
+  constructor() {
+    if (
+      typeof Worker === "undefined" ||
+      typeof location === "undefined" ||
+      switchedOff("buildingworker")
+    ) {
+      return;
+    }
 
-  const [
-    magic,
-    vertexCount,
-    indexCount,
-    indexSize,
-    vertexBytes,
-    indexBytes,
-    lightCount,
-    lightBytes,
-  ] = new Uint32Array(buffer, 0, 8);
+    for (let i = 0; i < WORKERS; i++) {
+      const worker = new Worker(new URL("./tileWorker.ts", import.meta.url));
 
-  if (magic !== MAGIC) throw new Error("not a building tile");
-  const indexStart = HEADER_BYTES + padded(vertexBytes);
-  const lightStart = indexStart + padded(indexBytes);
+      worker.onmessage = ({ data }: MessageEvent<TileAnswer>) => {
+        const asked = this.waiting.get(data.id);
 
-  let lights: Float32Array | null = null;
+        this.waiting.delete(data.id);
 
-  if (lightCount) {
-    const raw = new Uint16Array(lightCount * (LIGHT_BYTES / 2));
-    MeshoptDecoder.decodeVertexBuffer(
-      new Uint8Array(raw.buffer),
-      lightCount,
-      LIGHT_BYTES,
-      new Uint8Array(buffer, lightStart, lightBytes)
-    );
+        if ("error" in data) asked?.reject(new Error(data.error));
+        else asked?.resolve(data);
+      };
 
-    const decode = (
-      q: number,
-      { min, range }: { min: number; range: number }
-    ) => (q / 65535) * range + min;
-
-    lights = new Float32Array(lightCount * 8);
-
-    for (let i = 0; i < lightCount; i++) {
-      const [x, z, ground, height, seed, wall, top, drawn] = raw.subarray(
-        i * 8,
-        i * 8 + 8
-      );
-
-      lights.set(
-        [
-          tile.minX + (x / 65535) * (tile.maxX - tile.minX),
-          decode(ground, encoding.ground),
-          tile.minZ + (z / 65535) * (tile.maxZ - tile.minZ),
-          decode(height, encoding.rel),
-          seed,
-          wall,
-          decode(top, encoding.rel),
-          drawn,
-        ],
-        i * 8
-      );
+      this.workers.push(worker);
     }
   }
 
-  if (!indexCount) return { data: null, lights };
+  decode(url: string, tile: TileFrame): Promise<Decoded> {
+    if (!this.workers.length) return fetchTile(url, tile);
 
-  const vertices = new Uint16Array(vertexCount * (VERTEX_BYTES / 2));
-  MeshoptDecoder.decodeVertexBuffer(
-    new Uint8Array(vertices.buffer),
-    vertexCount,
-    VERTEX_BYTES,
-    new Uint8Array(buffer, HEADER_BYTES, vertexBytes)
-  );
+    const href = new URL(url, location.href).href;
 
-  const indices =
-    indexSize === 4 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
+    return new Promise((resolve, reject) => {
+      const request: TileRequest = { id: this.nextId++, url: href, tile };
 
-  MeshoptDecoder.decodeIndexBuffer(
-    new Uint8Array(indices.buffer),
-    indexCount,
-    indexSize,
-    new Uint8Array(buffer, indexStart, indexBytes)
-  );
-
-  const scale = VERTICAL_SCALE;
-  const across = (tile.maxX - tile.minX) / 65535;
-  const down = (tile.maxZ - tile.minZ) / 65535;
-  const rel = encoding.rel.range / 65535;
-  const ground = encoding.ground.range / 65535;
-  const above = 65535 / ABOVE_GROUND.range;
-  const position = new Float32Array(vertexCount * 3);
-  const extra = new Uint16Array(vertexCount * 2);
-
-  for (let v = 0; v < vertexCount; v++) {
-    const q = v * 6;
-    const height = vertices[q + 2] * rel + encoding.rel.min;
-    const drop = vertices[q + 3] * rel + encoding.rel.min;
-    position[v * 3] = tile.minX + vertices[q] * across;
-    position[v * 3 + 1] =
-      (vertices[q + 4] * ground + encoding.ground.min) * scale + height;
-    position[v * 3 + 2] = tile.minZ + vertices[q + 1] * down;
-
-    const lift = Math.round((height - drop * scale - ABOVE_GROUND.min) * above);
-
-    extra[v * 2] = Math.min(Math.max(lift, 0), 65535);
-    extra[v * 2 + 1] = vertices[q + 5];
+      this.waiting.set(request.id, { resolve, reject });
+      this.workers[this.next].postMessage(request);
+      this.next = (this.next + 1) % this.workers.length;
+    });
   }
 
-  const data: BuildingData = { position, extra, index: indices };
-
-  return { data, lights };
+  dispose() {
+    for (const worker of this.workers) worker.terminate();
+    this.workers.length = 0;
+    this.waiting.clear();
+  }
 }
 
 /** A tile's own mesh of its buildings, where they're not pooled. */
@@ -163,7 +102,7 @@ function createTileMesh(
 ) {
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new BufferAttribute(position, 3));
-  geometry.setAttribute("extra", new BufferAttribute(extra, 2, true));
+  geometry.setAttribute("extra", new BufferAttribute(extra, EXTRA_SIZE, true));
   geometry.setIndex(new BufferAttribute(index, 1));
 
   const mesh = new Mesh(geometry, material);
@@ -227,6 +166,7 @@ export class BuildingCache {
   /** ?off=tiledetach: hidden tiles stay in the group (see show). */
   private readonly keepHidden: boolean;
   private readonly pool?: PooledBuildings;
+  private readonly decoder = new TileDecoder();
 
   constructor(
     index: BuildingIndex,
@@ -354,9 +294,12 @@ export class BuildingCache {
 
     this.waiting = 0;
 
-    for (const { tile, background } of queue) {
-      if (this.inFlight.size < this.maxInFlight) this.load(tile, background);
-      else if (!background) this.waiting++;
+    for (const { tile, background, priority } of queue) {
+      if (this.inFlight.size < this.maxInFlight) {
+        this.load(tile, background, priority);
+      } else if (!background) {
+        this.waiting++;
+      }
     }
 
     this.wanted.clear();
@@ -364,20 +307,55 @@ export class BuildingCache {
     this.frame++;
   }
 
-  private async load(tile: BuildingTile, background: boolean) {
+  private async load(
+    tile: BuildingTile,
+    background: boolean,
+    priority: number
+  ) {
     this.inFlight.set(tile.key, background);
 
     try {
-      const response = await fetch(this.index.url(tile));
+      const { minX, minZ, maxX, maxZ } = tile;
 
-      if (!response.ok) throw new Error(`${response.status}`);
+      const decoded = await this.decoder.decode(this.index.url(tile), {
+        minX,
+        minZ,
+        maxX,
+        maxZ,
+        encoding: this.index.manifest.encoding,
+      });
 
-      const { data: buildings, lights: data } = await decodeTile(
-        await response.arrayBuffer(),
-        tile,
-        this.index.manifest
-      );
+      // Decoded, and put in the scene on a frame with room for it: on its
+      // way until then, so it's neither asked for again nor counted loaded.
+      arrivals.arrived({
+        rank: ARRIVAL_RANK,
+        priority,
+        bytes: decoded.data ? PooledBuildings.bytes(decoded.data) : 0,
+        apply: () => this.place(tile, decoded),
+      });
+    } catch (e) {
+      this.fail(tile, String(e));
+      this.landed(tile);
+    }
+  }
 
+  private fail(tile: BuildingTile, why: string) {
+    console.warn(`buildings ${tile.key}: ${why}`);
+    this.failed.add(tile.key);
+  }
+
+  /** No longer on its way, whether it worked or not. */
+  private landed(tile: BuildingTile) {
+    if (!this.inFlight.get(tile.key)) countLoaded();
+    this.inFlight.delete(tile.key);
+  }
+
+  /** A decoded tile into the scene: its buildings and its lights. */
+  private place(
+    tile: BuildingTile,
+    { data: buildings, lights: data }: Decoded
+  ) {
+    try {
       if (this.disposed) return;
 
       const object = new Group();
@@ -385,7 +363,7 @@ export class BuildingCache {
       let range: PoolRange | undefined;
 
       if (buildings && this.pool) {
-        range = this.pool.add(buildings) ?? undefined;
+        range = this.pool.add(buildings);
       } else if (buildings) {
         mesh = createTileMesh(buildings, this.material);
         object.add(mesh);
@@ -419,11 +397,9 @@ export class BuildingCache {
       this.residentTriangles += tile.triangles;
       this.version++;
     } catch (e) {
-      console.warn(`buildings ${tile.key}: ${e}`);
-      this.failed.add(tile.key);
+      this.fail(tile, String(e));
     } finally {
-      if (!this.inFlight.get(tile.key)) countLoaded();
-      this.inFlight.delete(tile.key);
+      this.landed(tile);
     }
   }
 
@@ -459,6 +435,7 @@ export class BuildingCache {
     for (const entry of this.resident.values()) this.remove(entry);
     this.resident.clear();
     this.pool?.dispose();
+    this.decoder.dispose();
   }
 }
 

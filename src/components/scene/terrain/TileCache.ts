@@ -6,6 +6,7 @@ import {
   RGFormat,
   UnsignedByteType,
 } from "three/webgpu";
+import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
 import { TileIndex, TileInfo, tileKey } from "./manifest";
 
@@ -41,6 +42,9 @@ export function decodeHeight(
 
 const wu = new Float64Array(4);
 const wv = new Float64Array(4);
+
+/** Among what's arrived, the ground goes in first (../arrivals.ts). */
+const ARRIVAL_RANK = 0;
 
 /** Tiles at or below this level are never evicted, so there is always a fallback. */
 const PINNED_LEVEL = 1;
@@ -86,6 +90,7 @@ export class TileCache {
   private inFlight = new Set<number>();
   private failed = new Set<number>();
   private maxInFlight: number;
+  private disposed = false;
 
   private workers: Worker[] = [];
   private nextWorker = 0;
@@ -340,9 +345,9 @@ export class TileCache {
     const room = this.evictableSlots() - this.inFlight.size;
     let started = 0;
 
-    for (const { tile } of queue.slice(0, Math.max(0, room))) {
+    for (const { tile, priority } of queue.slice(0, Math.max(0, room))) {
       if (this.inFlight.size >= this.maxInFlight) break;
-      this.load(tile);
+      this.load(tile, priority);
       started++;
     }
 
@@ -376,13 +381,15 @@ export class TileCache {
   }
 
   dispose() {
+    this.disposed = true;
+
     for (const worker of this.workers) worker.terminate();
     this.texture.dispose();
     this.ground.dispose();
     this.roads.dispose();
   }
 
-  private load(tile: TileInfo) {
+  private load(tile: TileInfo, priority: number) {
     const key = tileKey(tile.level, tile.x, tile.y);
     const id = this.nextId++;
 
@@ -391,19 +398,33 @@ export class TileCache {
       location.href
     ).href;
 
-    this.inFlight.add(key);
-    this.callbacks.set(id, ({ heights, ground, roads, error }) => {
+    const landed = () => {
       this.inFlight.delete(key);
       countLoaded();
+    };
 
+    this.inFlight.add(key);
+    this.callbacks.set(id, ({ heights, ground, roads, error }) => {
       if (error || !heights || !ground || !roads) {
+        landed();
         console.warn("[terrain]", error);
         this.failed.add(key);
 
         return;
       }
 
-      this.store(key, tile, heights, ground, roads);
+      // Decoded, and sent to the GPU on a frame with room for it: on its
+      // way until then, so the selection waits on it as it did.
+      arrivals.arrived({
+        rank: ARRIVAL_RANK,
+        priority,
+        bytes: heights.length + ground.length + roads.length,
+        apply: () => {
+          landed();
+
+          if (!this.disposed) this.store(key, tile, heights, ground, roads);
+        },
+      });
     });
 
     const worker = this.workers[this.nextWorker];
@@ -450,8 +471,9 @@ export class TileCache {
     for (let slot = 0; slot < this.slots; slot++) {
       if (this.keyBySlot[slot] === null) return slot;
 
-      // Loads land between frames, after update() has advanced the counter,
-      // so protect whatever the last selection pass drew.
+      // Loads land after update() has advanced the counter (between frames,
+      // or as the next one starts), so protect whatever the last selection
+      // pass drew.
       if (this.lastUsed[slot] >= this.frame - 1) continue;
 
       if (oldest === undefined || this.lastUsed[slot] < this.lastUsed[oldest]) {

@@ -7,6 +7,11 @@ import { vi } from "vitest";
 import type { Aircraft } from "../../src/lib/flights";
 import type { Train } from "../../src/lib/trains";
 import { STALE } from "../../src/lib/traffic";
+import {
+  answer,
+  type TileAnswer,
+  type TileRequest,
+} from "../../src/components/scene/buildings/decode";
 import { loadManifest } from "../../src/components/scene/terrain/manifest";
 import type { Conditions } from "../../src/components/scene/weather";
 import {
@@ -31,11 +36,31 @@ const FAIR: Conditions = {
   windAloft: { speed: 10, direction: 340 },
 };
 
-/** Stands in for the terrain's and clouds' workers; it never answers. */
-class IdleWorker extends EventTarget {
-  onmessage = null;
-  postMessage() {}
-  terminate() {}
+/**
+ * Stands in for the scene's workers. The terrain's and the clouds' never
+ * answer; the buildings' answers as the real one does, here on the main
+ * thread.
+ */
+class StandInWorker extends EventTarget {
+  onmessage: ((event: { data: TileAnswer }) => void) | null = null;
+  private readonly buildings: boolean;
+
+  constructor(url: URL | string) {
+    super();
+    this.buildings = String(url).includes("buildings/tileWorker");
+  }
+
+  postMessage(request: TileRequest) {
+    if (!this.buildings) return;
+
+    void answer(request).then(({ message }) =>
+      this.onmessage?.({ data: message })
+    );
+  }
+
+  terminate() {
+    this.onmessage = null;
+  }
 }
 
 /**
@@ -108,7 +133,7 @@ function serve(aircraft: Aircraft[], trains: Train[]) {
       })
     ),
     // The clouds' baked noise isn't there, so they fall back to their
-    // worker, which never answers (IdleWorker): no GPU, no clouds.
+    // worker, which never answers (StandInWorker): no GPU, no clouds.
     http.get(`${ORIGIN}/clouds/noise.bin`, () =>
       HttpResponse.json(null, { status: 404 })
     ),
@@ -188,7 +213,7 @@ export async function renderScene(
   aircraft: Aircraft[] = [],
   trains: Train[] = []
 ) {
-  vi.stubGlobal("Worker", IdleWorker);
+  vi.stubGlobal("Worker", StandInWorker);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
   // Images never load in happy-dom; textures get an empty one.

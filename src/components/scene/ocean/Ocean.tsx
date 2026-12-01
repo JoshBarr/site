@@ -796,6 +796,9 @@ function createDeepSheet(calm: CalmSea, rootSize: number, segments: number) {
  */
 const DEPTH_HELD = switchedOff("stilldepth") ? 1 : 4;
 
+/** Which of those frames is its turn (see ../stillView.ts). */
+const DEPTH_TURN = 0;
+
 const drawn = new Vector2();
 
 /**
@@ -808,7 +811,7 @@ function holdDepth(
 ) {
   if (DEPTH_HELD <= 1) return;
 
-  const view = createStillView(camera, DEPTH_HELD);
+  const view = createStillView(camera, DEPTH_HELD, DEPTH_TURN);
   const copy = behind.updateBefore.bind(behind);
 
   behind.updateBefore = (frame) => {

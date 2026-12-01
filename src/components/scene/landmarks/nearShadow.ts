@@ -18,6 +18,7 @@ import {
   sunDirection,
 } from "../environment";
 import { exposeForCost } from "../cost";
+import { stagger } from "../stagger";
 import { switchedOff } from "../stats";
 
 /** The near map spans this many times the camera's distance to its target. */
@@ -299,23 +300,31 @@ const newFit = (): Fit => ({
   sinceRender: Infinity,
 });
 
-/** Whether a map's fit differs from `last`'s; if so `last` takes it. */
+/** Whether a map's fit differs from `last`'s, as it was last rendered. */
 function refits(last: Fit, extent: number, centre: Vector3) {
-  const toward = sunDirection.value;
-
-  if (
+  return !(
     extent === last.extent &&
     centre.equals(last.centre) &&
-    toward.equals(last.sun)
-  ) {
-    return false;
-  }
+    sunDirection.value.equals(last.sun)
+  );
+}
 
+/**
+ * Whether a map that wants rendering may be, this frame: the first time,
+ * at once; after that when it's its turn among the frame's occasional work
+ * (../stagger.ts), a frame on at the soonest. Until then the map and its
+ * fit stay as they were, and what's read from it is as right as it was.
+ */
+function mayRender(last: Fit, job: "near" | "mid") {
+  return last.extent === 0 || stagger.ask(job);
+}
+
+/** `last` takes the fit it's now rendered with. */
+function rendered(last: Fit, extent: number, centre: Vector3) {
   last.extent = extent;
   last.centre.copy(centre);
-  last.sun.copy(toward);
-
-  return true;
+  last.sun.copy(sunDirection.value);
+  last.sinceRender = 0;
 }
 
 /**
@@ -353,7 +362,8 @@ const midCentre = new Vector3();
  * REFRESH seconds. The mid map holds the buildings out past it, as far as
  * what's in view goes or MID_EXTENT, re-rendered when its coarser fit
  * changes or, at most every MID_REFRESH, as its buildings do. Both are
- * aimed along the sun.
+ * aimed along the sun, and each waits its turn to render (../stagger.ts):
+ * when the sun moves both want to, and the far map with them.
  */
 export function useNearShadow() {
   const controls = useThree((state) => state.controls);
@@ -403,12 +413,17 @@ export function useNearShadow() {
       const last = near.current;
       last.sinceRender += delta;
       const half = extent / 2;
-      const refit = refits(last, extent, nearCentre);
+      // The refresh is asked for a frame ahead, as its turn's a frame coming.
+      const ahead = stagger.waits ? delta : 0;
 
+      const due =
+        refits(last, extent, nearCentre) || last.sinceRender + ahead >= REFRESH;
+
+      // A rotor's shadow can't wait a turn: every frame, as it was.
       const turning = texel < RESTLESS_TEXEL && restlessIn(nearCentre, half);
 
-      if (refit || last.sinceRender >= REFRESH || turning) {
-        last.sinceRender = 0;
+      if (turning || (due && mayRender(last, "near"))) {
+        rendered(last, extent, nearCentre);
         aimLight(nearShadowLight, nearCentre, extent);
         const { shadow } = nearShadowLight;
         shadow.updateMatrices(nearShadowLight);
@@ -438,15 +453,16 @@ export function useNearShadow() {
 
       const last = mid.current;
       last.sinceRender += delta;
-      const refit = refits(last, extent, midCentre);
 
       const casters =
         midShadowCasters.version !== midCasters.current &&
         last.sinceRender >= MID_REFRESH;
 
-      if (refit || casters) {
+      const due = refits(last, extent, midCentre) || casters;
+
+      if (due && mayRender(last, "mid")) {
         midCasters.current = midShadowCasters.version;
-        last.sinceRender = 0;
+        rendered(last, extent, midCentre);
         aimLight(midShadowLight, midCentre, extent);
       }
     }

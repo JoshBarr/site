@@ -1,0 +1,222 @@
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import { VERTICAL_SCALE } from "../terrain/scale";
+
+// A building tile's file into what the scene draws. Run in a worker
+// (./tileWorker.ts), which fetches the file too: unpacking the largest tile
+// (45,000 triangles) and working out its vertices is 1.2 ms on an M1 (in
+// Node, 2026-12-02), a typical one a twentieth of that, and it was the main
+// thread's, as each landed. So nothing here may import three, or the worker
+// would carry it.
+
+/** "BLD3": see scripts/buildings/build_tiles.mjs for the format. */
+const MAGIC = 0x33444c42;
+const HEADER_BYTES = 32;
+const VERTEX_BYTES = 12;
+const LIGHT_BYTES = 16;
+
+const padded = (bytes: number) => Math.ceil(bytes / 4) * 4;
+
+/**
+ * A vertex's extra numbers, 0..65535 each: its height above the ground (see
+ * ABOVE_GROUND) and its seed.
+ */
+export const EXTRA_SIZE = 2;
+
+/**
+ * A vertex's height above its building's ground, m, as it's kept: 0..1 of
+ * this range. Walls run on below the ground on a slope, and the tallest
+ * roofs are 555 m up the encoding's range; 1.2 cm a step.
+ */
+export const ABOVE_GROUND = { min: -160, range: 800 };
+
+/** A tile's buildings as decoded: world-space vertices, and indices. */
+export interface BuildingData {
+  /** x, y, z a vertex, m. */
+  position: Float32Array;
+  /** EXTRA_SIZE numbers a vertex. */
+  extra: Uint16Array;
+  index: Uint16Array | Uint32Array;
+}
+
+/** A tile's file decoded: either may be missing. */
+export interface Decoded {
+  data: BuildingData | null;
+  /** World-space floats, eight a light (see createLights). */
+  lights: Float32Array | null;
+}
+
+interface EncodedRange {
+  min: number;
+  range: number;
+}
+
+/** What of a tile and its manifest decoding needs. */
+export interface TileFrame {
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+  encoding: { rel: EncodedRange; ground: EncodedRange };
+}
+
+/**
+ * Decodes a tile file: its buildings, if it has any, with each vertex in
+ * world space (see BuildingData), and lights as world-space floats (see
+ * createLights), if it has those. The file's vertices are x and z across
+ * the tile, the height of the roof or wall over the ground and how far the
+ * ground drops under the building, its ground and its seed, six u16s
+ * (scripts/buildings/build_tiles.mjs); the terrain's drawn exaggerated, and
+ * the buildings stand on it at their real height.
+ */
+export async function decodeTile(
+  buffer: ArrayBuffer,
+  tile: TileFrame
+): Promise<Decoded> {
+  await MeshoptDecoder.ready;
+
+  const { encoding } = tile;
+
+  const [
+    magic,
+    vertexCount,
+    indexCount,
+    indexSize,
+    vertexBytes,
+    indexBytes,
+    lightCount,
+    lightBytes,
+  ] = new Uint32Array(buffer, 0, 8);
+
+  if (magic !== MAGIC) throw new Error("not a building tile");
+  const indexStart = HEADER_BYTES + padded(vertexBytes);
+  const lightStart = indexStart + padded(indexBytes);
+
+  let lights: Float32Array | null = null;
+
+  if (lightCount) {
+    const raw = new Uint16Array(lightCount * (LIGHT_BYTES / 2));
+    MeshoptDecoder.decodeVertexBuffer(
+      new Uint8Array(raw.buffer),
+      lightCount,
+      LIGHT_BYTES,
+      new Uint8Array(buffer, lightStart, lightBytes)
+    );
+
+    const decode = (q: number, { min, range }: EncodedRange) =>
+      (q / 65535) * range + min;
+
+    lights = new Float32Array(lightCount * 8);
+
+    for (let i = 0; i < lightCount; i++) {
+      const [x, z, ground, height, seed, wall, top, drawn] = raw.subarray(
+        i * 8,
+        i * 8 + 8
+      );
+
+      lights.set(
+        [
+          tile.minX + (x / 65535) * (tile.maxX - tile.minX),
+          decode(ground, encoding.ground),
+          tile.minZ + (z / 65535) * (tile.maxZ - tile.minZ),
+          decode(height, encoding.rel),
+          seed,
+          wall,
+          decode(top, encoding.rel),
+          drawn,
+        ],
+        i * 8
+      );
+    }
+  }
+
+  if (!indexCount) return { data: null, lights };
+
+  const vertices = new Uint16Array(vertexCount * (VERTEX_BYTES / 2));
+  MeshoptDecoder.decodeVertexBuffer(
+    new Uint8Array(vertices.buffer),
+    vertexCount,
+    VERTEX_BYTES,
+    new Uint8Array(buffer, HEADER_BYTES, vertexBytes)
+  );
+
+  const indices =
+    indexSize === 4 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
+
+  MeshoptDecoder.decodeIndexBuffer(
+    new Uint8Array(indices.buffer),
+    indexCount,
+    indexSize,
+    new Uint8Array(buffer, indexStart, indexBytes)
+  );
+
+  const scale = VERTICAL_SCALE;
+  const across = (tile.maxX - tile.minX) / 65535;
+  const down = (tile.maxZ - tile.minZ) / 65535;
+  const rel = encoding.rel.range / 65535;
+  const ground = encoding.ground.range / 65535;
+  const above = 65535 / ABOVE_GROUND.range;
+  const position = new Float32Array(vertexCount * 3);
+  const extra = new Uint16Array(vertexCount * EXTRA_SIZE);
+
+  for (let v = 0; v < vertexCount; v++) {
+    const q = v * 6;
+    const height = vertices[q + 2] * rel + encoding.rel.min;
+    const drop = vertices[q + 3] * rel + encoding.rel.min;
+    position[v * 3] = tile.minX + vertices[q] * across;
+    position[v * 3 + 1] =
+      (vertices[q + 4] * ground + encoding.ground.min) * scale + height;
+    position[v * 3 + 2] = tile.minZ + vertices[q + 1] * down;
+
+    const lift = Math.round((height - drop * scale - ABOVE_GROUND.min) * above);
+
+    extra[v * EXTRA_SIZE] = Math.min(Math.max(lift, 0), 65535);
+    extra[v * EXTRA_SIZE + 1] = vertices[q + 5];
+  }
+
+  return { data: { position, extra, index: indices }, lights };
+}
+
+/** A tile to fetch and decode, asked of the worker. */
+export interface TileRequest {
+  id: number;
+  /** Absolute: a worker has no page to resolve it against. */
+  url: string;
+  tile: TileFrame;
+}
+
+/** The worker's answer. */
+export type TileAnswer =
+  | ({ id: number } & Decoded)
+  | { id: number; error: string };
+
+/** Fetches a tile's file and decodes it. */
+export async function fetchTile(url: string, tile: TileFrame) {
+  const response = await fetch(url);
+
+  if (!response.ok) throw new Error(`${response.status}`);
+
+  return decodeTile(await response.arrayBuffer(), tile);
+}
+
+/**
+ * The worker's whole job: a request to its answer, and the buffers in it to
+ * hand over, not copy.
+ */
+export async function answer({ id, url, tile }: TileRequest): Promise<{
+  message: TileAnswer;
+  transfer: ArrayBuffer[];
+}> {
+  try {
+    const { data, lights } = await fetchTile(url, tile);
+    const arrays = [data?.position, data?.extra, data?.index, lights];
+
+    return {
+      message: { id, data, lights },
+      transfer: arrays.flatMap((array) =>
+        array?.buffer instanceof ArrayBuffer ? [array.buffer] : []
+      ),
+    };
+  } catch (e) {
+    return { message: { id, error: String(e) }, transfer: [] };
+  }
+}

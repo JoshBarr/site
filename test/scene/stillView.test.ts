@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PerspectiveCamera } from "three/webgpu";
+import { stagger } from "../../src/components/scene/stagger";
 import { createStillView } from "../../src/components/scene/stillView";
 
 // What's made for a view kept while the camera's still, a few frames at most.
@@ -55,6 +56,41 @@ describe("a still view", () => {
     // Moved on frames 2 to 5: each of those, then four frames on from the
     // last.
     expect(when).toEqual([0, 2, 3, 4, 5, 9]);
+  });
+
+  it("takes its own turn of the few frames, where the scene counts them", () => {
+    const eye = camera();
+    const views = [0, 1, 2].map((turn) => createStillView(eye, 4, turn));
+    const when: number[][] = [[], [], []];
+    const release = stagger.drive();
+
+    try {
+      for (let frame = 0; frame < 12; frame++) {
+        stagger.begin();
+
+        // Moved on the first three frames: all made on each of those.
+        if (frame < 3) {
+          eye.position.x += 1;
+          eye.updateMatrixWorld();
+        }
+
+        views.forEach((view, turn) => {
+          if (!view.stands(1920, 1080)) {
+            view.made(1920, 1080);
+            when[turn].push(frame);
+          }
+        });
+      }
+    } finally {
+      release();
+    }
+
+    // The scene's frames count from 1: turn 0 is on its 4th, 8th and 12th.
+    expect(when).toEqual([
+      [0, 1, 2, 3, 7, 11],
+      [0, 1, 2, 4, 8],
+      [0, 1, 2, 5, 9],
+    ]);
   });
 
   it("is made again when the lens changes", () => {

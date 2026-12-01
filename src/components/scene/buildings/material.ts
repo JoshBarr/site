@@ -30,7 +30,7 @@ import { createVenueGlow } from "../events/glow";
 import { switchedOff } from "../stats";
 import { createFloodlights } from "./floodlights";
 import type { BuildingsManifest } from "./manifest";
-import { ABOVE_GROUND } from "./tiles";
+import { ABOVE_GROUND } from "./decode";
 import { weathered } from "./weathering";
 
 // Buildings in the scene's greys: one tone per building, roofs from black

@@ -44,6 +44,7 @@ import {
   sunIntensity,
 } from "../environment";
 import { switchedOff } from "../stats";
+import { stagger } from "../stagger";
 import { createStillView } from "../stillView";
 
 /**
@@ -118,6 +119,12 @@ const TIDE = 0.05;
  * a millisecond of a frame on an M1. ?off=stillmirror draws it every frame.
  */
 const MIRROR_HELD = switchedOff("stillmirror") ? 1 : 4;
+
+/** Which of those frames is its turn (see ../stillView.ts). */
+const MIRROR_TURN = 2;
+
+/** Why the kept picture's drawn again without waiting its turn. */
+const URGENT = new Set(["size", "lens"]);
 
 /** Steps toward what each ray meets: two find it where the depth's smooth. */
 const STEPS = 3;
@@ -393,7 +400,7 @@ export function keepMirror(
   };
 
   const draw = node.updateBefore.bind(node);
-  const still = createStillView(camera, MIRROR_HELD);
+  const still = createStillView(camera, MIRROR_HELD, MIRROR_TURN);
 
   node.updateBefore = (frame) => {
     const { renderer, scene, camera: main, object, material: drawing } = frame;
@@ -413,13 +420,21 @@ export function keepMirror(
     // it against a new one (.cache/shots/trees-octahedral/keep-test.mjs).
     const held = globalThis.__mirrorHold && then.width > 0;
 
-    const why = held
+    const wanted = held
       ? null
       : now - then.at >= MIRROR_KEEP
         ? "age"
         : frames - then.frame >= WAIT
           ? outgrown(main, width, height)
           : null;
+
+    // Drawn when it's its turn among the frame's occasional work
+    // (../stagger.ts), a frame on at the soonest: the picture's wider than
+    // the view, and waits WAIT frames as it is. At once where there's no
+    // picture yet or it's the wrong size or shape.
+    const atOnce = then.width === 0 || (wanted !== null && URGENT.has(wanted));
+
+    const why = wanted && (atOnce || stagger.ask("picture")) ? wanted : null;
 
     if (why) {
       tally.why[why] = (tally.why[why] ?? 0) + 1;
