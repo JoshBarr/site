@@ -20,7 +20,7 @@ import {
 } from "three/tsl";
 import { POOL_LAYER } from "../environment";
 import { pixelAngle, rotateX, rotateY } from "../landmarks/common";
-import { addRestlessCasters, castsNearShadow } from "../landmarks/nearShadow";
+import { castsNearShadow } from "../landmarks/nearShadow";
 import type { Wind } from "../landmarks/WindTurbines";
 import { addFocusSubjects } from "../lens";
 import { createModelMaterial } from "../models/lod";
@@ -260,17 +260,6 @@ export function BucketFountain({
     return [(wx * c + wz * s) * SHELTER, (-wx * s + wz * c) * SHELTER];
   }, [wind]);
 
-  // While its buckets swing, the near shadow map keeps up with them.
-  const restless = useRef<(() => void) | null>(null);
-
-  useEffect(
-    () => () => {
-      restless.current?.();
-      restless.current = null;
-    },
-    [built]
-  );
-
   // The scrub cover has a shrub or two in the pool: its planters, maybe.
   useEffect(() => {
     const east = POOL.reduce((sum, [e]) => sum + e, 0) / POOL.length;
@@ -322,13 +311,6 @@ export function BucketFountain({
     built.simple.visible = detail === "simple";
     pools[0].visible = mirrored;
     pools[1].visible = detail !== "none" && !mirrored;
-
-    if (full !== (keep === "full")) {
-      restless.current?.();
-      restless.current = full
-        ? addRestlessCasters([[base.x, base.y, base.z]])
-        : null;
-    }
 
     shown.current = detail;
 

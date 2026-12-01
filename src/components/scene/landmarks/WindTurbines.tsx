@@ -24,7 +24,7 @@ import { canMultiDraw, DrawList, POOLED_ORDER } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { pixelAngle, random, rotateX, rotateY, rotateZ } from "./common";
-import { addRestlessCasters, castsNearShadow } from "./nearShadow";
+import { castsNearShadow } from "./nearShadow";
 import {
   BLADE,
   createTurbineGeometry,
@@ -135,13 +135,6 @@ export function WindTurbines({
   );
 
   useEffect(() => () => turbines.dispose(), [turbines]);
-
-  // Spinning rotors: the near shadow redraws every frame while one's in it.
-  useEffect(() => {
-    const removes = farms.map(({ positions }) => addRestlessCasters(positions));
-
-    return () => removes.forEach((remove) => remove());
-  }, [farms]);
 
   // Per-turbine variety: exposure on its ridge, how it sits to the wind.
   const variety = useMemo(

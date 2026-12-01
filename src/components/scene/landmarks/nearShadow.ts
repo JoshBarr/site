@@ -62,38 +62,18 @@ const MID_REFRESH = 0.5;
 
 /**
  * With the fit unchanged, re-render this often, s, for buses, trains, tree
- * sway and tiles streaming in. A tenth of a second's lag doesn't show.
+ * sway, turbine rotors, the Bucket Fountain's buckets and tiles streaming
+ * in. A tenth of a second's lag doesn't show. (Rotors and buckets had the
+ * map re-rendered every frame while in it, until 2026-12-02: 1.2–1.4 ms a
+ * frame, whether a low moon's stretched square took in a ridge's turbines
+ * from the city or the view was up close, for blade shadows that at 10 Hz
+ * look acceptable.)
  */
 const REFRESH = 0.1;
-
-/**
- * Coarser than this, m a texel, a rotor's blades are a texel or two wide in
- * the map and their shadows on screen a pixel, so a restless caster no longer
- * needs a render every frame: REFRESH does. From afar the map takes in West
- * Wind or Mill Creek, and re-rendering it each frame cost about 0.5 ms.
- */
-const RESTLESS_TEXEL = 1.5;
-
-/** How far a restless caster's parts reach from its base point, m. */
-const RESTLESS_REACH = 200;
 
 exposeForCost({
   shadows: { near: nearShadowLight.shadow, mid: midShadowLight.shadow },
 });
-
-/** Casters that move every frame (turbine rotors), as world base points. */
-const restless = new Set<readonly [number, number, number][]>();
-
-/** Keeps the near map re-rendering every frame while any of these are in it. */
-export function addRestlessCasters(
-  points: readonly [number, number, number][]
-) {
-  restless.add(points);
-
-  return () => {
-    restless.delete(points);
-  };
-}
 
 /** Puts an object's meshes into the near shadow map, casting and receiving. */
 export function castsNearShadow(object: Object3D) {
@@ -327,28 +307,6 @@ function rendered(last: Fit, extent: number, centre: Vector3) {
   last.sinceRender = 0;
 }
 
-/**
- * Whether a restless caster is in the square `half` either side of the
- * light-space centre. Projected along the sun, a caster's shadow falls where
- * it is in the light's view.
- */
-function restlessIn(centre: Vector3, half: number) {
-  for (const points of restless) {
-    for (const [x, y, z] of points) {
-      point.set(x, y, z).applyMatrix4(inverse);
-
-      if (
-        Math.abs(point.x - centre.x) < half + RESTLESS_REACH &&
-        Math.abs(point.y - centre.y) < half + RESTLESS_REACH
-      ) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
 const aim = new Vector3();
 const nearCentre = new Vector3();
 const midCentre = new Vector3();
@@ -357,9 +315,8 @@ const midCentre = new Vector3();
  * Fits the shadow maps that follow the view. The near map's square is
  * sized to how far away what the camera looks at is (closer, finer), and
  * put over what's in view, keeping the target and the nearest ground in
- * it; it's re-rendered when the fit changes, every frame while a turbine is
- * in it and the map is fine enough to show its blades, and otherwise every
- * REFRESH seconds. The mid map holds the buildings out past it, as far as
+ * it; it's re-rendered when the fit changes and otherwise every REFRESH
+ * seconds. The mid map holds the buildings out past it, as far as
  * what's in view goes or MID_EXTENT, re-rendered when its coarser fit
  * changes or, at most every MID_REFRESH, as its buildings do. Both are
  * aimed along the sun, and each waits its turn to render (../stagger.ts):
@@ -412,17 +369,13 @@ export function useNearShadow() {
 
       const last = near.current;
       last.sinceRender += delta;
-      const half = extent / 2;
       // The refresh is asked for a frame ahead, as its turn's a frame coming.
       const ahead = stagger.waits ? delta : 0;
 
       const due =
         refits(last, extent, nearCentre) || last.sinceRender + ahead >= REFRESH;
 
-      // A rotor's shadow can't wait a turn: every frame, as it was.
-      const turning = texel < RESTLESS_TEXEL && restlessIn(nearCentre, half);
-
-      if (turning || (due && mayRender(last, "near"))) {
+      if (due && mayRender(last, "near")) {
         rendered(last, extent, nearCentre);
         aimLight(nearShadowLight, nearCentre, extent);
         const { shadow } = nearShadowLight;
