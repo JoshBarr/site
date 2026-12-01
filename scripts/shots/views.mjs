@@ -61,6 +61,9 @@ const HOUSES_TITAHI = "cam=1754100,5447350,120,1754250,5447550,12";
 const HOUSES_CANNONS_CREEK = "cam=1757700,5445550,170,1757850,5445750,78";
 const HOUSES_PETONE = "cam=1758000,5434150,90,1758150,5434350,2";
 
+/** Nearly straight down over Newtown, to set beside the aerial photo. */
+const ROOFS_NEWTOWN = "cam=1749450,5425000,380,1749450,5425110,30";
+
 /** Closer, ~60 m off and ~30 m up: eaves, fascias, gables. */
 const EAVES_NEWTOWN = "cam=1749370,5425030,62,1749440,5425110,36";
 const EAVES_TITAHI = "cam=1754190,5447490,45,1754250,5447560,14";
@@ -133,6 +136,7 @@ const LIST = [
   ],
   ["houses-petone-noon-fine", HOUSES_PETONE, NOON, FINE],
   ["houses-petone-night-fine", HOUSES_PETONE, NIGHT, FINE],
+  ["roofs-newtown-noon-fine", ROOFS_NEWTOWN, NOON, FINE],
   ["eaves-newtown-noon-fine", EAVES_NEWTOWN, NOON, FINE],
   ["eaves-newtown-night-fine", EAVES_NEWTOWN, NIGHT, FINE],
   ["eaves-titahi-noon-fine", EAVES_TITAHI, NOON, FINE],

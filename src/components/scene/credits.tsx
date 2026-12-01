@@ -47,6 +47,18 @@ export const MAP_CREDITS: Credit[] = [
     licence: CC_BY,
   },
   {
+    what: "roof greys, from 2025 aerial photos",
+    who: [
+      {
+        name:
+          "Wellington, Porirua, Hutt and Upper Hutt City Councils, and " +
+          "Greater Wellington, via Toitū Te Whenua LINZ",
+        href: "https://data.linz.govt.nz",
+      },
+    ],
+    licence: CC_BY,
+  },
+  {
     what: "the sea floor, and the South Island on the horizon",
     who: [{ name: "NIWA", href: "https://koordinates.com/layer/8678/" }],
     licence: CC_BY_NZ,

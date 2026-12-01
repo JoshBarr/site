@@ -18,6 +18,7 @@ import {
   mx_noise_float,
   normalWorld,
   positionWorld,
+  select,
   smoothstep,
   step,
   uniform,
@@ -163,6 +164,30 @@ export function windowsLitAt(date: Date) {
   return v0 + ((v1 - v0) * (hour - h0)) / (h1 - h0);
 }
 
+/** The seed's bits (scripts/buildings/build_tiles.mjs seedOf). */
+const SEED_RANDOM = 1024;
+const ROOF_TONE_LEVELS = 31;
+const WINDOWLESS_SEED = 32768;
+
+/**
+ * A building's seed as stored (0..65535, whole) taken apart: its chance,
+ * whether it's windowless, and its roof's tone from the aerial photos,
+ * 0..1, or -1 where they didn't give one.
+ */
+export function splitSeed(stored) {
+  const raw = floor(stored.add(0.5));
+  const windowless = step(WINDOWLESS_SEED - 0.5, raw);
+  const level = floor(raw.mod(WINDOWLESS_SEED).div(SEED_RANDOM));
+  const seed = raw.sub(level.mul(SEED_RANDOM));
+  const photo = level.sub(0.5).div(ROOF_TONE_LEVELS);
+
+  return {
+    seed,
+    windowless,
+    roofTone: select(level.greaterThan(0.5), photo, float(-1)),
+  };
+}
+
 /**
  * Share of a building's windows lit on one storey: none in the dark ones,
  * and `street` times more at street level.
@@ -207,11 +232,16 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
     extra.x.mul(ABOVE_GROUND.range).add(ABOVE_GROUND.min)
   );
 
-  // The same for every vertex of a building.
-  const seed = varying(extra.y).mul(65535);
+  // The same for every vertex of a building. The roof's grey is from the
+  // aerial photos where they gave one (?off=rooftone: hashed, as it was).
+  const parts = splitSeed(varying(extra.y).mul(65535));
+  const { seed, windowless } = parts;
   const tone = hash(seed);
-  const roofTone = hash(seed.add(7919));
-  const windowless = step(32767.5, seed);
+  const hashedRoof = hash(seed.add(7919));
+
+  const roofTone = switchedOff("rooftone")
+    ? hashedRoof
+    : select(parts.roofTone.lessThan(0), hashedRoof, parts.roofTone);
 
   const roof = smoothstep(0.3, 0.6, abs(normalWorld.y));
   const wall = float(1).sub(roof);

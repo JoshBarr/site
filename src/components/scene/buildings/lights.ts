@@ -38,6 +38,7 @@ import {
   WARM,
   WINDOW_BRIGHTNESS,
   WINDOW_GLOW,
+  splitSeed,
   windowLights,
   windowShare,
 } from "./material";
@@ -108,7 +109,8 @@ export function createLights(data: Float32Array, material: SpriteNodeMaterial) {
 export function createLightsMaterial() {
   const light = attribute("light", "vec4");
   const info = attribute("lightInfo", "vec4");
-  const [seed, wall, top, drawn] = [info.x, info.y, info.z, info.w];
+  const [wall, top, drawn] = [info.y, info.z, info.w];
+  const { seed, windowless } = splitSeed(info.x);
 
   const material = new SpriteNodeMaterial({
     transparent: true,
@@ -141,7 +143,6 @@ export function createLightsMaterial() {
       .add(1)
   );
 
-  const windowless = step(32767.5, seed);
   const lamps = wall.div(max(top, 1)).mul(STOREY).mul(LAMP_GLOW);
 
   const glow = select(

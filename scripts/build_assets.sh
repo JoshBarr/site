@@ -41,6 +41,11 @@
 #              it fetches into .cache/buildings/chm1m (~1 GB); run after
 #              footprints, before buildings
 #   cablecar   public/rail/cablecar.json: the cable car's track (OSM)
+#   rooftones  .cache/buildings/roof_tones.json: each roof's grey from the
+#              2025 aerial photos (LINZ's open imagery; ~4 GB of sheets
+#              cached in .cache/buildings/ortho), read under the roofs the
+#              buildings step would draw (dumped by it with ROOF_DUMP), so
+#              run it after everything buildings reads, before buildings
 #   buildings  public/buildings (WCC I3S, and the footprints past it; less
 #              what's on the cable car's track, the highways' own
 #              structures and the sign gantries; decks, not walls, over the
@@ -87,7 +92,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic trees impostors clouds landcover farland wind-stations wind footprints roofs cablecar buildings heroes venues airport landmarks port berths playground power signs tunnels fences buses trains stars)
+ALL=(terrain traffic trees impostors clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -121,7 +126,7 @@ run() {
   echo "=== $step done in $((SECONDS - start))s"
 }
 
-if wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants power; then
+if wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants power; then
   python_env
 fi
 
@@ -142,6 +147,8 @@ wants footprints && run footprints "$PY" -I scripts/buildings/build_footprints.p
 wants roofs && run roofs "$PY" -I scripts/buildings/fetch_roof_lidar.py
 wants roofs && run roofs node scripts/buildings/fit_roofs.mjs
 wants cablecar && run cablecar node scripts/trains/build_cablecar.mjs
+wants rooftones && run rooftones env ROOF_DUMP=.cache/buildings/roofs_dump.bin node scripts/buildings/build_tiles.mjs
+wants rooftones && run rooftones "$PY" -I scripts/buildings/build_roof_tones.py
 wants buildings && run buildings node scripts/buildings/build_tiles.mjs
 wants heroes && run heroes node scripts/buildings/build_heroes.mjs
 wants venues && run venues node scripts/events/build_venues.mjs

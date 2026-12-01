@@ -74,8 +74,10 @@
 //   rel      height above the building's ground, metres (encoding.rel)
 //   delta    DEM height here less the building's ground (encoding.rel)
 //   ground   DEM height under the building's centre (encoding.ground)
-//   seed     random per building in the low 15 bits; the top bit marks a
-//            building with no windows to light (see windowless)
+//   seed     random per building in the low 10 bits; the roof's grey from
+//            the aerial photos in the next 5 (0 for none: the client hashes
+//            one; see seedOf); the top bit marks a building with no windows
+//            to light (see windowless)
 // The terrain is drawn exaggerated, so the client places a vertex at
 // ground * verticalScale + rel, and it's rel - delta * verticalScale above
 // the drawn ground.
@@ -89,6 +91,7 @@
 //   top      roof height above ground (encoding.rel), normalised
 //   drawn    1 if the tile draws the building too, else 0
 
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -122,6 +125,7 @@ const OUT_DIR = process.env.BUILDINGS_OUT
 
 const CACHE_DIR = path.join(ROOT, ".cache/buildings");
 const FOOTPRINTS = path.join(CACHE_DIR, "footprints.json");
+const ROOF_TONES = path.join(CACHE_DIR, "roof_tones.json");
 const ROOFS = path.join(CACHE_DIR, "roofs.json");
 const CABLE_CAR = path.join(ROOT, "public/rail/cablecar.json");
 const ROADS = path.join(ROOT, "public/roads/roads.json");
@@ -283,6 +287,15 @@ const MAX_VERTICAL_SCALE = 1.3;
 const WINDOWLESS_ASPECT = 0.3;
 const WINDOWLESS_MIN_AREA = 1000;
 const WINDOWLESS_BIT = 0x8000;
+
+/**
+ * The seed's other bits: SEED_RANDOM values of chance per building, and
+ * above them the roof's tone from the aerial photos, 1..ROOF_TONE_LEVELS
+ * darkest to palest, or 0 where the photos didn't say.
+ */
+const SEED_RANDOM = 1024;
+const ROOF_TONE_SHIFT = 10;
+const ROOF_TONE_LEVELS = 31;
 
 function windowless({ area, top, base, bridge }) {
   return (
@@ -1573,12 +1586,74 @@ function random(seed) {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
 
-/** A building's seed for the client's shading (see the vertex format). */
+/** A building's key in roof_tones.json: its source and id. */
+const toneKey = (building) => `${building.footprint ? "f" : "w"}${building.id}`;
+
+/** Roof tones by toneKey, 1..ROOF_TONE_LEVELS (see build_roof_tones.py). */
+let roofTones = new Map();
+
+async function loadRoofTones() {
+  if (!existsSync(ROOF_TONES)) {
+    console.log("no roof tones: run build_roof_tones.py for the photos' greys");
+
+    return;
+  }
+
+  const { tones } = JSON.parse(await readFile(ROOF_TONES, "utf8"));
+  roofTones = new Map(Object.entries(tones));
+  console.log(`roof tones: ${roofTones.size}`);
+}
+
+/**
+ * A building's seed for the client's shading (see the vertex format): ten
+ * random bits, its roof's tone from the aerial photos above them (0 where
+ * there's none), and whether it's windowless on top.
+ */
 function seedOf(building) {
+  const tone = roofTones.get(toneKey(building)) ?? 0;
+
   return (
-    Math.floor(random(building.id) * (WINDOWLESS_BIT - 1)) |
+    Math.floor(random(building.id) * SEED_RANDOM) |
+    (Math.min(Math.max(tone, 0), ROOF_TONE_LEVELS) << ROOF_TONE_SHIFT) |
     (windowless(building) ? WINDOWLESS_BIT : 0)
   );
+}
+
+/**
+ * Every building's roof, for build_roof_tones.py to read the photos under:
+ * little-endian, a u32 count, then for each a u8 source (1 a footprint, 0 a
+ * council model), its id and first corner's easting and northing (f64 each),
+ * its height (f32), a u32 count of roof triangles, and their corners less
+ * that first corner, e n h, as f32.
+ */
+async function dumpRoofs(buildings, file) {
+  const parts = [];
+  const head = Buffer.alloc(4);
+  head.writeUInt32LE(buildings.length);
+  parts.push(head);
+
+  for (const b of buildings) {
+    const { positions: p, roof } = b;
+    const [e0, n0, h0] = [p[0], p[1], p[2]];
+    const record = Buffer.alloc(1 + 8 * 3 + 4 + 4 + roof.length * 12);
+    let o = record.writeUInt8(b.footprint ? 1 : 0, 0);
+    o = record.writeDoubleLE(b.id, o);
+    o = record.writeDoubleLE(e0, o);
+    o = record.writeDoubleLE(n0, o);
+    o = record.writeFloatLE(b.top - b.base, o);
+    o = record.writeUInt32LE(roof.length / 3, o);
+
+    for (const v of roof) {
+      o = record.writeFloatLE(p[v * 3] - e0, o);
+      o = record.writeFloatLE(p[v * 3 + 1] - n0, o);
+      o = record.writeFloatLE(p[v * 3 + 2] - h0, o);
+    }
+
+    parts.push(record);
+  }
+
+  await writeFile(file, Buffer.concat(parts));
+  console.log(`roofs of ${buildings.length} buildings written to ${file}`);
 }
 
 const quantise = (value, { min, range }) =>
@@ -1789,6 +1864,13 @@ async function main() {
       `${buildings.filter((b) => b.bridge).length} of them bridges`
   );
 
+  if (process.env.ROOF_DUMP) {
+    await dumpRoofs(buildings, process.env.ROOF_DUMP);
+
+    return;
+  }
+
+  await loadRoofTones();
   await rm(OUT_DIR, { recursive: true, force: true });
   const manifestLevels = [];
   let totalBytes = 0;
@@ -1904,7 +1986,7 @@ async function main() {
       level: lod.level,
       error: lod.error,
       // [x, y, minX, minZ, maxX, maxZ, minGround, maxGround, maxRel,
-      // triangles, bytes, lights, windowWall]
+      // triangles, bytes, lights, windowWall, hash]
       tiles: entries,
     });
     const bytes = entries.reduce((sum, t) => sum + t[10], 0);
@@ -2139,6 +2221,9 @@ async function writeTile(
       file.length,
       lit.length,
       Math.round(windowWall),
+      // The file's own hash, for its URL: a rebuild can change what's in a
+      // tile and not how big it is (a seed's bits).
+      parseInt(createHash("sha1").update(file).digest("hex").slice(0, 8), 16),
     ],
   };
 }

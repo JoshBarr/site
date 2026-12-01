@@ -20,7 +20,7 @@ export interface BuildingsManifest {
     error: number;
     /**
      * [x, y, minX, minZ, maxX, maxZ, minGround, maxGround, maxRel,
-     * triangles, bytes, lights, windowWall]
+     * triangles, bytes, lights, windowWall, hash]
      */
     tiles: number[][];
   }[];
@@ -52,6 +52,11 @@ export interface BuildingTile {
   lights: number;
   /** Wall with windows on buildings under the tile, m². */
   windowWall: number;
+  /**
+   * The file's hash (its first 32 bits), for its URL too: a rebuild can
+   * change a tile and not its size. 0 in manifests from before.
+   */
+  hash: number;
   /** Extent of this tile and everything under it, for culling and LOD. */
   bounds: {
     minX: number;
@@ -121,8 +126,8 @@ export class BuildingIndex {
    * an hour and served stale for a day after (next.config.ts), so a
    * rebuilt one needs a new URL to be seen. Unchanged tiles keep theirs.
    */
-  url({ level, x, y, triangles, bytes, lights }: BuildingTile) {
-    return `${BUILDINGS_URL}/${level}/${x}/${y}.bin?v=${triangles}.${bytes}.${lights}`;
+  url({ level, x, y, triangles, bytes, lights, hash }: BuildingTile) {
+    return `${BUILDINGS_URL}/${level}/${x}/${y}.bin?v=${triangles}.${bytes}.${lights}.${hash.toString(36)}`;
   }
 }
 
@@ -141,6 +146,7 @@ function createTile(level: number, entry: number[]): BuildingTile {
     bytes = 0,
     lights = 0,
     windowWall = 0,
+    hash = 0,
   ] = entry;
 
   const own = { minX, minZ, maxX, maxZ, minGround, maxGround, maxRel };
@@ -155,6 +161,7 @@ function createTile(level: number, entry: number[]): BuildingTile {
     bytes,
     lights,
     windowWall,
+    hash,
     bounds: { ...own },
     children: [],
   };
