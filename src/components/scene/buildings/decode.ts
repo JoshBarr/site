@@ -17,15 +17,17 @@ const LIGHT_BYTES = 16;
 const padded = (bytes: number) => Math.ceil(bytes / 4) * 4;
 
 /**
- * A vertex's extra numbers, 0..65535 each: its height above the ground (see
- * ABOVE_GROUND) and its seed.
+ * A vertex's extra numbers, 0..65535 each: its height above the ground
+ * under it and above its building's ground (see ABOVE_GROUND), its seed,
+ * and one unused, as a vertex buffer's stride is whole multiples of 4 bytes.
  */
-export const EXTRA_SIZE = 2;
+export const EXTRA_SIZE = 4;
 
 /**
- * A vertex's height above its building's ground, m, as it's kept: 0..1 of
- * this range. Walls run on below the ground on a slope, and the tallest
- * roofs are 555 m up the encoding's range; 1.2 cm a step.
+ * A vertex's height above the ground, m, under it or under its building's
+ * middle, as it's kept: 0..1 of this range. Walls run on below the ground on
+ * a slope, and the tallest roofs are 555 m up the encoding's range; 1.2 cm a
+ * step.
  */
 export const ABOVE_GROUND = { min: -160, range: 800 };
 
@@ -158,6 +160,12 @@ export async function decodeTile(
   const position = new Float32Array(vertexCount * 3);
   const extra = new Uint16Array(vertexCount * EXTRA_SIZE);
 
+  const kept = (metres: number) =>
+    Math.min(
+      Math.max(Math.round((metres - ABOVE_GROUND.min) * above), 0),
+      65535
+    );
+
   for (let v = 0; v < vertexCount; v++) {
     const q = v * 6;
     const height = vertices[q + 2] * rel + encoding.rel.min;
@@ -167,10 +175,11 @@ export async function decodeTile(
       (vertices[q + 4] * ground + encoding.ground.min) * scale + height;
     position[v * 3 + 2] = tile.minZ + vertices[q + 1] * down;
 
-    const lift = Math.round((height - drop * scale - ABOVE_GROUND.min) * above);
-
-    extra[v * EXTRA_SIZE] = Math.min(Math.max(lift, 0), 65535);
+    // Above the drawn ground here, and above the building's own ground: its
+    // storeys are level from that, where the ground under it slopes.
+    extra[v * EXTRA_SIZE] = kept(height - drop * scale);
     extra[v * EXTRA_SIZE + 1] = vertices[q + 5];
+    extra[v * EXTRA_SIZE + 2] = kept(height);
   }
 
   return { data: { position, extra, index: indices }, lights };

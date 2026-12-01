@@ -214,8 +214,9 @@ const band = (x, [lo, hi]: number[], w) =>
  * winding.
  */
 export function createBuildingMaterial({ origin }: BuildingsManifest) {
-  // Height above the ground, seed: 0..1.
-  const extra = attribute("extra", "vec2");
+  // Height above the ground, seed, height above the building's ground: 0..1
+  // (decode.ts EXTRA_SIZE).
+  const extra = attribute("extra", "vec4");
 
   const material = new MeshStandardNodeMaterial({
     roughness: WALL_ROUGHNESS,
@@ -255,7 +256,16 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
   const p = positionWorld;
   const across = vec2(normalWorld.z.negate(), normalWorld.x);
   const bay = dot(p.xz, across).div(max(across.length(), 1e-4)).div(BAY);
-  const storey = aboveGround.div(STOREY);
+
+  // Counted from the building's ground, not the ground under each point of
+  // the wall: on a hillside that slopes, and the storeys sloped with it.
+  // ?off=levelstoreys for that.
+  const storey = switchedOff("levelstoreys")
+    ? aboveGround.div(STOREY)
+    : varying(extra.z.mul(ABOVE_GROUND.range).add(ABOVE_GROUND.min)).div(
+        STOREY
+      );
+
   const footprint = vec2(fwidth(bay), fwidth(storey));
 
   const pane = band(fract(bay), PANE_ACROSS, footprint.x).mul(
@@ -278,17 +288,19 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
   // rather than sparkle, and the building's lights carry on for it.
 
   // Whole numbers for hash, which takes them as uints: bays from a 1e5 offset
-  // (the map is ±7000 bays), storeys under 128.
-  const level = max(floor(storey), 0);
+  // (the map is ±7000 bays), storeys under 128. Storeys below the building's
+  // ground (downhill, on a slope) count on from 100, apart from the rest.
+  const level = floor(storey);
+  const counted = select(level.lessThan(0), level.negate().add(99), level);
 
   const id = hash(
     floor(bay)
       .add(1e5)
-      .add(hash(seed.mul(128).add(level)).mul(1e6))
+      .add(hash(seed.mul(128).add(counted)).mul(1e6))
   );
 
   // Busier at street level: shops, lobbies, front rooms.
-  const street = mix(STREET_BUSIER, 1, step(1, level));
+  const street = mix(STREET_BUSIER, 1, step(0.5, abs(level)));
   // Landmarks keep theirs on late.
   const floodlights = createFloodlights(origin);
   const hero = floodlights.lookup(p);
