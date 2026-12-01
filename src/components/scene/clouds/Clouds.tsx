@@ -476,6 +476,7 @@ export function Clouds({
         soft,
         volume,
         sunMap,
+        glow,
       });
 
       // Faded out by cloudsSeen; not drawn at all once it's 0.

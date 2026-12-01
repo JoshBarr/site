@@ -26,8 +26,8 @@
 // nothing; a part's figure is what the frame saves without it, not what it
 // alone costs. Under ~0.3 ms a reading doesn't repeat well; "(nothing)" is a
 // part that switches nothing off, to show how far that is in each run. The
-// depth of field and the bloom aren't here: they're nodes in the pipeline
-// with nothing to switch them off by.
+// depth of field isn't here: it's a node in the pipeline with nothing to
+// switch it off by (the bloom's passes are, at night).
 
 import { execSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -100,6 +100,9 @@ const PASSES = {
   "haze volume": `const v = C.volume; if (!v) return null; const f = v.update; v.update = () => true; return () => { v.update = f; };`,
   "sea waves": `const s = C.sea?.simulation; if (!s) return null; const f = s.update; s.update = () => {}; return () => { s.update = f; };`,
   "sea mirror": `const n = C.sea?.mirror; if (!n) return null; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
+  // Its blur passes not drawn; the sum still reads the last glow (one
+  // lookup), so this is the bloom less that read. Only at night.
+  bloom: `const n = C.glow; if (!n) return null; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
   // Held as last rendered: three re-renders a map only when it's asked to.
   "near shadow": hold("near"),
   "mid shadow": hold("mid"),

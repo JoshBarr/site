@@ -22,6 +22,8 @@ interface CostParts {
   soft?: object;
   volume?: object | null;
   sunMap?: object | null;
+  /** The night's bloom (glow.ts), null by day. */
+  glow?: object | null;
   sea?: { simulation: object | null; mirror: object };
   controls?: object;
   /** Shadow maps outside the scene's lights (see cost.mjs). */
