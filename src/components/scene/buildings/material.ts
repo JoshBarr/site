@@ -27,9 +27,9 @@ import {
 } from "three/tsl";
 import { createVenueGlow } from "../events/glow";
 import { switchedOff } from "../stats";
-import { verticalScale } from "../terrain/Terrain";
 import { createFloodlights } from "./floodlights";
-import type { BuildingsManifest, EncodedRange } from "./manifest";
+import type { BuildingsManifest } from "./manifest";
+import { ABOVE_GROUND } from "./tiles";
 import { weathered } from "./weathering";
 
 // Buildings in the scene's greys: one tone per building, roofs from black
@@ -186,24 +186,16 @@ const band = (x, [lo, hi]: number[], w) =>
   );
 
 /**
- * Tile meshes are scaled from 0..1 to their bounds in x/z; heights are
- * metres. Geometry has no normals, so it's flat shaded from screen-space
- * derivatives, which also means stray back faces light like front faces:
- * it's drawn double-sided rather than trusting every wall's winding.
+ * Vertices are in world space, on the exaggerated terrain at their real
+ * height (tiles.ts), with their height above the building's ground and its
+ * seed beside them. Geometry has no normals, so it's flat shaded from
+ * screen-space derivatives, which also means stray back faces light like
+ * front faces: it's drawn double-sided rather than trusting every wall's
+ * winding.
  */
-export function createBuildingMaterial({
-  encoding,
-  origin,
-}: BuildingsManifest) {
-  // x, z (0..1 over the tile), rel, delta
-  const quantised = attribute("quantised", "vec4");
-  // ground, seed
-  const building = attribute("building", "vec2");
-  const decode = (q, { min, range }: EncodedRange) => q.mul(range).add(min);
-
-  const rel = decode(quantised.z, encoding.rel);
-  const delta = decode(quantised.w, encoding.rel);
-  const ground = decode(building.x, encoding.ground);
+export function createBuildingMaterial({ origin }: BuildingsManifest) {
+  // Height above the ground, seed: 0..1.
+  const extra = attribute("extra", "vec2");
 
   const material = new MeshStandardNodeMaterial({
     roughness: WALL_ROUGHNESS,
@@ -211,17 +203,12 @@ export function createBuildingMaterial({
     side: FrontSide,
   });
 
-  // The terrain is drawn exaggerated about sea level; buildings keep their
-  // real height on top of it.
-  material.positionNode = vec3(
-    quantised.x,
-    ground.mul(verticalScale).add(rel),
-    quantised.y
+  const aboveGround: any = varying(
+    extra.x.mul(ABOVE_GROUND.range).add(ABOVE_GROUND.min)
   );
 
-  const aboveGround: any = varying(rel.sub(delta.mul(verticalScale)));
   // The same for every vertex of a building.
-  const seed = varying(building.y).mul(65535);
+  const seed = varying(extra.y).mul(65535);
   const tone = hash(seed);
   const roofTone = hash(seed.add(7919));
   const windowless = step(32767.5, seed);

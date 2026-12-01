@@ -3,7 +3,7 @@
 // Tiles can be served from elsewhere (e.g. Vercel Blob) without code changes.
 const BUILDINGS_URL = process.env.NEXT_PUBLIC_BUILDINGS_URL ?? "/buildings";
 
-export interface EncodedRange {
+interface EncodedRange {
   min: number;
   range: number;
 }

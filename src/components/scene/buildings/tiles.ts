@@ -5,8 +5,6 @@ import {
   Camera,
   Frustum,
   Group,
-  InterleavedBuffer,
-  InterleavedBufferAttribute,
   Material,
   Matrix4,
   Mesh,
@@ -18,8 +16,10 @@ import {
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { countLoaded } from "../loading";
 import { switchedOff } from "../stats";
+import { verticalScale } from "../terrain/Terrain";
 import { createLights } from "./lights";
 import { BuildingIndex, BuildingsManifest, BuildingTile } from "./manifest";
+import { BuildingData, PooledBuildings, PoolRange } from "./pool";
 
 /** "BLD3": see scripts/buildings/build_tiles.mjs for the format. */
 const MAGIC = 0x33444c42;
@@ -30,9 +30,20 @@ const LIGHT_BYTES = 16;
 const padded = (bytes: number) => Math.ceil(bytes / 4) * 4;
 
 /**
- * Decodes a tile file: geometry with "quantised" and "building" attributes,
- * if it has buildings, and lights as world-space floats (see createLights),
- * if it has those.
+ * A vertex's height above its building's ground, m, as it's kept: 0..1 of
+ * this range. Walls run on below the ground on a slope, and the tallest
+ * roofs are 555 m up the encoding's range; 1.2 cm a step.
+ */
+export const ABOVE_GROUND = { min: -160, range: 800 };
+
+/**
+ * Decodes a tile file: its buildings, if it has any, with each vertex in
+ * world space (see BuildingData), and lights as world-space floats (see
+ * createLights), if it has those. The file's vertices are x and z across
+ * the tile, the height of the roof or wall over the ground and how far the
+ * ground drops under the building, its ground and its seed, six u16s
+ * (scripts/buildings/build_tiles.mjs); the terrain's drawn exaggerated, and
+ * the buildings stand on it at their real height.
  */
 async function decodeTile(
   buffer: ArrayBuffer,
@@ -96,7 +107,7 @@ async function decodeTile(
     }
   }
 
-  if (!indexCount) return { geometry: null, lights };
+  if (!indexCount) return { data: null, lights };
 
   const vertices = new Uint16Array(vertexCount * (VERTEX_BYTES / 2));
   MeshoptDecoder.decodeVertexBuffer(
@@ -116,25 +127,62 @@ async function decodeTile(
     new Uint8Array(buffer, indexStart, indexBytes)
   );
 
-  const interleaved = new InterleavedBuffer(vertices, VERTEX_BYTES / 2);
-  const geometry = new BufferGeometry();
-  geometry.setAttribute(
-    "quantised",
-    new InterleavedBufferAttribute(interleaved, 4, 0, true)
-  );
-  geometry.setAttribute(
-    "building",
-    new InterleavedBufferAttribute(interleaved, 2, 4, true)
-  );
-  geometry.setIndex(new BufferAttribute(indices, 1));
+  const scale = verticalScale.value;
+  const across = (tile.maxX - tile.minX) / 65535;
+  const down = (tile.maxZ - tile.minZ) / 65535;
+  const rel = encoding.rel.range / 65535;
+  const ground = encoding.ground.range / 65535;
+  const above = 65535 / ABOVE_GROUND.range;
+  const position = new Float32Array(vertexCount * 3);
+  const extra = new Uint16Array(vertexCount * 2);
 
-  return { geometry, lights };
+  for (let v = 0; v < vertexCount; v++) {
+    const q = v * 6;
+    const height = vertices[q + 2] * rel + encoding.rel.min;
+    const drop = vertices[q + 3] * rel + encoding.rel.min;
+    position[v * 3] = tile.minX + vertices[q] * across;
+    position[v * 3 + 1] =
+      (vertices[q + 4] * ground + encoding.ground.min) * scale + height;
+    position[v * 3 + 2] = tile.minZ + vertices[q + 1] * down;
+
+    const lift = Math.round((height - drop * scale - ABOVE_GROUND.min) * above);
+
+    extra[v * 2] = Math.min(Math.max(lift, 0), 65535);
+    extra[v * 2 + 1] = vertices[q + 5];
+  }
+
+  const data: BuildingData = { position, extra, index: indices };
+
+  return { data, lights };
 }
 
-/** A loaded tile: its buildings and lights, either of which may be missing. */
+/** A tile's own mesh of its buildings, where they're not pooled. */
+function createTileMesh(
+  { position, extra, index }: BuildingData,
+  material: Material
+) {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new BufferAttribute(position, 3));
+  geometry.setAttribute("extra", new BufferAttribute(extra, 2, true));
+  geometry.setIndex(new BufferAttribute(index, 1));
+
+  const mesh = new Mesh(geometry, material);
+  // In world space: placed where it is.
+  mesh.matrixAutoUpdate = false;
+  // Culled per tile by the selection.
+  mesh.frustumCulled = false;
+
+  return mesh;
+}
+
+/**
+ * A loaded tile: its buildings and lights, either of which may be missing;
+ * its buildings a mesh of its own, or where they are in the pool.
+ */
 export interface TileObjects {
   object: Object3D;
   mesh?: Mesh;
+  range?: PoolRange;
   lights?: Sprite;
 }
 
@@ -178,6 +226,7 @@ export class BuildingCache {
   private disposed = false;
   /** ?off=tiledetach: hidden tiles stay in the group (see show). */
   private readonly keepHidden: boolean;
+  private readonly pool?: PooledBuildings;
 
   constructor(
     index: BuildingIndex,
@@ -187,11 +236,14 @@ export class BuildingCache {
       maxTriangles,
       maxInFlight = 4,
       setup = () => {},
+      pool,
     }: {
       maxTriangles: number;
       maxInFlight?: number;
       /** Called on each new tile, e.g. to set layers and shadows. */
       setup?: (objects: TileObjects) => void;
+      /** Where the tiles' buildings go, drawn as one; else a mesh a tile. */
+      pool?: PooledBuildings;
     }
   ) {
     this.index = index;
@@ -200,7 +252,10 @@ export class BuildingCache {
     this.maxTriangles = maxTriangles;
     this.maxInFlight = maxInFlight;
     this.setup = setup;
+    this.pool = pool;
     this.group.matrixAutoUpdate = false;
+
+    if (pool) this.group.add(pool.object);
     this.keepHidden =
       typeof location !== "undefined" && switchedOff("tiledetach");
   }
@@ -317,32 +372,22 @@ export class BuildingCache {
 
       if (!response.ok) throw new Error(`${response.status}`);
 
-      const { geometry, lights: data } = await decodeTile(
+      const { data: buildings, lights: data } = await decodeTile(
         await response.arrayBuffer(),
         tile,
         this.index.manifest
       );
 
-      if (this.disposed) {
-        geometry?.dispose();
-
-        return;
-      }
+      if (this.disposed) return;
 
       const object = new Group();
       let mesh: Mesh | undefined;
+      let range: PoolRange | undefined;
 
-      if (geometry) {
-        mesh = new Mesh(geometry, this.material);
-        // Positions are 0..1 across the tile's bounds.
-        mesh.position.set(tile.minX, 0, tile.minZ);
-        mesh.scale.set(tile.maxX - tile.minX, 1, tile.maxZ - tile.minZ);
-        // Placed once: three needn't recompose thousands of tiles a frame.
-        mesh.updateMatrix();
-        mesh.matrixAutoUpdate = false;
-        // Culled per tile by the selection; there's no position attribute
-        // for three to compute bounds from.
-        mesh.frustumCulled = false;
+      if (buildings && this.pool) {
+        range = this.pool.add(buildings) ?? undefined;
+      } else if (buildings) {
+        mesh = createTileMesh(buildings, this.material);
         object.add(mesh);
       }
 
@@ -365,6 +410,7 @@ export class BuildingCache {
       this.resident.set(tile.key, {
         object,
         mesh,
+        range,
         lights,
         level: tile.level,
         triangles: tile.triangles,
@@ -399,10 +445,12 @@ export class BuildingCache {
     }
   }
 
-  private remove({ object, mesh, lights }: TileObjects) {
+  private remove({ object, mesh, range, lights }: TileObjects) {
     this.group.remove(object);
     mesh?.geometry.dispose();
     lights?.geometry.dispose();
+
+    if (range) this.pool?.remove(range);
   }
 
   dispose() {
@@ -410,6 +458,7 @@ export class BuildingCache {
 
     for (const entry of this.resident.values()) this.remove(entry);
     this.resident.clear();
+    this.pool?.dispose();
   }
 }
 

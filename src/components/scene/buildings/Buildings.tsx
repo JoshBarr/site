@@ -3,7 +3,9 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { NEAR_SHADOW_LAYER, REFLECTION_LAYER } from "../environment";
 import { addLoadingSource, hasFirstViewLoaded, track } from "../loading";
 import { castsNearShadow } from "../landmarks/nearShadow";
+import { canMultiDraw } from "../multiDraw";
 import { MIRROR_WIDE } from "../ocean/keptMirror";
+import { useRenderer } from "../renderer";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
 import { TileIndex } from "../terrain/manifest";
@@ -11,6 +13,7 @@ import { verticalScale } from "../terrain/Terrain";
 import { createLightsMaterial } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
 import { createBuildingMaterial, windowLights, windowsLit } from "./material";
+import { PooledBuildings, PoolRange } from "./pool";
 import { BuildingCache, selectTiles, TileObjects } from "./tiles";
 import { fillWeathering } from "./weathering";
 
@@ -138,10 +141,18 @@ function BuildingTiles({
   quality: BuildingsQuality;
 }) {
   const camera = useThree((state) => state.camera);
+  const renderer = useRenderer();
 
-  const { cache, material, lightsMaterial } = useMemo(() => {
+  const { cache, material, lightsMaterial, pool } = useMemo(() => {
     const material = createBuildingMaterial(index.manifest);
     const lightsMaterial = createLightsMaterial();
+
+    // Every tile's buildings drawn as one object a pass (./pool.ts);
+    // ?off=buildingpool, or on the WebGL fallback, a mesh a tile.
+    const pool =
+      canMultiDraw(renderer) && !switchedOff("buildingpool")
+        ? new PooledBuildings(material, quality.reflections)
+        : undefined;
 
     const cache = new BuildingCache(index, material, lightsMaterial, {
       maxTriangles: quality.maxTriangles,
@@ -152,10 +163,11 @@ function BuildingTiles({
         // frame (see MIRRORED_UNTIL).
         if (quality.reflections) lights?.layers.enable(REFLECTION_LAYER);
       },
+      pool,
     });
 
-    return { cache, material, lightsMaterial };
-  }, [index, quality]);
+    return { cache, material, lightsMaterial, pool };
+  }, [index, quality, renderer]);
 
   useEffect(
     () =>
@@ -198,6 +210,8 @@ function BuildingTiles({
   const wide = quality.reflections ? MIRROR_WIDE : 1;
   const beside = useRef(new Set<BuildingTile>());
   const mirrorOnly = useRef(new Set<TileObjects>());
+  /** The pooled tiles shown this frame, and how far each is: nearest first. */
+  const pooled = useRef<{ range: PoolRange; seen: boolean; far: number }[]>([]);
 
   // With the vertical scale filled in per frame.
   const options = useMemo(
@@ -224,8 +238,10 @@ function BuildingTiles({
     }
 
     const next = new Set<TileObjects>();
+    const order = pooled.current;
 
     mirrorOnly.current.clear();
+    order.length = 0;
 
     for (const tile of selected.current) {
       const objects = cache.use(tile);
@@ -233,8 +249,19 @@ function BuildingTiles({
       if (!objects) continue;
 
       next.add(objects);
+      const only = beside.current.has(tile);
 
-      if (beside.current.has(tile)) mirrorOnly.current.add(objects);
+      if (only) mirrorOnly.current.add(objects);
+
+      if (objects.range) {
+        const dx = (tile.minX + tile.maxX) / 2 - camera.position.x;
+        const dz = (tile.minZ + tile.maxZ) / 2 - camera.position.z;
+        order.push({
+          range: objects.range,
+          seen: !only,
+          far: dx * dx + dz * dz,
+        });
+      }
     }
 
     for (const objects of visible.current) {
@@ -269,6 +296,16 @@ function BuildingTiles({
         if (seen) lights?.layers.enable(0);
         else lights?.layers.disable(0);
       }
+    }
+
+    if (pool) {
+      // Nearest first, as three sorts objects: what's behind is hidden
+      // before it's shaded.
+      order.sort((a, b) => a.far - b.far);
+      pool.begin();
+
+      for (const { range, seen } of order) pool.draw(range, seen, mirrored);
+      pool.end();
     }
 
     visible.current = next;
