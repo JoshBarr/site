@@ -210,10 +210,32 @@ function fitOver(
   return { width: maxX - minX, height: maxY - minY };
 }
 
-/** Rounds a light-space centre to steps of `step`. */
-function snap(centre: Vector3, step: number) {
+/**
+ * A map's centre moves along the sun in steps of this share of its extent.
+ * Its depth is the target's, which changes with every frame of a walk, a
+ * pan or a followed vehicle, and a fit that differed in depth alone
+ * re-rendered the map: the steps across saved nothing unless the target
+ * stood still (orbiting, which is all they were measured by), and walking,
+ * the near and mid maps were each due every frame. The light stands the
+ * extent and 2 km back from the centre and sees as far again past it, so
+ * an eighth of the extent either way is well inside what it takes in.
+ * ?off=depthstep for the depth as it falls.
+ */
+const DEPTH_STEP = 1 / 4;
+
+/** The step in depth for a map `extent` across: 0 for none. */
+const depthStep = (extent: number) =>
+  switchedOff("depthstep") ? 0 : extent * DEPTH_STEP;
+
+/**
+ * Rounds a light-space centre to steps of `step` across, and of `depth`
+ * along the light where that's given.
+ */
+export function snap(centre: Vector3, step: number, depth = 0) {
   centre.x = Math.round(centre.x / step) * step;
   centre.y = Math.round(centre.y / step) * step;
+
+  if (depth > 0) centre.z = Math.round(centre.z / depth) * depth;
 }
 
 /** Steps `wanted` up to the next of `step`'s powers. */
@@ -364,7 +386,7 @@ export function useNearShadow() {
       } else {
         const bottom = placeFootprint(camera, target.y, extent);
         fitOver(nearCentre, aim, extent, bottom);
-        snap(nearCentre, extent * CENTRE_STEP);
+        snap(nearCentre, extent * CENTRE_STEP, depthStep(extent));
       }
 
       const last = near.current;
@@ -402,7 +424,7 @@ export function useNearShadow() {
       );
 
       fitOver(midCentre, aim, extent, bottom);
-      snap(midCentre, extent * MID_CENTRE_STEP);
+      snap(midCentre, extent * MID_CENTRE_STEP, depthStep(extent));
 
       const last = mid.current;
       last.sinceRender += delta;
