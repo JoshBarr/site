@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
+  BufferAttribute,
   BufferGeometry,
+  Group,
   InstancedBufferAttribute,
+  InstancedBufferGeometry,
   Mesh,
   MeshStandardNodeMaterial,
 } from "three/webgpu";
@@ -13,17 +16,20 @@ import {
   max,
   normalGeometry,
   positionGeometry,
+  select,
   transformNormalToView,
   vec3,
 } from "three/tsl";
+import { canMultiDraw, DrawList } from "../multiDraw";
+import { useRenderer } from "../renderer";
+import { switchedOff } from "../stats";
 import { pixelAngle, random, rotateX, rotateY, rotateZ } from "./common";
 import { addRestlessCasters, castsNearShadow } from "./nearShadow";
 import {
-  createBladeGeometry,
-  createNacelleGeometry,
-  createTowerGeometry,
-  towerTop,
-  typicalChord,
+  BLADE,
+  createTurbineGeometry,
+  NACELLE,
+  TOWER,
 } from "./turbineGeometry";
 import {
   FEATHERED,
@@ -81,89 +87,108 @@ interface TurbineState {
   angle: number;
 }
 
+type Point = [number, number, number];
+
+/** Turbines of one model: world [x, y, z] of each tower base. */
+export interface TurbineFarm {
+  model: TurbineModel;
+  positions: Point[];
+}
+
 /**
- * Turbines of one model, drawn instanced in three parts (tower, nacelle with
- * spinner, blades). Each faces into the wind and turns at the speed its
- * controller would choose for the wind at its hub.
+ * Wind turbines, every model's as one object (see createTurbineObject).
+ * Each faces into the wind and turns at the speed its controller would
+ * choose for the wind at its hub.
  *
- * `positions` are world [x, y, z] of each tower base. `output`, if given,
- * is how much of its rated power each one's farm is known to be sending
- * out (0..1), or null where it isn't: those known turn as they would to
- * send that, whatever the wind's taken to be, and face as it says.
+ * `outputs`, a farm's, if given, are how much of its rated power each of
+ * its turbines' farms is known to be sending out (0..1), or null where it
+ * isn't: those known turn as they would to send that, whatever the wind's
+ * taken to be, and face as it says.
  */
 export function WindTurbines({
-  model,
-  positions,
+  farms,
+  outputs,
   wind,
-  output,
   timeScale = 1,
 }: {
-  model: TurbineModel;
-  positions: [number, number, number][];
+  farms: TurbineFarm[];
+  outputs?: ((number | null)[] | undefined)[];
   wind: Wind;
-  output?: (number | null)[];
   /** Speeds up the simulation, e.g. to watch nacelles slew. */
   timeScale?: number;
 }) {
+  const renderer = useRenderer();
   const windRef = useRef(wind);
   windRef.current = wind;
-  const outputRef = useRef(output);
-  outputRef.current = output;
+  const outputsRef = useRef(outputs);
+  outputsRef.current = outputs;
   const timeScaleRef = useRef(timeScale);
   timeScaleRef.current = timeScale;
 
-  const parts = useMemo(
-    () => createTurbineMeshes(model, positions),
-    [model, positions]
+  const turbines = useMemo(
+    () =>
+      createTurbineObject(
+        farms,
+        canMultiDraw(renderer) && !switchedOff("turbinedraw")
+      ),
+    [farms, renderer]
   );
 
-  useEffect(() => () => parts.dispose(), [parts]);
+  useEffect(() => () => turbines.dispose(), [turbines]);
 
   // Spinning rotors: the near shadow redraws every frame while one's in it.
-  useEffect(() => addRestlessCasters(positions), [positions]);
+  useEffect(() => {
+    const removes = farms.map(({ positions }) => addRestlessCasters(positions));
+
+    return () => removes.forEach((remove) => remove());
+  }, [farms]);
 
   // Per-turbine variety: exposure on its ridge, how it sits to the wind.
   const variety = useMemo(
     () =>
-      positions.map((_, i) => ({
-        exposure: 0.9 + 0.25 * random(i * 3 + 1),
-        yawOffset: ((random(i * 3 + 2) - 0.5) * 8 * Math.PI) / 180,
-        phase: random(i * 3 + 3) * TAU,
-      })),
-    [positions]
+      farms.map(({ positions }) =>
+        positions.map((_, i) => ({
+          exposure: 0.9 + 0.25 * random(i * 3 + 1),
+          yawOffset: ((random(i * 3 + 2) - 0.5) * 8 * Math.PI) / 180,
+          phase: random(i * 3 + 3) * TAU,
+        }))
+      ),
+    [farms]
   );
 
-  const state = useRef<TurbineState[] | null>(null);
+  const state = useRef<TurbineState[][] | null>(null);
   const time = useRef(0);
 
   useEffect(() => {
     state.current = null;
-  }, [parts]);
+  }, [turbines]);
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.1) * timeScaleRef.current;
     const t = (time.current += dt);
     const { speed, direction } = windRef.current;
     const from = (direction * Math.PI) / 180;
-    const hubWind = windAtHub(model, speed);
 
-    /** The steady wind turbine `i` runs by: its farm's output's, if known. */
-    const steady = (i: number) => {
-      const share = outputRef.current?.[i] ?? null;
+    // Gusts sweep downwind through the farm: each turbine sees the shared
+    // gust a little after the ones upwind of it.
+    const towardX = -Math.sin(from);
+    const towardZ = Math.cos(from);
 
-      return share === null ? hubWind : windForOutput(model, share, hubWind);
-    };
+    state.current ??= farms.map(({ model, positions }, f) => {
+      const hubWind = windAtHub(model, speed);
 
-    if (!state.current) {
       // Start settled: facing the wind (within the deadband), up to speed.
-      state.current = positions.map((_, i) => {
-        const wind = steady(i) * variety[i].exposure;
+      return positions.map((_, i) => {
+        const steady = steadyWind(model, outputsRef.current?.[f]?.[i], hubWind);
+        const wind = steady * variety[f][i].exposure;
         const running = shouldRun(model, wind, false);
         const { rpm, pitch } = operatingPoint(model, wind, running);
 
         return {
           yaw:
-            from + variety[i].yawOffset + (random(i * 7) - 0.5) * YAW_DEADBAND,
+            from +
+            variety[f][i].yawOffset +
+            (random(i * 7) - 0.5) * YAW_DEADBAND,
           yawing: false,
           misalignment: 0,
           running,
@@ -173,208 +198,290 @@ export function WindTurbines({
           angle: random(i * 5) * TAU,
         };
       });
-    }
+    });
 
-    // Gusts sweep downwind through the farm: each turbine sees the shared
-    // gust a little after the ones upwind of it.
-    const towardX = -Math.sin(from);
-    const towardZ = Math.cos(from);
-    const travel = Math.max(hubWind, 1);
+    state.current.forEach((farm, f) => {
+      const { model, positions } = farms[f];
+      const { pose, first } = turbines.poses[f];
+      const hubWind = windAtHub(model, speed);
+      const travel = Math.max(hubWind, 1);
 
-    const spin = parts.blades.geometry.getAttribute("pose");
-    const facing = parts.nacelles.geometry.getAttribute("pose");
+      farm.forEach((turbine, i) => {
+        const { exposure, yawOffset, phase } = variety[f][i];
+        const [x, , z] = positions[i];
+        const delay = (x * towardX + z * towardZ) / travel;
+        const fluctuation = 0.65 * gust(t - delay, 0) + 0.35 * gust(t, phase);
+        const steady = steadyWind(model, outputsRef.current?.[f]?.[i], hubWind);
 
-    if (!(spin instanceof InstancedBufferAttribute)) return;
+        const wind = Math.max(
+          steady * exposure * (1 + TURBULENCE * fluctuation),
+          0
+        );
 
-    if (!(facing instanceof InstancedBufferAttribute)) return;
+        turbine.averageWind +=
+          (wind - turbine.averageWind) * (1 - Math.exp(-dt / START_AVERAGING));
+        turbine.running = shouldRun(
+          model,
+          turbine.averageWind,
+          turbine.running
+        );
 
-    state.current.forEach((turbine, i) => {
-      const { exposure, yawOffset, phase } = variety[i];
-      const [x, , z] = positions[i];
-      const delay = (x * towardX + z * towardZ) / travel;
-      const fluctuation = 0.65 * gust(t - delay, 0) + 0.35 * gust(t, phase);
+        const target = operatingPoint(model, wind, turbine.running);
+        // Bigger rotors carry more inertia.
+        const spinUp = model.rotorRadius / 8;
+        turbine.rpm +=
+          (target.rpm - turbine.rpm) * (1 - Math.exp(-dt / spinUp));
+        const pitchStep = target.pitch - turbine.pitch;
+        turbine.pitch +=
+          Math.sign(pitchStep) * Math.min(Math.abs(pitchStep), PITCH_RATE * dt);
+        turbine.angle = (turbine.angle + (turbine.rpm / 60) * TAU * dt) % TAU;
 
-      const wind = Math.max(
-        steady(i) * exposure * (1 + TURBULENCE * fluctuation),
-        0
-      );
+        // Yaw: act on the averaged error, then slew at the drive's rate.
+        if (speed > 1) {
+          const wander = ((5 * Math.PI) / 180) * gust(t * 1.7, phase + 2);
+          const error = wrap(from + yawOffset + wander - turbine.yaw);
+          turbine.misalignment +=
+            (error - turbine.misalignment) * (1 - Math.exp(-dt / 15));
 
-      turbine.averageWind +=
-        (wind - turbine.averageWind) * (1 - Math.exp(-dt / START_AVERAGING));
-      turbine.running = shouldRun(model, turbine.averageWind, turbine.running);
+          if (
+            !turbine.yawing &&
+            Math.abs(turbine.misalignment) > YAW_DEADBAND
+          ) {
+            turbine.yawing = true;
+          }
 
-      const target = operatingPoint(model, wind, turbine.running);
-      // Bigger rotors carry more inertia.
-      const spinUp = model.rotorRadius / 8;
-      turbine.rpm += (target.rpm - turbine.rpm) * (1 - Math.exp(-dt / spinUp));
-      const pitchStep = target.pitch - turbine.pitch;
-      turbine.pitch +=
-        Math.sign(pitchStep) * Math.min(Math.abs(pitchStep), PITCH_RATE * dt);
-      turbine.angle = (turbine.angle + (turbine.rpm / 60) * TAU * dt) % TAU;
+          if (turbine.yawing) {
+            const step = ((model.yawRate * Math.PI) / 180) * dt;
+            turbine.yaw = wrap(
+              turbine.yaw + Math.sign(error) * Math.min(Math.abs(error), step)
+            );
 
-      // Yaw: act on the averaged error, then slew at the drive's rate.
-      if (speed > 1) {
-        const wander = ((5 * Math.PI) / 180) * gust(t * 1.7, phase + 2);
-        const error = wrap(from + yawOffset + wander - turbine.yaw);
-        turbine.misalignment +=
-          (error - turbine.misalignment) * (1 - Math.exp(-dt / 15));
-
-        if (!turbine.yawing && Math.abs(turbine.misalignment) > YAW_DEADBAND) {
-          turbine.yawing = true;
+            if (Math.abs(error) < YAW_SETTLED) turbine.yawing = false;
+          }
         }
 
-        if (turbine.yawing) {
-          const step = ((model.yawRate * Math.PI) / 180) * dt;
-          turbine.yaw = wrap(
-            turbine.yaw + Math.sign(error) * Math.min(Math.abs(error), step)
-          );
-
-          if (Math.abs(error) < YAW_SETTLED) turbine.yawing = false;
-        }
-      }
-
-      // The meshes face +z; turn that to face the bearing (x east, z south).
-      const heading = Math.PI - turbine.yaw;
-      facing.setX(i, heading);
-
-      for (let b = 0; b < 3; b++) {
-        spin.setXYZ(
-          i * 3 + b,
-          heading,
-          turbine.angle + (b * TAU) / 3,
+        // The meshes face +z; turn that to face the bearing (x east, z
+        // south).
+        pose.setXYZ(
+          first + i,
+          Math.PI - turbine.yaw,
+          turbine.angle,
           turbine.pitch
         );
-      }
+      });
+      pose.needsUpdate = true;
     });
-    facing.needsUpdate = true;
-    spin.needsUpdate = true;
   });
 
-  return (
-    <group name="wind turbines">
-      <primitive object={parts.towers} />
-      <primitive object={parts.nacelles} />
-      <primitive object={parts.blades} />
-    </group>
-  );
+  return <primitive object={turbines.object} />;
 }
 
-/** Instanced per-turbine data: tower base, and (yaw, rotor angle, pitch). */
-function instanced(
-  geometry: BufferGeometry,
-  positions: [number, number, number][],
-  copies: number
-) {
-  const count = positions.length * copies;
-  const site = new Float32Array(count * 4);
-  const pose = new Float32Array(count * 4);
-  positions.forEach(([x, y, z], i) => {
-    for (let c = 0; c < copies; c++) {
-      site.set([x, y, z, i], (i * copies + c) * 4);
-      pose.set([0, 0, FEATHERED, 0], (i * copies + c) * 4);
-    }
-  });
-  geometry.setAttribute("site", new InstancedBufferAttribute(site, 4));
-  const poseAttribute = new InstancedBufferAttribute(pose, 4);
-  geometry.setAttribute("pose", poseAttribute);
-
-  return count;
-}
-
-function createTurbineMeshes(
+/** The steady wind a turbine runs by at its hub: its farm's output's, if known. */
+function steadyWind(
   model: TurbineModel,
-  positions: [number, number, number][]
+  share: number | null | undefined,
+  hubWind: number
 ) {
-  const site = attribute("site", "vec4");
-  const pose = attribute("pose", "vec4");
-  const top = site.xyz.add(vec3(0, towerTop(model), 0));
+  return share === null || share === undefined
+    ? hubWind
+    : windForOutput(model, share, hubWind);
+}
 
-  // How many metres one pixel covers at this turbine.
+/**
+ * Every turbine as one object: each model's tower, nacelle and blades in
+ * one geometry (createTurbineGeometry), a turbine an instance, its parts
+ * placed in the shader by its `pose` (yaw, rotor angle, pitch). With
+ * `multiDraw`, every model's geometry is in one buffer and its turbines'
+ * instances in one more, drawn as one indirect draw a model (../multiDraw.ts:
+ * three spends 7–9 µs of the main thread on each object it draws, in the
+ * view and again in each shadow map); otherwise (the WebGL fallback, or
+ * ?off=turbinedraw) a mesh a model. `poses` says where each farm's are.
+ */
+export function createTurbineObject(farms: TurbineFarm[], multiDraw: boolean) {
+  const material = createTurbineMaterial();
+  const object = new Group();
+  object.name = "wind turbines";
+  const geometries = farms.map(({ model }) => createTurbineGeometry(model));
+  const poses: { pose: InstancedBufferAttribute; first: number }[] = [];
+
+  const mesh = (geometry: BufferGeometry) => {
+    const mesh = new Mesh(geometry, material);
+    // Instances are placed in the shader; the geometry's bounds mean nothing.
+    mesh.frustumCulled = false;
+    castsNearShadow(mesh);
+    object.add(mesh);
+
+    return mesh;
+  };
+
+  if (multiDraw) {
+    const geometry = joinGeometries(geometries);
+    const all = farms.flatMap(({ positions }) => positions);
+    const pose = instance(geometry, all);
+    const list = new DrawList(farms.length);
+    list.attach(geometry);
+    list.begin();
+    let first = 0;
+
+    farms.forEach(({ positions }, f) => {
+      const { start, count } = geometry.groups[f];
+      list.push(start, count, first, positions.length);
+      poses.push({ pose, first });
+      first += positions.length;
+    });
+
+    geometry.clearGroups();
+    const drawn = list.end();
+    mesh(geometry).visible = drawn > 0;
+  } else {
+    farms.forEach(({ positions }, f) => {
+      // Its model's attributes, which the model's geometry isn't drawn with.
+      const geometry = new InstancedBufferGeometry();
+      const model = geometries[f];
+
+      for (const [name, values] of Object.entries(model.attributes)) {
+        geometry.setAttribute(name, values);
+      }
+
+      geometry.setIndex(model.index);
+      geometry.instanceCount = positions.length;
+      poses.push({ pose: instance(geometry, positions), first: 0 });
+      mesh(geometry).visible = positions.length > 0;
+    });
+  }
+
+  return {
+    object,
+    poses,
+    dispose() {
+      object.traverse((child) => {
+        if (child instanceof Mesh) child.geometry.dispose();
+      });
+      material.dispose();
+    },
+  };
+}
+
+/** Each model's geometry, one after another, a group each. */
+function joinGeometries(geometries: BufferGeometry[]) {
+  const joined = new InstancedBufferGeometry();
+  const vertices = geometries.map((g) => g.getAttribute("position").count);
+  const total = vertices.reduce((sum, n) => sum + n, 0);
+  const indices = geometries.reduce((sum, g) => sum + g.index!.count, 0);
+  const index = new Uint32Array(indices);
+  let v = 0;
+  let i = 0;
+
+  geometries.forEach((g, k) => {
+    joined.addGroup(i, g.index!.count);
+
+    for (const at of g.index!.array) index[i++] = at + v;
+    v += vertices[k];
+  });
+
+  for (const name of Object.keys(geometries[0].attributes)) {
+    const { itemSize } = geometries[0].getAttribute(name);
+    const array = new Float32Array(total * itemSize);
+    let at = 0;
+
+    for (const g of geometries) {
+      const values = g.getAttribute(name).array;
+      array.set(values, at);
+      at += values.length;
+    }
+
+    joined.setAttribute(name, new BufferAttribute(array, itemSize));
+  }
+
+  joined.setIndex(new BufferAttribute(index, 1));
+
+  return joined;
+}
+
+/** Each turbine's instance: its tower base, and its pose; the pose's returned. */
+function instance(geometry: BufferGeometry, positions: Point[]) {
+  const site = new Float32Array(positions.length * 3);
+  const pose = new Float32Array(positions.length * 4);
+
+  positions.forEach((position, i) => {
+    site.set(position, i * 3);
+    pose.set([0, 0, FEATHERED, 0], i * 4);
+  });
+  geometry.setAttribute("site", new InstancedBufferAttribute(site, 3));
+  const attribute = new InstancedBufferAttribute(pose, 4);
+  geometry.setAttribute("pose", attribute);
+
+  return attribute;
+}
+
+/**
+ * Placing a turbine's parts (see createTurbineGeometry): its tower widened
+ * about its axis when far away, its nacelle turned by the yaw, and each
+ * blade pitched about its span, coned, spun about the shaft, then the
+ * shaft's tilt and the nacelle's yaw. Thin parts are kept a pixel wide; the
+ * shadows are rendered from the sun's side, at true size.
+ */
+function createTurbineMaterial() {
+  const site = attribute("site", "vec3");
+  const pose = attribute("pose", "vec4");
+  const part = attribute("part", "vec2");
+  // Cone, tilt, overhang, hub height.
+  const rotor = attribute("rotor", "vec4");
+
+  // How many metres one pixel covers at this turbine's hub.
   const pixel = cameraPosition
-    .distance(top.add(vec3(0, model.hubAbove, 0)))
+    .distance(site.add(vec3(0, rotor.w, 0)))
     .mul(pixelAngle);
 
-  const widen = (width: number) =>
-    max(float(1), pixel.mul(MIN_PIXELS).div(width));
-
-  const material = () =>
-    new MeshStandardNodeMaterial({
-      color: model.colour,
-      roughness: 0.55,
-      metalness: 0,
-    });
-
-  // Towers: widened about their axis when far away.
-  const towerWiden = widen(model.towerTopRadius * 2);
-  const towerMaterial = material();
-  towerMaterial.positionNode = positionGeometry
-    .mul(vec3(towerWiden, 1, towerWiden))
-    .add(site.xyz);
-  // Shadows are rendered from the sun's side: true size, never widened.
-  towerMaterial.castShadowPositionNode = positionGeometry.add(site.xyz);
-
-  // Nacelles: turned by yaw.
-  const nacelleMaterial = material();
-  nacelleMaterial.positionNode = rotateY(positionGeometry, pose.x).add(top);
-  nacelleMaterial.normalNode = transformNormalToView(
-    rotateY(normalGeometry, pose.x)
-  );
-
-  // Blades: pitch about the span, cone, spin about the shaft, then the
-  // shaft's tilt and the nacelle's yaw.
-  const bladeWiden = widen(typicalChord(model));
+  const widen = max(float(1), pixel.mul(MIN_PIXELS).div(part.y));
+  const tower = part.x.lessThan(TOWER + 0.5);
+  const nacelle = part.x.lessThan(NACELLE + 0.5);
+  const spin = pose.y.add(part.x.sub(BLADE).mul(TAU / 3));
 
   const orient = (v, withOffsets: boolean) => {
     let p: any = rotateY(v, pose.z.negate());
-    p = rotateX(p, model.cone);
-    p = rotateZ(p, pose.y.negate());
+    p = rotateX(p, rotor.x);
+    p = rotateZ(p, spin.negate());
 
-    if (withOffsets) p = p.add(vec3(0, 0, model.overhang));
-    p = rotateX(p, -model.tilt);
+    if (withOffsets) p = p.add(vec3(0, 0, rotor.z));
+    p = rotateX(p, rotor.y.negate());
 
-    if (withOffsets) p = p.add(vec3(0, model.hubAbove, 0));
+    if (withOffsets) p = p.add(vec3(0, rotor.w, 0));
     p = rotateY(p, pose.x);
 
-    return withOffsets ? p.add(top) : p;
+    return withOffsets ? p.add(site) : p;
   };
 
-  const bladeMaterial = material();
-  bladeMaterial.positionNode = orient(
-    positionGeometry.mul(vec3(bladeWiden, 1, bladeWiden)),
-    true
+  const turned = rotateY(positionGeometry, pose.x).add(site);
+  const wide = positionGeometry.mul(vec3(widen, 1, widen));
+
+  const material = new MeshStandardNodeMaterial({
+    roughness: 0.55,
+    metalness: 0,
+    vertexColors: true,
+  });
+
+  material.positionNode = select(
+    tower,
+    wide.add(site),
+    select(nacelle, turned, orient(wide, true))
   );
-  bladeMaterial.castShadowPositionNode = orient(positionGeometry, true);
-  bladeMaterial.normalNode = transformNormalToView(
-    orient(normalGeometry, false)
+  material.castShadowPositionNode = select(
+    tower,
+    positionGeometry.add(site),
+    select(nacelle, turned, orient(positionGeometry, true))
+  );
+  material.normalNode = transformNormalToView(
+    select(
+      tower,
+      normalGeometry,
+      select(
+        nacelle,
+        rotateY(normalGeometry, pose.x),
+        orient(normalGeometry, false)
+      )
+    )
   );
 
-  const mesh = (
-    geometry: BufferGeometry,
-    material: MeshStandardNodeMaterial,
-    copies: number
-  ) => {
-    const object = new Mesh(geometry, material);
-    object.count = instanced(geometry, positions, copies);
-    // Instances are placed in the shader; the geometry's bounds mean nothing.
-    object.frustumCulled = false;
-    castsNearShadow(object);
-
-    return object;
-  };
-
-  const towers = mesh(createTowerGeometry(model), towerMaterial, 1);
-  const nacelles = mesh(createNacelleGeometry(model), nacelleMaterial, 1);
-  const blades = mesh(createBladeGeometry(model), bladeMaterial, 3);
-
-  return {
-    towers,
-    nacelles,
-    blades,
-    dispose() {
-      for (const object of [towers, nacelles, blades]) {
-        object.geometry.dispose();
-        object.material.dispose();
-      }
-    },
-  };
+  return material;
 }

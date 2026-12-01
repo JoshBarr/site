@@ -9,7 +9,7 @@ import { KAUKAU_TOWER, MT_VICTORIA_TOWER } from "./latticeGeometry";
 import { ObstructionLights } from "./ObstructionLights";
 import { turbineLights } from "./turbineLights";
 import { E_44, SWT_2_3_82 } from "./turbineModels";
-import { Wind, WindTurbines } from "./WindTurbines";
+import { TurbineFarm, Wind, WindTurbines } from "./WindTurbines";
 import type { Span, Structure, StructureType } from "../power/grid";
 import { layOut } from "../power/network";
 import { Pylons } from "../power/Pylons";
@@ -224,7 +224,13 @@ function Assets({ settings }: { settings: Settings }) {
     [settings.windSpeed, settings.windDirection]
   );
 
-  const brooklyn = useMemo(() => [BROOKLYN], []);
+  const turbines = useMemo(
+    (): TurbineFarm[] => [
+      { model: E_44, positions: [BROOKLYN] },
+      { model: SWT_2_3_82, positions: FARM },
+    ],
+    []
+  );
 
   const grid = useMemo(
     () => layOut(GRID.structures, GRID.spans, (x, z, y) => [x, y, z], 1),
@@ -245,14 +251,7 @@ function Assets({ settings }: { settings: Settings }) {
       <LatticeTower spec={KAUKAU_TOWER} position={KAUKAU} />
       <LatticeTower spec={MT_VICTORIA_TOWER} position={MT_VICTORIA} />
       <WindTurbines
-        model={E_44}
-        positions={brooklyn}
-        wind={wind}
-        timeScale={settings.timeScale}
-      />
-      <WindTurbines
-        model={SWT_2_3_82}
-        positions={FARM}
+        farms={turbines}
         wind={wind}
         timeScale={settings.timeScale}
       />

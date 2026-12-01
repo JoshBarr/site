@@ -1,5 +1,7 @@
 import {
+  BufferAttribute,
   BufferGeometry,
+  Color,
   CylinderGeometry,
   Float32BufferAttribute,
   LatheGeometry,
@@ -22,7 +24,7 @@ export function nacelleTop(model: TurbineModel) {
 }
 
 /** Tapered tube from below ground to the yaw bearing. */
-export function createTowerGeometry(model: TurbineModel) {
+function createTowerGeometry(model: TurbineModel) {
   const height = towerTop(model);
 
   // Keep the taper going below ground.
@@ -59,7 +61,7 @@ function revolve(profile: [number, number][], segments = 32) {
  * Nacelle and spinner in the nacelle frame (origin on the yaw bearing). The
  * spinner is round, so it can sit still here while the blades turn.
  */
-export function createNacelleGeometry(model: TurbineModel) {
+function createNacelleGeometry(model: TurbineModel) {
   const { hubAbove, overhang, tilt } = model;
 
   let body: BufferGeometry;
@@ -143,7 +145,7 @@ const smoothstep = (a: number, b: number, x: number) => {
  * with the leading edge toward +x, the pitch axis at 30% chord. The rotor
  * turns clockwise seen from upwind (+z), so the leading edge leads.
  */
-export function createBladeGeometry(model: TurbineModel, around = 20) {
+function createBladeGeometry(model: TurbineModel, around = 20) {
   const { rotorRadius: R, rootRadius, maxChord, maxChordAt: xm } = model;
   const x0 = rootRadius / R;
   const rootDiameter = 0.55 * maxChord;
@@ -222,6 +224,90 @@ export function createBladeGeometry(model: TurbineModel, around = 20) {
 }
 
 /** Mean chord over the outer blade, for keeping blades a pixel wide. */
-export function typicalChord(model: TurbineModel) {
+function typicalChord(model: TurbineModel) {
   return model.maxChord * 0.5;
+}
+
+/** A turbine's parts, as `createTurbineGeometry` tags its vertices. */
+export const TOWER = 0;
+export const NACELLE = 1;
+
+/** Blade b is BLADE + b. */
+export const BLADE = 2;
+
+/**
+ * A whole turbine as one geometry, its parts told apart in the shader by
+ * each vertex's `part`: (TOWER, NACELLE or BLADE + its number; how wide it
+ * is, m, for keeping it a pixel wide). The tower and nacelle stand on the
+ * tower's base; each blade's in its own frame, as `createBladeGeometry`
+ * makes it, turned to its place on the rotor in the shader. `rotor` carries
+ * the model's (cone, tilt, overhang, hub height), and `color` its colour, so
+ * that turbines of different models can be drawn as one object.
+ */
+export function createTurbineGeometry(model: TurbineModel) {
+  const nacelle = createNacelleGeometry(model);
+  nacelle.translate(0, towerTop(model), 0);
+  const blade = createBladeGeometry(model);
+
+  const parts: [BufferGeometry, number, number][] = [
+    [createTowerGeometry(model), TOWER, model.towerTopRadius * 2],
+    [nacelle, NACELLE, 1],
+    ...[0, 1, 2].map((b): [BufferGeometry, number, number] => [
+      blade,
+      BLADE + b,
+      typicalChord(model),
+    ]),
+  ];
+
+  const count = (g: BufferGeometry) => g.getAttribute("position").count;
+  const vertices = parts.reduce((sum, [g]) => sum + count(g), 0);
+
+  const indices = parts.reduce(
+    (sum, [g]) => sum + (g.index ? g.index.count : count(g)),
+    0
+  );
+
+  const position = new Float32Array(vertices * 3);
+  const normal = new Float32Array(vertices * 3);
+  const part = new Float32Array(vertices * 2);
+  const index = new Uint32Array(indices);
+  let v = 0;
+  let i = 0;
+
+  for (const [g, code, width] of parts) {
+    const n = count(g);
+    position.set(g.getAttribute("position").array, v * 3);
+    normal.set(g.getAttribute("normal").array, v * 3);
+
+    for (let k = 0; k < n; k++) part.set([code, width], (v + k) * 2);
+
+    if (g.index) {
+      for (const at of g.index.array) index[i++] = at + v;
+    } else {
+      for (let k = 0; k < n; k++) index[i++] = k + v;
+    }
+
+    v += n;
+  }
+
+  for (const [g] of parts) g.dispose();
+
+  const rotor = new Float32Array(vertices * 4);
+  const color = new Float32Array(vertices * 3);
+  const { r, g, b } = new Color(model.colour);
+
+  for (let k = 0; k < vertices; k++) {
+    rotor.set([model.cone, model.tilt, model.overhang, model.hubHeight], k * 4);
+    color.set([r, g, b], k * 3);
+  }
+
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new BufferAttribute(position, 3));
+  geometry.setAttribute("normal", new BufferAttribute(normal, 3));
+  geometry.setAttribute("part", new BufferAttribute(part, 2));
+  geometry.setAttribute("rotor", new BufferAttribute(rotor, 4));
+  geometry.setAttribute("color", new BufferAttribute(color, 3));
+  geometry.setIndex(new BufferAttribute(index, 1));
+
+  return geometry;
 }

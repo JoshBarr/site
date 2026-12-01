@@ -61,7 +61,7 @@ import {
 } from "./sites";
 import { turbineLights } from "./turbineLights";
 import { E_44, SWT_2_3_82, TurbineModel } from "./turbineModels";
-import { Wind, WindTurbines } from "./WindTurbines";
+import { TurbineFarm, Wind, WindTurbines } from "./WindTurbines";
 
 type Point = [number, number, number];
 
@@ -255,15 +255,19 @@ export function Landmarks({
     [farms.westWind, farms.millCreek]
   );
 
+  const turbines = useMemo(
+    (): TurbineFarm[] => [
+      { model: SWT_2_3_82, positions: placed.siemens },
+      { model: E_44, positions: placed.brooklyn },
+    ],
+    [placed]
+  );
+
+  const outputs = useMemo(() => [output], [output]);
+
   return (
     <>
-      <WindTurbines
-        model={SWT_2_3_82}
-        positions={placed.siemens}
-        wind={wind}
-        output={output}
-      />
-      <WindTurbines model={E_44} positions={placed.brooklyn} wind={wind} />
+      <WindTurbines farms={turbines} outputs={outputs} wind={wind} />
       <LatticeTower spec={KAUKAU_TOWER} position={placed.kaukau} />
       <LatticeTower spec={MT_VICTORIA_TOWER} position={placed.mtVictoria} />
       <ContainerCranes spec={CENTREPORT_CRANE} cranes={placed.cranes} />

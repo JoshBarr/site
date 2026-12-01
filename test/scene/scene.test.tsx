@@ -197,8 +197,11 @@ describe("the scene", { timeout: 30_000 }, () => {
       expect(drawn(name), name).not.toHaveLength(0);
     }
 
-    // West Wind, Mill Creek and Brooklyn's turbines; Kaukau and Mt Victoria.
-    expect(drawn("wind turbines")).toHaveLength(2);
+    // Every turbine as one object: here, with no GPU to draw indirect, a
+    // mesh for West Wind and Mill Creek's model and one for Brooklyn's.
+    // Kaukau and Mt Victoria.
+    expect(drawn("wind turbines")).toHaveLength(1);
+    expect(drawn("wind turbines")[0].children).toHaveLength(2);
     expect(drawn("lattice tower")).toHaveLength(2);
     expect(drawn("container crane")).toHaveLength(2);
     expect(drawn("lighthouse")).toHaveLength(4);
