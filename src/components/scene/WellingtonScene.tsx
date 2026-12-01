@@ -2393,7 +2393,9 @@ export const WellingtonScene: React.FC<{
             // takes the same ones; the types differ only in which declaration
             // of OffscreenCanvas each was built against.
             ...(props as any),
-            antialias: true,
+            // ?off=msaa draws the scene's pass with one sample to a pixel,
+            // to measure what the four cost. WebGPU has no count between.
+            antialias: !switchedOff("msaa"),
             // ?webgl tests the fallback path browsers without WebGPU get.
             forceWebGL: new URLSearchParams(location.search).has("webgl"),
           });

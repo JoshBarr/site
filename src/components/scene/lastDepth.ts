@@ -1,14 +1,20 @@
 import {
   Camera,
   DepthTexture,
+  FloatType,
   Matrix4,
+  MeshBasicNodeMaterial,
   NearestFilter,
   PerspectiveCamera,
+  QuadMesh,
+  RedFormat,
   RenderTarget,
+  Texture,
   Vector2,
   WebGPURenderer,
 } from "three/webgpu";
-import { uniform } from "three/tsl";
+import { ivec2, screenCoordinate, textureLoad, uniform, vec4 } from "three/tsl";
+import { precompiling } from "./pipelines";
 import { switchedOff } from "./stats";
 
 // The scene's depth as the last frame left it, for what's drawn in this one
@@ -18,6 +24,16 @@ import { switchedOff } from "./stats";
 // Copied once the frame's done it's 0.3 ms, and whoever reads it looks
 // through the camera it was drawn by (`into`).
 //
+// The scene's pass has four samples to a pixel, and so has its depth: a
+// copy of that is four times the bytes, and measured (2026-12-02, M1, a
+// hillside with no sea in view, the copy made and skipped by turns in one
+// page) it was 0.79 ms of the GPU a frame, against 0.09 with one sample.
+// The sea only ever read each pixel's first sample, so that's all that's
+// kept now: a full-screen draw reads it into a float texture of one sample,
+// the same values at the same pixels, for 0.46 ms less a frame than the
+// copy (six loads of each) and 47 MB less of textures at 2160x1350.
+// ?off=depthdraw copies all four as before.
+//
 // The sea reads it (./ocean/Ocean.tsx); ?off=lastdepth has it copy the
 // frame's own depth instead, as it did.
 
@@ -25,13 +41,39 @@ import { switchedOff } from "./stats";
 export const LAST_DEPTH =
   typeof location !== "undefined" && !switchedOff("lastdepth");
 
+/**
+ * Whether the first samples are drawn into a texture of their own, not the
+ * whole depth copied. Not where WebGL stands in: its copy is as it was.
+ */
+const DRAWN =
+  LAST_DEPTH &&
+  !switchedOff("depthdraw") &&
+  "gpu" in navigator &&
+  !new URLSearchParams(location.search).has("webgl");
+
 const copy = new DepthTexture(1, 1);
 
 copy.minFilter = copy.magFilter = NearestFilter;
 
+/** The first samples, drawn: depth as the scene's pass has it, in red. */
+const drawn = new RenderTarget(1, 1, {
+  type: FloatType,
+  format: RedFormat,
+  depthBuffer: false,
+  minFilter: NearestFilter,
+  magFilter: NearestFilter,
+  generateMipmaps: false,
+});
+
+/**
+ * The copy, read by textureLoad: a pixel's first sample in red, or (with
+ * ?off=depthdraw) a depth texture of as many samples as the scene's has.
+ */
+const map: Texture = DRAWN ? drawn.texture : copy;
+
 export const lastDepth = {
-  /** The copy: as many samples to a pixel as the scene's has, so read by textureLoad. */
-  map: copy,
+  /** The copy (see `map`). */
+  map,
   /** The world into the clip space of the camera it was drawn by. */
   into: uniform(new Matrix4()),
   /** That camera's near and far planes, m. */
@@ -52,6 +94,45 @@ export function wantLastDepth() {
   };
 }
 
+/** The draw that reads `source`'s first samples, and what it reads. */
+let reader: {
+  quad: QuadMesh;
+  material: MeshBasicNodeMaterial;
+  source: DepthTexture;
+} | null = null;
+
+/** Draws each pixel's first sample of `source` into the float texture. */
+function draw(
+  renderer: WebGPURenderer,
+  target: RenderTarget,
+  source: DepthTexture
+) {
+  if (drawn.width !== target.width || drawn.height !== target.height)
+    drawn.setSize(target.width, target.height);
+
+  if (reader?.source !== source) {
+    reader?.material.dispose();
+
+    const material = new MeshBasicNodeMaterial();
+
+    // Pixel for pixel: the two are the same size.
+    material.fragmentNode = vec4(
+      textureLoad(source, ivec2(screenCoordinate.xy)).r,
+      0,
+      0,
+      1
+    );
+
+    reader = { quad: new QuadMesh(material), material, source };
+  }
+
+  const drawingTo = renderer.getRenderTarget();
+
+  renderer.setRenderTarget(drawn);
+  reader.quad.render(renderer);
+  renderer.setRenderTarget(drawingTo);
+}
+
 /**
  * Copies the depth of `target`, the scene's pass, as `camera` has just drawn
  * it. Called once the frame's drawn.
@@ -66,6 +147,35 @@ export function keepLastDepth(
   // Not before there's a GPU to copy on (the tests' renderer never has one).
   if (!wanted || !source || !renderer.hasInitialized()) return;
 
+  if (DRAWN) {
+    // A precompile has the renderer draw nothing (./pipelines.ts): the
+    // depth kept stays the frame's before, and so does its camera.
+    if (precompiling()) return;
+
+    draw(renderer, target, source);
+  } else {
+    copyWhole(renderer, target, source);
+  }
+
+  lastDepth.into.value.multiplyMatrices(
+    camera.projectionMatrix,
+    camera.matrixWorldInverse
+  );
+
+  lastDepth.size.value.set(target.width, target.height);
+
+  if (camera instanceof PerspectiveCamera) {
+    lastDepth.near.value = camera.near;
+    lastDepth.far.value = camera.far;
+  }
+}
+
+/** Copies all of `source`, every sample, as `target` has it. */
+function copyWhole(
+  renderer: WebGPURenderer,
+  target: RenderTarget,
+  source: DepthTexture
+) {
   if (
     copy.image.width !== target.width ||
     copy.image.height !== target.height ||
@@ -87,16 +197,4 @@ export function keepLastDepth(
   renderer.setRenderTarget(target);
   renderer.copyTextureToTexture(source, copy);
   renderer.setRenderTarget(drawingTo);
-
-  lastDepth.into.value.multiplyMatrices(
-    camera.projectionMatrix,
-    camera.matrixWorldInverse
-  );
-
-  lastDepth.size.value.set(target.width, target.height);
-
-  if (camera instanceof PerspectiveCamera) {
-    lastDepth.near.value = camera.near;
-    lastDepth.far.value = camera.far;
-  }
 }
