@@ -48,9 +48,10 @@
 #              run it after everything buildings reads, before buildings
 #   buildings  public/buildings (WCC I3S, and the footprints past it; less
 #              what's on the cable car's track, the highways' own
-#              structures and the sign gantries; decks, not walls, over the
-#              highways' lanes and the railway, so it reads the trains
-#              step's network.json: when that changes, run this again)
+#              structures, the sign gantries and the power towers (from
+#              power's grid.ts); decks, not walls, over the highways'
+#              lanes and the railway, so it reads the trains step's
+#              network.json: when that or grid.ts changes, run this again)
 #   heroes     src/components/scene/buildings/heroes.ts: floodlit landmarks (OSM)
 #   venues     src/components/scene/events/venues.ts: venues lit for what's on
 #              in them (OSM, and the DEM)
@@ -67,7 +68,9 @@
 #   power      src/components/scene/power/grid.ts: Transpower's towers and
 #              lines, their heights from the lidar, and the Cook Strait
 #              cables. The trees step reads it, to clear what the lidar
-#              made of them: when it changes, run trees and landcover again
+#              made of them, and the buildings step, to leave out the
+#              council's blocks at the towers: when it changes, run trees,
+#              landcover and buildings again
 #   signs      public/roads/signs.json: the signs along the highways there's
 #              evidence for (OSM, NZTA), on roads.json's carriageways; what
 #              for, in scripts/traffic/signs.evidence.json

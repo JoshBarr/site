@@ -36,6 +36,13 @@
 // (src/components/scene/landmarks): any small building with its roof over
 // a lighthouse's site is left out.
 //
+// The council modelled some of Transpower's towers too (eighteen, most of
+// them round Wilton), each a solid block as tall as the tower, and two of
+// the gantries in Wilton's switchyard; the scene draws its own
+// (src/components/scene/power, from grid.ts, so run the power step first):
+// any tall model with all its roof within a tower's reach of one is left
+// out.
+//
 // The council modelled Queens Wharf's level-luffing crane into the shed
 // beside it (a tall wedge), and the scene draws its own cranes there too:
 // any piece of a model's roof lying wholly within a crane's reach is cut
@@ -110,6 +117,7 @@ import {
   POINT_HALSWELL,
   TRIPOD_CRANE,
 } from "../../src/components/scene/landmarks/sites.ts";
+import { STRUCTURES } from "../../src/components/scene/power/grid.ts";
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -1287,6 +1295,56 @@ function lighthouse(b) {
 }
 
 /**
+ * A model with all its roof within this far of a Transpower structure, in
+ * plan, m, and at least `TOWER_HEIGHT` m tall, is the structure: the
+ * council's towers are blocks centred within 2 m of grid.ts's sites, as
+ * tall as the lidar measured them (18–49 m), the widest 249 m² of roof. A
+ * tower's arms reach 8.5 m at most; a shed or switchyard kit beside one is
+ * under 10 m tall.
+ */
+const TOWER_REACH = 12;
+const TOWER_HEIGHT = 10;
+
+/** Transpower's structures as [e, n], by the 100 m square they stand in. */
+const TOWERS = new Map();
+
+for (const [e, n] of STRUCTURES) {
+  const key = `${Math.floor(e / 100)},${Math.floor(n / 100)}`;
+  TOWERS.set(key, [...(TOWERS.get(key) ?? []), [e, n]]);
+}
+
+/**
+ * Whether `b` is one of Transpower's towers (or a termination's gantry),
+ * which the scene draws itself: tall, with every roof triangle's centre
+ * within TOWER_REACH of the same structure.
+ */
+function pylon(b) {
+  if (b.top - b.base < TOWER_HEIGHT) return false;
+  const [ce, cn] = b.centre;
+  const { positions: p, roof } = b;
+  const near = [];
+
+  for (let de = -1; de <= 1; de++) {
+    for (let dn = -1; dn <= 1; dn++) {
+      const key = `${Math.floor(ce / 100) + de},${Math.floor(cn / 100) + dn}`;
+      near.push(...(TOWERS.get(key) ?? []));
+    }
+  }
+
+  return near.some(([e, n]) => {
+    for (let t = 0; t < roof.length; t += 3) {
+      const [a, c, d] = [roof[t] * 3, roof[t + 1] * 3, roof[t + 2] * 3];
+      const te = (p[a] + p[c] + p[d]) / 3;
+      const tn = (p[a + 1] + p[c + 1] + p[d + 1]) / 3;
+
+      if (Math.hypot(te - e, tn - n) >= TOWER_REACH) return false;
+    }
+
+    return true;
+  });
+}
+
+/**
  * Queens Wharf's heritage cranes, which the scene draws itself, and how far
  * each reaches from its site in plan, m. The council modelled the luffing
  * crane into the shed beside it, as pieces of that shed's roof.
@@ -1806,6 +1864,11 @@ async function main() {
   const ashore = buildings.filter((b) => !lighthouse(b));
   console.log(`${buildings.length - ashore.length} lighthouses`);
   buildings = ashore;
+
+  // And Transpower's towers, which the scene draws itself.
+  const unpowered = buildings.filter((b) => !pylon(b));
+  console.log(`${buildings.length - unpowered.length} power towers`);
+  buildings = unpowered;
 
   // Anything else over the lanes, or the railway's tracks, gets a deck
   // there, not walls.
