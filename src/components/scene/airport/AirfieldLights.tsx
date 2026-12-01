@@ -24,7 +24,7 @@ import { hazeTransmittance } from "../haze";
 import { distantDim, lampGlow, rowShare } from "../lamps";
 import { pixelAngle } from "../landmarks/common";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import {
   EDGE_LIGHTS,
   END_LIGHTS,
@@ -156,7 +156,7 @@ export function AirfieldLights({
       angle = 0
     ) => {
       const [x, z] = nztmToWorld(index.manifest, e, n);
-      const y = ground * verticalScale.value + LAMP_HEIGHT;
+      const y = ground * VERTICAL_SCALE + LAMP_HEIGHT;
       const [fx, fz] = facing === undefined ? [0, 0] : facingOf(facing);
       entries.push({
         a: [x, y, z, pixels],

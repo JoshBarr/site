@@ -3,7 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import { Mesh, MeshStandardNodeMaterial } from "three/webgpu";
 import { attribute, vec3 } from "three/tsl";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { seaLevel } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { BREAKWATERS, PONTOONS } from "./marinaOutlines";
@@ -46,7 +46,7 @@ function createMaterial() {
 /** The marinas' pontoons, riding the tide, and their breakwaters. */
 export function Marinas({ index }: { index: TileIndex }) {
   const { pontoons, breakwaters, dispose } = useMemo(() => {
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
 
     const toWorld = (easting: number, northing: number) =>
       nztmToWorld(index.manifest, easting, northing);

@@ -1,5 +1,6 @@
 import { crownTop, LOBE_FLAT, onLobe } from "../trees/crown";
 import { bandEnd, type TreeIndex, type TreeTile } from "../trees/manifest";
+import { VERTICAL_SCALE } from "../terrain/scale";
 
 // Trees for the hoppers to perch in: the lidar's (../trees), as the trees
 // layer draws them, from the same tile files (cached by then). The first
@@ -195,10 +196,7 @@ export class Perches {
   private readonly grids = new Map<string, PerchGrid | null>();
   private readonly byXY = new Map<string, TreeTile>();
 
-  constructor(
-    private readonly index: TreeIndex,
-    private readonly verticalScale: () => number
-  ) {
+  constructor(private readonly index: TreeIndex) {
     for (const tile of index.tiles) this.byXY.set(`${tile.x}/${tile.y}`, tile);
   }
 
@@ -221,15 +219,7 @@ export class Perches {
     Promise.all(tiles.map((tile) => this.read(tile))).then(
       (datas) => {
         const trees = datas.flatMap((data, i) =>
-          decodeTrees(
-            this.index,
-            tiles[i],
-            data,
-            x,
-            z,
-            reach,
-            this.verticalScale()
-          )
+          decodeTrees(this.index, tiles[i], data, x, z, reach, VERTICAL_SCALE)
         );
 
         this.grids.set(id, new PerchGrid(new Float32Array(trees)));

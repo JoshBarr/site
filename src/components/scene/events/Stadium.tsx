@@ -28,7 +28,7 @@ import {
 import { windowLights } from "../buildings/material";
 import { hazeTransmittance } from "../haze";
 import { pixelAngle } from "../landmarks/common";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
 import { VENUE_SITES } from "./venues";
 
@@ -101,7 +101,7 @@ export function Stadium({ index }: { index: TileIndex }) {
     if (!ring || !pitch) return null;
 
     const world = ([e, n]: number[]) => nztmToWorld(manifest, e, n);
-    const base = ground * verticalScale.value;
+    const base = ground * VERTICAL_SCALE;
 
     // The pitch: its outline filled, flat, just over the ground.
     const outline = pitch.map(world);

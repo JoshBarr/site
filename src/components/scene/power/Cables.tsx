@@ -19,7 +19,7 @@ import {
 } from "three/tsl";
 import { seaLevel } from "../environment";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { gridGlow, gridLight, LINK } from "./energise";
 import { CABLES } from "./grid";
 import { createRibbonGeometry, hangRibbon } from "./ribbon";
@@ -94,7 +94,7 @@ function createCableMaterial() {
   const steepness = toCamera.y.div(toCamera.length()).clamp(0, 1);
   const sunk = max(log(shows).mul(-SEA_CLEAR).mul(steepness), SUNK);
 
-  const height = max(floor.mul(verticalScale).add(PROUD), seaLevel.sub(sunk));
+  const height = max(floor.mul(VERTICAL_SCALE).add(PROUD), seaLevel.sub(sunk));
 
   material.positionNode = ribbon.position.add(vec3(0, height, 0));
   // Lit as the sea floor is: from above.

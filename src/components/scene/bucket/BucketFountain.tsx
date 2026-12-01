@@ -27,7 +27,7 @@ import { createModelMaterial } from "../models/lod";
 import { keepShrubsOff } from "../trees/Shrubs";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
 import { switchedOff } from "../stats";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { velocity } from "../wind/estimate";
 import { BUCKETS, FEEDS } from "./layout";
 import {
@@ -135,7 +135,7 @@ export function BucketFountain({
   const camera = useThree((state) => state.camera);
 
   const built = useMemo(() => {
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
     const [x, z] = nztmToWorld(manifest, ...SITE);
     const base = new Vector3(x, GROUND * scale, z);
 

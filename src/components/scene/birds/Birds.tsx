@@ -14,7 +14,6 @@ import {
 import { loadBuildingIndex } from "../buildings/manifest";
 import { pixelAngle } from "../landmarks/common";
 import { switchedOff } from "../stats";
-import { verticalScale } from "../terrain/Terrain";
 import { loadTreeIndex } from "../trees/manifest";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
 import type { HeightQuery } from "../terrain/Terrain";
@@ -126,8 +125,7 @@ export function Birds({
     if (switchedOff("trees")) return;
 
     loadTreeIndex().then(
-      (trees) =>
-        (perches.current = new Perches(trees, () => verticalScale.value)),
+      (trees) => (perches.current = new Perches(trees)),
       (e) => console.error("[birds] trees:", e)
     );
   }, []);

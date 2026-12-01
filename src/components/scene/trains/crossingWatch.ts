@@ -1,5 +1,5 @@
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { RAIL_URL } from "./network";
 import { paceTime } from "./pace";
 import { distanceAt, type Run } from "./run";
@@ -152,7 +152,7 @@ export function placeCrossings(
   file: CrossingsFile,
   index: TileIndex
 ): Crossing[] {
-  const scale = verticalScale.value;
+  const scale = VERTICAL_SCALE;
 
   return file.crossings.map((record) => {
     const [x, z] = nztmToWorld(index.manifest, record.at[0], record.at[1]);

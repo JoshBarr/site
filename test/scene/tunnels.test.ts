@@ -1,6 +1,6 @@
 import { GreaterDepth, Mesh, Vector3 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
-import { verticalScale } from "../../src/components/scene/terrain/Terrain";
+import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import {
   type NetworkFile,
   RailNetwork,
@@ -151,7 +151,7 @@ describe("the railway's bores", () => {
 
 describe("the roads' bores", () => {
   it("is one for both ways, its floor at the road's surface", () => {
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
 
     expect(road.kind).toBe("road");
     expect(road.points[0][0]).toBe(2000);

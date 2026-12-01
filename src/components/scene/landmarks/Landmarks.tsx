@@ -26,7 +26,7 @@ import { BucketFountain } from "../bucket/BucketFountain";
 import { Fountain } from "../fountain/Fountain";
 import { Playground } from "../playground/Playground";
 import { switchedOff } from "../stats";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { obstructionLights, usePixelAngle } from "./common";
 import { LatticeTower, towerLights } from "./LatticeTower";
 import { Lighthouses, PlacedLighthouse } from "./Lighthouses";
@@ -173,7 +173,7 @@ export function Landmarks({
     const place = ([e, n, ground]: Site): Point => {
       const [x, z] = nztmToWorld(index.manifest, e, n);
 
-      return [x, ground * verticalScale.value, z];
+      return [x, ground * VERTICAL_SCALE, z];
     };
 
     const westWind = WEST_WIND.map(place);

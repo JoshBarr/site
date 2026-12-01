@@ -35,7 +35,7 @@ import {
   type TreePool,
 } from "./octMaterial";
 import { TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { windVector } from "../weather";
 import { FAR_RANGES, treeAttributes } from "./geometry";
 import {
@@ -196,7 +196,7 @@ const projScreen = new Matrix4();
 const cameraPosition = new Vector3();
 
 function setBox(tile: TreeTile) {
-  const scale = verticalScale.value;
+  const scale = VERTICAL_SCALE;
   box.min.set(
     tile.minX - BOUNDS_MARGIN,
     tile.minGround * scale - BOUNDS_MARGIN,
@@ -918,7 +918,7 @@ class NearTrees implements Near {
     this.stale = false;
     this.gatheredAt.copy(camera);
     const reach = nearDistance + NEAR_SLACK;
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
     let count = 0;
 
     for (const tile of tiles) {

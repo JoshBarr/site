@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createRoadChunks } from "../../src/components/scene/traffic/geometry";
 import { Roads } from "../../src/components/scene/traffic/roads";
 import { TileIndex } from "../../src/components/scene/terrain/manifest";
-import { verticalScale } from "../../src/components/scene/terrain/Terrain";
+import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 
 const ORIGIN: [number, number] = [1740000, 5430000];
 
@@ -96,7 +96,7 @@ function vertices(roads: Roads, kind: "ground" | "decks") {
 describe("a highway's bridge deck", () => {
   it("is as far above the ground as the lidar found it", () => {
     const [road] = motorway(true).carriageways;
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
 
     expect(road.clear[0]).toBe(0);
     expect(road.clear[LIFTED[0]]).toBeCloseTo(0);
@@ -125,7 +125,7 @@ describe("a highway's bridge deck", () => {
   it("stands on piers sunk into the ground, with none at its abutments", () => {
     const roads = motorway(true);
     const [road] = roads.carriageways;
-    const ground = GROUND * verticalScale.value;
+    const ground = GROUND * VERTICAL_SCALE;
     const sunk = vertices(roads, "decks").filter(([, y]) => y < ground - 1);
 
     expect(sunk.length).toBeGreaterThan(0);

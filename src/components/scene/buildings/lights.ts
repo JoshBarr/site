@@ -26,7 +26,7 @@ import {
 import { hazeTransmittance } from "../haze";
 import { devicePixelAngle, pixelAngle } from "../landmarks/common";
 import { switchedOff } from "../stats";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import {
   BAY,
   COOL,
@@ -122,7 +122,7 @@ export function createLightsMaterial() {
 
   const position = vec3(
     light.x,
-    light.y.mul(verticalScale).add(light.w),
+    light.y.mul(VERTICAL_SCALE).add(light.w),
     light.z
   );
 

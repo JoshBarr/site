@@ -31,7 +31,7 @@ import { sunUnderCloud } from "../cloudLight";
 import { track } from "../loading";
 import { skyAlong } from "../sky/backdrop";
 import type { TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { clearTo, earthDrop } from "./air";
 import { type FarLandMesh, loadFarLand } from "./mesh";
 
@@ -93,7 +93,7 @@ function createMaterial(rootSize: number) {
 
   // Stood on the scene's flat sea, it sinks with distance as the Earth
   // curves away, and its sea with it.
-  const lifted = height.mul(verticalScale);
+  const lifted = height.mul(VERTICAL_SCALE);
 
   material.positionNode = vec3(
     positionGeometry.x,

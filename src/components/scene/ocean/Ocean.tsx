@@ -56,7 +56,7 @@ import {
   viewportDepthTexture,
 } from "three/tsl";
 import { TERRAIN_URL, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import {
   cloudShadow,
   nearShadow,
@@ -407,7 +407,7 @@ function createMaterial(
 
   // The land's drawn this much taller than it is (../terrain/Terrain.tsx),
   // and its sea with it: the waves' rise, and so their slopes.
-  const rise = vec3(1, verticalScale, 1);
+  const rise = vec3(1, VERTICAL_SCALE, 1);
 
   let displacement: any = vec3(0);
   cascades.forEach(({ size }, c) => {
@@ -500,8 +500,8 @@ function createMaterial(
 
     if (c === 1) blurred = minified;
   });
-  const steeper = verticalScale.mul(verticalScale);
-  slope = slope.mul(shallow).mul(verticalScale);
+  const steeper = VERTICAL_SCALE * VERTICAL_SCALE;
+  slope = slope.mul(shallow).mul(VERTICAL_SCALE);
   unseen = unseen.mul(shallow).mul(shallow).mul(steeper);
   // The spectrum's ripples hardly still with the wind (its tail's as rough
   // at half a metre a second as at five), but a sea in a breath of wind is

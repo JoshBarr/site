@@ -19,7 +19,7 @@ import {
 } from "three/tsl";
 import type { TileIndex } from "../terrain/manifest";
 import { decodeHeight, type TileCache } from "../terrain/TileCache";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 
 /**
  * Where on the GPU the ground's height is, anywhere: for each cell of a grid
@@ -131,7 +131,7 @@ export function groundHeight(
 
   return select(
     tile.z.greaterThan(0),
-    max(height, 0).mul(verticalScale),
+    max(height, 0).mul(VERTICAL_SCALE),
     float(0)
   );
 }

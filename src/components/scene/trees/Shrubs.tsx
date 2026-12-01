@@ -17,7 +17,7 @@ import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
 import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { TERRAIN_URL, type TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import type { TileCache } from "../terrain/TileCache";
 import { SHRUB_RANGES, shrubAttributes } from "./geometry";
 import { TREES_URL } from "./manifest";
@@ -230,7 +230,7 @@ function inClearing(x: number, z: number, radius: number) {
  * prefix is an even thinning.
  */
 function scatter(cover: Cover, cache: TileCache, cx: number, cz: number) {
-  const scale = verticalScale.value;
+  const scale = VERTICAL_SCALE;
   const found: { key: number; values: number[] }[] = [];
   let minY = Infinity;
   let maxY = -Infinity;
@@ -407,7 +407,7 @@ function ShrubChunks({
 
     const ground =
       (cache.heightAt(cameraPosition.x, cameraPosition.z) ?? 0) *
-      verticalScale.value;
+      VERTICAL_SCALE;
 
     const above = Math.max(cameraPosition.y - ground, 0);
 
@@ -511,7 +511,7 @@ function ShrubChunks({
     if (old) draws.remove(old);
     const count = data.length / 4;
     // An empty chunk is boxed at its middle's ground, to be let go in time.
-    const middle = (cache.heightAt(x, z) ?? 0) * verticalScale.value;
+    const middle = (cache.heightAt(x, z) ?? 0) * VERTICAL_SCALE;
 
     const chunk: Chunk = {
       key,

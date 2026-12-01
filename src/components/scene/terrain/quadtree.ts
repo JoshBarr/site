@@ -1,5 +1,6 @@
 import { Box3, Camera, Frustum, Matrix4, Vector3 } from "three/webgpu";
 import { TileIndex, TileInfo } from "./manifest";
+import { VERTICAL_SCALE } from "./scale";
 import { TileCache } from "./TileCache";
 
 /** One terrain patch to draw, and where its heights come from. */
@@ -21,8 +22,6 @@ export interface SelectOptions {
   maxNodes: number;
   /** Quads per patch side. */
   gridSize: number;
-  /** Terrain height multiplier, for bounding boxes. */
-  verticalScale: number;
   /** Never split below this level. */
   maxLevel?: number;
   /** Skip frustum culling, e.g. when drawing for a mirrored camera. */
@@ -114,7 +113,6 @@ export function selectNodes(
     lodFactor,
     maxNodes,
     gridSize,
-    verticalScale,
     maxLevel = Infinity,
     frustumCulled = true,
     request = true,
@@ -137,10 +135,10 @@ export function selectNodes(
     const size = index.tileSize(level);
     const ox = -half + x * size;
     const oz = -half + y * size;
-    box.min.set(ox, data.minHeight * verticalScale, oz);
+    box.min.set(ox, data.minHeight * VERTICAL_SCALE, oz);
     box.max.set(
       ox + size,
-      Math.max(data.maxHeight, 0) * verticalScale,
+      Math.max(data.maxHeight, 0) * VERTICAL_SCALE,
       oz + size
     );
   };

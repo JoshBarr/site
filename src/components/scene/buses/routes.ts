@@ -1,5 +1,5 @@
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import type { Point } from "../trains/network";
 import { pullInAtStops } from "./side";
 
@@ -172,7 +172,7 @@ export class BusRoutes {
 
   constructor(file: RoutesFile, index: TileIndex) {
     const { manifest } = index;
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
     let previous = [0, 0, 0];
     this.chains = file.chains.map((deltas) => {
       const points: Point[] = [];

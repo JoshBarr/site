@@ -5,7 +5,7 @@ import {
 } from "../../src/components/scene/buses/routes";
 import { easedDistance } from "../../src/components/scene/buses/ease";
 import { follow } from "../../src/components/scene/buses/run";
-import { verticalScale } from "../../src/components/scene/terrain/Terrain";
+import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import type { Point } from "../../src/components/scene/trains/network";
 import type { Bus } from "../../src/lib/buses";
 import { originIndex } from "../fixtures/terrain";
@@ -104,8 +104,8 @@ describe("bus routes", () => {
     const [out] = routes.shapesFor("14", 0);
     const [back] = routes.shapesFor("14", 1);
 
-    expect(out.points[0]).toEqual([0, 10 * verticalScale.value, -0]);
-    expect(out.points.at(-1)).toEqual([300, 20 * verticalScale.value, -500]);
+    expect(out.points[0]).toEqual([0, 10 * VERTICAL_SCALE, -0]);
+    expect(out.points.at(-1)).toEqual([300, 20 * VERTICAL_SCALE, -500]);
     expect(out.length).toBeCloseTo(800, 0);
 
     // The chain they share once, where they meet.

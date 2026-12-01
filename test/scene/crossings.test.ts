@@ -29,7 +29,7 @@ import {
   type Routes,
   type Run,
 } from "../../src/components/scene/trains/run";
-import { verticalScale } from "../../src/components/scene/terrain/Terrain";
+import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import type { Train } from "../../src/lib/trains";
 import { originIndex } from "../fixtures/terrain";
 
@@ -109,7 +109,7 @@ const index = originIndex();
 const network = new RailNetwork(tracks, index);
 const crossings = placeCrossings(file, index);
 const [road, farm] = crossings;
-const scale = verticalScale.value;
+const scale = VERTICAL_SCALE;
 
 const EPOCH = 1_700_000_000_000;
 const routes: Routes = (_key, find) => find();

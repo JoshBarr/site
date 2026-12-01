@@ -38,13 +38,13 @@ import {
   texture,
   textureLoad,
   transformNormalToView,
-  uniform,
   vec2,
   vec3,
   varying,
   vec4,
 } from "three/tsl";
 import { TERRAIN_URL, TileIndex, nztmToWorld } from "./manifest";
+import { VERTICAL_SCALE } from "./scale";
 import { decodeHeight, TileCache } from "./TileCache";
 import { DrawNode, selectLevel, selectNodes } from "./quadtree";
 import { REFLECTION_LAYER, SHADOW_LAYER, shadowCasters } from "../environment";
@@ -147,9 +147,6 @@ const SHADOW_CASTER = {
 
 /** How far under the sea the South Island's tip is put, m: out of sight. */
 const SUNK = 30;
-
-/** Height exaggeration. Scales about sea level, so coastlines don't move. */
-export const verticalScale = uniform(1.15);
 
 const COMPONENTS = ["x", "y", "z", "w"] as const;
 
@@ -346,7 +343,7 @@ function createMaterial(
   const east = tileA.x.add(local.x.mul(size));
 
   const surfaceHeight = height
-    .mul(verticalScale)
+    .mul(VERTICAL_SCALE)
     .add(skirt)
     .sub(size.mul(sink / gridSize));
 
@@ -366,7 +363,7 @@ function createMaterial(
 
   // Gradient is per texel; the source tile's samples are this many metres apart.
   const cell = size.div(tileB.z).div(tileCells);
-  const slope = vec2(gradientX, gradientZ).mul(verticalScale).div(cell);
+  const slope = vec2(gradientX, gradientZ).mul(VERTICAL_SCALE).div(cell);
   const normal = normalize(vec3(slope.x.negate(), 1, slope.y.negate()));
 
   // Wet and under water: darker than the beach above it.
@@ -438,18 +435,17 @@ const eye = new Vector3();
 
 /**
  * What the main view's patches were chosen from: the camera's place, aim
- * and lens, what the cache holds and the vertical scale. The same again,
- * so's the choice.
+ * and lens, and what the cache holds. The same again, so's the choice.
  */
 class ViewInputs {
-  private readonly last = new Float64Array(34).fill(NaN);
+  private readonly last = new Float64Array(33).fill(NaN);
 
   /** Whether they're as they were last time; keeps them for the next. */
-  same(camera: Camera, version: number, scale: number) {
+  same(camera: Camera, version: number) {
     const { last } = this;
     const world = camera.matrixWorld.elements;
     const lens = camera.projectionMatrix.elements;
-    let same = last[32] === version && last[33] === scale;
+    let same = last[32] === version;
 
     for (let i = 0; i < 16; i++) {
       if (last[i] !== world[i]) {
@@ -464,7 +460,6 @@ class ViewInputs {
     }
 
     last[32] = version;
-    last[33] = scale;
 
     return same;
   }
@@ -701,7 +696,7 @@ export function Terrain({
 
       return height === undefined
         ? undefined
-        : Math.max(height, 0) * verticalScale.value;
+        : Math.max(height, 0) * VERTICAL_SCALE;
     });
 
     return () => onHeightQuery?.(null);
@@ -735,16 +730,13 @@ export function Terrain({
   // What the casters drew last: slot and uvScale per node.
   const casterSignature = useRef<number[]>([]);
 
-  // Options for each selection, with the vertical scale filled in per frame.
+  // Options for each selection.
   const mainOptions = useMemo(
-    () => ({ ...quality, verticalScale: 1, below: -seabedHidden() }),
+    () => ({ ...quality, below: -seabedHidden() }),
     [quality]
   );
 
-  const reflectionOptions = useMemo(
-    () => ({ ...REFLECTION, verticalScale: 1 }),
-    []
-  );
+  const reflectionOptions = REFLECTION;
 
   // Each selection is kept while what it's chosen from is as it was, and
   // the cache has nothing coming that it'd ask for (?off=terrainkeep to
@@ -753,23 +745,17 @@ export function Terrain({
   const keeping = useMemo(() => !switchedOff("terrainkeep"), []);
   const view = useMemo(() => new ViewInputs(), []);
 
-  const mirror = useMemo(
-    () => ({ at: new Vector3(NaN), version: -1, scale: NaN }),
-    []
-  );
+  const mirror = useMemo(() => ({ at: new Vector3(NaN), version: -1 }), []);
 
   const casterVersion = useRef(-1);
 
   useFrame(() => {
     showAirfieldFor(surface.airfield, camera);
-    const scale = verticalScale.value;
-    mainOptions.verticalScale = scale;
-    reflectionOptions.verticalScale = scale;
     const { version } = cache;
     // As of the last cache.update(): every tile asked for is in or failed.
     const settled = keeping && cache.idle;
 
-    if (view.same(camera, version, scale) && settled) {
+    if (view.same(camera, version) && settled) {
       main.keep(cache);
     } else {
       main.update((out) => selectNodes(index, cache, camera, mainOptions, out));
@@ -781,7 +767,6 @@ export function Terrain({
     if (
       keeping &&
       mirror.version === version &&
-      mirror.scale === scale &&
       eye.distanceToSquared(mirror.at) < MIRROR_SLACK * MIRROR_SLACK
     ) {
       reflection.keep(cache);
@@ -791,7 +776,6 @@ export function Terrain({
       );
       mirror.at.copy(eye);
       mirror.version = version;
-      mirror.scale = scale;
     }
 
     if (settled && casterVersion.current === version) {

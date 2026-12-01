@@ -1,5 +1,5 @@
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import type { Point, RailNetwork } from "../trains/network";
 
 // The tunnels as bores: each a line along its floor with how far the floor
@@ -76,7 +76,7 @@ interface TunnelsFile {
 
 /** The road tunnels in `file` as bores, one each: both ways share it. */
 export function roadBores(file: TunnelsFile, index: TileIndex): Bore[] {
-  const scale = verticalScale.value;
+  const scale = VERTICAL_SCALE;
 
   return file.tunnels.map(({ lanes, lane, width, height, top, points }) => {
     const line: Point[] = [];

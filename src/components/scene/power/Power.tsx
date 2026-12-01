@@ -4,7 +4,7 @@ import { usePixelAngle } from "../landmarks/common";
 import { addFocusSubjects, FocusSubject } from "../lens";
 import { switchedOff } from "../stats";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { Cables } from "./Cables";
 import {
   gridLit,
@@ -51,9 +51,9 @@ export function Power({ index }: { index: TileIndex }) {
         (easting, northing, ground) => {
           const [x, z] = nztmToWorld(index.manifest, easting, northing);
 
-          return [x, ground * verticalScale.value, z];
+          return [x, ground * VERTICAL_SCALE, z];
         },
-        verticalScale.value
+        VERTICAL_SCALE
       ),
     [index]
   );

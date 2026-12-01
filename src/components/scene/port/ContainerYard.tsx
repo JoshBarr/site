@@ -14,7 +14,7 @@ import {
   vec3,
 } from "three/tsl";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { random, rotateY } from "../landmarks/common";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import type { YardBlock } from "./terminal";
@@ -68,7 +68,7 @@ function stack(index: TileIndex, yard: YardBlock[], wharfBearing: number) {
   for (const block of yard) {
     const [e, n, ground] = block.site;
     const [cx, cz] = nztmToWorld(index.manifest, e, n);
-    const y = ground * verticalScale.value;
+    const y = ground * VERTICAL_SCALE;
 
     const lengthwise = block.lie === "along" ? u : v;
     const sideways = block.lie === "along" ? v : u;

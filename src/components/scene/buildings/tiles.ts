@@ -16,7 +16,7 @@ import {
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { countLoaded } from "../loading";
 import { switchedOff } from "../stats";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { createLights } from "./lights";
 import { BuildingIndex, BuildingsManifest, BuildingTile } from "./manifest";
 import { BuildingData, PooledBuildings, PoolRange } from "./pool";
@@ -127,7 +127,7 @@ async function decodeTile(
     new Uint8Array(buffer, indexStart, indexBytes)
   );
 
-  const scale = verticalScale.value;
+  const scale = VERTICAL_SCALE;
   const across = (tile.maxX - tile.minX) / 65535;
   const down = (tile.maxZ - tile.minZ) / 65535;
   const rel = encoding.rel.range / 65535;
@@ -467,8 +467,6 @@ export interface SelectOptions {
   lodFactor: number;
   /** Never refine past this level. */
   maxLevel?: number;
-  /** Terrain height multiplier, for bounding boxes. */
-  verticalScale: number;
   /**
    * The sea's kept mirror (../ocean/keptMirror.ts): tiles this much past
    * the view's sides are taken too, for the sea's kept mirror, which is
@@ -484,10 +482,10 @@ const projScreen = new Matrix4();
 const widened = new Matrix4();
 const cameraPosition = new Vector3();
 
-function setBox(tile: BuildingTile, verticalScale: number) {
+function setBox(tile: BuildingTile) {
   const b = tile.bounds;
-  box.min.set(b.minX, b.minGround * verticalScale - 50, b.minZ);
-  box.max.set(b.maxX, b.maxGround * verticalScale + b.maxRel, b.maxZ);
+  box.min.set(b.minX, b.minGround * VERTICAL_SCALE - 50, b.minZ);
+  box.max.set(b.maxX, b.maxGround * VERTICAL_SCALE + b.maxRel, b.maxZ);
 
   return box;
 }
@@ -501,7 +499,7 @@ export function selectTiles(
   index: BuildingIndex,
   cache: BuildingCache,
   camera: Camera,
-  { lodFactor, maxLevel = Infinity, verticalScale, wide = 1 }: SelectOptions,
+  { lodFactor, maxLevel = Infinity, wide = 1 }: SelectOptions,
   out: BuildingTile[],
   /** Filled with the tiles taken that are past the view's sides. */
   beside?: Set<BuildingTile>
@@ -516,13 +514,10 @@ export function selectTiles(
   projScreen.multiplyMatrices(widened, camera.matrixWorldInverse);
   frustum.setFromProjectionMatrix(projScreen, camera.coordinateSystem);
 
-  const inView = (tile: BuildingTile) =>
-    frustum.intersectsBox(setBox(tile, verticalScale));
+  const inView = (tile: BuildingTile) => frustum.intersectsBox(setBox(tile));
 
   const visit = (tile: BuildingTile) => {
-    const distance = setBox(tile, verticalScale).distanceToPoint(
-      cameraPosition
-    );
+    const distance = setBox(tile).distanceToPoint(cameraPosition);
 
     if (
       tile.children.length &&
@@ -532,7 +527,7 @@ export function selectTiles(
       const children = tile.children.filter(inView);
 
       for (const child of children) {
-        const d = setBox(child, verticalScale).distanceToPoint(cameraPosition);
+        const d = setBox(child).distanceToPoint(cameraPosition);
         cache.request(child, child.level * 1e6 + d);
       }
 
@@ -561,7 +556,7 @@ export function selectTiles(
     narrow.setFromProjectionMatrix(projScreen, camera.coordinateSystem);
 
     for (const tile of out) {
-      if (!narrow.intersectsBox(setBox(tile, verticalScale))) beside.add(tile);
+      if (!narrow.intersectsBox(setBox(tile))) beside.add(tile);
     }
   }
 

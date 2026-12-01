@@ -1,5 +1,5 @@
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 
 // State Highways 1, 2, 58 and 59 (and SH59's Mungavin Interchange) as
 // one-way carriageways, from public/roads/roads.json (built by
@@ -95,7 +95,7 @@ export class Carriageway {
     roads: RoadsFile,
     index: TileIndex
   ) {
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
     this.name = name;
     this.road = file.road;
     const count = (this.count = file.points.length / 3);

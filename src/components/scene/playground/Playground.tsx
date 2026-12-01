@@ -4,7 +4,7 @@ import { attribute, luminance, vec3 } from "three/tsl";
 import { addFocusSubjects } from "../lens";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { createEquipmentGeometry, LIGHTHOUSE_HEIGHT } from "./equipment";
 import { EQUIPMENT, groundAt } from "./layout";
 import { ANCHOR } from "./site";
@@ -30,7 +30,7 @@ function createEquipmentMaterial() {
  */
 export function Playground({ index }: { index: TileIndex }) {
   const { meshes, dispose } = useMemo(() => {
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
     const [x, z] = nztmToWorld(index.manifest, ...ANCHOR);
 
     const surface = createSurfaceMaterial();
@@ -71,7 +71,7 @@ export function Playground({ index }: { index: TileIndex }) {
     return addFocusSubjects([
       {
         kind: "post",
-        base: [x, groundAt(e, n) * verticalScale.value, z],
+        base: [x, groundAt(e, n) * VERTICAL_SCALE, z],
         height: LIGHTHOUSE_HEIGHT,
         radius: () => 1.5,
       },

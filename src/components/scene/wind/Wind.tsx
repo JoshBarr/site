@@ -45,7 +45,7 @@ import {
 import { useRenderer } from "../renderer";
 import { orbits } from "../landmarks/nearShadow";
 import { lensBlur } from "../lens";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { hazeTransmittance } from "../haze";
 import type { TileIndex } from "../terrain/manifest";
 import type { TileCache } from "../terrain/TileCache";
@@ -662,7 +662,7 @@ export function Wind({
     const under = cache.heightAt(camera.position.x, camera.position.z) ?? 0;
 
     const eye = Math.max(
-      camera.position.y - Math.max(under, 0) * verticalScale.value,
+      camera.position.y - Math.max(under, 0) * VERTICAL_SCALE,
       1
     );
 

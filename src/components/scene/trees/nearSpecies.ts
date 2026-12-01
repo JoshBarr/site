@@ -9,7 +9,7 @@ import {
 } from "three/webgpu";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { switchedOff } from "../stats";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import type { TreesManifest, TreeTile } from "./manifest";
 import { buildTree, SPECIES, TreeModel, VARIANTS } from "./species";
 import { speciesOf } from "./speciesOf";
@@ -218,7 +218,7 @@ export class NearSpecies {
     this.stale = false;
     this.gatheredAt.copy(camera);
     const reach = nearDistance + SLACK;
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
     const { ground, heightStep, radiusStep } = this.encoding;
 
     for (const bucket of this.buckets) bucket.count = 0;

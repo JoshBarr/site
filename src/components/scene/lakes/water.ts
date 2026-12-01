@@ -39,7 +39,7 @@ import {
 } from "../ocean/calm";
 import { ripples } from "../rivers/ripples";
 import { switchedOff } from "../stats";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 
 type WaterMesh = Mesh<BufferGeometry, MeshBasicNodeMaterial>;
 
@@ -133,7 +133,7 @@ function createWaterMaterial({
     polygonOffsetUnits: -4,
   });
 
-  const level = positionGeometry.y.mul(verticalScale);
+  const level = positionGeometry.y.mul(VERTICAL_SCALE);
 
   const surface = vec3(
     positionGeometry.x,

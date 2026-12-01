@@ -1,5 +1,5 @@
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 
 // The railway as a graph, from public/rail/network.json (built by
 // scripts/trains/build_rail.mjs): where trains can be put and how they get
@@ -118,7 +118,7 @@ export class RailNetwork {
 
   constructor(file: NetworkFile, index: TileIndex) {
     const { manifest } = index;
-    const scale = verticalScale.value;
+    const scale = VERTICAL_SCALE;
     this.flags = file.flags;
     const count = file.nodes.length / 3;
     this.points = new Float32Array(count * 3);

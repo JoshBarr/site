@@ -30,7 +30,7 @@ import {
   vec3,
   vertexIndex,
 } from "three/tsl";
-import { verticalScale } from "../terrain/Terrain";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { LOBE_FLAT, LOBE_LUMPS } from "./crown";
 import { LOBES } from "./geometry";
 import type { TreesManifest } from "./manifest";
@@ -132,7 +132,7 @@ export function decodeTree(
 
   // Thin out with distance: this tree's rank in its tile's order against the
   // share drawn where it stands; the last of them shrink away, not pop.
-  const base = vec3(x, ground.mul(verticalScale), z);
+  const base = vec3(x, ground.mul(VERTICAL_SCALE), z);
   const distance = base.sub(treeViewer).length();
   const drawn = share(distance);
   const inside = distance.lessThan(treeNearDistance);

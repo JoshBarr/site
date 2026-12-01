@@ -9,7 +9,6 @@ import { useRenderer } from "../renderer";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
 import { TileIndex } from "../terrain/manifest";
-import { verticalScale } from "../terrain/Terrain";
 import { createLightsMaterial } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
 import { createBuildingMaterial, windowLights, windowsLit } from "./material";
@@ -214,13 +213,9 @@ function BuildingTiles({
   const pooled = useRef<{ range: PoolRange; seen: boolean; far: number }[]>([]);
 
   // With the vertical scale filled in per frame.
-  const options = useMemo(
-    () => ({ ...quality, verticalScale: 1, wide }),
-    [quality, wide]
-  );
+  const options = useMemo(() => ({ ...quality, wide }), [quality, wide]);
 
   useFrame(() => {
-    options.verticalScale = verticalScale.value;
     selectTiles(
       index,
       cache,
