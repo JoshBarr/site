@@ -6,7 +6,6 @@ import {
   Color,
   DoubleSide,
   Frustum,
-  Group,
   InstancedBufferAttribute,
   Matrix4,
   Mesh,
@@ -38,7 +37,11 @@ import {
 import { TileIndex } from "../terrain/manifest";
 import { pixelAngle } from "../landmarks/common";
 import { hazeTransmittance } from "../haze";
-import { castsNearShadow } from "../landmarks/nearShadow";
+import { nearShadowFrustum } from "../landmarks/nearShadow";
+import { NEAR_SHADOW_LAYER } from "../environment";
+import { GeometryPool, PoolPiece, viewFrustum } from "../geometryPool";
+import { canMultiDraw } from "../multiDraw";
+import { useRenderer } from "../renderer";
 import { distantDim, lampGlow, rowShare } from "../lamps";
 import {
   ASPHALT,
@@ -105,11 +108,21 @@ const ABOVE_BEAM = 0.5;
  */
 const LIGHT_LEAST = 0.125;
 
-/** The road surfaces, each chunk built when the camera first comes near. */
+/** The pool's views: the camera's, and the near shadow map's. */
+const SEEN = 0;
+const NEAR_SHADOW = 1;
+
+/**
+ * The road surfaces, each chunk built when the camera first comes near, and
+ * those in view drawn as one object (../geometryPool.ts; ?off=roadpool, a
+ * mesh a chunk). A deck's off the ground: its shadow falls on what's under
+ * it, so the decks are drawn into the near shadow map too.
+ */
 function Surfaces({ roads }: { roads: Roads }) {
   const camera = useThree((state) => state.camera);
+  const renderer = useRenderer();
 
-  const { group, material, chunks } = useMemo(() => {
+  const { pool, material, chunks } = useMemo(() => {
     const material = new MeshStandardNodeMaterial({
       roughness: 0.92,
       side: DoubleSide,
@@ -130,78 +143,95 @@ function Surfaces({ roads }: { roads: Roads }) {
       vec3(CONCRETE_TONE.r, CONCRETE_TONE.g, CONCRETE_TONE.b)
     );
 
+    const pool = new GeometryPool(
+      material,
+      { position: 3, normal: 3, part: 1, mark: 4 },
+      [
+        { layer: 0, receiveShadow: true },
+        { layer: NEAR_SHADOW_LAYER, castShadow: true, receiveShadow: true },
+      ],
+      canMultiDraw(renderer) && !switchedOff("roadpool"),
+      "roads"
+    );
+
     return {
-      group: new Group(),
+      pool,
       material,
       chunks: createRoadChunks(roads).map(
-        (chunk): typeof chunk & { meshes: Mesh[] | null } => ({
-          ...chunk,
-          meshes: null,
-        })
+        (
+          chunk
+        ): typeof chunk & {
+          built: boolean;
+          ground: PoolPiece | null;
+          decks: PoolPiece | null;
+        } => ({ ...chunk, built: false, ground: null, decks: null })
       ),
     };
-  }, [roads]);
+  }, [roads, renderer]);
 
   useEffect(
     () => () => {
-      for (const chunk of chunks) {
-        for (const mesh of chunk.meshes ?? []) mesh.geometry.dispose();
-      }
-
-      group.clear();
+      pool.dispose();
       material.dispose();
     },
-    [group, material, chunks]
+    [pool, material]
   );
 
   useFrame(() => {
     camera.getWorldPosition(eye);
+    viewFrustum(camera, roadView);
+    nearShadowFrustum(roadShadow);
     let next: (typeof chunks)[number] | null = null;
     let nearest = ROAD_RANGE;
+    pool.begin();
 
     for (const chunk of chunks) {
       const distance = chunk.box.distanceToPoint(eye);
 
-      if (chunk.meshes) {
-        for (const mesh of chunk.meshes) {
-          mesh.visible = distance < ROAD_RANGE;
+      if (chunk.built) {
+        if (distance > ROAD_RANGE * 2) {
+          if (chunk.ground) pool.remove(chunk.ground);
 
-          if (distance > ROAD_RANGE * 2) {
-            group.remove(mesh);
-            mesh.geometry.dispose();
+          if (chunk.decks) pool.remove(chunk.decks);
+          chunk.built = false;
+          chunk.ground = chunk.decks = null;
+        } else if (distance < ROAD_RANGE) {
+          const { ground, decks } = chunk;
+
+          if (ground && roadView.intersectsBox(ground.box)) {
+            pool.draw(ground, SEEN);
+          }
+
+          if (decks && roadView.intersectsBox(decks.box)) {
+            pool.draw(decks, SEEN);
+          }
+
+          if (decks && roadShadow.intersectsBox(decks.box)) {
+            pool.draw(decks, NEAR_SHADOW);
           }
         }
-
-        if (distance > ROAD_RANGE * 2) chunk.meshes = null;
       } else if (distance < nearest) {
         nearest = distance;
         next = chunk;
       }
     }
 
+    // Drawn from the next frame.
     if (next) {
       const { ground, decks } = next.build();
-      next.meshes = [];
-
-      if (ground) {
-        const mesh = new Mesh(ground, material);
-        mesh.receiveShadow = true;
-        next.meshes.push(mesh);
-      }
-
-      // A deck's off the ground: its shadow falls on what's under it.
-      if (decks) {
-        const mesh = new Mesh(decks, material);
-        castsNearShadow(mesh);
-        next.meshes.push(mesh);
-      }
-
-      group.add(...next.meshes);
+      next.built = true;
+      next.ground = ground && pool.add(ground);
+      next.decks = decks && pool.add(decks);
     }
+
+    pool.end();
   });
 
-  return <primitive object={group} name="roads" />;
+  return <primitive object={pool.object} />;
 }
+
+const roadView = new Frustum();
+const roadShadow = new Frustum();
 
 /**
  * One kind of vehicle, drawn from per-vehicle attributes: where it is and

@@ -35,6 +35,22 @@ export function canMultiDraw(renderer: Renderer) {
 }
 
 /**
+ * Where a solid layer drawn from a list of indirect draws (buildings, road,
+ * turbines) goes among the opaque objects: first. three sorts opaque
+ * objects nearest first, so what they hide isn't shaded; as a mesh a piece,
+ * a layer's nearest pieces were drawn ahead of the terrain, and as one
+ * object it's sorted by its buffers' bounds and was drawn after it and the
+ * trees, shading all that it then covered. Measured 2026-12-01 at the city
+ * view on an M1 (scripts/perf/cost.mjs): the buildings as one object, drawn
+ * last, cost 0.8 ms of GPU a frame more than a mesh a tile; first, 0.05.
+ * Not the trees: drawn first they cost more again (their cards cut out),
+ * and drawn last, about 0.35 ms more than a mesh a tile (with the shrubs,
+ * 0.6), which nothing tried got back (sorting their list, sorting them at
+ * their nearest tile).
+ */
+export const POOLED_ORDER = -1;
+
+/**
  * Ranges of a buffer of `capacity` items, given out first fit and taken
  * back, the free ones kept merged. `allocate` says null when there's no run
  * long enough: the owner grows the buffer and `grow`s the pool to match.
@@ -109,26 +125,27 @@ export class RangePool {
   }
 }
 
-/** Bytes of one indirect indexed draw: five u32s. */
-const STRIDE = 20;
-
 /**
- * A frame's indexed draws of one geometry, made indirect: `begin`, a `push`
- * for each piece in view, then `end`, which sends only the draws written
- * and points the geometry at them. Returns how many there are; with none,
- * the owner hides the mesh (three would draw it once).
+ * A frame's draws of one geometry, made indirect: `begin`, a `push` for each
+ * piece in view, then `end`, which sends only the draws written and points
+ * the geometry at them. Returns how many there are; with none, the owner
+ * hides the mesh (three would draw it once). Indexed draws are five u32s;
+ * with `indexed` false, of a geometry with no index, four (vertex count,
+ * instances, first vertex, first instance).
  */
 export class DrawList {
   readonly attribute: IndirectStorageBufferAttribute;
   readonly capacity: number;
   private readonly args: Uint32Array;
   private readonly offsets: number[] = [];
+  private readonly size: number;
   private count = 0;
 
-  constructor(capacity: number) {
+  constructor(capacity: number, indexed = true) {
     this.capacity = capacity;
-    this.args = new Uint32Array(capacity * 5);
-    this.attribute = new IndirectStorageBufferAttribute(this.args, 5);
+    this.size = indexed ? 5 : 4;
+    this.args = new Uint32Array(capacity * this.size);
+    this.attribute = new IndirectStorageBufferAttribute(this.args, this.size);
   }
 
   /** Has `geometry` draw from this list. */
@@ -145,12 +162,12 @@ export class DrawList {
   }
 
   /**
-   * One draw: `indexCount` indices from `firstIndex`, `instanceCount`
+   * One draw: `count` indices (or vertices) from `first`, `instanceCount`
    * instances from `firstInstance`. False when the list is full.
    */
   push(
-    firstIndex: number,
-    indexCount: number,
+    first: number,
+    count: number,
     firstInstance: number,
     instanceCount: number
   ) {
@@ -158,13 +175,21 @@ export class DrawList {
 
     if (this.count === this.capacity) return false;
 
-    const at = this.count * 5;
-    this.args[at] = indexCount;
-    this.args[at + 1] = instanceCount;
-    this.args[at + 2] = firstIndex;
-    this.args[at + 3] = 0;
-    this.args[at + 4] = firstInstance;
-    this.offsets.push(this.count * STRIDE);
+    const { args, size } = this;
+    const at = this.count * size;
+    args[at] = count;
+    args[at + 1] = instanceCount;
+    args[at + 2] = first;
+
+    if (size === 5) {
+      // No base vertex: the owner's indices count from the buffer's start.
+      args[at + 3] = 0;
+      args[at + 4] = firstInstance;
+    } else {
+      args[at + 3] = firstInstance;
+    }
+
+    this.offsets.push(at * 4);
     this.count++;
 
     return true;

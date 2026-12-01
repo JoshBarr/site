@@ -6,7 +6,7 @@ import {
   Mesh,
 } from "three/webgpu";
 import { NEAR_SHADOW_LAYER, REFLECTION_LAYER } from "../environment";
-import { DrawList, RangePool } from "../multiDraw";
+import { DrawList, POOLED_ORDER, RangePool } from "../multiDraw";
 
 // Every building tile as one object a pass, not one a tile: each tile's
 // vertices and indices kept in their own ranges of shared buffers, and a
@@ -88,6 +88,7 @@ export class PooledBuildings {
     // Culled a tile at a time by the selection; the buffers' bounds would
     // be the whole city's.
     mesh.frustumCulled = false;
+    mesh.renderOrder = POOLED_ORDER;
     mesh.visible = false;
     this.object.add(mesh);
 

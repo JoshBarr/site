@@ -82,4 +82,21 @@ describe("DrawList", () => {
     list.begin();
     expect(list.end()).toBe(0);
   });
+
+  it("writes four u32s a draw for a geometry with no index", () => {
+    const list = new DrawList(4, false);
+    const geometry = new BufferGeometry();
+    list.attach(geometry);
+    list.begin();
+    list.push(600, 90, 0, 1);
+    list.push(30, 12, 0, 1);
+    expect(list.end()).toBe(2);
+
+    // Vertex count, instances, first vertex, first instance.
+    expect([...list.attribute.array.subarray(0, 8)]).toEqual([
+      90, 1, 600, 0, 12, 1, 30, 0,
+    ]);
+    expect(geometry.indirectOffset).toEqual([0, 16]);
+    expect(list.attribute.updateRanges).toEqual([{ start: 0, count: 8 }]);
+  });
 });

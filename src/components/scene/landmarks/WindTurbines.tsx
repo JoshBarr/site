@@ -20,7 +20,7 @@ import {
   transformNormalToView,
   vec3,
 } from "three/tsl";
-import { canMultiDraw, DrawList } from "../multiDraw";
+import { canMultiDraw, DrawList, POOLED_ORDER } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { pixelAngle, random, rotateX, rotateY, rotateZ } from "./common";
@@ -332,7 +332,9 @@ export function createTurbineObject(farms: TurbineFarm[], multiDraw: boolean) {
 
     geometry.clearGroups();
     const drawn = list.end();
-    mesh(geometry).visible = drawn > 0;
+    const pooled = mesh(geometry);
+    pooled.visible = drawn > 0;
+    pooled.renderOrder = POOLED_ORDER;
   } else {
     farms.forEach(({ positions }, f) => {
       // Its model's attributes, which the model's geometry isn't drawn with.

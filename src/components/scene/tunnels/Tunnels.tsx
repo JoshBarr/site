@@ -4,6 +4,7 @@ import {
   Group,
   Mesh,
   MeshBasicNodeMaterial,
+  Frustum,
   MeshStandardNodeMaterial,
   Vector3,
 } from "three/webgpu";
@@ -17,6 +18,10 @@ import {
   vec3,
 } from "three/tsl";
 import { skyBrightness } from "../environment";
+import { GeometryPool, viewFrustum } from "../geometryPool";
+import { canMultiDraw } from "../multiDraw";
+import { useRenderer } from "../renderer";
+import { switchedOff } from "../stats";
 import { TileIndex } from "../terrain/manifest";
 import { roadColor } from "../traffic/markings";
 import { Bore, loadRoadBores, underground } from "./bores";
@@ -74,6 +79,7 @@ const MOUTH_DAY = 0.004;
 const MOUTH_NIGHT = 0.035;
 
 const cameraPosition = new Vector3();
+const frustum = new Frustum();
 
 /**
  * Linings are only ever seen through the ground, cut away around something
@@ -146,7 +152,9 @@ export function Bores({
 }) {
   const camera = useThree((state) => state.camera);
 
-  const { group, portals, lining, materials } = useMemo(() => {
+  const renderer = useRenderer();
+
+  const { group, portals, pool, lining, materials } = useMemo(() => {
     const materials = {
       lining: createLiningMaterial(),
       portal: createPortalMaterial(),
@@ -167,38 +175,53 @@ export function Bores({
       group.add(lining);
     }
 
-    const portals = createPortals(bores).map(({ box, geometry }) => {
-      const mesh = new Mesh(geometry, materials.portal);
-      mesh.receiveShadow = true;
-      mesh.name = "tunnel portals";
-      group.add(mesh);
+    // The portals in view as one object (../geometryPool.ts; ?off=portalpool,
+    // a mesh a chunk of them).
+    const pool = new GeometryPool(
+      materials.portal,
+      { position: 3, normal: 3, color: 3, mark: 4 },
+      [{ layer: 0, receiveShadow: true }],
+      canMultiDraw(renderer) && !switchedOff("portalpool"),
+      "tunnel portals"
+    );
 
-      return { box, mesh };
-    });
+    group.add(pool.object);
 
-    return { group, portals, lining, materials };
-  }, [bores, lined]);
+    const portals = createPortals(bores).flatMap(
+      ({ geometry }) => pool.add(geometry) ?? []
+    );
+
+    return { group, portals, pool, lining, materials };
+  }, [bores, lined, renderer]);
 
   useEffect(() => underground.add(bores), [bores]);
 
   useEffect(
     () => () => {
       lining?.geometry.dispose();
-
-      for (const { mesh } of portals) mesh.geometry.dispose();
+      pool.dispose();
       group.clear();
       materials.lining.dispose();
       materials.portal.dispose();
     },
-    [group, portals, lining, materials]
+    [group, pool, lining, materials]
   );
 
   useFrame(() => {
     camera.getWorldPosition(cameraPosition);
+    viewFrustum(camera, frustum);
+    pool.begin();
 
-    for (const { box, mesh } of portals) {
-      mesh.visible = box.distanceToPoint(cameraPosition) < PORTAL_RANGE;
+    for (const portal of portals) {
+      if (
+        portal.box.distanceToPoint(cameraPosition) < PORTAL_RANGE &&
+        frustum.intersectsBox(portal.box)
+      ) {
+        pool.draw(portal, 0);
+      }
     }
+
+    pool.end();
   });
 
   return <primitive object={group} name={name} />;
