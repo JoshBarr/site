@@ -119,13 +119,12 @@ function useCloudNoise() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const { shape, weather, shapeData, weatherData } = cloudNoise;
+    const { shapeData, weatherData } = cloudNoise;
     let worker: Worker | null = null;
     let cancelled = false;
 
     const filled = () => {
-      shape.needsUpdate = true;
-      weather.needsUpdate = true;
+      cloudNoise.filled();
       setReady(true);
     };
 

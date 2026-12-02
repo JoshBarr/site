@@ -3,6 +3,7 @@ import {
   DataTexture,
   LinearFilter,
   LinearMipmapLinearFilter,
+  RedFormat,
   RepeatWrapping,
   RGBAFormat,
   Vector2,
@@ -21,6 +22,7 @@ import {
   vec2,
   vec3,
 } from "three/tsl";
+import { switchedOff } from "../stats";
 import { cloudShare } from "./cloudField";
 import { coverageMap, LOW_ANGLE, MID_ANGLE, turned } from "./coverage";
 
@@ -63,21 +65,54 @@ export const cloudsSeen = uniform(1);
 export const NOISE_SIZE = 64;
 export const WEATHER_SIZE = 256;
 
+/**
+ * The bodies' noise and the detail that erodes them are each read from a
+ * texture of their own, a byte a texel, not from the four-channel one they
+ * come in (?off=noisesplit reads that). The march reads the bodies' at
+ * points far apart, so each read is new to the GPU's texture cache, and a
+ * quarter of the bytes is a quarter of what it has to fetch. Texture reads
+ * were over half the march's cost: with none at all (a made-up density) it
+ * fell from 0.9 to 0.37 ms. On an M1, the city view under two broken
+ * layers (scripts/perf/pass.mjs, three loads each in turn, 2026-12-02):
+ * 0.91 ms a march from the four-channel texture, 0.76 from these, the
+ * lower in every pair. The pictures match to what two runs of the same
+ * code differ by.
+ */
+const SPLIT = typeof location === "undefined" || !switchedOff("noisesplit");
+
+/** The detail's three octaves (shape.g/b/a), as they're summed. */
+const DETAIL_WEIGHTS = [0.625, 0.25, 0.125];
+
+/** The detail, of a read of the four-channel noise. */
+const summed = (shape) =>
+  shape.g
+    .mul(DETAIL_WEIGHTS[0])
+    .add(shape.b.mul(DETAIL_WEIGHTS[1]))
+    .add(shape.a.mul(DETAIL_WEIGHTS[2]));
+
+function createVolume(
+  data: Uint8Array,
+  format: typeof RGBAFormat | typeof RedFormat
+) {
+  const volume = new Data3DTexture(data, NOISE_SIZE, NOISE_SIZE, NOISE_SIZE);
+
+  volume.format = format;
+  volume.wrapS = volume.wrapT = volume.wrapR = RepeatWrapping;
+  volume.minFilter = volume.magFilter = LinearFilter;
+  volume.needsUpdate = true;
+
+  return volume;
+}
+
 function createNoise() {
   const shapeData = new Uint8Array(NOISE_SIZE ** 3 * 4);
   const weatherData = new Uint8Array(WEATHER_SIZE ** 2 * 4);
+  const bodyData = new Uint8Array(NOISE_SIZE ** 3);
+  const detailData = new Uint8Array(NOISE_SIZE ** 3);
 
-  const shape = new Data3DTexture(
-    shapeData,
-    NOISE_SIZE,
-    NOISE_SIZE,
-    NOISE_SIZE
-  );
-
-  shape.format = RGBAFormat;
-  shape.wrapS = shape.wrapT = shape.wrapR = RepeatWrapping;
-  shape.minFilter = shape.magFilter = LinearFilter;
-  shape.needsUpdate = true;
+  const shape = createVolume(shapeData, RGBAFormat);
+  const body = createVolume(bodyData, RedFormat);
+  const detail = createVolume(detailData, RedFormat);
 
   const weather = new DataTexture(
     weatherData,
@@ -92,13 +127,44 @@ function createNoise() {
   weather.generateMipmaps = true;
   weather.needsUpdate = true;
 
-  return { shape, weather, shapeData, weatherData };
+  return {
+    shape,
+    body,
+    detail,
+    weather,
+    shapeData,
+    weatherData,
+
+    /**
+     * To be called once shapeData and weatherData hold the noise: shares
+     * the shape's out to the textures read, and has them all sent again.
+     */
+    filled() {
+      for (let i = 0; i < bodyData.length; i++) {
+        bodyData[i] = shapeData[i * 4];
+
+        detailData[i] = Math.round(
+          DETAIL_WEIGHTS.reduce(
+            (sum, weight, c) => sum + weight * shapeData[i * 4 + 1 + c],
+            0
+          )
+        );
+      }
+
+      shape.needsUpdate = true;
+      body.needsUpdate = true;
+      detail.needsUpdate = true;
+      weather.needsUpdate = true;
+    },
+  };
 }
 
 /**
  * The clouds' noise textures. Blank, so no cloud anywhere, until Clouds
- * fills them from noiseWorker; they keep their identity so materials built
- * before then pick the noise up.
+ * fills shapeData and weatherData (the baked noise, or noiseWorker's) and
+ * calls `filled`; they keep their identity so materials built before then
+ * pick the noise up. `shape` is the noise as it comes, `body` its red and
+ * `detail` the rest summed: see SPLIT for which are read.
  */
 export const cloudNoise = createNoise();
 
@@ -253,7 +319,11 @@ function fill(
   erosion: number,
   lidded: boolean
 ) {
-  const { shape: shapeNoise } = cloudNoise;
+  const {
+    shape: shapeNoise,
+    body: bodyNoise,
+    detail: detailNoise,
+  } = cloudNoise;
 
   // Rounded bases, tapering tops.
   const profile = smoothstep(0, 0.12, h).mul(smoothstep(1, flatTop, h));
@@ -270,7 +340,7 @@ function fill(
     // Most of a cloudy column is the clear air round its clouds.
     If(profile.greaterThan(float(1).sub(cloudiness)), () => {
       const body = texture3D(
-        shapeNoise,
+        SPLIT ? bodyNoise : shapeNoise,
         vec3(drifted.x, p.y, drifted.y).div(scale)
       ).r;
 
@@ -303,16 +373,14 @@ function fill(
         );
 
       if (!cheap) {
-        const detail = texture3D(
-          shapeNoise,
-          vec3(drifted.x, p.y, drifted.y).div(DETAIL_SCALE)
-        );
+        const at = vec3(drifted.x, p.y, drifted.y).div(DETAIL_SCALE);
 
-        value.assign(
-          erode(
-            detail.g.mul(0.625).add(detail.b.mul(0.25)).add(detail.a.mul(0.125))
-          )
-        );
+        // The three octaves summed already, or summed here.
+        const detail = SPLIT
+          ? texture3D(detailNoise, at).r
+          : summed(texture3D(shapeNoise, at));
+
+        value.assign(erode(detail));
       } else if (erosion > 0) {
         value.assign(erode(float(erosion)));
       }
