@@ -27,12 +27,14 @@ import {
   dot,
   exp,
   float,
+  floor,
   fwidth,
   ivec2,
   linearDepth,
   log,
   log2,
   max,
+  min,
   mix,
   normalize,
   perspectiveDepthToViewZ,
@@ -735,6 +737,14 @@ const SHEET_FROM = 8.5;
 /** Water whose floor the last frame didn't show is this thick, m. */
 const UNSEEN = 1000;
 
+/** The four pixels round a point, from the one up and left of it. */
+const LAST_PIXELS = [
+  [0, 0],
+  [1, 0],
+  [0, 1],
+  [1, 1],
+] as const;
+
 /**
  * The water's thickness along the view ray, m, by the last frame's depth
  * (../lastDepth.ts): the sea's point is found in that frame's view, and
@@ -746,17 +756,26 @@ function thicknessLast() {
   const at = was.xy.div(was.w);
   const uv = vec2(at.x.mul(0.5).add(0.5), at.y.mul(-0.5).add(0.5));
 
-  const texel = ivec2(
-    uv.mul(lastDepth.size).clamp(vec2(0), lastDepth.size.sub(1))
+  // The four of that frame's pixels round the point, and where it lies
+  // among their middles.
+  const among = uv.mul(lastDepth.size).sub(0.5);
+  const corner = floor(among);
+  const within = among.sub(corner);
+  const edge = lastDepth.size.sub(1);
+
+  const depths = LAST_PIXELS.map(
+    ([x, y]) =>
+      textureLoad(
+        lastDepth.map,
+        ivec2(corner.add(vec2(x, y)).clamp(vec2(0), edge))
+      ).r
   );
 
-  // How far off, along that camera's axis, the scene was there, and the
-  // sea's point is.
-  const there = perspectiveDepthToViewZ(
-    textureLoad(lastDepth.map, texel).r,
-    lastDepth.near,
-    lastDepth.far
-  ).negate();
+  // How far off, along that camera's axis, the scene was at a depth.
+  const metres = (depth) =>
+    perspectiveDepthToViewZ(depth, lastDepth.near, lastDepth.far).negate();
+
+  const [a, b, c, d] = depths.map(metres);
 
   const here = was.w;
 
@@ -768,6 +787,38 @@ function thicknessLast() {
   // A pixel's worth of the sea's own depth: the pixel read is the nearest,
   // which at a shore may be the land a step up from the water.
   const slack = fwidth(here).mul(1.5).add(0.2);
+
+  // Looking low across shallow water, the floor's a pixel's depth further
+  // off with each row up the screen, several times the water over it, and
+  // the camera moving puts the point anywhere between two of last frame's
+  // rows: read from the nearest pixel, the thickness stepped by that much
+  // wherever the nearest changed, in bands across Porirua Harbour and
+  // Pauatahanui Inlet that crawled as the camera went. So over a floor
+  // that's one smooth surface across the four (they're no further apart
+  // than a level one would be), the depth is taken between them: depth
+  // runs straight across a flat surface on the screen, so that's the
+  // floor's own there. Where they're not (a shore, a hull, the sky), the
+  // nearest, as before: between a hull and the floor behind it there's
+  // nothing. With the camera still the point's on a pixel's middle and
+  // it's that pixel's either way. ?off=depthblend for the nearest always.
+  const level = max(max(a, b), max(c, d))
+    .sub(min(min(a, b), min(c, d)))
+    .lessThan(slack.mul(2));
+
+  const nearest = step(0.5, within);
+
+  const share = switchedOff("depthblend")
+    ? nearest
+    : select(level, within, nearest);
+
+  const there = metres(
+    mix(
+      mix(depths[0], depths[1], share.x),
+      mix(depths[2], depths[3], share.x),
+      share.y
+    )
+  );
+
   const behind = there.greaterThan(here.sub(slack));
 
   return select(onScreen.and(behind), max(there.sub(here), 0), float(UNSEEN));
