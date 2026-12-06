@@ -28,13 +28,17 @@ import {
   dot,
   float,
   floor,
+  Fn,
+  If,
   int,
   ivec2,
+  max,
   min,
   mix,
   normalize,
   positionGeometry,
   smoothstep,
+  sqrt,
   texture,
   textureLoad,
   transformNormalToView,
@@ -54,6 +58,7 @@ import {
   createLandcoverBounds,
   shadeSurface,
 } from "./surface";
+import { exposeForCost } from "../cost";
 import {
   createAirfieldMaps,
   disposeAirfieldMaps,
@@ -247,10 +252,13 @@ function createMaterial(
     gridSize,
     sink = 0,
     surface,
+    coverUnderSea = false,
   }: {
     smooth: boolean;
     gridSize: number;
     sink?: number;
+    /** The ground cover's worked out under the sea too (see below). */
+    coverUnderSea?: boolean;
     /** Ground cover; stand-ins without it get flat tones. */
     surface?: SurfaceMaps & {
       ground: DataArrayTexture;
@@ -398,27 +406,79 @@ function createMaterial(
     ? float(1)
     : texture(surface.roads, groundUV).depth(slot).r;
 
-  const world = vec2(
+  const place = vec2(
     tileA.x.add(local.x.mul(size)),
     tileA.y.add(local.y.mul(size))
   );
 
-  const shaded = shadeSurface(surface, {
-    world,
-    height,
-    normal,
-    relief: ground.x,
-    building: ground.y,
-    kerb: roadCode.mul(255).sub(ROAD_ZERO).div(ROAD_UNIT),
-    cell,
-  });
+  // The cover's worked out inside a branch (below), and what's first worked
+  // out in one is unset after it for the pixels that didn't take it: the
+  // place is read again by the quakes' glow, so it comes down from the
+  // vertices, where no branch has a say.
+  const world = coverUnderSea ? place : varying(place);
 
-  material.normalNode = transformNormalToView(
-    normalize(mix(normal, shaded.normal, onLand))
-  );
-  material.colorNode = mix(seabed, shaded.color, onLand);
-  material.aoNode = mix(float(1), shaded.occlusion, onLand);
   material.emissiveNode = quakeGlow(world);
+
+  const cover = () =>
+    shadeSurface(surface, {
+      world,
+      height,
+      normal,
+      relief: ground.x,
+      building: ground.y,
+      kerb: roadCode.mul(255).sub(ROAD_ZERO).div(ROAD_UNIT),
+      cell,
+    });
+
+  // As it was: the cover worked out for every pixel and mixed away under
+  // the sea (?off=coverskip, and the cost table's "sea floor cover" row).
+  if (coverUnderSea) {
+    const shaded = cover();
+
+    material.normalNode = transformNormalToView(
+      normalize(mix(normal, shaded.normal, onLand))
+    );
+    material.colorNode = mix(seabed, shaded.color, onLand);
+    material.aoNode = mix(float(1), shaded.occlusion, onLand);
+
+    return material;
+  }
+
+  // The sea floor is a flat tone lit by the terrain's own normal (`onLand`
+  // is nothing from half a metre down), so the ground cover, with its ten
+  // lookups, is worked out only for pixels above that. At the overview on
+  // an M1 that's 0.28 ±0.04 and 0.15 ±0.05 ms of GPU a frame less (two
+  // runs of scripts/perf/cost.mjs, six rounds, 2026-12-02); at the city
+  // view, with little sea floor in it, 0.17, -0.02 and 0.04, which is
+  // nothing; the picture's within what two shots of the same scene differ
+  // by. The tone, the occlusion and the normal's x and z come out of the
+  // branch as one vec4: the tone's a grey, and the normal's y is what's
+  // left of its length.
+  const packed: any = Fn(() => {
+    const out = vec4(seabed.x, 1, normal.x, normal.z).toVar();
+
+    If(height.greaterThan(-0.5), () => {
+      const shaded = cover();
+      const lit = normalize(mix(normal, shaded.normal, onLand));
+
+      out.assign(
+        vec4(
+          mix(seabed.x, shaded.color.x, onLand),
+          mix(float(1), shaded.occlusion, onLand),
+          lit.x,
+          lit.z
+        )
+      );
+    });
+
+    return out;
+  })();
+
+  const up = sqrt(max(float(1).sub(dot(packed.zw, packed.zw)), 0));
+
+  material.normalNode = transformNormalToView(vec3(packed.z, up, packed.w));
+  material.colorNode = vec3(packed.x);
+  material.aoNode = packed.y;
 
   return material;
 }
@@ -648,17 +708,22 @@ export function Terrain({
 
   const surface = useSurfaceMaps(index);
 
-  const { cache, main, reflection, caster } = useMemo(() => {
+  const { cache, main, reflection, caster, shadedWith } = useMemo(() => {
     const cache = new TileCache(index, quality.slots);
 
-    const main = createPatches(
-      quality.gridSize,
-      quality.maxNodes,
+    /** The main view's material, its ground cover under the sea too or not. */
+    const shadedWith = (coverUnderSea: boolean) =>
       createMaterial(cache.texture, index, {
         smooth: true,
         gridSize: quality.gridSize,
         surface: { ...surface, ground: cache.ground, roads: cache.roads },
-      })
+        coverUnderSea,
+      });
+
+    const main = createPatches(
+      quality.gridSize,
+      quality.maxNodes,
+      shadedWith(switchedOff("coverskip"))
     );
 
     main.mesh.receiveShadow = true;
@@ -687,7 +752,7 @@ export function Terrain({
     caster.mesh.layers.set(SHADOW_LAYER);
     caster.mesh.castShadow = true;
 
-    return { cache, main, reflection, caster };
+    return { cache, main, reflection, caster, shadedWith };
   }, [index, quality, surface]);
 
   useEffect(() => {
@@ -729,6 +794,30 @@ export function Terrain({
 
   // What the casters drew last: slot and uvScale per node.
   const casterSignature = useRef<number[]>([]);
+
+  // For the cost table (?cost, scripts/perf/cost.mjs): the material that
+  // works the ground cover out under the sea as well, made the first time
+  // it's asked for, put on in place of the one that leaves it out.
+  useEffect(() => {
+    const { mesh } = main;
+    const skipping = mesh.material;
+    let everywhere: NodeMaterial | null = null;
+
+    exposeForCost({
+      terrain: {
+        coverUnderSea(on: boolean) {
+          if (on) everywhere ??= shadedWith(true);
+
+          mesh.material = on && everywhere ? everywhere : skipping;
+        },
+      },
+    });
+
+    return () => {
+      mesh.material = skipping;
+      everywhere?.dispose();
+    };
+  }, [main, shadedWith]);
 
   // Options for each selection.
   const mainOptions = useMemo(

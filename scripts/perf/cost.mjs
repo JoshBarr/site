@@ -109,6 +109,9 @@ const PASSES = {
   // Drawn and its waves worked out though the view has no sea in it (a
   // view down on the land): negative is what going without saves there.
   "sea skip": `const v = C.sea?.seaView; if (!v?.skip) return null; v.skip = false; return () => { v.skip = true; };`,
+  // The ground cover worked out under the sea as well, where none of it
+  // shows: negative is what leaving it out there saves (sea views).
+  "sea floor cover": `const t = C.terrain; if (!t) return null; t.coverUnderSea(true); return () => { t.coverUnderSea(false); };`,
   // Every tower and wire drawn, not the squares of them in view: negative
   // is what drawing by the view saves.
   "power in view": `const p = C.power; if (!p?.on) return null; p.on = false; return () => { p.on = true; };`,
