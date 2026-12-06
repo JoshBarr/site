@@ -22,6 +22,8 @@ interface CostParts {
   soft?: object;
   volume?: object | null;
   sunMap?: object | null;
+  /** The cloud layers' uniforms: their drift is set by the flicker harness. */
+  layers?: object;
   /** Whether the clouds' passes may rest under an empty sky (clearSky.ts). */
   skyRest?: object;
   /** The night's bloom (glow.ts), null by day. */

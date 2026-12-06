@@ -518,6 +518,7 @@ export function Clouds({
         sunMap,
         glow,
         skyRest,
+        layers,
       });
 
       // Faded out by cloudsSeen; not drawn at all once it's 0, nor while
