@@ -70,7 +70,7 @@ import { hasFirstViewLoaded } from "../loading";
 import { precompiling, usePrecompile } from "../pipelines";
 import { sceneShown } from "../visibility";
 import { createStillView } from "../stillView";
-import { keepLastDepth } from "../lastDepth";
+import { keepLastDepth, LAST_DEPTH } from "../lastDepth";
 import { exposeForCost } from "../cost";
 import { ownedTargets } from "../owned";
 import { unpackCloudNoise } from "./noiseGen";
@@ -344,6 +344,22 @@ export function Clouds({
 
       const scenePass = keep(pass(scene, camera));
 
+      const webgpu =
+        "isWebGPUBackend" in renderer.backend &&
+        renderer.backend.isWebGPUBackend === true;
+
+      // The pass's four samples of colour aren't kept once they're resolved
+      // to the one the rest of the frame reads: three then asks for a
+      // texture that needn't outlast the pass (80 MB of them at 2130x1230),
+      // which a tiled GPU needn't back with memory at all. Only where the
+      // pass is drawn in one go: the sea reading the frame's own depth
+      // (?off=lastdepth, and the WebGL fallback's flat sea) stops it for the
+      // copy and takes it up again, with nothing kept to take up.
+      // ?off=msaadiscard keeps them.
+      if (webgpu && LAST_DEPTH && !switchedOff("msaadiscard")) {
+        scenePass.renderTarget.storeMultisampledColorBuffer = false;
+      }
+
       const depth = scenePass.getTextureNode("depth");
       const output = scenePass.getTextureNode("output");
       const glow = nightGlow(output, dark);
@@ -390,10 +406,6 @@ export function Clouds({
         accumulated && !switchedOff("cloudquarter")
           ? uniform(new Vector2())
           : null;
-
-      const webgpu =
-        "isWebGPUBackend" in renderer.backend &&
-        renderer.backend.isWebGPUBackend === true;
 
       // The cloud toward the sun, worked out ahead where there's compute to
       // (?off=sunmap marches it, as the WebGL fallback does).
