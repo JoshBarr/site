@@ -29,6 +29,7 @@ import {
   vec4,
 } from "three/tsl";
 import { switchedOff } from "./stats";
+import type { Keep } from "./owned";
 
 // Thin-lens depth of field. The blur circle is A·f/s · |1 − s/d| for aperture
 // A, focal length f, focus distance s and depth d. A real lens focused
@@ -302,9 +303,10 @@ export const lensBlur = (distance) =>
  * near and far share one blur, and how blurred each pixel is comes from the
  * depth as it's needed. An average of up to 64 taps makes the blur, then the
  * brightest of 16 taps around spreads highlights (sun on the water, lamps)
- * into discs, the bokeh.
+ * into discs, the bokeh. `keep` lists its render targets to be freed with
+ * the pipeline.
  */
-export function depthOfField(color, depth) {
+export function depthOfField(color, depth, keep: Keep) {
   if (switchedOff("dof")) return color;
 
   // 0..1 of the largest blur.
@@ -315,7 +317,13 @@ export function depthOfField(color, depth) {
       abs(blurAt(perspectiveDepthToViewZ(depth.sample(at).r, near, far)))
     );
 
-  const halfSize = { type: HalfFloatType, resolutionScale: 0.5 };
+  // Full-screen draws: no depth buffers.
+  const halfSize = {
+    type: HalfFloatType,
+    resolutionScale: 0.5,
+    depthBuffer: false,
+  };
+
   const half = rtt(color, null, null, halfSize);
 
   const everyTap = switchedOff("doftaps");
@@ -382,6 +390,8 @@ export function depthOfField(color, depth) {
     null,
     halfSize
   );
+
+  for (const drawn of [half, blurred, bokeh]) keep(drawn);
 
   const soft = bokeh.sample(uv());
 

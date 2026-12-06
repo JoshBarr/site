@@ -3,6 +3,8 @@ import {
   DirectionalLight,
   HemisphereLight,
   Matrix4,
+  RedFormat,
+  type RenderTarget,
   Vector3,
 } from "three/webgpu";
 import {
@@ -186,6 +188,35 @@ export const SHADOW_MAP_SIZE = globalThis.matchMedia?.("(pointer: coarse)")
   ? 2048
   : 4096;
 
+/**
+ * `node`, a light's shadow, with one byte to a texel of its map's colour
+ * texture, not four. three gives every shadow map a colour texture beside
+ * its depth, which only coloured shadows through glass read
+ * (renderer.shadowMap.transmitted, off here); a render target can't go
+ * without one, so it's the smallest there is: 16 MB a 4096 map, not 64.
+ */
+function slimMap<T extends object>(node: T) {
+  // SAFETY: ShadowNode.setupRenderTarget (ShadowNode.js) makes the map's
+  // target and depth texture before either's on the GPU; three's types leave
+  // it out. A three without it leaves the colour texture as it was.
+  const made = node as T & {
+    setupRenderTarget?: (...of: unknown[]) => { shadowMap: RenderTarget };
+  };
+
+  const setup = made.setupRenderTarget?.bind(made);
+
+  if (setup) {
+    made.setupRenderTarget = (...of) => {
+      const target = setup(...of);
+      target.shadowMap.texture.format = RedFormat;
+
+      return target;
+    };
+  }
+
+  return node;
+}
+
 /** The sun. Created here so its shadow can be shared (see sunShadow). */
 export const sunLight = new DirectionalLight();
 
@@ -196,7 +227,7 @@ sunLight.shadow.mapSize.setScalar(SHADOW_MAP_SIZE);
  * the light; self-shaded ones like the water sample it directly. One node, so
  * one shadow map, rendered once.
  */
-const sunShadow = shadow(sunLight, sunLight.shadow);
+const sunShadow = slimMap(shadow(sunLight, sunLight.shadow));
 
 /**
  * Filters a light's shadow with one hardware-filtered tap (the depth compare
@@ -236,7 +267,7 @@ function standIn(layer: number) {
 export const nearShadowLight = standIn(NEAR_SHADOW_LAYER);
 
 /** The near map's shadow factor (1 lit, 0 shadowed). */
-const nearShadow = shadow(nearShadowLight, nearShadowLight.shadow);
+const nearShadow = slimMap(shadow(nearShadowLight, nearShadowLight.shadow));
 
 /**
  * Casts the mid shadow map: the buildings alone, over what's in view out to
@@ -246,7 +277,7 @@ const nearShadow = shadow(nearShadowLight, nearShadowLight.shadow);
 export const midShadowLight = standIn(MID_SHADOW_LAYER);
 
 /** The mid map's shadow factor. */
-const midShadow = shadow(midShadowLight, midShadowLight.shadow);
+const midShadow = slimMap(shadow(midShadowLight, midShadowLight.shadow));
 
 /**
  * World to the near map's clip space, as last fitted: where a surface is in

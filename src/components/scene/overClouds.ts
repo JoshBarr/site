@@ -7,6 +7,7 @@ import {
   type Texture,
 } from "three/webgpu";
 import { pass, texture, uniform } from "three/tsl";
+import type { Keep } from "./owned";
 
 // What's drawn over the clouds, in a pass of its own after them: things that
 // leave no depth, which the clouds, laid over the scene by its depth, would
@@ -26,10 +27,14 @@ export function setOverCloudsDepth(depth: Texture) {
  * The pass that draws them, to lay over the picture (premultiplied). It's
  * rendered only while one of them is shown: off screen or too small, its
  * members hide themselves, and then the pass is skipped and lays nothing.
+ * `keep` lists its render target to be freed with the pipeline.
  */
-export function overCloudsPass(camera: Camera) {
+export function overCloudsPass(camera: Camera, keep: Keep) {
   // No depth of its own: what's in it tests against the scene's, by hand.
-  const drawn = pass(overClouds, camera, { samples: 0, depthBuffer: false });
+  const drawn = keep(
+    pass(overClouds, camera, { samples: 0, depthBuffer: false })
+  );
+
   const shown = uniform(0);
   const render = drawn.updateBefore.bind(drawn);
 

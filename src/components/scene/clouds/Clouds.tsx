@@ -72,6 +72,7 @@ import { sceneShown } from "../visibility";
 import { createStillView } from "../stillView";
 import { keepLastDepth } from "../lastDepth";
 import { exposeForCost } from "../cost";
+import { ownedTargets } from "../owned";
 import { unpackCloudNoise } from "./noiseGen";
 import noiseBake from "./noiseBake.json";
 
@@ -330,7 +331,19 @@ export function Clouds({
       const pipeline = new RenderPipeline(renderer);
       // Tone mapped and dithered by hand, as its last node (see dithered).
       pipeline.outputColorTransform = false;
-      const scenePass = pass(scene, camera);
+
+      // The render targets its nodes draw into, freed with it (../owned.ts).
+      const owned = ownedTargets();
+      const { keep } = owned;
+      const dispose = pipeline.dispose.bind(pipeline);
+
+      pipeline.dispose = () => {
+        dispose();
+        owned.dispose();
+      };
+
+      const scenePass = keep(pass(scene, camera));
+
       const depth = scenePass.getTextureNode("depth");
       const output = scenePass.getTextureNode("output");
       const glow = nightGlow(output, dark);
@@ -342,7 +355,7 @@ export function Clouds({
       if (overlaid) {
         setOverCloudsDepth(scenePass.getTexture("depth"));
 
-        const above = overCloudsPass(camera);
+        const above = overCloudsPass(camera, keep);
 
         lay = (under) =>
           vec4(under.rgb.mul(above.a.oneMinus()).add(above.rgb), 1);
@@ -353,7 +366,7 @@ export function Clouds({
       const color = glow ? seen.add(glow) : seen;
 
       if (!noiseReady || switchedOff("clouds")) {
-        const tv = tvScreen(lay(depthOfField(color, depth)));
+        const tv = tvScreen(lay(depthOfField(color, depth, keep)));
         pipeline.outputNode = shown(tv.node);
 
         return {
@@ -409,13 +422,16 @@ export function Clouds({
       // Relative to CSS pixels: on a 2x display the march would otherwise do
       // four times the work for detail the softness of clouds doesn't need.
       // A second texture for how far off the cloud is.
-      const clouds = rtt(cloudNode, null, null, {
-        type: HalfFloatType,
-        resolutionScale:
-          (quality.resolutionScale / renderer.getPixelRatio()) *
-          (sub ? 0.5 : 1),
-        count: 2,
-      });
+      const clouds = keep(
+        rtt(cloudNode, null, null, {
+          type: HalfFloatType,
+          depthBuffer: false,
+          resolutionScale:
+            (quality.resolutionScale / renderer.getPixelRatio()) *
+            (sub ? 0.5 : 1),
+          count: 2,
+        })
+      );
 
       const history = accumulated
         ? cloudHistory(
@@ -454,6 +470,7 @@ export function Clouds({
                   ...eye,
                   resolutionScale:
                     quality.resolutionScale / renderer.getPixelRatio(),
+                  keep,
                 }),
             { depth, ...eye }
           );
@@ -464,7 +481,7 @@ export function Clouds({
 
       // Just enough blur to dissolve the march's jitter grain.
       const settled = history?.getTextureNode() ?? clouds;
-      const soft = gaussianBlur(settled, 1, 0.4);
+      const soft = keep(gaussianBlur(settled, 1, 0.4));
 
       // Under an empty sky neither the march nor the blur is drawn, nor
       // what they last drew read (./clearSky.ts); the history's told in
@@ -504,7 +521,8 @@ export function Clouds({
           ),
           1
         ),
-        depth
+        depth,
+        keep
       );
 
       // Water on the lens over everything (?off=wetlens for none). What it
@@ -552,9 +570,9 @@ export function Clouds({
       rainScene.add(drops);
 
       // Soft-edged and at least a couple of pixels wide: no MSAA needed.
-      const streaks = pass(rainScene, camera, { samples: 0 }).getTextureNode(
-        "output"
-      );
+      const streaks = keep(
+        pass(rainScene, camera, { samples: 0 })
+      ).getTextureNode("output");
 
       const tv = tvScreen(
         wetLens(vec4(over(lay(composite).rgb, streaks), 1), (uv) =>

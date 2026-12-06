@@ -21,6 +21,7 @@ import { hazeGlowToward, hazeTransmittance, outsideClearing } from "./haze";
 import { sunUnderCloud } from "./cloudLight";
 import { hazeSunFull } from "./sky/skyModel";
 import { cloudLayers } from "./clouds/density";
+import type { Keep } from "./owned";
 
 // The haze is worked out in one go along each ray, as though the sun lit
 // all of it: it glowed the same in a cloud's shadow as beside it. Here the
@@ -46,7 +47,8 @@ const BLUR = 2;
  * lies in cloud shadow, and (in g) the share the sun's on, as a texture at
  * low resolution: `shadedHaze` takes the one out. `depth` is the scene's
  * depth texture, the rest the scene camera's; `resolutionScale` the
- * clouds', of the drawing buffer.
+ * clouds', of the drawing buffer; `keep` lists its render targets to be
+ * freed with the pipeline.
  */
 export function hazeShadow({
   depth,
@@ -54,12 +56,14 @@ export function hazeShadow({
   cameraWorld,
   projectionInverse,
   resolutionScale,
+  keep,
 }: {
   depth: any;
   cameraPosition: any;
   cameraWorld: any;
   projectionInverse: any;
   resolutionScale: number;
+  keep: Keep;
 }) {
   const { low, mid } = cloudLayers;
 
@@ -118,14 +122,17 @@ export function hazeShadow({
     return vec4(lost, lit, 0, 1);
   })();
 
-  const walked = rtt(march, null, null, {
-    type: HalfFloatType,
-    resolutionScale: resolutionScale * SCALE,
-  });
+  const walked = keep(
+    rtt(march, null, null, {
+      type: HalfFloatType,
+      depthBuffer: false,
+      resolutionScale: resolutionScale * SCALE,
+    })
+  );
 
   // Blurred, at its own small size: the steps' grain shows as it's
   // stretched over the frame, and a shadow in haze has no edge to lose.
-  return gaussianBlur(walked, 1, BLUR);
+  return keep(gaussianBlur(walked, 1, BLUR));
 }
 
 /**

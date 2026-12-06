@@ -99,7 +99,10 @@ export function tvScreen(output) {
     return { node: output, update() {}, dispose() {} };
   }
 
-  const screen = rtt(output, null, null, { type: HalfFloatType });
+  const screen = rtt(output, null, null, {
+    type: HalfFloatType,
+    depthBuffer: false,
+  });
 
   // A real branch on a uniform: off, the copy's never read.
   const node = Fn(() => {

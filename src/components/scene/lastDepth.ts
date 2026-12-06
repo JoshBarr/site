@@ -31,7 +31,8 @@ import { switchedOff } from "./stats";
 // The sea only ever read each pixel's first sample, so that's all that's
 // kept now: a full-screen draw reads it into a float texture of one sample,
 // the same values at the same pixels, for 0.46 ms less a frame than the
-// copy (six loads of each) and 47 MB less of textures at 2160x1350.
+// copy (six loads of each) and 35 MB less of textures at 2160x1350 (the
+// copy's 47 MB gone, this one's 12 MB in its place).
 // ?off=depthdraw copies all four as before.
 //
 // The sea reads it (./ocean/Ocean.tsx); ?off=lastdepth has it copy the
