@@ -115,15 +115,25 @@ function everyCall(renderer: WebGPURenderer, seen: WeakSet<object>) {
  * ?off=trees,dof,…: parts left out, to measure what each costs by the frame
  * time it gives back. GPU timestamps can't: on Apple's tiled GPUs a pass's
  * span takes in most of the frame.
+ *
+ * Asked several times a frame (the near shadow, the wet lens, the building
+ * tiles), so the list is parsed once for each query string, not each call.
  */
 export function switchedOff(part: string) {
-  return (
-    new URLSearchParams(location.search)
-      .get("off")
-      ?.split(",")
-      .includes(part) ?? false
-  );
+  const { search } = location;
+
+  if (off?.search !== search) {
+    off = {
+      search,
+      parts: new Set(new URLSearchParams(search).get("off")?.split(",")),
+    };
+  }
+
+  return off.parts.has(part);
 }
+
+/** The parts the query string last read switches off. */
+let off: { search: string; parts: ReadonlySet<string> } | null = null;
 
 /** Hands the renderer to three's Inspector, which then times every call. */
 export async function attachInspector(renderer: WebGPURenderer) {
