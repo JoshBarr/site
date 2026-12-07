@@ -60,6 +60,7 @@ import {
   shadeSurface,
 } from "./surface";
 import { AO, skySeenAt } from "../ao";
+import { modelled } from "../buildings/modelled";
 import { exposeForCost } from "../cost";
 import {
   createAirfieldMaps,
@@ -73,6 +74,13 @@ import { switchedOff } from "../stats";
 /** Must match ROAD_ZERO and ROAD_UNIT in build_tiles.py. */
 const ROAD_ZERO = 128;
 const ROAD_UNIT = 8;
+
+/**
+ * The painted footprints fade out toward the camera over the last of how
+ * far the buildings are all models (../buildings/modelled.ts): none nearer
+ * than this share of it, all of them from the whole of it.
+ */
+const FOOTPRINT_EDGE = 0.8;
 
 export interface TerrainQuality {
   /** Quads per patch side. */
@@ -421,13 +429,37 @@ function createMaterial(
 
   material.emissiveNode = quakeGlow(world);
 
+  // The footprints painted on the ground stand in for the buildings the
+  // coarser levels leave out: from afar the houses are only this paint, and
+  // a suburb reads as built on by it. Near to, where every building's a
+  // model, the paint only shows where it misses them (a roof-toned slab
+  // where a footprint has no model, an outline along a wall), so it fades
+  // out inside how far the buildings say that is (../buildings/modelled.ts).
+  // ?off=footprintfade paints them all, as before; ?off=footprints none.
+  const footprints = (cover: any) => {
+    if (switchedOff("footprints")) return float(0);
+
+    if (switchedOff("footprintfade")) return cover;
+
+    const across = positionWorld.xz.sub(modelled.from.xz).length();
+    const { within } = modelled;
+
+    // A metre at the least: within is 0 while nothing's a model.
+    return cover.mul(
+      across
+        .sub(within.mul(FOOTPRINT_EDGE))
+        .div(max(within.mul(1 - FOOTPRINT_EDGE), 1))
+        .clamp(0, 1)
+    );
+  };
+
   const cover = () =>
     shadeSurface(surface, {
       world,
       height,
       normal,
       relief: ground.x,
-      building: ground.y,
+      building: footprints(ground.y),
       kerb: roadCode.mul(255).sub(ROAD_ZERO).div(ROAD_UNIT),
       cell,
     });

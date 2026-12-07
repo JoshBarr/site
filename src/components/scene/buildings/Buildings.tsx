@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { Box3, Frustum } from "three/webgpu";
+import { Box3, Frustum, Vector3 } from "three/webgpu";
 import {
   MID_SHADOW_LAYER,
   midShadowCasters,
@@ -22,6 +22,7 @@ import { TileIndex } from "../terrain/manifest";
 import { createLightsMaterial } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
 import { createBuildingMaterial, windowLights, windowsLit } from "./material";
+import { clearModelled, setModelled } from "./modelled";
 import { PooledBuildings, PoolRange, TileDraw } from "./pool";
 import { BuildingCache, selectTiles, tileBounds, TileObjects } from "./tiles";
 
@@ -142,6 +143,7 @@ const MIRRORED_UNTIL = 1;
 const bounds = new Box3();
 const nearFrustum = new Frustum();
 const midFrustum = new Frustum();
+const eye = new Vector3();
 
 function BuildingTiles({
   index,
@@ -233,7 +235,7 @@ function BuildingTiles({
   // With the vertical scale filled in per frame.
   const options = useMemo(() => ({ ...quality, wide }), [quality, wide]);
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     selectTiles(
       index,
       cache,
@@ -262,8 +264,23 @@ function BuildingTiles({
     const midOn = !switchedOff("midshadow");
     let sum = 0;
 
+    // How near the nearest tile is that leaves buildings out: one of a
+    // coarser level, or one not in yet. Nearer than it, every building's a
+    // model, and the terrain needn't paint their footprints (./modelled.ts).
+    let leftOut = Infinity;
+
+    camera.getWorldPosition(eye);
+
     for (const tile of selected.current) {
       const objects = cache.use(tile);
+
+      if (!objects || tile.level < index.maxLevel) {
+        const { minX, maxX, minZ, maxZ } = tile.bounds;
+        const dx = Math.max(minX - eye.x, 0, eye.x - maxX);
+        const dz = Math.max(minZ - eye.z, 0, eye.z - maxZ);
+
+        leftOut = Math.min(leftOut, Math.hypot(dx, dz));
+      }
 
       if (!objects) continue;
 
@@ -350,7 +367,11 @@ function BuildingTiles({
 
     visible.current = next;
     cache.update();
+
+    setModelled(eye, selected.current.length ? leftOut : 0, delta);
   });
+
+  useEffect(() => clearModelled, []);
 
   return <primitive object={cache.group} name="buildings" />;
 }
