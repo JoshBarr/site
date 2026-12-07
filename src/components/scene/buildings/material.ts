@@ -24,6 +24,7 @@ import {
   vec2,
   vec3,
 } from "three/tsl";
+import { AO, AO_SHOWN, aoShown, skySeenAt } from "../ao";
 import { createVenueGlow } from "../events/glow";
 import { switchedOff } from "../stats";
 import { createFloodlights } from "./floodlights";
@@ -45,7 +46,10 @@ const ROOF_SPREAD = [0.35, 1.9];
 /** Walls are this rough. */
 const WALL_ROUGHNESS = 0.85;
 
-/** Walls darken over this many metres above the ground. */
+/**
+ * Walls darken over this many metres above the ground, where there's no
+ * ambient occlusion to do it (see the street shade below).
+ */
 const STREET_SHADE = 10;
 
 /**
@@ -248,9 +252,19 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
     roof
   );
 
-  albedo = albedo.mul(
-    mix(1, mix(0.55, 1, smoothstep(0, STREET_SHADE, aboveGround)), wall)
-  );
+  // The street shade: walls darker toward the ground, standing in for the
+  // sky a street shuts off. The ambient occlusion works that out (../ao.ts),
+  // so this is only what's left when that's out: faded away as it comes in,
+  // and all there is where it isn't built. ?off=streetshade for none of it.
+  if (!switchedOff("streetshade")) {
+    const shade = mix(
+      1,
+      mix(0.55, 1, smoothstep(0, STREET_SHADE, aboveGround)),
+      wall
+    );
+
+    albedo = albedo.mul(AO ? mix(shade, 1, aoShown) : shade);
+  }
 
   // Bays along each wall and storeys up it, each with a pane of glass.
   const p = positionWorld;
@@ -396,6 +410,16 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
 
     return emitted;
   })();
+
+  // The sky's light less what the buildings and the ground around a point
+  // shut off, by the last frame's depth (../ao.ts).
+  if (AO) material.aoNode = skySeenAt(positionWorld);
+
+  // And that alone, to look at (?aoshow).
+  if (AO_SHOWN) {
+    material.colorNode = vec3(0);
+    material.emissiveNode = vec3(skySeenAt(positionWorld).mul(0.04));
+  }
 
   material.addEventListener("dispose", () => {
     floodlights.map.dispose();

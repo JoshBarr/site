@@ -46,7 +46,7 @@ export const LAST_DEPTH =
  * Whether the first samples are drawn into a texture of their own, not the
  * whole depth copied. Not where WebGL stands in: its copy is as it was.
  */
-const DRAWN =
+export const LAST_DEPTH_DRAWN =
   LAST_DEPTH &&
   !switchedOff("depthdraw") &&
   "gpu" in navigator &&
@@ -70,7 +70,7 @@ const drawn = new RenderTarget(1, 1, {
  * The copy, read by textureLoad: a pixel's first sample in red, or (with
  * ?off=depthdraw) a depth texture of as many samples as the scene's has.
  */
-const map: Texture = DRAWN ? drawn.texture : copy;
+const map: Texture = LAST_DEPTH_DRAWN ? drawn.texture : copy;
 
 export const lastDepth = {
   /** The copy (see `map`). */
@@ -148,7 +148,7 @@ export function keepLastDepth(
   // Not before there's a GPU to copy on (the tests' renderer never has one).
   if (!wanted || !source || !renderer.hasInitialized()) return;
 
-  if (DRAWN) {
+  if (LAST_DEPTH_DRAWN) {
     // A precompile has the renderer draw nothing (./pipelines.ts): the
     // depth kept stays the frame's before, and so does its camera.
     if (precompiling()) return;

@@ -115,6 +115,9 @@ const PASSES = {
   // Every tower and wire drawn, not the squares of them in view: negative
   // is what drawing by the view saves.
   "power in view": `const p = C.power; if (!p?.on) return null; p.on = false; return () => { p.on = true; };`,
+  // The buildings' ambient occlusion off: its two passes not drawn, and the
+  // buildings' four lookups of them skipped.
+  "ambient occlusion": `const a = C.ao; if (!a?.on) return null; a.on = false; return () => { a.on = true; };`,
   "sea mirror": `const n = C.sea?.mirror; if (!n) return null; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
   // Its blur passes not drawn; the sum still reads the last glow (one
   // lookup), so this is the bloom less that read. Only at night.

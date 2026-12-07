@@ -7,29 +7,38 @@ import { createGovernor, SCALES } from "../../src/components/scene/governor";
 const REFRESH = 1000 / 60;
 
 /**
- * Runs the governor for `seconds` on a machine that takes `cost(scale)` ms
- * to draw a frame, shown at the screen's next refresh, or every `cap`
- * refreshes at most. Returns the scale each frame was drawn at.
+ * Runs the governor for `seconds` on a machine that takes
+ * `cost(scale, time, extras)` ms to draw a frame, shown at the screen's next
+ * refresh, or every `cap` refreshes at most. Returns the scale each frame
+ * was drawn at, and in `extras` whether each had its extras.
  */
 function run(
   governor: ReturnType<typeof createGovernor>,
   seconds: number,
-  cost: (scale: number, time: number) => number,
+  cost: (scale: number, time: number, extras: boolean) => number,
   { cap = 1, steady = true } = {}
 ) {
   const scales: number[] = [];
+  const had: boolean[] = [];
   let scale = 1;
+  let extras = governor.extras();
 
   for (let time = 0; time < seconds * 1000;) {
-    const refreshes = Math.max(Math.ceil(cost(scale, time) / REFRESH), cap);
+    const refreshes = Math.max(
+      Math.ceil(cost(scale, time, extras) / REFRESH),
+      cap
+    );
+
     const interval = refreshes * REFRESH;
 
     time += interval;
     scale = governor.frame(interval / 1000, steady);
+    extras = governor.extras();
     scales.push(scale);
+    had.push(extras);
   }
 
-  return scales;
+  return Object.assign(scales, { extras: had });
 }
 
 /** How many times the scale changed. */
@@ -39,10 +48,45 @@ const changes = (scales: number[]) =>
 describe("createGovernor", () => {
   const governed = () => createGovernor({ fixed: null, on: true });
 
-  it("stays at full size while frames keep up", () => {
+  it("stays at full size, extras and all, while frames keep up", () => {
     const scales = run(governed(), 120, () => 12);
 
     expect(new Set(scales)).toEqual(new Set([1]));
+    expect(new Set(scales.extras)).toEqual(new Set([true]));
+  });
+
+  it("goes without the extras before it draws any smaller", () => {
+    // Late with them, in time without.
+    const scales = run(governed(), 600, (_, __, extras) => (extras ? 22 : 13));
+
+    expect(new Set(scales)).toEqual(new Set([1]));
+    expect(scales.extras.at(-1)).toBe(false);
+
+    // Tried again now and then, each twice as long after the last.
+    const tries = scales.extras.filter(
+      (extras, i) => extras && !scales.extras[i - 1]
+    ).length;
+
+    expect(tries).toBeGreaterThan(0);
+    expect(tries).toBeLessThanOrEqual(7);
+  });
+
+  it("brings the extras back when the load lifts", () => {
+    const governor = governed();
+
+    run(governor, 60, (scale) => 30 * scale * scale);
+
+    const scales = run(governor, 600, () => 10);
+
+    expect(scales.extras.at(-1)).toBe(true);
+  });
+
+  it("draws smaller without the extras", () => {
+    const scales = run(governed(), 600, (scale) => 30 * scale * scale);
+
+    scales.forEach((scale, i) => {
+      if (scale < 1) expect(scales.extras[i]).toBe(false);
+    });
   });
 
   it("settles at the size that keeps up, without hunting", () => {
@@ -76,6 +120,7 @@ describe("createGovernor", () => {
 
     expect(Math.min(...scales)).toBe(SCALES.at(-1));
     expect(scales.at(-1)).toBe(1);
+    expect(scales.extras.at(-1)).toBe(true);
     // Down once, back up once, and no more tries.
     expect(changes(scales)).toBe(SCALES.length);
   });
@@ -98,6 +143,7 @@ describe("createGovernor", () => {
     const scales = run(createGovernor({ fixed: 0.6, on: true }), 30, () => 60);
 
     expect(new Set(scales)).toEqual(new Set([0.6]));
+    expect(new Set(scales.extras)).toEqual(new Set([true]));
   });
 
   it("holds at full size when it's off", () => {
@@ -108,5 +154,6 @@ describe("createGovernor", () => {
     );
 
     expect(new Set(scales)).toEqual(new Set([1]));
+    expect(new Set(scales.extras)).toEqual(new Set([true]));
   });
 });

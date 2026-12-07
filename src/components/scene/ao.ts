@@ -1,0 +1,479 @@
+import {
+  HalfFloatType,
+  MeshBasicNodeMaterial,
+  NearestFilter,
+  PerspectiveCamera,
+  QuadMesh,
+  RGFormat,
+  RenderTarget,
+  Vector2,
+  WebGPURenderer,
+} from "three/webgpu";
+import {
+  Fn,
+  If,
+  abs,
+  cos,
+  cross,
+  dot,
+  float,
+  floor,
+  ivec2,
+  max,
+  min,
+  mix,
+  normalize,
+  perspectiveDepthToViewZ,
+  screenCoordinate,
+  select,
+  sin,
+  smoothstep,
+  sqrt,
+  textureLoad,
+  uniform,
+  vec2,
+  vec3,
+  vec4,
+} from "three/tsl";
+import { exposeForCost } from "./cost";
+import { LAST_DEPTH_DRAWN, lastDepth } from "./lastDepth";
+import { precompiling } from "./pipelines";
+import { addSwitch, switchedOff } from "./stats";
+
+// Ambient occlusion on the buildings: the sky's light is dimmer between
+// them, in the creases where blocks meet and under what overhangs. It's an
+// extra: the frame-rate governor (./governor.ts) has it left out before it
+// draws the scene any smaller, and brought back last, and it fades as it
+// goes and comes. Where it's out, the walls have the plain darkening toward
+// the street that stood in for it before (./buildings/material.ts), which
+// is also all there is without the last frame's depth to read (the WebGL
+// fallback, ?off=lastdepth) or under ?off=ao. Under ?stats the Inspector's
+// Parameters tab has a switch for it (./stats.tsx).
+//
+// How much of the sky each point is shut off from by what's around it,
+// worked out on screen from the scene's depth as the last frame left it
+// (./lastDepth.ts): at each pixel of a picture half the scene's size, a
+// spiral of points around it is asked how far above the surface's own plane
+// each stands. That's noisy, a different turn of the spiral for each of
+// every 4×4 pixels, so a second pass averages each pixel with those around
+// it that are at its depth. The buildings then find their own point in that
+// picture, as the sea finds its floor, and dim the sky's light by it: the
+// sun's isn't touched, nor the windows'.
+//
+//   ?ao=2        that many times as strong (a power of what's read)
+//   ?aoradius=12 the reach, m (AO_RADIUS)
+//   ?aodark=6    how dark a corner comes out (DARKNESS)
+//   ?aoshow      the buildings drawn as what they read, white for open sky
+
+const asked =
+  typeof location === "undefined"
+    ? new URLSearchParams()
+    : new URLSearchParams(location.search);
+
+/** Whether the buildings are built to read it: there's the depth it reads. */
+export const AO = LAST_DEPTH_DRAWN && !switchedOff("ao");
+
+/** The buildings drawn as what they read (?aoshow). */
+export const AO_SHOWN = AO && asked.has("aoshow");
+
+/** How far round a point is looked at for what shuts off its sky, m. */
+const AO_RADIUS = 20;
+
+/**
+ * That reach is never less than this many of the scene's pixels (far off
+ * it grows with the distance, so a street seen from across the harbour is
+ * still dark between its buildings), nor more (close up, points too far
+ * apart on screen are each new to the GPU's texture cache).
+ */
+const PIXELS = [10, 96];
+
+/**
+ * Nothing's worked out past here, m, and it fades over the last of it: the
+ * depth's too coarse for it (about d² / (near × 2²⁴) m).
+ */
+const REACH = 8000;
+
+/** Points asked at each pixel. */
+const POINTS = 12;
+
+/** Turns of the spiral they're on. */
+const TURNS = 3.3;
+
+/**
+ * A point counts as shutting off sky from this far above the surface's own
+ * plane, as the sine of the angle it's seen at: under it is the depth's
+ * coarseness and the surface's own curve.
+ */
+const BIAS = 0.12;
+
+/** A wall's foot, with open ground before it, is about this dark. */
+const DARKNESS = Number(asked.get("aodark")) || 4;
+
+/** As far off as a pixel's kept as being, m. */
+const FARTHEST = 60000;
+
+/** Depth past this is the sky. */
+const SKY = 0.99999;
+
+/**
+ * It comes and goes over this long, s, at the governor's word. Shorter than
+ * the governor waits before it counts frames again (its SETTLE), so the
+ * passes have stopped by then.
+ */
+const FADE = 0.4;
+
+/**
+ * The blur and the buildings count a pixel as the same surface within this
+ * many pixels' width of its depth, a pixel off: a roof seen at a slant runs
+ * that deep from one pixel to the next.
+ */
+const SLOPE = 5;
+
+/** The spiral, out from the middle: [across, down] of the reach. */
+const SPIRAL = Array.from({ length: POINTS }, (_, i) => {
+  const out = (i + 0.5) / POINTS;
+  const turn = out * TURNS * 2 * Math.PI;
+
+  return [Math.cos(turn) * out, Math.sin(turn) * out] as const;
+});
+
+/**
+ * How far round the spiral's turned at each of 4×4 pixels, of a whole turn
+ * (the order a 4×4 dither goes in), so the sixteen together ask sixteen
+ * times the points and the blur, which takes in each of the sixteen
+ * equally, has them all. `x` and `y` are whole.
+ */
+function turned(x, y) {
+  // A 2×2 dither's order from a bit of each: 0 2 / 3 1.
+  const two = (a, b) => abs(a.sub(b)).mul(2).add(b);
+  const low = two(x.mod(2), y.mod(2));
+  const high = two(floor(x.div(2)).mod(2), floor(y.div(2)).mod(2));
+
+  return low.mul(4).add(high).div(16);
+}
+
+/** The blur's weights, two pixels either side: each of four gets a quarter. */
+const BLUR = [1, 2, 2, 2, 1];
+
+const options = {
+  type: HalfFloatType,
+  format: RGFormat,
+  depthBuffer: false,
+  minFilter: NearestFilter,
+  magFilter: NearestFilter,
+  generateMipmaps: false,
+};
+
+/** In red, the sky seen (0..1); in green, how far off the pixel is, m. */
+const raw = new RenderTarget(1, 1, options);
+const blurred = new RenderTarget(1, 1, options);
+
+/** The half-size pictures' size, pixels. */
+const size = uniform(new Vector2(1, 1));
+
+/** 1 / the projection's scale across and up: a pixel's tangent. */
+const lens = uniform(new Vector2(1, 1));
+
+/**
+ * How much of it shows, 0..1: 0 while there's no picture to read (none yet,
+ * switched off, or no time for it), and the buildings then read nothing.
+ * Their street shade is what's left of it (./buildings/material.ts).
+ */
+export const aoShown = uniform(0);
+
+const radius = uniform(Number(asked.get("aoradius")) || AO_RADIUS);
+const strength = uniform(Number(asked.get("ao")) || 1);
+
+/** How far off, along the last frame's camera's axis, m. */
+const metres = (depth) =>
+  perspectiveDepthToViewZ(depth, lastDepth.near, lastDepth.far).negate();
+
+/** The width of one of the half-size picture's pixels `far` m off, m. */
+const pixelWidth = (far) => far.mul(lens.y).mul(2).div(size.y);
+
+/** The pass that works it out, and the one that blurs it. */
+function createPasses() {
+  const edge = lastDepth.size.sub(1);
+
+  /** The depth at one of the scene's pixels. */
+  const depthAt = (pixel) =>
+    textureLoad(lastDepth.map, ivec2(pixel.clamp(vec2(0), edge))).r;
+
+  /**
+   * Where a pixel's surface is, m from the camera: across, down and away.
+   */
+  const pointAt = (pixel, depth) => {
+    const at = pixel.add(0.5).div(lastDepth.size).mul(2).sub(1);
+
+    return vec3(at.mul(lens), 1).mul(metres(depth));
+  };
+
+  const worked = new MeshBasicNodeMaterial();
+
+  worked.fragmentNode = Fn(() => {
+    // The scene's pixel at this one's top left.
+    const pixel = floor(screenCoordinate.xy).mul(2).toVar();
+    const depth = depthAt(pixel).toVar();
+    // No further than half a float holds: the sky's at the far plane.
+    const far = min(metres(depth), FARTHEST).toVar();
+    const seen = float(1).toVar();
+
+    If(depth.lessThan(SKY).and(far.lessThan(REACH)), () => {
+      const here = pointAt(pixel, depth).toVar();
+
+      // The surface's slope to the pixel either side, whichever's nearer
+      // its depth: the other may be past an edge.
+      const slope = (x: number, y: number) => {
+        const step = vec2(x, y);
+        const on = pixel.add(step);
+        const back = pixel.sub(step);
+        const a = pointAt(on, depthAt(on)).sub(here);
+        const b = here.sub(pointAt(back, depthAt(back)));
+
+        return select(abs(a.z).lessThan(abs(b.z)), a, b);
+      };
+
+      // Facing the camera.
+      const facing = normalize(cross(slope(1, 0), slope(0, 1))).toVar();
+
+      facing.assign(
+        select(dot(facing, here).greaterThan(0), facing.negate(), facing)
+      );
+
+      // The reach on screen, in the scene's pixels, and what that is in
+      // metres once it's held between its ends.
+      const perMetre = lastDepth.size.y.div(lens.y.mul(2)).div(far);
+      const pixels = radius.mul(perMetre).clamp(PIXELS[0], PIXELS[1]).toVar();
+      const reach = pixels.div(perMetre).toVar();
+
+      const turn = turned(
+        floor(screenCoordinate.x),
+        floor(screenCoordinate.y)
+      ).mul(2 * Math.PI);
+
+      const c = cos(turn).toVar();
+      const s = sin(turn).toVar();
+      const shut = float(0).toVar();
+
+      for (const [x, y] of SPIRAL) {
+        const offset = vec2(c.mul(x).sub(s.mul(y)), s.mul(x).add(c.mul(y)));
+        const at = floor(pixel.add(offset.mul(pixels)).add(0.5));
+        const to = pointAt(at, depthAt(at)).sub(here).toVar();
+        const apart = dot(to, to).toVar();
+
+        // How far above the surface's plane it's seen, and less the
+        // further off it is: nothing past the reach.
+        const above = dot(to, facing).div(sqrt(apart).add(1e-4));
+        const near = max(apart.div(reach.mul(reach)).oneMinus(), 0);
+
+        shut.addAssign(max(above.sub(BIAS), 0).mul(near));
+      }
+
+      seen.assign(
+        mix(
+          max(shut.mul(DARKNESS / POINTS).oneMinus(), 0),
+          1,
+          smoothstep(REACH * 0.6, REACH, far)
+        )
+      );
+    });
+
+    return vec4(seen, far, 0, 1);
+  })();
+
+  const smoothed = new MeshBasicNodeMaterial();
+
+  smoothed.fragmentNode = Fn(() => {
+    const pixel = floor(screenCoordinate.xy);
+    const last = size.sub(1);
+    const far = textureLoad(raw.texture, ivec2(pixel)).g.toVar();
+    const slack = pixelWidth(far).mul(SLOPE).toVar();
+    const sum = float(0).toVar();
+    const weight = float(0).toVar();
+
+    for (let y = -2; y <= 2; y++) {
+      for (let x = -2; x <= 2; x++) {
+        const read = textureLoad(
+          raw.texture,
+          ivec2(pixel.add(vec2(x, y)).clamp(vec2(0), last))
+        );
+
+        const steps = Math.max(Math.abs(x), Math.abs(y), 1);
+
+        const same = max(
+          abs(read.g.sub(far)).div(slack.mul(steps)).oneMinus(),
+          0
+        );
+
+        const w = same.mul(BLUR[x + 2] * BLUR[y + 2]);
+
+        sum.addAssign(read.r.mul(w));
+        weight.addAssign(w);
+      }
+    }
+
+    return vec4(sum.div(weight), far, 0, 1);
+  })();
+
+  return { work: new QuadMesh(worked), smooth: new QuadMesh(smoothed) };
+}
+
+let passes: ReturnType<typeof createPasses> | null = null;
+
+/**
+ * The switch (the Inspector's under ?stats, and the cost table's,
+ * scripts/perf/cost.mjs): with `on` false the passes aren't drawn and the
+ * buildings read nothing, as if it weren't built.
+ */
+const ambientOcclusion = {
+  on: true,
+  raw,
+  blurred,
+  /** How much of it shows, 0..1, for a script to watch it come and go. */
+  get shown() {
+    return aoShown.value;
+  },
+};
+
+if (AO) {
+  exposeForCost({ ao: ambientOcclusion });
+  // A short name: the Inspector cuts one off at fourteen letters.
+  addSwitch("building AO", ambientOcclusion);
+}
+
+/** The four pixels round a point, from the one up and left of it. */
+const ROUND = [
+  [0, 0],
+  [1, 0],
+  [0, 1],
+  [1, 1],
+] as const;
+
+/**
+ * The share of the sky's light that reaches `position` (world) past what's
+ * around it, 0..1, as the last frame saw it: 1 where that frame didn't see
+ * the point at all.
+ */
+export function skySeenAt(position) {
+  return Fn(() => {
+    const was = lastDepth.into.mul(vec4(position, 1));
+    const at = was.xy.div(was.w);
+    const uv = vec2(at.x.mul(0.5).add(0.5), at.y.mul(-0.5).add(0.5));
+
+    // The four half-size pixels round the point: each stands at the top
+    // left of its four of the scene's.
+    const among = uv.mul(lastDepth.size).sub(0.5).div(2);
+    const corner = floor(among);
+    const within = among.sub(corner);
+    const last = size.sub(1);
+    const here = was.w;
+    const slack = pixelWidth(here).mul(SLOPE);
+    const seen = float(1).toVar();
+
+    // Nothing's read while there's no picture, so switched off it costs
+    // the buildings a branch.
+    If(aoShown.greaterThan(0), () => {
+      const sum = float(0).toVar();
+      const weight = float(0).toVar();
+
+      for (const [x, y] of ROUND) {
+        const read = textureLoad(
+          blurred.texture,
+          ivec2(corner.add(vec2(x, y)).clamp(vec2(0), last))
+        );
+
+        // Between the four by how near each is, and only those at this
+        // point's depth: the rest are of something in front or behind. (A
+        // little of each all the same, for when none is.)
+        const across = x ? within.x : within.x.oneMinus();
+        const down = y ? within.y : within.y.oneMinus();
+        const same = max(abs(read.g.sub(here)).div(slack).oneMinus(), 0);
+        const w = across.mul(down).mul(same.add(1e-3));
+
+        sum.addAssign(read.r.mul(w));
+        weight.addAssign(w);
+      }
+
+      const onScreen = here
+        .greaterThan(0)
+        .and(abs(at.x).lessThan(1))
+        .and(abs(at.y).lessThan(1));
+
+      seen.assign(
+        mix(1, select(onScreen, sum.div(max(weight, 1e-6)), 1), aoShown)
+      );
+    });
+
+    return seen.pow(strength);
+  })();
+}
+
+/**
+ * Works it out from the depth just kept (keepLastDepth), as `camera` drew
+ * it: called once the frame's drawn, for the next to read. `delta` is the
+ * time since the last frame, s, and `afforded` whether there's time in the
+ * frame for it (the governor's extras): it fades out when there isn't, and
+ * the passes stop once it's gone.
+ */
+export function updateAO(
+  renderer: WebGPURenderer,
+  camera: PerspectiveCamera,
+  delta: number,
+  afforded: boolean
+) {
+  if (!AO || !renderer.hasInitialized()) return;
+
+  // The switch is at once: the cost table times the frame either side.
+  if (!ambientOcclusion.on) {
+    aoShown.value = 0;
+
+    return;
+  }
+
+  if (precompiling()) return;
+
+  const step = delta / FADE;
+
+  if (!afforded) {
+    aoShown.value = Math.max(aoShown.value - step, 0);
+
+    if (aoShown.value === 0) return;
+  }
+
+  const { x: width, y: height } = lastDepth.size.value;
+
+  // Nothing kept yet.
+  if (width < 2 || height < 2) {
+    aoShown.value = 0;
+
+    return;
+  }
+
+  const w = Math.ceil(width / 2);
+  const h = Math.ceil(height / 2);
+
+  if (raw.width !== w || raw.height !== h) {
+    raw.setSize(w, h);
+    blurred.setSize(w, h);
+  }
+
+  size.value.set(w, h);
+
+  lens.value.set(
+    1 / camera.projectionMatrix.elements[0],
+    1 / camera.projectionMatrix.elements[5]
+  );
+
+  passes ??= createPasses();
+
+  const drawingTo = renderer.getRenderTarget();
+
+  renderer.setRenderTarget(raw);
+  passes.work.render(renderer);
+  renderer.setRenderTarget(blurred);
+  passes.smooth.render(renderer);
+  renderer.setRenderTarget(drawingTo);
+
+  // Coming in only once there's this picture for the next frame to read.
+  if (afforded) aoShown.value = Math.min(aoShown.value + step, 1);
+}

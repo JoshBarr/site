@@ -34,6 +34,8 @@ interface CostParts {
   controls?: object;
   /** The terrain's ground cover worked out under the sea too, or not. */
   terrain?: { coverUnderSea: (everywhere: boolean) => void };
+  /** The buildings' ambient occlusion (ao.ts), and whether it's on. */
+  ao?: { on: boolean };
   /** Shadow maps outside the scene's lights (see cost.mjs). */
   shadows?: { near: object; mid: object };
 }

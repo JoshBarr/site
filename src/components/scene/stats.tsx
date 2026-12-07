@@ -1,10 +1,12 @@
 import { useEffect, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
+import type { Inspector } from "three/addons/inspector/Inspector.js";
 import type { WebGPURenderer } from "three/webgpu";
 import { useRenderer } from "./renderer";
 
 // ?stats: three's Inspector (CPU and GPU time for each render and compute
-// call, per frame) plus a readout of what each frame draws.
+// call, per frame) plus a readout of what each frame draws, and in the
+// Inspector's Parameters tab, switches for parts of the scene being tried.
 
 /** How often the readout refreshes, s. */
 const READOUT_EVERY = 0.5;
@@ -135,6 +137,17 @@ export function switchedOff(part: string) {
 /** The parts the query string last read switches off. */
 let off: { search: string; parts: ReadonlySet<string> } | null = null;
 
+/** Parts with a switch in the Inspector's Parameters tab under ?stats. */
+const switches: { name: string; part: { on: boolean } }[] = [];
+
+/**
+ * Gives `part` a switch there, named `name`, that sets its `on`: for
+ * something being tried, to see the scene with and without it in one page.
+ */
+export function addSwitch(name: string, part: { on: boolean }) {
+  switches.push({ name, part });
+}
+
 /** Hands the renderer to three's Inspector, which then times every call. */
 export async function attachInspector(renderer: WebGPURenderer) {
   const { Inspector } = await import("three/addons/inspector/Inspector.js");
@@ -178,6 +191,20 @@ export function Stats() {
 
     return () => div.remove();
   }, []);
+
+  useEffect(() => {
+    if (!switches.length) return;
+
+    // SAFETY: under ?stats the inspector is three's Inspector
+    // (attachInspector), which the renderer's type doesn't say.
+    const group = (renderer.inspector as Inspector).createParameters("Scene");
+
+    for (const { name, part } of switches) group.add(part, "on").name(name);
+
+    return () => {
+      group.hide();
+    };
+  }, [renderer]);
 
   useFrame((_, delta) => {
     const { render, compute } = renderer.info;

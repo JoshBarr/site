@@ -4,10 +4,22 @@ import { switchedOff } from "./stats";
 // fixed: a machine slower than the ones they were tuned on drops frames at
 // every size. So the scene's own pass (not the canvas: the clouds, the lens
 // and the dither keep theirs) is drawn smaller, by what the frames take, and
-// stretched back over the canvas.
+// stretched back over the canvas. Before it's any smaller, the frame goes
+// without its extras: what the picture's better for and whole without (the
+// buildings' ambient occlusion, ./ao.ts). They're the first to go and the
+// last to come back.
 
 /** The sizes the scene's drawn at, of the canvas's each way, largest first. */
 export const SCALES = [1, 0.85, 0.7, 0.6, 0.5];
+
+/**
+ * What the frame's drawn as, best first: with the extras at full size,
+ * then each size without them.
+ */
+const LEVELS = [
+  { scale: SCALES[0], extras: true },
+  ...SCALES.map((scale) => ({ scale, extras: false })),
+];
 
 /**
  * The time between frames to hold, ms: 60 a second. A faster screen isn't
@@ -46,8 +58,8 @@ const MAX_WAIT = 300;
 
 /**
  * At the smallest size, frames must have got this much shorter than at full
- * size, or the size wasn't what made them slow: it goes back to full, and
- * what they took there becomes the budget.
+ * size with the extras, or neither was what made them slow: it goes back to
+ * that, and what they took there becomes the budget.
  */
 const GAIN = 0.15;
 
@@ -83,7 +95,8 @@ export function renderScale() {
  * Picks the scene pass's scale from the time between frames. Call `frame`
  * once a frame with the time since the last, s, and whether the scene's
  * steady: on screen, loaded, and drawing as fast as it can. It answers with
- * the scale to draw this frame at, one of SCALES (or the page's ?scale=).
+ * the scale to draw this frame at, one of SCALES (or the page's ?scale=);
+ * `extras` is whether there's time in it for them too.
  */
 export function createGovernor({
   fixed = askedScale(),
@@ -123,7 +136,7 @@ export function createGovernor({
         trying = false;
         wait = Math.min(wait * 2, MAX_WAIT);
         change(level + 1);
-      } else if (level < SCALES.length - 1) {
+      } else if (level < LEVELS.length - 1) {
         if (level === 0) atFull = mean;
         change(level + 1);
       } else if (atFull !== null && mean > atFull * (1 - GAIN)) {
@@ -160,13 +173,13 @@ export function createGovernor({
       if (!on || !steady || ms > PAUSE) {
         restart();
 
-        return (current = SCALES[level]);
+        return (current = LEVELS[level].scale);
       }
 
       if (settling > 0) {
         settling -= ms;
 
-        return (current = SCALES[level]);
+        return (current = LEVELS[level].scale);
       }
 
       sum += ms;
@@ -179,7 +192,15 @@ export function createGovernor({
         decide(mean);
       }
 
-      return (current = SCALES[level]);
+      return (current = LEVELS[level].scale);
+    },
+
+    /**
+     * Whether the frame has time for its extras. A page that asks for a
+     * scale gets them at it.
+     */
+    extras() {
+      return fixed !== null || LEVELS[level].extras;
     },
   };
 }

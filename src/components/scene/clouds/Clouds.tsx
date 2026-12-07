@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   HalfFloatType,
+  PerspectiveCamera,
   RenderPipeline,
   Scene,
   Vector2,
@@ -70,7 +71,8 @@ import { hasFirstViewLoaded } from "../loading";
 import { precompiling, usePrecompile } from "../pipelines";
 import { sceneShown } from "../visibility";
 import { createStillView } from "../stillView";
-import { keepLastDepth, LAST_DEPTH } from "../lastDepth";
+import { keepLastDepth, LAST_DEPTH, wantLastDepth } from "../lastDepth";
+import { AO, updateAO } from "../ao";
 import { exposeForCost } from "../cost";
 import { ownedTargets } from "../owned";
 import { unpackCloudNoise } from "./noiseGen";
@@ -649,6 +651,9 @@ export function Clouds({
 
   usePrecompile(scenePass);
 
+  // The buildings' ambient occlusion reads the last frame's depth.
+  useEffect(() => (AO ? wantLastDepth() : undefined), []);
+
   // Whether the clouds' passes rest, under an empty sky: a new pipeline's
   // are drawn to begin with.
   const resting = useMemo(createSkyRest, [pipeline]);
@@ -764,6 +769,12 @@ export function Clouds({
 
     // For what reads the frame's depth in the next one (the sea).
     keepLastDepth(renderer, scenePass.renderTarget, camera);
+
+    // And what the buildings' sky is shut off by, from it, while the frames
+    // have time for it.
+    if (camera instanceof PerspectiveCamera) {
+      updateAO(renderer, camera, delta, governor.extras());
+    }
   }, 1);
 
   return null;
