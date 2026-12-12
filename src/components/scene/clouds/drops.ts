@@ -158,6 +158,7 @@ export function createDrops({
 
   const material = new MeshBasicNodeMaterial({
     transparent: true,
+    depthTest: false,
     depthWrite: false,
     side: DoubleSide,
     forceSinglePass: true,

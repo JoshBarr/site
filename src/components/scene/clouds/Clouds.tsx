@@ -59,6 +59,7 @@ import { isWebGPU, useRenderer } from "../renderer";
 import { setSceneDepth } from "../sceneDepth";
 import {
   overCloudsPass,
+  overlayPass,
   setOverCloudsDepth,
   useOverClouds,
 } from "../overClouds";
@@ -577,14 +578,13 @@ export function Clouds({
       const rainScene = new Scene();
       rainScene.add(drops);
 
-      // Soft-edged and at least a couple of pixels wide: no MSAA needed.
-      const streaks = keep(
-        pass(rainScene, camera, { samples: 0 })
-      ).getTextureNode("output");
+      // Drops test the scene depth themselves. Above the cloud base
+      // skip both the streak pass and its reads through the wet lens.
+      const streaks = overlayPass(rainScene, camera, keep);
 
       const tv = tvScreen(
-        wetLens(vec4(over(lay(composite).rgb, streaks), 1), (uv) =>
-          over(behind(uv), streaks.sample(uv))
+        wetLens(vec4(over(lay(composite).rgb, streaks()), 1), (uv) =>
+          over(behind(uv), streaks(uv))
         )
       );
 

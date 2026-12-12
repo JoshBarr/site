@@ -6,7 +6,7 @@ import {
   Scene,
   type Texture,
 } from "three/webgpu";
-import { pass, texture, uniform } from "three/tsl";
+import { pass, texture, uniform, vec4 } from "three/tsl";
 import type { Keep } from "./owned";
 
 // What's drawn over the clouds, in a pass of its own after them: things that
@@ -30,10 +30,13 @@ export function setOverCloudsDepth(depth: Texture) {
  * `keep` lists its render target to be freed with the pipeline.
  */
 export function overCloudsPass(camera: Camera, keep: Keep) {
+  return overlayPass(overClouds, camera, keep)();
+}
+
+/** Sample a transparent layer only while it has something visible to draw. */
+export function overlayPass(scene: Scene, camera: Camera, keep: Keep) {
   // No depth of its own: what's in it tests against the scene's, by hand.
-  const drawn = keep(
-    pass(overClouds, camera, { samples: 0, depthBuffer: false })
-  );
+  const drawn = keep(pass(scene, camera, { samples: 0, depthBuffer: false }));
 
   const shown = uniform(0);
   const render = drawn.updateBefore.bind(drawn);
@@ -41,13 +44,18 @@ export function overCloudsPass(camera: Camera, keep: Keep) {
   // Run before the picture's own uniforms are sent, so `shown` is this
   // frame's.
   drawn.updateBefore = (frame) => {
-    const any = overClouds.children.some((child) => child.visible);
+    const any = scene.children.some((child) => child.visible);
     shown.value = any ? 1 : 0;
 
     return any ? render(frame) : undefined;
   };
 
-  return drawn.getTextureNode("output").mul(shown);
+  // A skipped pass can still hold a full-size image from an earlier frame.
+  // Keep that texture read inside the same uniform branch.
+  const output = drawn.getTextureNode("output");
+
+  return (at?: any) =>
+    shown.greaterThan(0).select(at ? output.sample(at) : output, vec4(0));
 }
 
 const listeners = new Set<() => void>();
