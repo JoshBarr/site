@@ -342,4 +342,6 @@ export const sunlit = float(sunShadow as any)
   .mul(localShadow)
   .mul(cloudShadow);
 
-sunLight.shadow.shadowNode = sunlit;
+// When both lights are below the horizon, the direct light is zero.
+// Keep the water's separate use of sunlit intact. It also dims reflections.
+sunLight.shadow.shadowNode = sunIntensity.greaterThan(0).select(sunlit, 1);

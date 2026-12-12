@@ -173,7 +173,11 @@ export function hazeColor(direction, model = (glow) => glow) {
 
   // The moon's, like the sun's, as much as gets under the cloud
   // (./cloudLight.ts).
-  const moon = hazeGlowToward(toward, 0.6).mul(moonlit).mul(sunUnderCloud);
+  // Skip both scattering lobes by day and while the moon is down.
+  const moon = moonlit
+    .greaterThan(0)
+    .and(sunIntensity.greaterThan(0))
+    .select(hazeGlowToward(toward, 0.6).mul(moonlit).mul(sunUnderCloud), 0);
 
   return hazeGrey
     .mul(nightSky)
