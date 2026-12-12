@@ -33,9 +33,7 @@ import {
   max,
   min,
   mix,
-  mx_noise_vec3,
   normalize,
-  positionWorld,
   pow,
   select,
   sin,
@@ -81,27 +79,18 @@ import {
   VARIANTS,
 } from "./species";
 import { bakedKinds, FORCED_KIND } from "./speciesOf";
-import { switchedOff } from "../stats";
 
-// The trees as models of their kinds close by (species.ts) and as
-// octahedral impostors past them (impostor.ts). Both read the same records
-// as the lobed trees (material.ts) and swap at the same distance, so each
-// tree is drawn by exactly one.
+// Nearby trees use branch and leaf geometry. Beyond treeNearDistance
+// each tree uses one card with views from the baked atlas.
 
-/**
- * How the trees are drawn this way, or null under `?off=treeoct`, which
- * draws the lobed trees they replaced. `?treeoct=single` shows one frame,
- * unmixed.
- */
+/** Use ?treeoct=single to inspect one atlas frame without blending. */
 export function octOption() {
-  if (typeof location === "undefined") return null;
-  const params = new URLSearchParams(location.search);
-  const value = params.get("treeoct");
-
-  if (switchedOff("treeoct")) return null;
+  const params = new URLSearchParams(
+    typeof location === "undefined" ? "" : location.search
+  );
 
   return {
-    single: value === "single",
+    single: params.get("treeoct") === "single",
     /** `?treeoctx=4` draws every tree four times over, to find the limit. */
     copies: Math.max(Math.floor(Number(params.get("treeoctx")) || 1), 1),
   };
@@ -112,11 +101,6 @@ const SINK = 1.5;
 
 /** Each tree's own shade of its kind's grey. */
 const TONE = [0.72, 1.28];
-
-/** Leaf clumps shaded into the models close up (as material.ts). */
-const CLUMP_SIZE = 1.6;
-const CLUMP_STRENGTH = 0.55;
-const CLUMP_FADE = [80, 220];
 
 /** Mip levels sharper than a frame's texels to the screen's pixels. */
 const LOD_BIAS = -0.5;
@@ -543,74 +527,6 @@ export function createOctMaterial(
   return material;
 }
 
-/**
- * The models close by: instances gathered round the camera (nearSpecies.ts),
- * each with its tile beside it. `userData.aspect` is the model's own crown
- * radius for a tree a unit tall.
- */
-export function createSpeciesMaterial(manifest: TreesManifest) {
-  const tile = attribute("treeTile", "vec4");
-  const tree = attribute("tree", "vec4");
-  const at: any = attribute("at", "vec3");
-  const facing: any = attribute("facing", "vec3");
-  // Albedo; sway; 1 on bark.
-  const paint: any = attribute("paint", "vec3");
-
-  const aspect = uniform(1).onObjectUpdate(
-    ({ object }) => object?.userData.aspect ?? 1
-  );
-
-  const decoded = decodeTree(manifest, tile, tree, float(0), "model");
-  const { base, radius, height } = decoded;
-  const values = decoded.values!;
-  const across = radius.div(aspect);
-  const out = decoded.turned(vec2(at.x, at.z).mul(across));
-
-  // Below the ground, the stems run down a fixed way whatever the tree.
-  const up: any = select(
-    at.y.lessThan(0),
-    at.y.mul(SINK / STEM_ROOT).mul(min(height, 1)),
-    at.y.mul(height)
-  );
-
-  const gust = sin(time.mul(mix(1.1, 1.7, values.y)).add(values.z.mul(6.28)));
-  const reach = paint.y.mul(height).mul(0.15);
-
-  const leaned = (by: any) =>
-    base.add(vec3(out.x.add(by.x), up, out.y.add(by.y)));
-
-  const material = new MeshLambertNodeMaterial();
-
-  material.positionNode = leaned(
-    treeWind.mul(float(0.012).add(gust.mul(0.006))).mul(reach)
-  );
-  // Shadows lean without the sway (as material.ts).
-  material.castShadowPositionNode = leaned(treeWind.mul(0.012).mul(reach));
-
-  const round = decoded.turned(vec2(facing.x, facing.z));
-
-  const smooth = normalize(
-    varying(vec3(round.x, facing.y.mul(across).div(max(height, 1e-3)), round.y))
-  );
-
-  const bark: any = varying(paint.z);
-
-  const clumps = varying(
-    smoothstep(CLUMP_FADE[1], CLUMP_FADE[0], decoded.distance).mul(
-      CLUMP_STRENGTH
-    )
-  ).mul(float(1).sub(bark));
-
-  const wobble = mx_noise_vec3(positionWorld.div(CLUMP_SIZE)).mul(clumps);
-  material.normalNode = transformNormalToView(normalize(smooth.add(wobble)));
-
-  const tone = mix(varying(mix(TONE[0], TONE[1], values.w)), 1, bark);
-  const albedo: any = varying(paint.x);
-  material.colorNode = vec3(albedo.mul(tone));
-
-  return material;
-}
-
 /** The leaves' sprays and the barks (foliage.ts), a layer each. */
 let foliage: DataArrayTexture | null = null;
 
@@ -656,12 +572,7 @@ const LEAF_THROUGH = 0.45;
 /** A spray's tip flutters this far in a fresh wind, of the tree's height. */
 const FLUTTER = 0.006;
 
-/**
- * The default close models (leafy.ts), in createSpeciesMaterial's
- * place: stems wrapped in bark and cards of leaves cut out of their sprays'
- * pictures, seen from both sides. `userData.aspect` is the model's own
- * crown radius for a tree a unit tall.
- */
+/** Double-sided sprays and bark. Each mesh supplies its species' crown aspect. */
 export function createLeafyMaterial(manifest: TreesManifest) {
   const tile = attribute("treeTile", "vec4");
   const tree = attribute("tree", "vec4");
@@ -676,11 +587,18 @@ export function createLeafyMaterial(manifest: TreesManifest) {
     ({ object }) => object?.userData.aspect ?? 1
   );
 
-  const decoded = decodeTree(manifest, tile, tree, float(0), "model");
+  const decoded = decodeTree(manifest, tile, tree, float(0), true);
   const { base, radius, height } = decoded;
-  const values = decoded.values!;
+  const values = attribute("treeRandom", "vec4");
+  // NearSpecies supplies the cosine and sine of each tree's rotation.
+  const c = values.x;
+  const s = tile.w;
+
+  const turned = (v: any) =>
+    vec2(v.x.mul(c).sub(v.y.mul(s)), v.x.mul(s).add(v.y.mul(c)));
+
   const across = radius.div(aspect);
-  const out = decoded.turned(vec2(at.x, at.z).mul(across));
+  const out = turned(vec2(at.x, at.z).mul(across));
 
   // Below the ground, the stems run down a fixed way whatever the tree.
   const up: any = select(
@@ -728,7 +646,7 @@ export function createLeafyMaterial(manifest: TreesManifest) {
     )
   );
 
-  const round = decoded.turned(vec2(facing.x, facing.z));
+  const round = turned(vec2(facing.x, facing.z));
 
   // A card's lit by the way it's taken to face whichever side it's seen
   // from: a leaf on the crown's far side, seen through it, is in the shade

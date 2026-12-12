@@ -20,7 +20,7 @@ const BANDS = 3;
 const CELL = 16;
 
 /**
- * Per tree: x, the top of its crown as it's drawn (its top lobe's), z, the
+ * Per tree: x, estimated crown top, z, the
  * crown's radius; then that lobe: how far its middle is from the trunk (x,
  * z), its radius, and the tree's own random number (../trees/crown.ts).
  */
@@ -127,8 +127,8 @@ export class PerchGrid {
   }
 
   /**
-   * A seat on top of tree `i`'s crown, on the foliage as it's drawn: one
-   * of many, picked by `a`, `b` and `c` (0..1 each). Into `out`: x, y, z.
+   * A seat on the estimated crown surface of tree `i`. Pick one
+   * using `a`, `b` and `c` (0..1 each) and write x, y, z into `out`.
    */
   seat(i: number, a: number, b: number, c: number, out: Float32Array) {
     const o = i * STRIDE;
@@ -149,7 +149,7 @@ const cellKey = (x: number, z: number) =>
  * The trees in a tile's records, `data` (x, z, ground, height and radius as
  * u16s, as scripts/trees/build_trees.py packs them), within `reach` of x,
  * z: TREE_STRIDE numbers each, the ground scaled by `verticalScale`. A
- * crown's top is its top lobe's, as the trees layer draws it: under the
+ * perch is on the estimated crown surface, just under the
  * tree's measured height, and a little off its trunk.
  */
 export function decodeTrees(

@@ -13,13 +13,9 @@ import {
   POHUTUKAWA,
   SPECIES,
   STEM_ROOT,
-  PLAIN,
   VARIANTS,
 } from "../../src/components/scene/trees/species";
-import {
-  buildTree,
-  drawnDetails,
-} from "../../src/components/scene/trees/models";
+import { leafyTree } from "../../src/components/scene/trees/leafy";
 import {
   FOLIAGE_LAYERS,
   FOLIAGE_SIZE,
@@ -33,16 +29,12 @@ import { groundOf, kindOf } from "../../src/components/scene/trees/manifest";
 
 const details = ["close", "mid", "far", "bake"] as const;
 
-// Exercise both the default trees and the ?off=leafy comparison.
-describe.each([
-  ["lumpy", false],
-  ["leafy", true],
-])("the trees' models, %s", (_, leafy) => {
+describe("the trees' models", () => {
   it("stand a unit tall inside their kind's girth, at every detail", () => {
     SPECIES.forEach(({ girth, aspect }, kind) => {
       for (let variant = 0; variant < VARIANTS; variant++) {
         for (const detail of details) {
-          const { at } = buildTree(kind, variant, detail, leafy);
+          const { at } = leafyTree(kind, variant, detail);
           let widest = 0;
           let top = -Infinity;
           let bottom = Infinity;
@@ -66,15 +58,12 @@ describe.each([
 
   it("have stems that face outward: a face's own normal agrees with its corners'", () => {
     for (let kind = 0; kind < SPECIES.length; kind++) {
-      const { at, facing, index, solid } = buildTree(kind, 0, "close", leafy);
+      const { at, facing, index, solid } = leafyTree(kind, 0, "close");
       let agreeing = 0;
 
       expect(solid).toBeGreaterThan(0);
 
-      // The leafy trees' leaves are cards after the stems; the others are
-      // solid all through.
-      if (leafy) expect(solid).toBeLessThan(index.length);
-      else expect(solid).toBe(index.length);
+      expect(solid).toBeLessThan(index.length);
 
       for (let f = 0; f < solid; f += 3) {
         const [a, b, c] = [index[f], index[f + 1], index[f + 2]];
@@ -101,39 +90,32 @@ describe.each([
         if (along > 0) agreeing++;
       }
 
-      // The lumpy trees' clumps' normals lean toward the crown's, so a few
-      // faces on a clump's inner side disagree.
-      expect(agreeing / (solid / 3)).toBeGreaterThan(leafy ? 0.95 : 0.9);
+      expect(agreeing / (solid / 3)).toBeGreaterThan(0.95);
     }
   });
 
-  it("wear their own kind's leaves and bark, or no picture", () => {
+  it("wear their own kind's leaves and bark", () => {
     for (let kind = 0; kind < SPECIES.length; kind++) {
-      const { skin, index, solid } = buildTree(kind, 1, "close", leafy);
+      const { skin, index, solid } = leafyTree(kind, 1, "close");
 
       for (let f = 0; f < index.length; f++) {
         const own = f < solid ? barkLayer(kind) : sprayLayer(kind);
 
-        expect(skin[index[f] * 3 + 2]).toBe(leafy ? own : PLAIN);
+        expect(skin[index[f] * 3 + 2]).toBe(own);
       }
     }
   });
 
   it("are plainer further off", () => {
     for (let kind = 0; kind < SPECIES.length; kind++) {
-      const faces = [...drawnDetails(leafy), "bake" as const].map(
-        (detail) => buildTree(kind, 0, detail, leafy).index.length / 3
+      const faces = details.map(
+        (detail) => leafyTree(kind, 0, detail).index.length / 3
       );
 
-      if (leafy) {
-        expect(faces[1]).toBeLessThan(faces[0]);
-        expect(faces[2]).toBeLessThan(faces[1]);
-        expect(faces[2]).toBeLessThan(faces[0] * 0.7);
-        expect(faces[0]).toBeLessThan(4000);
-      } else {
-        expect(faces[1]).toBeLessThan(faces[0] / 3);
-        expect(faces[0]).toBeLessThan(faces[2] / 8);
-      }
+      expect(faces[1]).toBeLessThan(faces[0]);
+      expect(faces[2]).toBeLessThan(faces[1]);
+      expect(faces[2]).toBeLessThan(faces[0] * 0.7);
+      expect(faces[0]).toBeLessThan(4000);
     }
   });
 });

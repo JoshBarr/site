@@ -21,12 +21,11 @@ import {
 } from "./manifest";
 import { shaderHash } from "./crown";
 import { leafyModels } from "./leafy";
-import { drawnDetails, LEAFY } from "./models";
-import { lumpyTree, SPECIES, type TreeModel, VARIANTS } from "./species";
+import { SPECIES, type TreeModel, VARIANTS } from "./species";
 import { bakedKinds, speciesOf } from "./speciesOf";
 
 // The trees close to the camera as models
-// (species.ts), copied out of the loaded tiles whenever the camera has moved
+// (leafy.ts), copied out of the loaded tiles whenever the camera has moved
 // far enough or tiles have come or gone: an instanced mesh for each kind,
 // shape and level of detail, each tree in the one it belongs to.
 
@@ -36,18 +35,13 @@ const SINK = 1.5;
 /** Gathered this far past the near distance; again after half of it, m. */
 const SLACK = 40;
 
-/** The models drawn of each tree, nearest first: two, or the leafy trees' three. */
-const DRAWN = drawnDetails(LEAFY);
+const DRAWN = ["close", "mid", "far"] as const;
 
-/**
- * Closer than the first, a tree's its finest model (a leafy tree's every
- * spray of leaves and branchlet); closer than the second, the next; the
- * leafy trees' plainest past that, m. `?treeclose=` for another first.
- */
+/** Detail changes at 60 m and 120 m by default. ?treeclose= sets the first. */
 const CLOSE = Number(
   (typeof location !== "undefined" &&
     new URLSearchParams(location.search).get("treeclose")) ||
-    (LEAFY ? 60 : 90)
+    60
 );
 
 const MID = CLOSE * 2;
@@ -359,9 +353,7 @@ export class NearSpecies {
 
     SPECIES.forEach(({ aspect }, kind) => {
       for (let variant = 0; variant < VARIANTS; variant++) {
-        const models = LEAFY
-          ? leafyModels(kind, variant, DRAWN)
-          : DRAWN.map((detail) => lumpyTree(kind, variant, detail));
+        const models = leafyModels(kind, variant, DRAWN);
 
         for (const model of models) {
           const bucket = new Bucket(model, material, aspect);
@@ -482,10 +474,7 @@ export class NearSpecies {
           baked ? kindOf(data[i + 2], encoding) : null
         );
 
-        const detail = Math.min(
-          far < CLOSE * CLOSE ? 0 : far < MID * MID ? 1 : 2,
-          DRAWN.length - 1
-        );
+        const detail = far < CLOSE * CLOSE ? 0 : far < MID * MID ? 1 : 2;
 
         const { aspect, girth } = SPECIES[kind];
 

@@ -27,13 +27,11 @@ import { switchedOff } from "../stats";
 import { addLoadingSource, countLoaded, track } from "../loading";
 import { NearSpecies } from "./nearSpecies";
 import { loadBakedAtlas } from "./bakedAtlas";
-import { LEAFY } from "./models";
 import {
   atlasFromLevels,
   createAtlas,
   createLeafyMaterial,
   createOctMaterial,
-  createSpeciesMaterial,
   octOption,
   setAtlas,
   type TreePool,
@@ -41,18 +39,14 @@ import {
 import { TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { windVector } from "../weather";
-import { FAR_RANGES, treeAttributes } from "./geometry";
 import {
   bandEnd,
-  groundOf,
   loadTreeIndex,
   TREE_BYTES,
-  type TreeEncoding,
   TreeIndex,
   TreeTile,
 } from "./manifest";
 import {
-  createTreeMaterial,
   drawnShare,
   treeFullDistance,
   treeMaxDistance,
@@ -70,50 +64,24 @@ export interface TreesQuality {
   shadows: boolean;
   /** Trees kept loaded, drawn or not. */
   maxTrees: number;
-  /** Closer than this, m, trees get lobed crowns. Inside fullDistance. */
+  /** Trees closer than this distance in metres use 3D models. */
   nearDistance: number;
-  /**
-   * As models close by and octahedral impostors past them (octMaterial.ts),
-   * which is how they're drawn: every tree this far, m, none past
-   * `maxDistance`, and this many kept loaded. The distances above are the
-   * lobed trees' (?off=treeoct). Beyond `fullDistance` fewer trees are drawn.
-   */
-  models: {
-    fullDistance: number;
-    maxDistance: number;
-    maxTrees: number;
-  };
 }
 
 export const TREES_DESKTOP: TreesQuality = {
-  fullDistance: 1100,
-  maxDistance: 8000,
+  fullDistance: 3500,
+  maxDistance: 20_000,
   shadows: true,
-  maxTrees: 800_000,
+  maxTrees: 2_500_000,
   nearDistance: 200,
-  // 78,741 trees in the overview thinned from 3.5 km: about a millisecond
-  // of an M1's frame at 2880 by 1800 (?treefull=1e6 draws every one, for
-  // three).
-  models: {
-    fullDistance: 3500,
-    maxDistance: 20_000,
-    maxTrees: 2_500_000,
-  },
 };
 
 export const TREES_MOBILE: TreesQuality = {
-  fullDistance: 500,
-  maxDistance: 4000,
+  fullDistance: 2500,
+  maxDistance: 12_000,
   shadows: false,
-  maxTrees: 250_000,
+  maxTrees: 1_250_000,
   nearDistance: 100,
-  // Not as far: about half the desktop's trees in the same view (42,812 in
-  // the overview at a desktop's shape, 15,962 at a phone's upright).
-  models: {
-    fullDistance: 2500,
-    maxDistance: 12_000,
-    maxTrees: 1_250_000,
-  },
 };
 
 /** Thinned crowns grow up to this much, so tile bounds allow for it, m. */
@@ -123,37 +91,7 @@ const MAX_IN_FLIGHT = 6;
 /** Among what's arrived, trees go in last (../arrivals.ts). */
 const ARRIVAL_RANK = 2;
 
-/**
- * Near trees are gathered this far past the near distance, and again once
- * the camera has moved half of it: the shader picks each frame which of
- * them are close enough, m.
- */
-const NEAR_SLACK = 40;
-
-/** Tiles further than this draw their trees' lobes as octahedra, m. */
-const DISTANT = 700;
-
-/**
- * The trees as models of three kinds close by and as octahedral impostors
- * past them (octMaterial.ts), many more of them than the lobed trees were
- * (the quality's `models`). ?off=treeoct draws the lobed trees.
- */
 const OCT = octOption();
-
-/** The trees close to the camera, however they're drawn. */
-interface Near {
-  shadows(on: boolean): void;
-  invalidate(): void;
-  update(
-    tiles: TreeTile[],
-    resident: Map<string, Resident>,
-    camera: Vector3,
-    nearDistance: number,
-    /** What the camera sees. */
-    view: Frustum
-  ): void;
-  dispose(): void;
-}
 
 interface Resident {
   /** Trees loaded so far, in the tile's order. */
@@ -250,72 +188,35 @@ function TreeTiles({
     // Tiles are placed in the shader; their matrices never change.
     group.matrixAutoUpdate = false;
 
-    if (OCT) {
-      const atlas = createAtlas();
+    const atlas = createAtlas();
 
-      // One draw for all the tiles, unless each tree's drawn more than once
-      // (?off=treepool, a mesh a tile).
-      const pool =
-        OCT.copies === 1 && canMultiDraw(renderer) && !switchedOff("treepool")
-          ? createPoolTable(index, quality.models.maxTrees)
-          : null;
+    // One draw for all the tiles, unless each tree's drawn more than once
+    // (?off=treepool, a mesh a tile).
+    const pool =
+      OCT.copies === 1 && canMultiDraw(renderer) && !switchedOff("treepool")
+        ? createPoolTable(index, quality.maxTrees)
+        : null;
 
-      const material = createOctMaterial(
-        index.manifest,
-        atlas,
-        OCT,
-        pool?.node
-      );
+    const material = createOctMaterial(index.manifest, atlas, OCT, pool?.node);
 
-      const draws: TileDraws = pool
-        ? new PooledTiles(material, pool, index.tiles.length)
-        : new TileMeshes(material);
+    const draws: TileDraws = pool
+      ? new PooledTiles(material, pool, index.tiles.length)
+      : new TileMeshes(material);
 
-      group.add(draws.object);
-
-      const species = new NearSpecies(
-        LEAFY
-          ? createLeafyMaterial(index.manifest)
-          : createSpeciesMaterial(index.manifest),
-        index.manifest
-      );
-
-      group.add(species.group);
-
-      const near: Near = {
-        shadows: (on) => species.shadows(on),
-        invalidate: () => species.invalidate(),
-        update: (tiles, resident, camera, nearDistance, view) =>
-          species.update(
-            tiles,
-            (tile) => resident.get(tile.key)?.data,
-            (tile) => setBox(tile).distanceToPoint(camera),
-            camera,
-            nearDistance,
-            view
-          ),
-        dispose: () => species.dispose(),
-      };
-
-      return { group, material, near, atlas, draws };
-    }
-
-    const lobed = new NearTrees(createTreeMaterial(index.manifest, "near"));
-    lobed.groundEncoding = index.manifest.encoding;
-    group.add(lobed.mesh);
-    const near: Near = lobed;
-    const material = createTreeMaterial(index.manifest, "far");
-    const draws = new TileMeshes(material);
     group.add(draws.object);
 
-    return { group, material, near, atlas: null, draws };
+    const near = new NearSpecies(
+      createLeafyMaterial(index.manifest),
+      index.manifest
+    );
+
+    group.add(near.group);
+
+    return { group, material, near, atlas, draws };
   }, [index, renderer, quality]);
 
-  // The baked atlas matches the default leafy models. Draw the other
-  // crowns in a worker, also used if the bake fails or with ?off=atlasbake.
+  // Build the same atlas in a worker if the compressed texture is unavailable.
   useEffect(() => {
-    if (!atlas) return;
-
     let live = true;
     let worker: Worker | null = null;
 
@@ -328,17 +229,16 @@ function TreeTiles({
           resolve(atlasFromLevels(data.levels));
         };
 
-        worker.postMessage({ leafy: LEAFY });
+        worker.postMessage(null);
       });
 
-    const map =
-      !LEAFY || switchedOff("atlasbake")
-        ? drawn()
-        : loadBakedAtlas(renderer).catch((error) => {
-            console.warn("[trees] the baked atlas:", error);
+    const map = switchedOff("atlasbake")
+      ? drawn()
+      : loadBakedAtlas(renderer).catch((error) => {
+          console.warn("[trees] the baked atlas:", error);
 
-            return drawn();
-          });
+          return drawn();
+        });
 
     track(
       map.then((map) => {
@@ -359,15 +259,12 @@ function TreeTiles({
   const limits = useMemo(() => {
     const params = new URLSearchParams(location.search);
     const given = (name: string) => Number(params.get(name)) || undefined;
-    const { models } = quality;
-
-    const full = OCT ? models.fullDistance : quality.fullDistance;
 
     return {
-      full: given("treefull") ?? full,
-      most: given("treemax") ?? (OCT ? models : quality).maxDistance,
+      full: given("treefull") ?? quality.fullDistance,
+      most: given("treemax") ?? quality.maxDistance,
       near: given("treenear") ?? quality.nearDistance,
-      cap: given("treecap") ?? (OCT ? models : quality).maxTrees,
+      cap: given("treecap") ?? quality.maxTrees,
     };
   }, [quality]);
 
@@ -429,6 +326,16 @@ function TreeTiles({
     [draws, limits, quality]
   );
 
+  const updateNear = () =>
+    near.update(
+      index.tiles,
+      (tile) => state.resident.get(tile.key)?.data,
+      (tile) => setBox(tile).distanceToPoint(cameraPosition),
+      cameraPosition,
+      treeNearDistance.value,
+      frustum
+    );
+
   useFrame(() => {
     const { resident, inFlight, failed } = state;
     const { bands } = index.manifest;
@@ -453,13 +360,7 @@ function TreeTiles({
       shadowFrustum.planes.every((p, i) => p.equals(last.shadow.planes[i]))
     ) {
       // Near visibility also depends on the sun direction.
-      near.update(
-        index.tiles,
-        resident,
-        cameraPosition,
-        treeNearDistance.value,
-        frustum
-      );
+      updateNear();
 
       return;
     }
@@ -502,7 +403,6 @@ function TreeTiles({
         draws.draw(
           entry,
           Math.min(count, loaded),
-          distance > DISTANT,
           quality.shadows && shadowFrustum.intersectsBox(box)
         );
       }
@@ -539,13 +439,7 @@ function TreeTiles({
       }
     }
 
-    near.update(
-      index.tiles,
-      resident,
-      cameraPosition,
-      treeNearDistance.value,
-      frustum
-    );
+    updateNear();
 
     state.frame++;
     last.settled =
@@ -655,17 +549,10 @@ function createTileMesh(
   material: Material,
   shadows: boolean
 ) {
-  const geometry = OCT ? cardGeometry() : new InstancedBufferGeometry();
-
-  if (!OCT) {
-    const { lobe, index } = treeAttributes("far");
-    geometry.setAttribute("lobe", lobe);
-    geometry.setIndex(index);
-  }
-
+  const geometry = cardGeometry();
   geometry.setAttribute(
     "tree",
-    new InstancedBufferAttribute(data, 4, true, OCT?.copies ?? 1)
+    new InstancedBufferAttribute(data, 4, true, OCT.copies)
   );
   geometry.instanceCount = 0;
 
@@ -691,15 +578,14 @@ interface TileDraws {
   remove(entry: Resident): void;
   /** Between `begin` and `end`, a frame's `draw` of each tile in view. */
   begin(): void;
-  /** The first `count` of a tile's trees. `far`: octahedral lobes. */
-  draw(entry: Resident, count: number, far: boolean, castShadow: boolean): void;
+  /** The first `count` of a tile's trees. */
+  draw(entry: Resident, count: number, castShadow: boolean): void;
   end(): void;
   dispose(): void;
 }
 
 /**
- * A mesh a tile, each its own draw: three's WebGL fallback, the lobed trees
- * (?off=treeoct) and trees drawn over (?treeoctx). About 8 µs of the main
+ * One mesh per tile for WebGL and repeated draws (?treeoctx). About 8 µs of the main
  * thread each, on an M1, and a view has 170 or so.
  */
 class TileMeshes implements TileDraws {
@@ -731,19 +617,13 @@ class TileMeshes implements TileDraws {
     this.drawn.length = 0;
   }
 
-  draw(entry: Resident, count: number, far: boolean, castShadow: boolean) {
+  draw(entry: Resident, count: number, castShadow: boolean) {
     const { mesh } = entry;
 
     if (!mesh) return;
     mesh.visible = true;
 
-    if (OCT) {
-      mesh.geometry.instanceCount = count * OCT.copies;
-    } else {
-      mesh.geometry.instanceCount = count;
-      const { start, count: indices } = FAR_RANGES[far ? 1 : 0];
-      mesh.geometry.setDrawRange(start, indices);
-    }
+    mesh.geometry.instanceCount = count * OCT.copies;
 
     if (mesh.layers.isEnabled(NEAR_SHADOW_LAYER)) mesh.castShadow = castShadow;
     this.drawn.push(mesh);
@@ -780,7 +660,7 @@ const HEADROOM = 1.25;
  */
 function createPoolTable(index: TreeIndex, kept: number) {
   const cap = Number(new URLSearchParams(location.search).get("treecap"));
-  const most = Math.max(cap || 0, TREES_DESKTOP.models.maxTrees);
+  const most = Math.max(cap || 0, TREES_DESKTOP.maxTrees);
   const slots = Math.ceil((most * 2) / SLOT);
   const first = Math.min(slots, Math.ceil(((cap || kept) * HEADROOM) / SLOT));
   const array = new Float32Array(slots * 4);
@@ -937,7 +817,7 @@ class PooledTiles implements TileDraws {
     this.shadowList.begin();
   }
 
-  draw(entry: Resident, count: number, _far: boolean, castShadow: boolean) {
+  draw(entry: Resident, count: number, castShadow: boolean) {
     if (entry.start === undefined) return;
     const first = entry.start * SLOT;
     this.list.push(0, CARD_INDEX.length, first, count);
@@ -967,145 +847,4 @@ function cardGeometry() {
   geometry.setIndex(new BufferAttribute(CARD_INDEX, 1));
 
   return geometry;
-}
-
-/**
- * The trees close to the camera, drawn with lobed crowns: copied out of the
- * resident tiles into one instanced mesh whenever the camera has moved far
- * enough or tiles have come or gone.
- */
-class NearTrees implements Near {
-  readonly mesh: Mesh<InstancedBufferGeometry>;
-  private material: Material;
-  private capacity = 0;
-  private trees = new Uint16Array(0);
-  private tiles = new Float32Array(0);
-  private attributes: InstancedBufferAttribute[] = [];
-  private gatheredAt = new Vector3(Infinity, 0, 0);
-  private stale = true;
-  private castsShadows = false;
-
-  constructor(material: Material) {
-    this.material = material;
-    this.mesh = new Mesh(this.allocate(4096), material);
-    this.mesh.matrixAutoUpdate = false;
-    // Placed in the shader; there's no position attribute to bound.
-    this.mesh.frustumCulled = false;
-    this.mesh.name = "near trees";
-  }
-
-  shadows(on: boolean) {
-    this.castsShadows = on;
-
-    if (on) castsNearShadow(this.mesh);
-    else this.mesh.receiveShadow = true;
-  }
-
-  invalidate() {
-    this.stale = true;
-  }
-
-  update(
-    tiles: TreeTile[],
-    resident: Map<string, Resident>,
-    camera: Vector3,
-    nearDistance: number
-  ) {
-    if (
-      !this.stale &&
-      camera.distanceToSquared(this.gatheredAt) < (NEAR_SLACK / 2) ** 2
-    ) {
-      return;
-    }
-
-    this.stale = false;
-    this.gatheredAt.copy(camera);
-    const reach = nearDistance + NEAR_SLACK;
-    const scale = VERTICAL_SCALE;
-    let count = 0;
-
-    for (const tile of tiles) {
-      const entry = resident.get(tile.key);
-
-      if (!entry || setBox(tile).distanceToPoint(camera) > reach) continue;
-      const { data } = entry;
-      const { minX, minZ, size } = tile;
-      const unit = size / 65535;
-
-      for (let i = 0; i < data.length; i += 4) {
-        const dx = minX + data[i] * unit - camera.x;
-        const dz = minZ + data[i + 1] * unit - camera.z;
-
-        const dy =
-          groundOf(data[i + 2], this.groundEncoding) * scale - camera.y;
-
-        if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
-
-        if (count === this.capacity) {
-          this.mesh.geometry.dispose();
-          this.mesh.geometry = this.allocate(this.capacity * 2, count);
-        }
-
-        this.trees.set(data.subarray(i, i + 4), count * 4);
-        this.tiles[count * 4] = minX;
-        this.tiles[count * 4 + 1] = minZ;
-        this.tiles[count * 4 + 2] = size;
-        this.tiles[count * 4 + 3] = tile.count;
-        count++;
-      }
-    }
-
-    const geometry = this.mesh.geometry;
-    geometry.instanceCount = count;
-    this.mesh.visible = count > 0;
-
-    for (const attribute of this.attributes) {
-      attribute.clearUpdateRanges();
-      attribute.addUpdateRange(0, count * 4);
-      attribute.needsUpdate = true;
-    }
-  }
-
-  /** Set by the owner from the manifest. */
-  groundEncoding: TreeEncoding = {
-    ground: { scale: 1, offset: 0 },
-    heightStep: 1,
-    radiusStep: 1,
-  };
-
-  /** A geometry for `capacity` trees, keeping the first `keep` of the old. */
-  private allocate(capacity: number, keep = 0) {
-    const trees = new Uint16Array(capacity * 4);
-    const tiles = new Float32Array(capacity * 4);
-    trees.set(this.trees.subarray(0, keep * 4));
-    tiles.set(this.tiles.subarray(0, keep * 4));
-    this.trees = trees;
-    this.tiles = tiles;
-    this.capacity = capacity;
-
-    const geometry = new InstancedBufferGeometry();
-    const { lobe, index } = treeAttributes("near");
-    geometry.setAttribute("lobe", lobe);
-    geometry.setIndex(index);
-    this.attributes = [
-      new InstancedBufferAttribute(trees, 4, true),
-      new InstancedBufferAttribute(tiles, 4),
-    ];
-    geometry.setAttribute("tree", this.attributes[0]);
-    geometry.setAttribute("treeTile", this.attributes[1]);
-    geometry.instanceCount = 0;
-
-    if (this.mesh) {
-      this.mesh.geometry = geometry;
-
-      if (this.castsShadows) castsNearShadow(this.mesh);
-    }
-
-    return geometry;
-  }
-
-  dispose() {
-    this.mesh.geometry.dispose();
-    this.material.dispose();
-  }
 }

@@ -1,12 +1,11 @@
-import { LOBES, topOfLobe } from "./geometry";
+import { icosphere } from "./icosphere";
 
-// The top of a tree's crown, worked out as material.ts draws it close up:
-// its top lobe, and where that lobe's uppermost faces are. For whatever
-// sits on a tree (the birds). The shapes and random numbers here are the
-// shader's: change one, change the other.
+// Birds use a stable approximation of the crown for landing. It follows
+// the lidar dimensions regardless of which tree detail the camera sees.
+const LOBES = 5;
 
 /** Lobe radius jitter per vertex, ±. */
-export const LOBE_LUMPS = 0.14;
+const LOBE_LUMPS = 0.14;
 
 /** Lobes are this much flattened, as foliage clumps are. */
 export const LOBE_FLAT = 0.82;
@@ -71,8 +70,8 @@ export function crownTop(
   const turn = random(3) * Math.PI * 2;
 
   // A dome's top lobe, by its middle; a cone's, the highest of its stack.
-  const domeAngle = (-1 / (LOBES.near - 1) + own(1) * 0.12) * Math.PI * 2;
-  const level = 1 - (0.6 / LOBES.near) * 0.92;
+  const domeAngle = (-1 / (LOBES - 1) + own(1) * 0.12) * Math.PI * 2;
+  const level = 1 - (0.6 / LOBES) * 0.92;
   const angle = mix(domeAngle, random(8) * 6.28, conical);
 
   const out = mix(
@@ -101,6 +100,26 @@ export function crownTop(
     z: ax * s + az * c,
     size,
     seed,
+  };
+}
+
+function topOfLobe() {
+  const { points, faces } = icosphere(1);
+
+  const top = points.reduce(
+    (best, p, i) => (p[1] > points[best][1] ? i : best),
+    0
+  );
+
+  return {
+    points,
+    faces: faces
+      .filter((face) => face.includes(top))
+      .map((face) => {
+        const at = face.indexOf(top);
+
+        return [face[at], face[(at + 1) % 3], face[(at + 2) % 3]];
+      }),
   };
 }
 

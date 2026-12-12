@@ -12,14 +12,13 @@ import {
   type TreeModel,
 } from "./species";
 
-// The kinds of tree as branches and leaves, the default (models.ts):
-// each a unit tall on the origin, its trunk, limbs and branches as tubes
+// The kinds of tree as branches and leaves, a unit tall:
+// each at the origin, its trunk, limbs and branches as tubes
 // wrapped in its bark, and its leaves as cards at the branches' ends, each
 // showing a spray of the kind's leaves (foliage.ts), cut out. One model
 // serves four ways: close up; with fewer, larger cards and its finer
 // branches left off, twice over, further away; and drawn into the
-// impostors' atlas (impostor.ts), for every tree past those. With
-// `?off=leafy` the scene uses the crowns from species.ts.
+// impostors' atlas (impostor.ts), for every tree past those.
 
 const FOLIAGE = [0.085, 0.045, 0.06, 0.07, 0.075, 0.042];
 const BARK = [0.1, 0.045, 0.055, 0.085, 0.035, 0.06];
@@ -879,7 +878,7 @@ export function leafyTree(
 export function leafyModels(
   kind: number,
   variant: number,
-  details: Detail[]
+  details: readonly Detail[]
 ): TreeModel[] {
   const seed = kind * 31 + variant * 57;
   const random = seeded(kind * 7919 + variant * 104_729 + 17);

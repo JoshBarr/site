@@ -1,6 +1,6 @@
 import { FOLIAGE_SIZE, readFoliage } from "./foliage";
-import { buildTree } from "./models";
-import { PLAIN, SPECIES, type TreeModel, VARIANTS } from "./species";
+import { leafyTree } from "./leafy";
+import { SPECIES, type TreeModel, VARIANTS } from "./species";
 
 // The trees' impostors. Each kind and shape of tree
 // (species.ts) is drawn here, once, from a grid of directions over the upper
@@ -88,10 +88,9 @@ export function atlasCorner(layer: number) {
 /**
  * The atlas, each mip level as RGBA bytes: albedo, the normal's x and z (in
  * the tree's own axes, 0.5 for none), and cover, the first three times the
- * cover so they average rightly down the levels and between frames. Of the
- * leafy trees by default, matching the compressed atlas baked ahead.
+ * cover so they average rightly down the levels and between frames.
  */
-export function bakeAtlas(leafy = true) {
+export function bakeAtlas() {
   const base = new Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
   const side = FRAME * SAMPLES;
   const depth = new Float32Array(side * side);
@@ -131,7 +130,7 @@ export function bakeAtlas(leafy = true) {
   for (let kind = 0; kind < SPECIES.length; kind++) {
     for (let variant = 0; variant < VARIANTS; variant++) {
       bake(
-        buildTree(kind, variant, "bake", leafy),
+        leafyTree(kind, variant, "bake"),
         SPECIES[kind].girth,
         kind * VARIANTS + variant
       );
@@ -217,16 +216,12 @@ function draw(
 
         if (near <= depth[at]) continue;
 
-        // A face with no picture is all there, in its own tone.
-        const [shade, cover] =
-          layer === PLAIN
-            ? [1, 1]
-            : readFoliage(
-                layer,
-                wa * au + wb * bu + wc * cu,
-                wa * av + wb * bv + wc * cv,
-                level
-              );
+        const [shade, cover] = readFoliage(
+          layer,
+          wa * au + wb * bu + wc * cu,
+          wa * av + wb * bv + wc * cv,
+          level
+        );
 
         if (cover < LEAF_CUT) continue;
 

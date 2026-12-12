@@ -1147,7 +1147,7 @@ describe("the trees the hoppers perch in", () => {
     expect(trees[1]).toBeCloseTo(20 * 1.15 + top.up + 0.82 * top.size, 5);
   });
 
-  it("have crowns shaped as the trees layer's shader shapes them", () => {
+  it("use the tree shader's hash to estimate a stable perch surface", () => {
     // Its hash, worked the long way: PCG on the seed cut to a whole number.
     const pcg = (seed: number) => {
       const big = (n: number) => BigInt(n);
