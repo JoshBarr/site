@@ -10,7 +10,9 @@
 
 The scene streams detailed street surfaces and simulated cars for nearby suburbs. Beyond about 2 km the terrain supplies the streets. Use `/scene?off=streets` to compare with the baked streets alone. Highway traffic is independent.
 
-Run `npm run build:assets -- streets` after the terrain build to regenerate `public/roads/streets` from `.cache/terrain/osm_roads.json`. Keep the manifest and tiles together if serving roads from `NEXT_PUBLIC_ROADS_URL`. The builder skips service roads, roundabouts, tunnels and bridges. Local cars follow individual streets and fade at their ends.
+Run `npm run build:assets -- streets` after the terrain build to regenerate `public/roads/streets` from `.cache/terrain/osm_roads.json`. Keep the manifest and tiles together if serving roads from `NEXT_PUBLIC_ROADS_URL`. The builder skips service roads, tunnels and bridges. It samples the ground along both kerbs and the centreline, adding sections at crests and dips. Shared road vertices supply junction corners and gaps in the lane markings.
+
+Local cars follow timed journeys across connected streets and roundabouts. The build pairs approaches with exits and sets speeds for turns and minor approaches. Each tile stores only its section of the journey. Traffic is illustrative and does not model signals, turn restrictions or conflicts with other cars.
 
 ## Live harbour ships
 

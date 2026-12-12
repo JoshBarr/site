@@ -33,7 +33,7 @@ const DASH_ON = 0.25;
  * the last of them. Lines at whole lanes from the kerb: solid at the
  * edges, dashed between lanes and down the middle of a two-way road.
  */
-export function roadColor(mark) {
+export function roadColor(mark, coverage: typeof mark.x | number = 1) {
   const across = mark.x;
   const along = mark.y;
   const lanes = mark.z;
@@ -63,7 +63,7 @@ export function roadColor(mark) {
     )
   );
 
-  const line = cover.mul(select(dashed, dash, float(1)));
+  const line = cover.mul(select(dashed, dash, float(1))).mul(coverage);
 
   return mix(
     vec3(ROAD.r, ROAD.g, ROAD.b),

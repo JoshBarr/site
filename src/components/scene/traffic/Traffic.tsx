@@ -238,7 +238,17 @@ const roadShadow = new Frustum();
  * One kind of vehicle, drawn from per-vehicle attributes: where it is and
  * which way it faces, its size and paint, and how bright its lights are.
  */
-function createFleet(geometry: BufferGeometry, capacity: number) {
+function createFleet(
+  geometry: BufferGeometry,
+  capacity: number,
+  hills = false
+) {
+  const grade = new InstancedBufferAttribute(new Float32Array(capacity), 1);
+
+  const slope = hills
+    ? instancedBufferAttribute<"float">(grade, "float")
+    : float(0);
+
   const place = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
   const shape = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
   const glow = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
@@ -248,7 +258,7 @@ function createFleet(geometry: BufferGeometry, capacity: number) {
   const lit = instancedBufferAttribute<"vec3">(glow, "vec3");
   const centre = at.xyz;
   const heading = at.w;
-  const forward = vec3(sin(heading), 0, cos(heading));
+  const forward = vec3(sin(heading), slope, cos(heading)).normalize();
 
   const grow = clamp(
     cameraPosition
@@ -272,7 +282,7 @@ function createFleet(geometry: BufferGeometry, capacity: number) {
   const s = sin(heading);
   material.positionNode = vec3(
     local.x.mul(c).add(local.z.mul(s)),
-    local.y,
+    local.y.add(local.z.mul(slope)),
     local.z.mul(c).sub(local.x.mul(s))
   ).add(centre);
   const part = attribute<"float">("part", "float");
@@ -359,12 +369,18 @@ function createFleet(geometry: BufferGeometry, capacity: number) {
   const heads = lights(1, HEAD, HEAD_BRIGHTNESS, lit.x);
   const tails = lights(-1, TAIL, TAIL_BRIGHTNESS, lit.y);
 
-  return { mesh, heads, tails, place, shape, glow, capacity };
+  return { mesh, heads, tails, place, shape, glow, capacity, grade, hills };
 }
 
 type Fleet = ReturnType<typeof createFleet>;
 
 function uploadFleet(fleet: Fleet, n: number) {
+  if (fleet.hills) {
+    fleet.grade.clearUpdateRanges();
+    fleet.grade.addUpdateRange(0, n);
+    fleet.grade.needsUpdate = true;
+  }
+
   fleet.mesh.count = n;
   fleet.heads.count = fleet.tails.count = n;
   fleet.heads.visible = fleet.tails.visible = n > 0;
@@ -570,7 +586,7 @@ function Vehicles({
 
 // All visible tiles share one fleet and one pair of lamp draws.
 function Streets({ lights }: { lights: number }) {
-  const fleet = useMemo(() => createFleet(createCarGeometry(), 1500), []);
+  const fleet = useMemo(() => createFleet(createCarGeometry(), 1500, true), []);
 
   const material = useMemo(() => {
     const m = new MeshStandardNodeMaterial({
@@ -580,7 +596,8 @@ function Streets({ lights }: { lights: number }) {
       polygonOffsetUnits: -4,
     });
 
-    m.colorNode = roadColor(attribute<"vec4">("mark", "vec4"));
+    const mark = attribute<"vec4">("mark", "vec4");
+    m.colorNode = roadColor(mark, mark.w.add(1));
 
     return m;
   }, []);
@@ -611,12 +628,13 @@ function Streets({ lights }: { lights: number }) {
         fleet.place.array,
         fleet.shape.array,
         fleet.glow.array,
+        fleet.grade.array,
         lights,
         n
       );
     });
     uploadFleet(fleet, n);
-    fleet.heads.visible = fleet.tails.visible = n > 0 && lights > 0;
+    fleet.heads.visible = n > 0 && lights > 0;
   });
 
   return (
