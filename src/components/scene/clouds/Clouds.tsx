@@ -8,7 +8,7 @@ import {
   Vector2,
   Vector3,
 } from "three/webgpu";
-import { mix, pass, rtt, select, texture, uniform, vec4 } from "three/tsl";
+import { Fn, mix, pass, rtt, select, texture, uniform, vec4 } from "three/tsl";
 import { gaussianBlur } from "three/addons/tsl/display/GaussianBlurNode.js";
 import { cloudShadowMap, overcast } from "../environment";
 import { nightGlow, setNightGlow } from "../glow";
@@ -521,22 +521,17 @@ export function Clouds({
         layers,
       });
 
-      // Faded out by cloudsSeen; not drawn at all once it's 0, nor while
-      // there's none to draw.
-      const cloudy = lit.mul(soft.a).add(soft.rgb);
+      // Keep the scene and haze outside the branch so both the lens and
+      // the final shader emit them once. Only read the cloud layer when drawn.
+      const picture = Fn(() => {
+        const base = lit.toVar();
+        const cloudy = base.mul(soft.a).add(soft.rgb);
+        const visible = cloudsSeen.mul(skyMarched).greaterThan(0);
 
-      const composite: any = depthOfField(
-        vec4(
-          select(
-            cloudsSeen.mul(skyMarched).greaterThan(0),
-            mix(lit, cloudy, cloudsSeen),
-            lit
-          ),
-          1
-        ),
-        depth,
-        keep
-      );
+        return vec4(select(visible, mix(base, cloudy, cloudsSeen), base), 1);
+      })();
+
+      const composite: any = depthOfField(picture, depth, keep);
 
       // Water on the lens over everything (?off=wetlens for none). What it
       // bends into view is blurred anyway, so that goes without the depth of

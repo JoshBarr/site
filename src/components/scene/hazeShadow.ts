@@ -145,7 +145,7 @@ export function hazeShadow({
  */
 export function shadedHaze(
   color,
-  { lost, lit, rays }: { lost: any; lit: any; rays?: any },
+  { lost, lit, rays, sky }: { lost: any; lit: any; rays?: any; sky?: any },
   {
     depth,
     cameraWorld,
@@ -158,7 +158,8 @@ export function shadedHaze(
   // The sun's share of the haze's glow, as the fog on every material has
   // it (hazeColor): the sky model's by day, the moon's lobe by night.
   const lobe = hazeGlowToward(dot(direction, sunDirection), 0.6);
-  const full = hazeSunFull(direction).add(lobe.mul(moonlit));
+  const moon = moonlit.equal(0).select(float(0), lobe.mul(moonlit));
+  const full = hazeSunFull(direction).add(moon);
 
   // The scene's hazed as though the share of the sun that gets under the
   // cloud (./cloudLight.ts) reached all of it evenly, and this puts the sun
@@ -171,10 +172,12 @@ export function shadedHaze(
   // darkened here, never brightened: the cloud laid over it after has
   // nothing put back, and a brighter sky behind shows along every ridge,
   // where the cloud's soft edge lets it by.
-  const drawn = depth
-    .sample(screenUV)
-    .r.greaterThanEqual(0.99999)
-    .select(max(sunUnderCloud.mul(all), lit), sunUnderCloud.mul(all));
+  // Reuse the volume's depth test. The fallback march has its own resolution.
+  const background = sky ?? depth.sample(screenUV).r.greaterThanEqual(0.99999);
+  const beam = sunUnderCloud.mul(all);
+  const drawn = background.select(max(beam, lit), beam);
+  const change = sunned.sub(drawn);
 
-  return max(color.add(full.mul(sunned.sub(drawn))), 0);
+  // Where the lighting already matches, skip the atmosphere lookup and lobes.
+  return max(color.add(change.equal(0).select(float(0), full.mul(change))), 0);
 }

@@ -12,10 +12,10 @@
 // round its target the whole time, SWING degrees each way (30 by default).
 // Use ORBIT=15 SWING=7.5 PHASE=2000 for one complete sweep per reading,
 // so switching off a pass doesn't also change the view being measured.
-// EXTRA points to a module of switches to try (its default export maps
-// each name to the code run in the page with `C`,
-// which returns how to put it back, as PASSES below). Writes the table to
-// .cache/perf/.
+// EXTRA points to a module of switches to try. Its default export maps
+// each name to code run in the page with `C` that returns how to undo it.
+// An optional prepare() runs in the page once and returns a baseline label.
+// Writes the table to .cache/perf/.
 //
 // Needs `next dev` running, an M-series Mac (the meter's ioreg's), the GPU
 // otherwise idle and no other Chrome measuring. The page is loaded with
@@ -31,8 +31,7 @@
 // nothing; a part's figure is what the frame saves without it, not what it
 // alone costs. Under ~0.3 ms a reading doesn't repeat well; "(nothing)" is a
 // part that switches nothing off, to show how far that is in each run. The
-// depth of field isn't here: it's a node in the pipeline with nothing to
-// switch it off by (the bloom's passes are, at night).
+// depth of field and final draw can be measured with parts-post.mjs.
 
 import { execSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -59,8 +58,8 @@ if (!(SWING > 0 && Number.isFinite(SWING))) {
   throw new Error("SWING must be a positive angle in degrees");
 }
 
-const EXTRA = process.env.EXTRA
-  ? (await import(pathToFileURL(resolve(process.env.EXTRA)).href)).default
+const extra = process.env.EXTRA
+  ? await import(pathToFileURL(resolve(process.env.EXTRA)).href)
   : {};
 
 /**
@@ -265,8 +264,12 @@ const switches = {
     ])
   ),
   ...PASSES,
-  ...EXTRA,
+  ...extra.default,
 };
+
+const baseline = extra.prepare
+  ? await page.evaluate(extra.prepare)
+  : "With everything on";
 
 const names = Object.keys(switches).filter((n) => !ONLY || ONLY.test(n));
 
@@ -294,7 +297,7 @@ const set = (part) =>
 const scales = new Set();
 
 /** GPU ms a frame and late frames, read over PHASE ms once settled. */
-async function read() {
+async function read(attempt = 0) {
   const samples = [];
   const timer = setInterval(() => samples.push(busy()), 250);
 
@@ -334,6 +337,15 @@ async function read() {
   for (const scale of resolutions) scales.add(scale);
 
   const shares = samples.slice(3).filter(Number.isFinite);
+
+  // A gap in ioreg sampling used to poison the whole run with NaN.
+  if (!shares.length) {
+    if (attempt < 3) return read(attempt + 1);
+
+    await browser.close();
+    throw new Error("No GPU utilisation samples. Check ioreg and PHASE.");
+  }
+
   const frame = gaps.reduce((a, b) => a + b, 0) / gaps.length;
   const share = shares.reduce((a, b) => a + b, 0) / shares.length;
 
@@ -416,7 +428,7 @@ const lines = [
   `# GPU cost by part, ${new Date().toISOString()}`,
   "",
   `View: \`${VIEW}\`${ORBIT ? `, orbiting ${ORBIT}°/s, ${SWING}° each way` : ", still"}. ${CYCLES} rounds of ${PHASE} ms spells.`,
-  `With everything on: ${base.gpu.toFixed(2)} ms of GPU a frame, ${base.fps.toFixed(1)} fps, ${base.late.toFixed(1)}% late.`,
+  `${baseline}: ${base.gpu.toFixed(2)} ms of GPU a frame, ${base.fps.toFixed(1)} fps, ${base.late.toFixed(1)}% late.`,
   scales.size > 1
     ? `Scene resolution changed during the run (${[...scales].join(", ")}). Treat pass comparisons as unreliable.`
     : `Scene resolution scale held at ${[...scales][0]}.`,

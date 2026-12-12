@@ -24,6 +24,7 @@ import {
   uniform,
   uniformArray,
   uv,
+  vec2,
   vec3,
   vec4,
 } from "three/tsl";
@@ -48,12 +49,9 @@ const backgroundBlur = uniform(BLUR_AT_F4);
 /** Distance to the plane of focus, metres. */
 const focusDistance = uniform(1000);
 
-/** Largest blur radius, pixels. Set as a fraction of the frame height. */
-const maxRadius = uniform(7);
+/** Largest blur radius in UV units, set as a fraction of the frame height. */
+const radius = uniform(new Vector2());
 const MAX_RADIUS_OF_HEIGHT = 0.008;
-
-/** One pixel of the frame, in uv. */
-const texel = uniform(new Vector2(1, 1));
 
 /** The scene camera's planes, for depths read in the blur's own pass. */
 const near = uniform(5);
@@ -74,10 +72,8 @@ function spiral(i: number, r: number) {
 }
 
 // The centre already seeds the maximum. Keep the original 15 positions.
-const bokehTaps = uniformArray(
-  Array.from({ length: 15 }, (_, i) =>
-    spiral((i + 1) * 5, Math.sqrt((i + 1) / 16))
-  )
+const bokehTaps = Array.from({ length: 15 }, (_, i) =>
+  vec2(spiral((i + 1) * 5, Math.sqrt((i + 1) / 16)))
 );
 
 // The variable blur changes only the scale and how far along the spiral
@@ -256,8 +252,10 @@ export function updateLens(
   own = false
 ) {
   renderer.getDrawingBufferSize(size);
-  maxRadius.value = size.y * MAX_RADIUS_OF_HEIGHT;
-  texel.value.set(1 / size.x, 1 / size.y);
+  radius.value.set(
+    (MAX_RADIUS_OF_HEIGHT * size.y) / size.x,
+    MAX_RADIUS_OF_HEIGHT
+  );
 
   if (camera instanceof PerspectiveCamera) {
     near.value = camera.near;
@@ -341,7 +339,7 @@ export function depthOfField(color, depth, keep: Keep) {
     Fn(() => {
       const at = uv();
       const amount = blurOf(at);
-      const step = texel.mul(maxRadius).mul(amount);
+      const step = radius.mul(amount);
       const sum = vec3(0).toVar();
 
       const count = int(
@@ -356,7 +354,11 @@ export function depthOfField(color, depth, keep: Keep) {
         { start: int(0), end: count, type: "int", condition: "<" },
         ({ i }) => {
           const tap: any = blurTaps.element(i);
-          sum.addAssign(half.sample(at.add(scale.mul(tap))).rgb);
+          // The target has one level and neighbouring pixels can stop
+          // at different taps, so no screen derivatives are needed.
+          sum.addAssign(
+            half.sample(at.add(scale.mul(tap))).level(float(0)).rgb
+          );
         }
       );
 
@@ -371,16 +373,17 @@ export function depthOfField(color, depth, keep: Keep) {
     Fn(() => {
       const at = uv();
       const centre = blurred.sample(at);
-      const step = texel.mul(maxRadius).mul(centre.a);
       const brightest = centre.rgb.toVar();
 
       If(centre.a.greaterThan(everyTap ? -1 : NO_BOKEH), () => {
-        Loop(bokehTaps.array.length, ({ i }) => {
-          const tap: any = bokehTaps.element(i);
-          brightest.assign(
-            max(brightest, blurred.sample(at.add(step.mul(tap))).rgb)
-          );
-        });
+        const step = radius.mul(centre.a).toVar();
+
+        // All 15 offsets are fixed. Emit independent reads with constant
+        // offsets so the GPU can issue them together.
+        for (const tap of bokehTaps) {
+          const sample = blurred.sample(at.add(step.mul(tap))).level(float(0));
+          brightest.assign(max(brightest, sample.rgb));
+        }
       });
 
       return vec4(brightest, centre.a);

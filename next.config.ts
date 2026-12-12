@@ -13,6 +13,9 @@ const TILE_CACHE = "public, max-age=3600, stale-while-revalidate=86400";
 const NO_WASM = "./src/components/scene/sky/noWasm.ts";
 
 const config: NextConfig = {
+  // The dev badge adds a compositing layer over the animated scene.
+  // Keep compile and runtime errors visible without it during profiling.
+  devIndicators: false,
   turbopack: {
     resolveAlias: {
       "#wasm-single-thread": NO_WASM,

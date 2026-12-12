@@ -34,7 +34,7 @@ import {
 } from "three/tsl";
 import { cloudShadowMap, SHADOW_MAP_SIZE, sunLight } from "./environment";
 import { windowLights } from "./buildings/material";
-import { hazeAlongRay, outsideClearing } from "./haze";
+import { clearRadius, hazeAlongRay, outsideClearing } from "./haze";
 import { cityLightAt } from "./skyglow";
 import { track } from "./loading";
 import { switchedOff } from "./stats";
@@ -265,17 +265,17 @@ export function createHazeVolume(eye: Eye) {
       const world = cameraWorld.mul(vec4(view, 1)).xyz;
 
       // Under a deck too: the deck's in the shadow map (./cloudLight.ts).
-      const cleared = sky.select(float(1), outsideClearing(world));
+      const cleared = sky
+        .or(clearRadius.equal(0))
+        .select(float(1), outsideClearing(world));
 
       return {
+        sky,
         lost: read.r.mul(cleared),
         lit: read.g.mul(cleared),
         // The sky's own is the backdrop's under ?off=airsky.
         glow: read.b.mul(
-          sky.select(
-            float(switchedOff("airsky") ? 0 : 1),
-            outsideClearing(world)
-          )
+          switchedOff("airsky") ? sky.select(float(0), cleared) : cleared
         ),
       };
     },
