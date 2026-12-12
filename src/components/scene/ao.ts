@@ -1,5 +1,6 @@
 import {
   HalfFloatType,
+  LinearFilter,
   MeshBasicNodeMaterial,
   NearestFilter,
   PerspectiveCamera,
@@ -29,6 +30,7 @@ import {
   sin,
   smoothstep,
   sqrt,
+  texture,
   textureLoad,
   uniform,
   vec2,
@@ -152,8 +154,15 @@ function turned(x, y) {
   return low.mul(4).add(high).div(16);
 }
 
-/** The blur's weights, two pixels either side: each of four gets a quarter. */
-const BLUR = [1, 2, 2, 2, 1];
+// Each corner of the 5×5 blur is a 2×2 gather. WebGPU returns bottom
+// left, bottom right, top right, top left. Rotate the lanes so the first
+// is always the outer corner and the third is closest to the centre.
+const CORNERS = [
+  [-1, -1, "wxyz"],
+  [2, -1, "zwxy"],
+  [-1, 2, "xyzw"],
+  [2, 2, "yzwx"],
+] as const;
 
 const options = {
   type: HalfFloatType,
@@ -164,8 +173,15 @@ const options = {
   generateMipmaps: false,
 };
 
-/** In red, the sky seen (0..1); in green, how far off the pixel is, m. */
-const raw = new RenderTarget(1, 1, options);
+// Red holds the sky seen (0..1) and green holds depth in metres.
+// LinearFilter makes Three bind a sampler for gather. Both gather and
+// textureLoad read individual texels regardless of the filtering mode.
+const raw = new RenderTarget(1, 1, {
+  ...options,
+  minFilter: LinearFilter,
+  magFilter: LinearFilter,
+});
+
 const blurred = new RenderTarget(1, 1, options);
 
 /** The half-size pictures' size, pixels. */
@@ -295,27 +311,39 @@ function createPasses() {
     // At 8 km half-float depths round to multiples of 4 m. Retain
     // the blur for an extra spacing around the raw visibility cutoff.
     If(far.sub(slack.mul(2)).lessThan(REACH + 4), () => {
-      const middle = BLUR[2] ** 2;
-      const sum = centre.x.mul(middle).toVar();
-      const weight = float(middle).toVar();
+      // The same [1, 2, 2, 2, 1] weights along each axis. Reject depth
+      // differences twice as slowly on the outer ring as on the inner.
+      const sum = centre.x.mul(4).toVar();
+      const weight = float(4).toVar();
+      const inverse = float(1).div(slack).toVar();
+      const map = texture(raw.texture, pixel.div(size));
 
-      for (let y = -2; y <= 2; y++) {
-        for (let x = -2; x <= 2; x++) {
-          if (x === 0 && y === 0) continue;
+      for (const [x, y, order] of CORNERS) {
+        const corner = map.offset(ivec2(x, y));
+        const light = corner.gather(0)[order];
+        const depth = corner.gather(1)[order];
+        const difference = abs(depth.sub(far)).mul(inverse);
+        const same = max(difference.mul(vec4(0.5, 0.5, 1, 0.5)).oneMinus(), 0);
+        const w = same.mul(vec4(1, 2, 4, 2));
 
+        sum.addAssign(dot(light, w));
+        weight.addAssign(dot(w, vec4(1)));
+      }
+
+      // The remaining eight neighbours lie on the centre row and column.
+      for (const d of [-2, -1, 1, 2]) {
+        for (const [x, y] of [
+          [d, 0],
+          [0, d],
+        ]) {
           const read = textureLoad(
             raw.texture,
             ivec2(pixel.add(vec2(x, y)).clamp(vec2(0), last))
           );
 
-          const steps = Math.max(Math.abs(x), Math.abs(y), 1);
-
-          const same = max(
-            abs(read.g.sub(far)).div(slack.mul(steps)).oneMinus(),
-            0
-          );
-
-          const w = same.mul(BLUR[x + 2] * BLUR[y + 2]);
+          const steps = Math.abs(d);
+          const difference = abs(read.g.sub(far)).mul(inverse).div(steps);
+          const w = max(difference.oneMinus(), 0).mul(4 / steps);
 
           sum.addAssign(read.r.mul(w));
           weight.addAssign(w);
