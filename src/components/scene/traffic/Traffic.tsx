@@ -52,6 +52,7 @@ import {
   createTruckGeometry,
   GLASS,
 } from "./geometry";
+import { StreetTiles, placeCars } from "./streets";
 import { roadColor } from "./markings";
 import { loadRoads, Place, Roads } from "./roads";
 import { highways } from "./shared";
@@ -363,6 +364,22 @@ function createFleet(geometry: BufferGeometry, capacity: number) {
 
 type Fleet = ReturnType<typeof createFleet>;
 
+function uploadFleet(fleet: Fleet, n: number) {
+  fleet.mesh.count = n;
+  fleet.heads.count = fleet.tails.count = n;
+  fleet.heads.visible = fleet.tails.visible = n > 0;
+
+  for (const [attribute, size] of [
+    [fleet.place, 4],
+    [fleet.shape, 4],
+    [fleet.glow, 3],
+  ] as const) {
+    attribute.clearUpdateRanges();
+    attribute.addUpdateRange(0, n * size);
+    attribute.needsUpdate = true;
+  }
+}
+
 const eye = new Vector3();
 const front: Place = { x: 0, y: 0, z: 0 };
 const back: Place = { x: 0, y: 0, z: 0 };
@@ -534,19 +551,7 @@ function Vehicles({
 
     fleets.forEach((fleet, kind) => {
       const n = counts[kind];
-      fleet.mesh.count = n;
-      fleet.heads.count = fleet.tails.count = n;
-      fleet.heads.visible = fleet.tails.visible = n > 0;
-
-      for (const [attribute, size] of [
-        [fleet.place, 4],
-        [fleet.shape, 4],
-        [fleet.glow, 3],
-      ] as const) {
-        attribute.clearUpdateRanges();
-        attribute.addUpdateRange(0, n * size);
-        attribute.needsUpdate = true;
-      }
+      uploadFleet(fleet, n);
     });
   });
 
@@ -560,6 +565,67 @@ function Vehicles({
         </group>
       ))}
     </>
+  );
+}
+
+// All visible tiles share one fleet and one pair of lamp draws.
+function Streets({ lights }: { lights: number }) {
+  const fleet = useMemo(() => createFleet(createCarGeometry(), 1500), []);
+
+  const material = useMemo(() => {
+    const m = new MeshStandardNodeMaterial({
+      roughness: 0.94,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -4,
+    });
+
+    m.colorNode = roadColor(attribute<"vec4">("mark", "vec4"));
+
+    return m;
+  }, []);
+
+  const streets = useMemo(() => new StreetTiles(material), [material]);
+  useEffect(() => {
+    streets.load();
+
+    return () => {
+      streets.dispose();
+      material.dispose();
+      fleet.mesh.geometry.dispose();
+      fleet.mesh.material.dispose();
+      fleet.heads.material.dispose();
+      fleet.tails.material.dispose();
+    };
+  }, [streets, material, fleet]);
+  useFrame(({ camera, clock }) => {
+    camera.getWorldPosition(eye);
+    viewFrustum(camera, frustum);
+    let n = 0;
+    streets.update(eye, frustum, (drivers) => {
+      n = placeCars(
+        drivers,
+        clock.elapsedTime,
+        eye,
+        frustum,
+        fleet.place.array,
+        fleet.shape.array,
+        fleet.glow.array,
+        lights,
+        n
+      );
+    });
+    uploadFleet(fleet, n);
+    fleet.heads.visible = fleet.tails.visible = n > 0 && lights > 0;
+  });
+
+  return (
+    <group name="local streets">
+      <primitive object={streets.group} />
+      <primitive object={fleet.mesh} />
+      <primitive object={fleet.heads} />
+      <primitive object={fleet.tails} />
+    </group>
   );
 }
 
@@ -591,6 +657,7 @@ export function Traffic({
   return (
     <>
       <Surfaces roads={roads} />
+      {!switchedOff("streets") && <Streets lights={lights} />}
       <Vehicles roads={roads} index={index} lights={lights} time={time} />
     </>
   );

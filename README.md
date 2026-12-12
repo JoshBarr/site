@@ -6,6 +6,12 @@
 
 `npm run build:assets` rebuilds everything the Wellington scene is generated from (terrain tiles, trees, land cover, buildings, airport, bus routes, landmarks, port, roads, rail), in dependency order. Pass step names to rebuild only those, e.g. `npm run build:assets -- buses trains`; [scripts/build_assets.sh](scripts/build_assets.sh) lists them. The Python steps set up `.venv-terrain` on first run, and downloads are cached in `.cache/`.
 
+## Local streets
+
+The scene streams detailed street surfaces and simulated cars for nearby suburbs. Beyond about 2 km the terrain supplies the streets. Use `/scene?off=streets` to compare with the baked streets alone. Highway traffic is independent.
+
+Run `npm run build:assets -- streets` after the terrain build to regenerate `public/roads/streets` from `.cache/terrain/osm_roads.json`. Keep the manifest and tiles together if serving roads from `NEXT_PUBLIC_ROADS_URL`. The builder skips service roads, roundabouts, tunnels and bridges. Local cars follow individual streets and fade at their ends.
+
 ## Live harbour ships
 
 The Wellington scene shows ships in the harbour at their live AIS positions, with trails behind those under way.

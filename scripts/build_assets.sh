@@ -7,6 +7,7 @@
 #
 # Steps:
 #   terrain    public/terrain: height tiles, water, shore (LINZ DEM + OSM)
+#   streets    public/roads/streets from the terrain step’s cached OSM roads
 #   traffic    public/roads/roads.json (OSM + NZTA), its bridge decks then
 #              lifted to the lidar's heights. The trees step clears the
 #              canopy the lidar made of the decks, and the buildings step
@@ -99,7 +100,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic trees impostors clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences buses trains stars)
+ALL=(terrain traffic streets trees impostors clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -138,6 +139,7 @@ if wants terrain || wants traffic || wants trees || wants landcover || wants far
 fi
 
 wants terrain && run terrain "$PY" -I scripts/terrain/build_tiles.py
+wants streets && run streets node scripts/traffic/build_streets.mjs
 wants traffic && run traffic node scripts/traffic/build_roads.mjs
 wants traffic && run decks "$PY" -I scripts/traffic/build_decks.py
 wants trees && run trees "$PY" -I scripts/trees/build_trees.py
