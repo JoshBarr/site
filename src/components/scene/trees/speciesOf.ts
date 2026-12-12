@@ -25,6 +25,14 @@ export function bakedKinds(encoding: TreeEncoding) {
   );
 }
 
+/** `?treekind=3` makes every tree that kind, to look at one. */
+export const FORCED_KIND = (() => {
+  if (typeof location === "undefined") return null;
+  const value = new URLSearchParams(location.search).get("treekind");
+
+  return value === null ? null : Number(value);
+})();
+
 /**
  * The kind and shape of the tree whose record has `xq` and `zq` (its place
  * in its tile as stored, 0..65535), `height` m tall with a crown of `radius`
@@ -40,14 +48,16 @@ export function speciesOf(
   baked: number | null = null
 ) {
   const seed = shaderHash(f32(xq + f32(shaderHash(zq) * 1e6)));
-  const random = (n: number) => shaderHash(f32(f32(seed * 1e6) + n));
+  const key = f32(seed * 1e6);
+  const random = (n: number) => shaderHash(f32(key + n));
   const slim = (height / Math.max(radius * 2, 0.5)) * mix(0.8, 1.25, random(1));
 
   const kind =
+    FORCED_KIND ??
     baked ??
     (slim > PINE_FROM ? PINE : slim < BROAD_UNDER ? POHUTUKAWA : MAHOE);
 
   const variant = Math.min(Math.floor(random(9) * VARIANTS), VARIANTS - 1);
 
-  return { kind, variant };
+  return { kind, variant, key };
 }

@@ -176,26 +176,6 @@ export class OceanSimulation {
     const a = [instancedArray(count, "vec4"), instancedArray(count, "vec4")];
     const b = [instancedArray(count, "vec4"), instancedArray(count, "vec4")];
 
-    // The derivatives at every level, a cascade after another and in each
-    // the levels one after another from the full size down. A level's read
-    // from here to make the next, not from the texture: three gives a
-    // shader one binding for a texture, at one level, unless its nodes are
-    // told not to merge, and it'd be a storage texture read back besides.
-    const levels = Math.log2(n);
-    const sizeAt = (level: number) => n >> level;
-
-    const startOf = (level: number) =>
-      Array.from({ length: level }, (_, l) => sizeAt(l) ** 2).reduce(
-        (sum, texels) => sum + texels,
-        0
-      );
-
-    const perCascade = startOf(levels + 1);
-
-    const pyramid = OWN_MIPS
-      ? instancedArray(this.cascades.length * perCascade, "vec4")
-      : null;
-
     const spectrum = Fn(() => {
       const h0 = this.h0.element(instanceIndex);
       const wave = this.waves.element(instanceIndex);
@@ -272,7 +252,12 @@ export class OceanSimulation {
           for (const buffer of [a, b]) {
             const v0 = buffer[from].element(i0).toVar();
             const v1 = buffer[from].element(i1);
-            const t = vec4(cmul(v1.xy, w), cmul(v1.zw, w)).toVar();
+
+            // The first butterfly has a unit twiddle factor.
+            const t = (
+              ns === 1 ? v1 : vec4(cmul(v1.xy, w), cmul(v1.zw, w))
+            ).toVar();
+
             buffer[to].element(o0).assign(v0.add(t));
             buffer[to].element(o1).assign(v0.sub(t));
           }
@@ -283,6 +268,10 @@ export class OceanSimulation {
       }
     }
 
+    // The FFT no longer reads its other pair of buffers. Ping-pong
+    // derivative levels through those, keeping the original cascade stride.
+    // Each dispatch finishes its writes before the next level reads them.
+    const scratch = [a[1 - src], b[1 - src]];
     this.cascades.forEach((_, c) => {
       const assemble = Fn(() => {
         const x = instanceIndex.mod(uint(n));
@@ -323,18 +312,16 @@ export class OceanSimulation {
         );
         textureStore(this.derivatives[c], texel, derivatives);
 
-        pyramid
-          ?.element(instanceIndex.add(uint(c * perCascade)))
-          .assign(derivatives);
+        if (OWN_MIPS) scratch[0].element(i).assign(derivatives);
       })().compute(n * n);
 
       this.passes.push(assemble);
     });
 
-    if (!pyramid) return;
+    if (!OWN_MIPS) return;
 
-    for (let level = 1; level <= levels; level++) {
-      const size = sizeAt(level);
+    for (let level = 1; level <= stages; level++) {
+      const size = n >> level;
       const texels = size * size;
       const count = this.cascades.length * texels;
 
@@ -346,12 +333,11 @@ export class OceanSimulation {
           const rest = instanceIndex.mod(uint(texels));
           const x = rest.mod(uint(size));
           const z = rest.div(uint(size));
-          const base = cascade.mul(uint(perCascade));
+          const base = cascade.mul(uint(n * n));
 
           const over = (dx: number, dz: number) =>
-            pyramid.element(
+            scratch[(level - 1) % 2].element(
               base
-                .add(uint(startOf(level - 1)))
                 .add(
                   z
                     .mul(2)
@@ -368,9 +354,8 @@ export class OceanSimulation {
             .mul(0.25)
             .toVar();
 
-          pyramid
-            .element(base.add(uint(startOf(level))).add(rest))
-            .assign(mean);
+          if (level < stages)
+            scratch[level % 2].element(base.add(rest)).assign(mean);
 
           this.derivatives.forEach((derivatives, c) => {
             If(cascade.equal(uint(c)), () => {

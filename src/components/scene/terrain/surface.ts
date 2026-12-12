@@ -80,10 +80,10 @@ function canopySlope(sample, period: number, height: number) {
  */
 export function shadeSurface(
   { landcover, landcoverBounds, detail, tone, airfield }: SurfaceMaps,
-  { world, height, normal, relief, building, kerb, cell }
+  { tile, world, height, normal, relief, building, kerb, cell }
 ) {
   // The aerodrome is grass and paving, whatever the land cover map says.
-  const airport = shadeAirfield(airfield, { world, tone });
+  const airport = shadeAirfield(airfield, { tile, world, tone });
   const open = float(1).sub(airport.field);
 
   // Blotches at two scales: break up edges and vary the tone. Each blends

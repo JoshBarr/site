@@ -1,14 +1,18 @@
 import {
   CompressedTexture,
+  DataArrayTexture,
   DataTexture,
   type Node,
   DoubleSide,
   LinearFilter,
   LinearMipmapLinearFilter,
   MeshLambertNodeMaterial,
+  NearestFilter,
   NoColorSpace,
   PerspectiveCamera,
+  RepeatWrapping,
   RGBAFormat,
+  RGFormat,
   Texture,
   UnsignedByteType,
   Vector2,
@@ -25,6 +29,7 @@ import {
   floor,
   hash,
   instanceIndex,
+  ivec2,
   length,
   log2,
   max,
@@ -39,6 +44,7 @@ import {
   smoothstep,
   sqrt,
   texture,
+  textureLoad,
   time,
   transformNormalToView,
   uniform,
@@ -49,16 +55,26 @@ import {
 } from "three/tsl";
 import { sunDirection } from "../environment";
 import {
+  FOLIAGE_LAYERS,
+  FOLIAGE_SIZE,
+  foliageBytes,
+  SHADE_SCALE,
+} from "./foliage";
+import {
   ALBEDO_SCALE,
   ATLAS_HEIGHT,
+  CUT,
   ATLAS_WIDTH,
   COLUMNS,
   FRAME,
   FRAMES,
+  HULL_BYTES,
   LEVELS,
   ROWS,
 } from "./impostor";
+import bake from "./impostorBake.json";
 import type { TreesManifest } from "./manifest";
+import { LEAFY } from "./models";
 import { decodeTree, treeViewer, treeWind } from "./material";
 import {
   BROAD_UNDER,
@@ -70,7 +86,7 @@ import {
   STEM_ROOT,
   VARIANTS,
 } from "./species";
-import { bakedKinds } from "./speciesOf";
+import { bakedKinds, FORCED_KIND } from "./speciesOf";
 import { switchedOff } from "../stats";
 
 // The trees as models of their kinds close by (species.ts) and as
@@ -111,12 +127,53 @@ const CLUMP_FADE = [80, 220];
 /** Mip levels sharper than a frame's texels to the screen's pixels. */
 const LOD_BIAS = -0.5;
 
-/** Cover an impostor's pixel needs to be drawn, close up and at the last level. */
-const CUT = [0.5, 0.3];
-
 /** Where a crown's middle is up each kind of tree, and how deep it is. */
 const CROWN_MIDDLE = [0.65, 0.72, 0.65, 0.7, 0.84, 0.62];
 const CROWN_DEPTH = [0.7, 0.55, 0.7, 0.6, 0.34, 0.7];
+
+/**
+ * Whether the cards are cut to what's drawn on them (impostor.ts
+ * frameHulls): only with `?hulls`. The quads round the frames are a half to
+ * two thirds of them, but on an M1 the trees cost the same cut as whole
+ * where the cards are biggest (1.19 and 1.60 ms against 1.20 and 1.28) and
+ * 0.1 to 0.3 ms more across the harbour, where they're a few pixels each
+ * and there are the most (1.69 and 1.66 against 1.54 and 1.27;
+ * scripts/perf/cost.mjs, 2026-12-12): what the cards cost is how many
+ * there are, and each cut card reads three texels more a corner. Not with
+ * `?off=leafy`: the quads are the baked atlas's, which isn't of those trees.
+ */
+const HULLED =
+  LEAFY &&
+  typeof location !== "undefined" &&
+  new URLSearchParams(location.search).has("hulls");
+
+/**
+ * A card's cut this far outside what's drawn in its frames: of the frame,
+ * for what the eye's angle between frames moves, and this many texels of
+ * the mip level read, for what a level's texels spread.
+ */
+const HULL_MARGIN = 0.03;
+const HULL_TEXELS = 1;
+
+/** The frames' hulls, a corner a texel: a layer a row, four a frame. */
+let hulls: DataTexture | null = null;
+
+function hullMap() {
+  if (hulls) return hulls;
+
+  const bytes = Uint8Array.from(atob(bake.hulls), (c) => c.charCodeAt(0));
+  const width = FRAMES * FRAMES * (HULL_BYTES / 2);
+
+  hulls = new DataTexture(bytes, width, bytes.length / (width * 2));
+  hulls.format = RGFormat;
+  hulls.type = UnsignedByteType;
+  hulls.colorSpace = NoColorSpace;
+  hulls.minFilter = hulls.magFilter = NearestFilter;
+  hulls.generateMipmaps = false;
+  hulls.needsUpdate = true;
+
+  return hulls;
+}
 
 /** Copies of a tree (?treeoctx) stand within this of it, m. */
 const SCATTER = 9;
@@ -195,6 +252,8 @@ export function setAtlas(atlas: AtlasNode, map: Texture) {
  */
 function kindPicker(slim: any, kind: any, baked: boolean) {
   return (values: number[]): Node<"float"> => {
+    if (FORCED_KIND !== null) return float(values[FORCED_KIND]);
+
     if (!baked) {
       return select(
         slim.greaterThan(PINE_FROM),
@@ -283,7 +342,6 @@ export function createOctMaterial(
   const s = sin(spin);
 
   const aspect = byKind(SPECIES.map((species) => species.aspect));
-  const girth = byKind(SPECIES.map((species) => species.girth));
 
   const variant = min(floor(random(9).mul(VARIANTS)), VARIANTS - 1);
 
@@ -296,12 +354,13 @@ export function createOctMaterial(
 
   // The model's a unit tall: stretched to the tree's height, and across to
   // its crown's width.
-  const across = max(radius.div(aspect), 1e-3);
-  const tall = max(height, 1e-3);
+  const girth = byKind(SPECIES.map((species) => species.girth));
+  const across: any = max(radius.div(aspect), 1e-3);
+  const tall: any = max(height, 1e-3);
 
   const centre = decoded.base.add(vec3(scatter.x, tall.mul(0.5), scatter.y));
 
-  // The way to the eye in the model's space: turned back, and unstretched.
+  // The direction to the eye in the model's space.
   const toEye = treeViewer.sub(centre);
 
   const view = normalize(
@@ -326,14 +385,10 @@ export function createOctMaterial(
 
   const facing = axes(view);
 
-  // Where the corner is, from the tree's middle, in the model's space.
-  const place = facing.right
-    .mul(corner.x.mul(girth))
-    .add(facing.up.mul(corner.y.mul(facing.half)));
-
   // The frames about the view: its place in the grid of directions, and the
   // three corners of the half-cell it's in.
-  const above = normalize(vec3(view.x, max(view.y, 0), view.z));
+  // The L1 division below cancels any common scale.
+  const above = vec3(view.x, max(view.y, 0), view.z);
   const folded = above.xz.div(abs(above.x).add(above.y).add(abs(above.z)));
 
   const grid = vec2(folded.x.add(folded.y), folded.x.sub(folded.y))
@@ -366,10 +421,8 @@ export function createOctMaterial(
         },
       ];
 
-  // Where the eye's ray through the corner meets each frame's picture: the
-  // picture as a card through the tree's middle, facing where it was taken
-  // from.
-  const pictures = frames.map(({ frame, weight }) => {
+  // Each frame's own picture: where it was taken from, and its axes.
+  const taken = frames.map(({ frame, weight }) => {
     const unfolded = frame
       .div(FRAMES - 1)
       .mul(2)
@@ -382,8 +435,86 @@ export function createOctMaterial(
       vec3(x, max(float(1).sub(abs(x)).sub(abs(z)), 0), z)
     );
 
-    const { right, up, half } = axes(toward);
+    return { frame, weight, toward, ...axes(toward) };
+  });
 
+  // The mip level the frames are read at: a frame's texels to the pixels
+  // the card covers.
+  const pixel = max(decoded.distance.mul(pixelAngle), 1e-4);
+
+  const covers = sqrt(facing.half.mul(tall).mul(girth.mul(across)))
+    .mul(2)
+    .div(pixel);
+
+  const lod: any = clamp(
+    log2(float(FRAME).div(max(covers, 1))).add(LOD_BIAS),
+    0,
+    LEVELS - 1
+  );
+
+  // The card's cut to what's drawn on it. Most of a frame is clear round
+  // the tree, and a clear pixel is read and thrown away like any other: so
+  // each frame has a quad round what's drawn in it, worked out when the
+  // atlas is baked (impostor.ts frameHulls), and the card's corners are
+  // pulled in to the three frames' quads, whichever reaches furthest out at
+  // each corner, and a little past, since a smaller mip level's texels
+  // spread. A frame's quad is in its own picture's plane; the card faces
+  // the eye, so each corner's taken along the eye's ray onto the card.
+  let shaped: any = corner;
+
+  if (HULLED) {
+    const hulls = hullMap();
+
+    // Which of the card's corners this is, as the hulls number them.
+    const which = select(
+      corner.y.lessThan(0),
+      select(corner.x.lessThan(0), float(0), float(1)),
+      select(corner.x.lessThan(0), float(3), float(2))
+    );
+
+    let outmost: any = vec2(-1, -1);
+
+    for (const { frame, right, up, half } of taken) {
+      const column: any = frame.x.add(frame.y.mul(FRAMES)).mul(4).add(which);
+
+      const read: any = textureLoad(
+        hulls,
+        ivec2(column.toInt(), layer.toInt())
+      );
+
+      // From texels to the card's own -1 to 1.
+      const drawn: any = read.xy.mul((255 / FRAME) * 2).sub(1);
+
+      const there: any = right
+        .mul(drawn.x.mul(girth))
+        .add(up.mul(drawn.y.mul(half)));
+
+      const onCard = vec2(
+        dot(there, facing.right).div(girth),
+        dot(there, facing.up).div(facing.half)
+      );
+
+      // How far out it is the way this corner goes.
+      outmost = max(outmost, onCard.mul(corner));
+    }
+
+    const spread = pow(float(2), lod)
+      .mul(HULL_TEXELS / FRAME)
+      .add(HULL_MARGIN)
+      .mul(2);
+
+    shaped = min(outmost.add(spread), 1).mul(corner);
+  }
+
+  // Where the corner is, from the tree's middle, in the model's space.
+  const place: any = facing.right
+    .mul(shaped.x.mul(girth))
+    .add(facing.up.mul(shaped.y.mul(facing.half)));
+
+  // Where the eye's ray through the corner meets each frame's picture: the
+  // picture as a card through the tree's middle, facing where it was taken
+  // from.
+  const pictures = taken.map(({ frame, weight, toward, right, up, half }) => {
     const met = place.sub(
       view.mul(dot(place, toward).div(max(dot(view, toward), 0.2)))
     );
@@ -403,13 +534,14 @@ export function createOctMaterial(
 
   const lean = treeWind
     .mul(float(0.012).add(gust.mul(0.006)))
-    .mul(max(corner.y, 0).mul(tall).mul(0.15));
+    .mul(max(shaped.y, 0).mul(tall).mul(0.15));
 
-  const stood = vec3(
-    place.x.mul(across).mul(c).sub(place.z.mul(across).mul(s)).add(lean.x),
-    place.y.mul(tall),
-    place.x.mul(across).mul(s).add(place.z.mul(across).mul(c)).add(lean.y)
+  const flat: any = vec2(
+    place.x.mul(across).mul(c).sub(place.z.mul(across).mul(s)),
+    place.x.mul(across).mul(s).add(place.z.mul(across).mul(c))
   );
+
+  const stood = vec3(flat.x.add(lean.x), place.y.mul(tall), flat.y.add(lean.y));
 
   const world = centre.add(stood);
 
@@ -420,20 +552,6 @@ export function createOctMaterial(
   // into the hill behind it.
   material.positionNode = world.add(
     normalize(treeViewer.sub(world)).mul(radius)
-  );
-
-  // The mip level the frames are read at: a frame's texels to the pixels
-  // the card covers.
-  const pixel = max(decoded.distance.mul(pixelAngle), 1e-4);
-
-  const covers = sqrt(facing.half.mul(tall).mul(girth.mul(across)))
-    .mul(2)
-    .div(pixel);
-
-  const lod = clamp(
-    log2(float(FRAME).div(max(covers, 1))).add(LOD_BIAS),
-    0,
-    LEVELS - 1
   );
 
   // Handed to the pixels four at a time: there are only so many varyings.
@@ -485,27 +603,27 @@ export function createOctMaterial(
 
   // The turn (its cosine and sine), the stretch across to up, and the
   // tree's own shade of grey.
-  const own: any = varying(
-    vec4(c, s, across.div(tall), mix(TONE[0], TONE[1], random(6)))
-  );
+  const grey = mix(TONE[0], TONE[1], random(6));
+  const own: any = varying(vec4(c, s, across.div(tall), grey));
 
   // The model's normal out into the world: against the stretch, and turned.
-  const normal = normalize(
-    vec3(
-      nx.mul(own.x).sub(nz.mul(own.y)),
-      ny.mul(own.z),
-      nx.mul(own.y).add(nz.mul(own.x))
-    )
+  const upward = ny.mul(own.z);
+
+  // The rotation below is linear. Normalize once, after turning.
+  const outward = vec3(
+    nx.mul(own.x).sub(nz.mul(own.y)),
+    upward,
+    nx.mul(own.y).add(nz.mul(own.x))
   );
 
-  material.normalNode = transformNormalToView(normal);
+  material.normalNode = transformNormalToView(normalize(outward));
 
   material.colorNode = vec3(mixed.r.div(solid).mul(ALBEDO_SCALE).mul(own.w));
   material.opacityNode = cover;
   material.alphaTestNode = mix(CUT[0], CUT[1], level.div(LEVELS - 1));
 
   // Its shadow: the crown as a ball, a round card turned to the sun.
-  const crownAt = byKind(CROWN_MIDDLE).mul(tall);
+  const crownAt: any = byKind(CROWN_MIDDLE).mul(tall);
   const crownHalf = byKind(CROWN_DEPTH).mul(tall).mul(0.5);
   const level0 = max(length(sunDirection.xz), 1e-4);
   const sunRight = vec3(sunDirection.z, 0, sunDirection.x.negate()).div(level0);
@@ -546,8 +664,9 @@ export function createSpeciesMaterial(manifest: TreesManifest) {
     ({ object }) => object?.userData.aspect ?? 1
   );
 
-  const decoded = decodeTree(manifest, tile, tree, float(0), true);
-  const { base, random, radius, height } = decoded;
+  const decoded = decodeTree(manifest, tile, tree, float(0), "model");
+  const { base, radius, height } = decoded;
+  const values = decoded.values!;
   const across = radius.div(aspect);
   const out = decoded.turned(vec2(at.x, at.z).mul(across));
 
@@ -558,7 +677,7 @@ export function createSpeciesMaterial(manifest: TreesManifest) {
     at.y.mul(height)
   );
 
-  const gust = sin(time.mul(mix(1.1, 1.7, random(4))).add(random(5).mul(6.28)));
+  const gust = sin(time.mul(mix(1.1, 1.7, values.y)).add(values.z.mul(6.28)));
   const reach = paint.y.mul(height).mul(0.15);
 
   const leaned = (by: any) =>
@@ -589,9 +708,175 @@ export function createSpeciesMaterial(manifest: TreesManifest) {
   const wobble = mx_noise_vec3(positionWorld.div(CLUMP_SIZE)).mul(clumps);
   material.normalNode = transformNormalToView(normalize(smooth.add(wobble)));
 
-  const tone = mix(varying(mix(TONE[0], TONE[1], random(6))), 1, bark);
+  const tone = mix(varying(mix(TONE[0], TONE[1], values.w)), 1, bark);
   const albedo: any = varying(paint.x);
   material.colorNode = vec3(albedo.mul(tone));
+
+  return material;
+}
+
+/** The leaves' sprays and the barks (foliage.ts), a layer each. */
+let foliage: DataArrayTexture | null = null;
+
+function foliageMap() {
+  if (foliage) return foliage;
+
+  foliage = new DataArrayTexture(
+    foliageBytes(),
+    FOLIAGE_SIZE,
+    FOLIAGE_SIZE,
+    FOLIAGE_LAYERS
+  );
+  foliage.format = RGFormat;
+  foliage.type = UnsignedByteType;
+  foliage.colorSpace = NoColorSpace;
+  foliage.wrapS = foliage.wrapT = RepeatWrapping;
+  foliage.minFilter = LinearMipmapLinearFilter;
+  foliage.magFilter = LinearFilter;
+  foliage.generateMipmaps = true;
+  foliage.needsUpdate = true;
+
+  return foliage;
+}
+
+/**
+ * The cover a leaf's pixel needs to be drawn, close up and at the near
+ * distance: the pictures' smaller mip levels thin the leaves out, and the
+ * crown with them, unless less will do further off.
+ */
+const LEAF_CUT = [0.42, 0.2];
+const LEAF_CUT_OVER = [15, 150];
+
+/**
+ * The sun reaches this far into a crown before its own leaves shade it: of
+ * the crown's radius, and at least so many metres.
+ */
+const SHADOW_DEPTH = 0.7;
+const SHADOW_DEPTH_MIN = 1.2;
+
+/** A leaf turned from the sun is lit this much of one turned to it. */
+const LEAF_THROUGH = 0.45;
+
+/** A spray's tip flutters this far in a fresh wind, of the tree's height. */
+const FLUTTER = 0.006;
+
+/**
+ * The default close models (leafy.ts), in createSpeciesMaterial's
+ * place: stems wrapped in bark and cards of leaves cut out of their sprays'
+ * pictures, seen from both sides. `userData.aspect` is the model's own
+ * crown radius for a tree a unit tall.
+ */
+export function createLeafyMaterial(manifest: TreesManifest) {
+  const tile = attribute("treeTile", "vec4");
+  const tree = attribute("tree", "vec4");
+  const at: any = attribute("at", "vec3");
+  const facing: any = attribute("facing", "vec3");
+  // Albedo; sway; flutter.
+  const paint: any = attribute("paint", "vec3");
+  // u, v and the layer of its picture.
+  const skin: any = attribute("skin", "vec3");
+
+  const aspect = uniform(1).onObjectUpdate(
+    ({ object }) => object?.userData.aspect ?? 1
+  );
+
+  const decoded = decodeTree(manifest, tile, tree, float(0), "model");
+  const { base, radius, height } = decoded;
+  const values = decoded.values!;
+  const across = radius.div(aspect);
+  const out = decoded.turned(vec2(at.x, at.z).mul(across));
+
+  // Below the ground, the stems run down a fixed way whatever the tree.
+  const up: any = select(
+    at.y.lessThan(0),
+    at.y.mul(SINK / STEM_ROOT).mul(min(height, 1)),
+    at.y.mul(height)
+  );
+
+  const gust = sin(time.mul(mix(1.1, 1.7, values.y)).add(values.z.mul(6.28)));
+  const reach = paint.y.mul(height).mul(0.15);
+
+  // Each spray's tip trembles by itself, more the harder it blows.
+  const tremble = sin(
+    time.mul(4.3).add(at.x.mul(61)).add(at.z.mul(47)).add(at.y.mul(53))
+  )
+    .mul(paint.z)
+    .mul(height)
+    .mul(FLUTTER)
+    .mul(clamp(length(treeWind).div(8), 0.15, 1.6));
+
+  const leaned = (by: any, lifted: any) =>
+    base.add(vec3(out.x.add(by.x), up.add(lifted), out.y.add(by.y)));
+
+  const material = new MeshLambertNodeMaterial();
+
+  material.positionNode = leaned(
+    treeWind.mul(float(0.012).add(gust.mul(0.006))).mul(reach),
+    tremble
+  );
+  // Shadows lean without the sway (as material.ts). The leaves' are cast
+  // from further down the sun's rays than the leaves are: a crown of cards
+  // is full of holes, and the shadow map's texels are a spray's size, so
+  // as they stand each leaf would be in the shade of the ones beside it
+  // and the whole crown dark on its sunny side. Moved, the crown's lit
+  // that far into it, and its shadow on the ground is where it was, near
+  // enough.
+  const leaf = skin.z.lessThan(SPECIES.length - 0.5);
+
+  material.castShadowPositionNode = leaned(
+    treeWind.mul(0.012).mul(reach),
+    float(0)
+  ).sub(
+    sunDirection.mul(
+      select(leaf, max(radius.mul(SHADOW_DEPTH), SHADOW_DEPTH_MIN), float(0))
+    )
+  );
+
+  const round = decoded.turned(vec2(facing.x, facing.z));
+
+  // A card's lit by the way it's taken to face whichever side it's seen
+  // from: a leaf on the crown's far side, seen through it, is in the shade
+  // the crown's far side is in. Not all the way: a leaf lets light through,
+  // so one turned from the sun is lit as if it were turned a little to it.
+  const outward: any = normalize(
+    varying(vec3(round.x, facing.y.mul(across).div(max(height, 1e-3)), round.y))
+  );
+
+  const toSun = dot(outward, sunDirection);
+
+  const where: any = varying(skin);
+
+  const through = select(
+    where.z.lessThan(SPECIES.length - 0.5),
+    float(1 + LEAF_THROUGH),
+    float(0)
+  );
+
+  material.normalNode = transformNormalToView(
+    normalize(outward.sub(sunDirection.mul(min(toSun, 0).mul(through))))
+  );
+
+  const picture = texture(foliageMap(), where.xy).depth(where.z);
+  const bark = where.z.greaterThan(SPECIES.length - 0.5);
+
+  const tone = select(bark, float(1), varying(mix(TONE[0], TONE[1], values.w)));
+
+  const albedo: any = varying(paint.x);
+
+  material.colorNode = vec3(albedo.mul(tone).mul(picture.r.mul(SHADE_SCALE)));
+
+  const cut = varying(
+    mix(
+      LEAF_CUT[0],
+      LEAF_CUT[1],
+      smoothstep(LEAF_CUT_OVER[0], LEAF_CUT_OVER[1], decoded.distance)
+    )
+  );
+
+  material.opacityNode = picture.g;
+  material.alphaTestNode = cut;
+  material.maskShadowNode = picture.g.greaterThan(cut);
+  material.side = DoubleSide;
 
   return material;
 }

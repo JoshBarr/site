@@ -334,6 +334,13 @@ export class TileCache {
 
   /** Call once per frame after all `use`/`request` calls. */
   update() {
+    if (!this.wanted.size) {
+      this.waiting = 0;
+      this.frame++;
+
+      return;
+    }
+
     const queue = [...this.wanted.values()].sort(
       (a, b) => a.priority - b.priority
     );

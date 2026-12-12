@@ -5,7 +5,8 @@ import { icosphere } from "./icosphere";
 // unit tall on the origin: the crown's clumps of foliage as lumpy balls, and
 // the trunk and stems under them. One model serves three ways: close up, a
 // plainer one further off, and a fine one that's only ever drawn into the
-// impostors' atlas (impostor.ts), for every tree past those.
+// impostors' atlas (impostor.ts), for every tree past those. By default
+// they're leafy.ts's instead, of branches and leaves (models.ts chooses).
 //
 // The kinds are the trees Wellington's hills and streets are mostly made of,
 // by the council's and the Botanical Society's accounts, not by a count:
@@ -18,16 +19,34 @@ import { icosphere } from "./icosphere";
 // the rest by name. Otherwise a tree's the kind its proportions fit: tall
 // and narrow a pine, wider than it's tall a pōhutukawa, the rest māhoe.
 
-export type Detail = "close" | "mid" | "bake";
+/** "far" is the leafy trees' third; these trees' is their "mid". */
+export type Detail = "close" | "mid" | "far" | "bake";
+
+/** A model's `skin` layer where it has no picture: all one tone. */
+export const PLAIN = -1;
 
 export interface TreeModel {
   /** x, y, z per vertex. */
   at: Float32Array;
   /** Its normal. */
   facing: Float32Array;
-  /** Albedo with the crown's own shade in it; sway, 0..1; 1 on bark. */
+  /**
+   * Albedo with the crown's own shade in it; sway, 0..1; and 1 on bark, or
+   * on the leafy trees how far it flutters by itself, 1 at a spray's tip.
+   */
   paint: Float32Array;
+  /**
+   * Where it is in its picture, u and v, and the picture's layer
+   * (foliage.ts): the leafy trees', and `PLAIN` on these.
+   */
+  skin: Float32Array;
   index: Uint32Array;
+  /**
+   * How many of `index` are faces seen from outside only: all of them
+   * here, and on the leafy trees the stems', the rest being the leaves'
+   * cards, seen from both sides.
+   */
+  solid: number;
 }
 
 export interface Species {
@@ -442,8 +461,8 @@ function norfolk(random: () => number): Plan {
 const PLANS = [mahoe, pine, pohutukawa, kanuka, fern, norfolk];
 
 /** Splits of a clump's faces, and sides of a stem, at each detail. */
-const SPLITS: Record<Detail, number> = { close: 1, mid: 0, bake: 3 };
-const SIDES: Record<Detail, number> = { close: 5, mid: 3, bake: 8 };
+const SPLITS: Record<Detail, number> = { close: 1, mid: 0, far: 0, bake: 3 };
+const SIDES: Record<Detail, number> = { close: 5, mid: 3, far: 3, bake: 8 };
 
 /** A clump's radius in a direction, as a multiple: lumpy, the same at any detail. */
 function lump(x: number, y: number, z: number, seed: number) {
@@ -462,7 +481,7 @@ function lump(x: number, y: number, z: number, seed: number) {
  * leaves' worth of roughness worked into its surface and shading, which the
  * others leave to the shader or do without.
  */
-export function buildTree(
+export function lumpyTree(
   kind: number,
   variant: number,
   detail: Detail
@@ -593,7 +612,9 @@ export function buildTree(
     at: new Float32Array(at),
     facing: new Float32Array(facing),
     paint: new Float32Array(paint),
+    skin: new Float32Array(at.length).fill(PLAIN),
     index: new Uint32Array(index),
+    solid: index.length,
   };
 }
 

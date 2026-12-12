@@ -372,22 +372,35 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
   const spread = aboveGround.mul(UPLIGHT_SPREAD).add(UPLIGHT_WIDTH);
   const offset = fract(along).sub(0.5).mul(UPLIGHT_SPACING).div(spread);
 
-  const pools = mix(
-    exp(offset.mul(offset).negate()),
-    min(spread.mul(Math.sqrt(Math.PI) / UPLIGHT_SPACING), 1),
-    smoothstep(0.15, 0.4, fwidth(along))
-  );
+  const walls = Fn(() => {
+    // Evaluate derivatives before branching on the wall's lighting.
+    const footprint = fwidth(along).toVar();
+    const light = float(0).toVar();
 
-  const flood = hero.flood
-    .mul(pools)
-    .mul(exp(max(aboveGround, 0).div(hero.reach).negate()))
-    .add(
-      venue.flood
-        .mul(pools)
-        .mul(exp(max(aboveGround, 0).div(VENUE_REACH).negate()))
-    )
-    .mul(upright)
-    .add(hero.crown.add(venue.crown).mul(roof));
+    If(hero.flood.greaterThan(0).or(venue.flood.greaterThan(0)), () => {
+      const pools = mix(
+        exp(offset.mul(offset).negate()),
+        min(spread.mul(Math.sqrt(Math.PI) / UPLIGHT_SPACING), 1),
+        smoothstep(0.15, 0.4, footprint)
+      );
+
+      light.assign(
+        hero.flood
+          .mul(pools)
+          .mul(exp(max(aboveGround, 0).div(hero.reach).negate()))
+          .add(
+            venue.flood
+              .mul(pools)
+              .mul(exp(max(aboveGround, 0).div(VENUE_REACH).negate()))
+          )
+          .mul(upright)
+      );
+    });
+
+    return light;
+  })();
+
+  const flood = walls.add(hero.crown.add(venue.crown).mul(roof));
 
   // Floodlights come on at dusk, ahead of most windows. By day none of it
   // shows, so it's skipped: about 0.45 ms at 2160x1350 on an M1. The branch

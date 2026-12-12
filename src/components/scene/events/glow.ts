@@ -4,7 +4,16 @@ import {
   RedFormat,
   UnsignedByteType,
 } from "three/webgpu";
-import { int, texture, uniformArray, vec2 } from "three/tsl";
+import {
+  Fn,
+  If,
+  int,
+  texture,
+  uniform,
+  uniformArray,
+  vec2,
+  vec3,
+} from "three/tsl";
 import type { Node } from "three/webgpu";
 import type { VenueKey } from "../../../lib/events";
 import { covers } from "../buildings/floodlights";
@@ -34,6 +43,7 @@ const windows = uniformArray(unlit(), "float");
 
 /** Light on each venue's roof, times its albedo. */
 const crown = uniformArray(unlit(), "float");
+const active = uniform(0);
 
 export interface VenueLighting {
   flood: number;
@@ -46,6 +56,10 @@ export function lightVenue(venue: VenueKey, lighting: VenueLighting) {
   const slot = SLOTS.get(venue);
 
   if (slot === undefined) return;
+
+  const was = flood.array[slot] || windows.array[slot] || crown.array[slot];
+  const now = lighting.flood || lighting.windows || lighting.crown;
+  active.value += Number(Boolean(now)) - Number(Boolean(was));
 
   flood.array[slot] = lighting.flood;
   windows.array[slot] = lighting.windows;
@@ -122,11 +136,19 @@ export function createVenueGlow([e0, n0]: readonly number[]) {
     // Floats: three's types lose that for an array's elements.
     const element = (array: typeof flood): any => array.element(slot);
 
-    return {
-      flood: element(flood),
-      windows: element(windows),
-      crown: element(crown),
-    };
+    // The branch is uniform across the frame, so the map's implicit
+    // derivatives are available when an event is active.
+    const light: any = Fn(() => {
+      const out = vec3(0).toVar();
+
+      If(active.greaterThan(0), () => {
+        out.assign(vec3(element(flood), element(windows), element(crown)));
+      });
+
+      return out;
+    })();
+
+    return { flood: light.x, windows: light.y, crown: light.z };
   };
 
   return { lookup, map };

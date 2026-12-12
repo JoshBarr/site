@@ -98,7 +98,8 @@ export function drawnShare(distance: number) {
 
 /**
  * One tree from its packed record: where it stands, how big, its random
- * numbers and its crown's proportions. `tile` is (minX, minZ, size, count);
+ * numbers and its crown's proportions. `tile` is (minX, minZ, size, count)
+ * with the sine of the rotation in place of count for near models;
  * `rank` its place in the tile's order, 0..1, or 0 to keep it whatever the
  * distance (near trees are all inside the full distance).
  */
@@ -107,7 +108,7 @@ export function decodeTree(
   tile: any,
   tree: any,
   rank: any,
-  near: boolean
+  near: boolean | "model"
 ) {
   const x = tile.x.add(tree.x.mul(tile.z));
   const z = tile.y.add(tree.y.mul(tile.z));
@@ -144,9 +145,16 @@ export function decodeTree(
   const inside = distance.lessThan(treeNearDistance);
   // Each tree is drawn by one of the two levels.
   const ours = select(inside, float(near ? 1 : 0), float(near ? 0 : 1));
-  const kept = smoothstep(drawn, drawn.mul(0.8), rank).mul(ours);
-  // The ones left grow to cover for the rest.
+  // Where every tree's drawn, none of them shrink: the edge they shrink
+  // under is past the last of them by the time the thinning's a little way
+  // off, so a tile's last trees don't stand small until they're models.
+  const ratio = treeFullDistance.div(max(distance, 1));
+  const edge = drawn.mul(clamp(ratio.mul(ratio), 1, 1.25));
+  const kept = smoothstep(edge, edge.mul(0.8), rank).mul(ours);
+
+  // Enlarge the remaining trees slightly as the forest thins.
   const fill = clamp(pow(max(drawn, 1e-3), -0.2), 1, FILL_MAX).mul(kept);
+
   radius = radius.mul(fill);
   height = height.mul(fill);
 
@@ -166,12 +174,15 @@ export function decodeTree(
   const crownBase = height.sub(depth);
   const trunkRadius = clamp(height.mul(0.025), 0.12, 0.6).mul(kept);
 
+  // NearSpecies supplies these per instance. The far cards and the
+  // older lobed models still derive theirs from the packed record.
+  const values = near === "model" ? attribute("treeRandom", "vec4") : null;
   const turn = random(3).mul(Math.PI * 2);
 
   /** A horizontal (x, z) turned by the tree's own random turn. */
   const turned = (v: any) => {
-    const c = cos(turn);
-    const s = sin(turn);
+    const c = values ? values.x : cos(turn);
+    const s = values ? tile.w : sin(turn);
 
     return vec2(v.x.mul(c).sub(v.y.mul(s)), v.x.mul(s).add(v.y.mul(c)));
   };
@@ -190,6 +201,7 @@ export function decodeTree(
     seed,
     random,
     turn,
+    values,
     turned,
   };
 }

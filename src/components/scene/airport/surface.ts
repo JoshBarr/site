@@ -340,14 +340,24 @@ function endMarkings(
  */
 export function shadeAirfield(
   maps: AirfieldMaps,
-  { world, tone }: { world: any; tone: Texture }
+  { tile, world, tone }: { tile: any; world: any; tone: Texture }
 ) {
-  // Field, paved, albedo and mowing; none of it out of view. The branch is
-  // on a uniform, so the derivatives inside are allowed.
+  // Branch on the whole terrain patch, never on an individual pixel.
+  // Every vertex (including skirts) carries the same origin and size, so
+  // neighbouring lanes used for derivatives take the same path. Allow
+  // the same filtering and stopway margin as the view test.
+  const [x, z, width, height] = maps.bounds;
+
+  const overlaps = tile.x
+    .lessThanEqual(x + width + MARGIN)
+    .and(tile.y.lessThanEqual(z + height + MARGIN))
+    .and(tile.x.add(tile.z).greaterThanEqual(x - MARGIN))
+    .and(tile.y.add(tile.z).greaterThanEqual(z - MARGIN));
+
   const shaded = Fn(() => {
     const out = vec4(0, 0, 0, 1).toVar();
 
-    If(maps.shown.greaterThan(0), () => {
+    If(maps.shown.greaterThan(0).and(overlaps), () => {
       const { field, paved, albedo, mowing } = shadeInView(maps, {
         world,
         tone,

@@ -24,7 +24,6 @@ import {
   uniform,
   uniformArray,
   uv,
-  vec2,
   vec3,
   vec4,
 } from "three/tsl";
@@ -68,14 +67,24 @@ const far = uniform(80000);
 const BLUR_TAPS = 64;
 const GOLDEN_ANGLE = 2.39996323;
 
-const SPIRAL = Array.from({ length: 80 }, (_, i) => {
-  const r = Math.sqrt(i / 80);
+function spiral(i: number, r: number) {
   const angle = i * GOLDEN_ANGLE;
 
   return new Vector2(r * Math.cos(angle), r * Math.sin(angle));
-});
+}
 
-const bokehTaps = uniformArray(SPIRAL.filter((_, i) => i % 5 === 0));
+// The centre already seeds the maximum. Keep the original 15 positions.
+const bokehTaps = uniformArray(
+  Array.from({ length: 15 }, (_, i) =>
+    spiral((i + 1) * 5, Math.sqrt((i + 1) / 16))
+  )
+);
+
+// The variable blur changes only the scale and how far along the spiral
+// to read. Precompute the angle and the numerator of each radius.
+const blurTaps = uniformArray(
+  Array.from({ length: BLUR_TAPS }, (_, i) => spiral(i, Math.sqrt(i + 0.5)))
+);
 
 /**
  * The blur's taps go by the disc's area: all of them only at the largest
@@ -341,23 +350,13 @@ export function depthOfField(color, depth, keep: Keep) {
           : min(amount.mul(amount).mul(BLUR_TAPS).add(FEWEST_TAPS), BLUR_TAPS)
       ).toVar();
 
-      // Vogel's spiral for however many taps: each a golden angle on from
-      // the last, turned by hand rather than by sin and cos.
-      const turn = vec2(Math.cos(GOLDEN_ANGLE), Math.sin(GOLDEN_ANGLE));
-      const toward = vec2(1, 0).toVar();
+      const scale = step.div(sqrt(float(count))).toVar();
 
       Loop(
         { start: int(0), end: count, type: "int", condition: "<" },
         ({ i }) => {
-          const r = sqrt(float(i).add(0.5).div(float(count)));
-
-          sum.addAssign(half.sample(at.add(step.mul(toward).mul(r))).rgb);
-          toward.assign(
-            vec2(
-              toward.x.mul(turn.x).sub(toward.y.mul(turn.y)),
-              toward.x.mul(turn.y).add(toward.y.mul(turn.x))
-            )
-          );
+          const tap: any = blurTaps.element(i);
+          sum.addAssign(half.sample(at.add(scale.mul(tap))).rgb);
         }
       );
 

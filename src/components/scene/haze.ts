@@ -54,10 +54,7 @@ export function hazeDensityForVisibility(visibility: number) {
 }
 
 /** Optical depth of the haze along a straight path between two points. */
-function hazeDepth(from, to) {
-  const length = to.sub(from).length();
-  const h0 = max(from.y, 0);
-  const h1 = max(to.y, 0);
+function hazeDepth(h0, h1, length, density) {
   // ∫ σ0·exp(-h/H) ds along the path, in closed form. k → 0 is a level path.
   const k = h1.sub(h0).div(hazeHeight);
 
@@ -67,10 +64,7 @@ function hazeDepth(from, to) {
     float(1).sub(exp(k.negate())).div(k)
   );
 
-  return hazeDensity
-    .mul(length)
-    .mul(exp(h0.negate().div(hazeHeight)))
-    .mul(ratio);
+  return density.mul(length).mul(ratio);
 }
 
 /**
@@ -86,7 +80,24 @@ export function edgeFade(xz, rootSize: number) {
 
 /** Fraction of light from `to` that reaches `from` through the haze. */
 export function hazeTransmittance(from, to) {
-  return exp(hazeDepth(from, to).negate());
+  const h0 = max(from.y, 0);
+  const density = hazeDensity.mul(exp(h0.negate().div(hazeHeight)));
+
+  return exp(
+    hazeDepth(h0, max(to.y, 0), to.sub(from).length(), density).negate()
+  );
+}
+
+/** For many samples along a unit ray, with the length already known. */
+export function hazeAlongRay(start, rise) {
+  const h0 = max(start, 0).toVar();
+  const density = hazeDensity.mul(exp(h0.negate().div(hazeHeight))).toVar();
+
+  return (length) => {
+    const h1 = max(start.add(rise.mul(length)), 0);
+
+    return exp(hazeDepth(h0, h1, length, density).negate());
+  };
 }
 
 /**

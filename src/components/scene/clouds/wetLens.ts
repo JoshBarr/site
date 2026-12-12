@@ -141,6 +141,7 @@ function createField() {
     depthTest: false,
     depthWrite: false,
     side: DoubleSide,
+    forceSinglePass: true,
   });
 
   // Summed as they are, signs and all.
@@ -260,6 +261,7 @@ function createThreads(quad: PlaneGeometry, like: MeshBasicNodeMaterial) {
     depthTest: false,
     depthWrite: false,
     side: DoubleSide,
+    forceSinglePass: true,
   });
 
   material.blending = like.blending;

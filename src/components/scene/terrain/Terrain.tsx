@@ -194,19 +194,35 @@ function bspline(f) {
  */
 function createPatchGeometry(n: number) {
   const row = n + 1;
-  const positions: number[] = [];
-  const indices: number[] = [];
+  // Write directly into the GPU upload buffers. The shadow grid alone
+  // has nearly 400,000 indices, including the four skirts.
+  const skirtStart = row * row;
+  const vertices = skirtStart + 4 * n + 1;
+  const positions = new Float32Array(vertices * 3);
+  const Index = vertices > 65535 ? Uint32Array : Uint16Array;
+  const indices = new Index((n * n + 4 * n) * 6);
+  let v = 0;
+  let k = 0;
+
+  const triangle = (a: number, b: number, c: number) => {
+    indices[k++] = a;
+    indices[k++] = b;
+    indices[k++] = c;
+  };
 
   for (let j = 0; j <= n; j++) {
     for (let i = 0; i <= n; i++) {
-      positions.push(i / n, 0, j / n);
+      positions[v++] = i / n;
+      positions[v++] = 0;
+      positions[v++] = j / n;
     }
   }
 
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const a = j * row + i;
-      indices.push(a, a + row, a + 1, a + 1, a + row, a + row + 1);
+      triangle(a, a + row, a + 1);
+      triangle(a + 1, a + row, a + row + 1);
     }
   }
 
@@ -222,26 +238,20 @@ function createPatchGeometry(n: number) {
   for (let j = n; j > 0; j--) perimeter.push(j * row);
   perimeter.push(0);
 
-  const skirtStart = positions.length / 3;
-
   for (const top of perimeter) {
-    positions.push(positions[top * 3], -1, positions[top * 3 + 2]);
+    positions[v++] = positions[top * 3];
+    positions[v++] = -1;
+    positions[v++] = positions[top * 3 + 2];
   }
 
-  for (let k = 0; k < perimeter.length - 1; k++) {
-    const a = perimeter[k];
-    const b = perimeter[k + 1];
-    const c = skirtStart + k;
-    const d = skirtStart + k + 1;
-    indices.push(a, b, c, b, d, c);
+  for (let i = 0; i < perimeter.length - 1; i++) {
+    triangle(perimeter[i], perimeter[i + 1], skirtStart + i);
+    triangle(perimeter[i + 1], skirtStart + i + 1, skirtStart + i);
   }
 
   const geometry = new InstancedBufferGeometry();
-  geometry.setAttribute(
-    "position",
-    new BufferAttribute(new Float32Array(positions), 3)
-  );
-  geometry.setIndex(indices);
+  geometry.setAttribute("position", new BufferAttribute(positions, 3));
+  geometry.setIndex(new BufferAttribute(indices, 1));
 
   return geometry;
 }
@@ -261,12 +271,14 @@ function createMaterial(
     smooth,
     gridSize,
     sink = 0,
+    shadowOnly = false,
     surface,
     coverUnderSea = false,
   }: {
     smooth: boolean;
     gridSize: number;
     sink?: number;
+    shadowOnly?: boolean;
     /** The ground cover's worked out under the sea too (see below). */
     coverUnderSea?: boolean;
     /** Ground cover; stand-ins without it get flat tones. */
@@ -303,9 +315,9 @@ function createMaterial(
    * Heights are split across two bytes, which the GPU can't filter, so this
    * filters by hand.
    */
-  const sample = (t) => {
+  const sample = (t, aligned: boolean) => {
     const i = floor(t);
-    const f = t.sub(i);
+    const f = aligned ? vec2(0) : t.sub(i);
     const x = bspline(f.x);
     const z = bspline(f.y);
 
@@ -313,9 +325,9 @@ function createMaterial(
     let gradientX: any = float(0);
     let gradientZ: any = float(0);
 
-    for (let j = 0; j < 4; j++) {
+    for (let j = 0; j < (aligned ? 3 : 4); j++) {
       const at = (k: number) => load(i.add(vec2(k, j - 1)));
-      const row = vec4(at(-1), at(0), at(1), at(2));
+      const row = vec4(at(-1), at(0), at(1), aligned ? float(0) : at(2));
       const wz = z.weights[COMPONENTS[j]];
       const across = dot(row, x.weights);
       height = height.add(across.mul(wz));
@@ -323,7 +335,7 @@ function createMaterial(
       gradientZ = gradientZ.add(across.mul(z.derivatives[COMPONENTS[j]]));
     }
 
-    return { height, gradientX, gradientZ };
+    return vec3(height, gradientX, gradientZ);
   };
 
   const sampleBilinear = (t) => {
@@ -343,13 +355,51 @@ function createMaterial(
 
   const size = tileA.z;
 
-  const sampled = smooth ? sample(texel) : sampleBilinear(texel);
+  // At integral coordinates the fourth weight AND its derivative are
+  // zero on both axes. Most patches land on the data grid, but patches
+  // borrowing an ancestor while streaming can land between samples.
+  const cubic = Fn(() => {
+    const result = vec3(0).toVar();
+    const cell = floor(texel);
+    If(texel.x.equal(cell.x).and(texel.y.equal(cell.y)), () => {
+      result.assign(sample(texel, true));
+    }).Else(() => {
+      result.assign(sample(texel, false));
+    });
+
+    return result;
+  });
 
   // Sampled once per vertex and interpolated: the pixels' shading would
   // otherwise read all of the filter's taps again for each of them.
-  const height: any = varying(sampled.height);
-  const gradientX: any = varying(sampled.gradientX);
-  const gradientZ: any = varying(sampled.gradientZ);
+  const bilinear = sampleBilinear(texel);
+
+  const sampled: any = varying(
+    smooth
+      ? cubic()
+      : vec3(bilinear.height, bilinear.gradientX, bilinear.gradientZ)
+  );
+
+  // The shadow pass needs no slopes. A resident full tile maps every
+  // caster vertex to one sample, including the skirts. While streaming,
+  // a patch borrowing an ancestor still needs bilinear interpolation.
+  const casterHeight = Fn(() => {
+    const y = float(0).toVar();
+
+    If(tileB.z.equal(1), () => {
+      y.assign(load(texel));
+    }).Else(() => {
+      y.assign(bilinear.height);
+    });
+
+    return y;
+  });
+
+  const height =
+    shadowOnly && gridSize === tileCells ? casterHeight() : sampled.x;
+
+  const gradientX = sampled.y;
+  const gradientZ = sampled.z;
 
   // Skirts drop a little below the patch to hide cracks.
   const skirt = positionGeometry.y.mul(size).mul(0.05);
@@ -371,13 +421,22 @@ function createMaterial(
   // land's too, and here it's under the sea.
   const [farLandEast] = nztmToWorld(index.manifest, FAR_LAND_EAST, 0);
 
-  const sunk = switchedOff("farland")
-    ? surfaceHeight
-    : east
-        .lessThan(farLandEast)
-        .select(min(surfaceHeight, -SUNK), surfaceHeight);
+  // Build the filtered height before the branch. A select with the
+  // height in both arms emitted the full filter in each arm, then again
+  // outside the branch for the fragment varying.
+  const farLand = !switchedOff("farland");
 
-  material.positionNode = vec3(east, sunk, tileA.y.add(local.y.mul(size)));
+  material.positionNode = Fn(() => {
+    const y = surfaceHeight.toVar();
+
+    if (farLand) {
+      If(east.lessThan(farLandEast), () => {
+        y.assign(min(y, -SUNK));
+      });
+    }
+
+    return vec3(east, y, tileA.y.add(local.y.mul(size)));
+  })();
 
   // Gradient is per texel; the source tile's samples are this many metres apart.
   const cell = size.div(tileB.z).div(tileCells);
@@ -455,6 +514,7 @@ function createMaterial(
 
   const cover = () =>
     shadeSurface(surface, {
+      tile: tileA,
       world,
       height,
       normal,
@@ -786,6 +846,7 @@ export function Terrain({
         smooth: false,
         gridSize: SHADOW_CASTER.gridSize,
         sink: 0.3,
+        shadowOnly: true,
       })
     );
 

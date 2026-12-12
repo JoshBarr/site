@@ -6,6 +6,7 @@ import {
   NodeFrame,
   NodeMaterial,
   NodeUpdateType,
+  PerspectiveCamera,
   QuadMesh,
   RendererUtils,
   RenderTarget,
@@ -13,6 +14,7 @@ import {
 } from "three/webgpu";
 import {
   Fn,
+  If,
   bool,
   float,
   getScreenPosition,
@@ -215,6 +217,7 @@ class CloudHistoryNode extends Node {
   private texel = uniform(new Vector2());
   /** 1 when there's no history to blend: the first frame, or a resize. */
   private reset = uniform(1);
+  private stationary = uniform(0);
   /** 0..1, how still the camera's been (see STILL). */
   private still = uniform(0);
   private previousWorld = new Matrix4();
@@ -262,87 +265,111 @@ class CloudHistoryNode extends Node {
         ? screenUV.sub(sub.sub(0.5).mul(this.texel).mul(0.5))
         : screenUV;
 
-      const marched = march.sample(centre);
+      const marched = march.sample(centre).toVar();
       const fresh = sub ? own.select(marched, march.sample(around)) : marched;
 
-      // Kept within what the neighbourhood shows now, so cloud that's moved
-      // or been uncovered doesn't leave a ghost.
-      const low3 = marched.toVar();
-      const high3 = marched.toVar();
-      const nearest = distance.sample(sub ? centre : around).r.toVar();
+      const resolved = fresh.toVar();
 
-      for (const [x, y] of [
-        [-1, -1],
-        [0, -1],
-        [1, -1],
-        [-1, 0],
-        [1, 0],
-        [-1, 1],
-        [0, 1],
-        [1, 1],
-      ]) {
-        const beside = centre.add(vec2(x, y).mul(this.texel));
-        const tap = march.sample(beside);
-        low3.assign(min(low3, tap));
-        high3.assign(max(high3, tap));
+      If(this.reset.equal(0), () => {
+        // Kept within what the neighbourhood shows now, so cloud that's moved
+        // or been uncovered doesn't leave a ghost.
+        const low3 = marched.toVar();
+        const high3 = marched.toVar();
 
-        // A quarter march's pixel may be one beside the cloud's edge, not on
-        // it: the nearest cloud of those next to it, which is the edge that
-        // would smear.
-        if (sub && x * y === 0) {
-          nearest.assign(min(nearest, distance.sample(beside).r));
+        for (const [x, y] of [
+          [-1, -1],
+          [0, -1],
+          [1, -1],
+          [-1, 0],
+          [1, 0],
+          [-1, 1],
+          [0, 1],
+          [1, 1],
+        ]) {
+          const beside = centre.add(vec2(x, y).mul(this.texel));
+          const tap = march.sample(beside);
+          low3.assign(min(low3, tap));
+          high3.assign(max(high3, tap));
         }
-      }
 
-      // Where this pixel's cloud was last frame: along its ray, as far off
-      // as the march found it. As the camera moves, near and far cloud slide
-      // across the screen at different rates, so a guess at the distance
-      // smears it.
-      const view = getViewPosition(screenUV, float(0.5), projectionInverse);
-      const direction = normalize(cameraWorld.mul(vec4(view, 0)).xyz);
-      const far = nearest.clamp(NEAREST, FARTHEST);
-      const point = cameraPosition.add(direction.mul(far));
+        const history = vec4(0).toVar();
 
-      const before = getScreenPosition(
-        this.previousView.mul(vec4(point, 1)).xyz,
-        this.previousProjection
-      );
+        const weight = (
+          sub ? own.select(float(OWN_BLEND), float(REST_BLEND)) : float(BLEND)
+        ).toVar();
 
-      // Read along a curve: a quarter march renews a pixel too seldom to
-      // undo the blur of reading the history between pixels as it moves.
-      const kept = sub
-        ? sharp(this.history, before, this.texel.mul(0.5))
-        : this.history.sample(before);
+        // The exact same ray projects to this texel's centre at every
+        // distance. At the centre Catmull-Rom has just one nonzero tap.
+        If(this.stationary.greaterThan(0), () => {
+          history.assign(this.history.sample(screenUV));
+        }).Else(() => {
+          const nearest = distance.sample(sub ? centre : around).r.toVar();
 
-      const bounded = kept.clamp(low3, high3);
-      let past: any = bounded;
+          // Nearest of the four adjacent blocks as well, to avoid smearing edges.
+          if (sub) {
+            for (const [x, y] of [
+              [0, -1],
+              [-1, 0],
+              [1, 0],
+              [0, 1],
+            ]) {
+              const beside = centre.add(vec2(x, y).mul(this.texel));
+              nearest.assign(min(nearest, distance.sample(beside).r));
+            }
+          }
 
-      if (held) {
-        // The history holds more cloud than any of the marches around it
-        // found this frame, and the scene's not in front of where it'd be.
-        const missed = kept.a
-          .lessThan(low3.a)
-          .and(distance.sample(centre).g.greaterThan(0.5));
+          // Where this pixel's cloud was last frame: along its ray, as far off
+          // as the march found it. As the camera moves, near and far cloud slide
+          // across the screen at different rates, so a guess at the distance
+          // smears it.
+          const view = getViewPosition(screenUV, float(0.5), projectionInverse);
+          const direction = normalize(cameraWorld.mul(vec4(view, 0)).xyz);
+          const far = nearest.clamp(NEAREST, FARTHEST);
+          const point = cameraPosition.add(direction.mul(far));
 
-        past = mix(
-          kept,
-          bounded,
-          missed.select(mix(1, STILL_BOUND, this.still), 1)
-        );
-      }
+          const before = getScreenPosition(
+            this.previousView.mul(vec4(point, 1)).xyz,
+            this.previousProjection
+          );
 
-      const onScreen = before
-        .greaterThanEqual(vec2(0))
-        .all()
-        .and(before.lessThanEqual(vec2(1)).all());
+          // Read along a curve: a quarter march renews a pixel too seldom to
+          // undo the blur of reading the history between pixels as it moves.
+          history.assign(
+            sub
+              ? sharp(this.history, before, this.texel.mul(0.5))
+              : this.history.sample(before)
+          );
 
-      const blend = sub
-        ? own.select(float(OWN_BLEND), float(REST_BLEND))
-        : float(BLEND);
+          const onScreen = before
+            .greaterThanEqual(vec2(0))
+            .all()
+            .and(before.lessThanEqual(vec2(1)).all());
 
-      const weight = onScreen.select(max(this.reset, blend), float(1));
+          weight.assign(onScreen.select(weight, float(1)));
+        });
 
-      return mix(past, fresh, weight);
+        const kept = history;
+        const bounded = kept.clamp(low3, high3);
+        let past: any = bounded;
+
+        if (held) {
+          // The history holds more cloud than any of the marches around it
+          // found this frame, and the scene's not in front of where it'd be.
+          const missed = kept.a
+            .lessThan(low3.a)
+            .and(distance.sample(centre).g.greaterThan(0.5));
+
+          past = mix(
+            kept,
+            bounded,
+            missed.select(mix(1, STILL_BOUND, this.still), 1)
+          );
+        }
+
+        resolved.assign(mix(past, fresh, weight));
+      });
+
+      return resolved;
     })();
   }
 
@@ -377,6 +404,13 @@ class CloudHistoryNode extends Node {
       this.reset.value = 1;
     }
 
+    // The stillness score also accepts small movements. Those still
+    // require reprojection, including subpixel pans and lens changes.
+    this.stationary.value = Number(
+      this.camera instanceof PerspectiveCamera &&
+        this.camera.matrixWorld.equals(this.previousWorld) &&
+        this.camera.projectionMatrix.equals(this.previousProjection.value)
+    );
     this.still.value = this.stillness();
 
     rendererState = RendererUtils.resetRendererState(renderer, rendererState);

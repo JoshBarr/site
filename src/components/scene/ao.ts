@@ -286,33 +286,46 @@ function createPasses() {
   smoothed.fragmentNode = Fn(() => {
     const pixel = floor(screenCoordinate.xy);
     const last = size.sub(1);
-    const far = textureLoad(raw.texture, ivec2(pixel)).g.toVar();
+    const centre = textureLoad(raw.texture, ivec2(pixel)).rg.toVar();
+    const far = centre.y;
     const slack = pixelWidth(far).mul(SLOPE).toVar();
-    const sum = float(0).toVar();
-    const weight = float(0).toVar();
+    const visibility = float(1).toVar();
 
-    for (let y = -2; y <= 2; y++) {
-      for (let x = -2; x <= 2; x++) {
-        const read = textureLoad(
-          raw.texture,
-          ivec2(pixel.add(vec2(x, y)).clamp(vec2(0), last))
-        );
+    // Even the outer ring rejects differences of two slack widths.
+    // At 8 km half-float depths round to multiples of 4 m. Retain
+    // the blur for an extra spacing around the raw visibility cutoff.
+    If(far.sub(slack.mul(2)).lessThan(REACH + 4), () => {
+      const middle = BLUR[2] ** 2;
+      const sum = centre.x.mul(middle).toVar();
+      const weight = float(middle).toVar();
 
-        const steps = Math.max(Math.abs(x), Math.abs(y), 1);
+      for (let y = -2; y <= 2; y++) {
+        for (let x = -2; x <= 2; x++) {
+          if (x === 0 && y === 0) continue;
 
-        const same = max(
-          abs(read.g.sub(far)).div(slack.mul(steps)).oneMinus(),
-          0
-        );
+          const read = textureLoad(
+            raw.texture,
+            ivec2(pixel.add(vec2(x, y)).clamp(vec2(0), last))
+          );
 
-        const w = same.mul(BLUR[x + 2] * BLUR[y + 2]);
+          const steps = Math.max(Math.abs(x), Math.abs(y), 1);
 
-        sum.addAssign(read.r.mul(w));
-        weight.addAssign(w);
+          const same = max(
+            abs(read.g.sub(far)).div(slack.mul(steps)).oneMinus(),
+            0
+          );
+
+          const w = same.mul(BLUR[x + 2] * BLUR[y + 2]);
+
+          sum.addAssign(read.r.mul(w));
+          weight.addAssign(w);
+        }
       }
-    }
 
-    return vec4(sum.div(weight), far, 0, 1);
+      visibility.assign(sum.div(weight));
+    });
+
+    return vec4(visibility, far, 0, 1);
   })();
 
   return { work: new QuadMesh(worked), smooth: new QuadMesh(smoothed) };

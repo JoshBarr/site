@@ -10,7 +10,10 @@
 // CYCLES rounds (2), PHASE ms read per spell (2500), ONLY a regex of the
 // parts to run, PORT (3100), ORBIT degrees a second to swing the camera
 // round its target the whole time, 30° each way (off: held still), for
-// what the frame costs while it moves. Writes the table to .cache/perf/.
+// what the frame costs while it moves, EXTRA a module of more switches to
+// try (its default export: a name to the code run in the page with `C`,
+// which returns how to put it back, as PASSES below). Writes the table to
+// .cache/perf/.
 //
 // Needs `next dev` running, an M-series Mac (the meter's ioreg's), the GPU
 // otherwise idle and no other Chrome measuring. The page is loaded with
@@ -32,8 +35,8 @@
 import { execSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -48,6 +51,10 @@ const PHASE = Number(process.env.PHASE ?? 2500);
 const ONLY = process.env.ONLY ? new RegExp(process.env.ONLY, "i") : null;
 
 const ORBIT = Number(process.env.ORBIT ?? 0);
+
+const EXTRA = process.env.EXTRA
+  ? (await import(pathToFileURL(resolve(process.env.EXTRA)).href)).default
+  : {};
 
 /**
  * Objects in the scene, by name, grouped into parts. An unnamed object is
@@ -250,6 +257,7 @@ const switches = {
     ])
   ),
   ...PASSES,
+  ...EXTRA,
 };
 
 const names = Object.keys(switches).filter((n) => !ONLY || ONLY.test(n));

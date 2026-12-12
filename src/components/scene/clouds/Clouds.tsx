@@ -719,7 +719,8 @@ export function Clouds({
 
     if (history) history.resting = clear;
 
-    if (!clear) sunMap?.update(renderer, camera.position.x, camera.position.z);
+    if (clear) sunMap?.invalidate();
+    else sunMap?.update(renderer, camera.position.x, camera.position.z);
 
     tv.update(delta);
     meterSky(camera.getWorldDirection(facing), delta);

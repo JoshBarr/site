@@ -24,6 +24,7 @@ import {
   ATLAS_HEIGHT,
   ATLAS_WIDTH,
   bakeAtlas,
+  frameHulls,
   LEVELS,
 } from "../../src/components/scene/trees/impostor";
 
@@ -183,6 +184,8 @@ writeFileSync(
       height: ATLAS_HEIGHT,
       levels: LEVELS,
       bytes,
+      // What's drawn in each frame, for the cards to be cut to.
+      hulls: Buffer.from(frameHulls(levels[0])).toString("base64"),
     },
     null,
     2

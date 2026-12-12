@@ -36,6 +36,7 @@ import {
   smoothstep,
   texture,
   uniform,
+  uniformArray,
   uint,
   varying,
   vec2,
@@ -209,6 +210,11 @@ function build(
     fraction: uniform(0),
     worldFromClip: uniform(new Matrix4()),
     eye: uniform(new Vector3()),
+    // Every spawn ray searches the same geometric sequence.
+    distances: uniformArray(
+      Array.from({ length: MARCH + 1 }, () => 0),
+      "float"
+    ),
     near: uniform(10),
     reach: uniform(10000),
     fadeFrom: uniform(5000),
@@ -263,10 +269,9 @@ function build(
   const groundAlong = (direction) => {
     const before = u.near.toVar();
     const after = float(-1).toVar();
-    const ratio = u.reach.div(u.near);
 
     Loop(MARCH + 1, ({ i }) => {
-      const t = u.near.mul(pow(ratio, float(i).div(MARCH)));
+      const t: any = u.distances.element(i);
       const p = u.eye.add(direction.mul(t));
 
       // Already under it where the search starts: it's nearer than that,
@@ -436,10 +441,13 @@ function build(
     .div(screenSize.mul(0.5))
     .mul(here.w);
 
+  // All ribbons have the same colour and no fog. Swapping the order
+  // of front and back faces leaves their combined opacity unchanged.
   const material = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: DoubleSide,
+    forceSinglePass: true,
   });
 
   material.fog = false;
@@ -669,6 +677,12 @@ export function Wind({
     u.delta.value = delta;
     u.reach.value = Math.min(state.distance * BIRTH_REACH, MAX_REACH);
     u.near.value = Math.max(state.distance * NEAR, 10);
+    const ratio = u.reach.value / u.near.value;
+
+    for (let i = 0; i <= MARCH; i++) {
+      u.distances.array[i] = u.near.value * ratio ** (i / MARCH);
+    }
+
     u.fadeFrom.value = Math.min(state.distance * FADE_FROM, MAX_REACH * 0.6);
 
     // Always under the camera: level with it, they'd all be seen edge on,

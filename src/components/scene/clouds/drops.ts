@@ -160,6 +160,7 @@ export function createDrops({
     transparent: true,
     depthWrite: false,
     side: DoubleSide,
+    forceSinglePass: true,
   });
 
   // They're within a few tens of metres: no haze to speak of.

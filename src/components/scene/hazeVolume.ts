@@ -33,7 +33,7 @@ import {
 } from "three/tsl";
 import { cloudShadowMap, SHADOW_MAP_SIZE, sunLight } from "./environment";
 import { windowLights } from "./buildings/material";
-import { hazeTransmittance, outsideClearing } from "./haze";
+import { hazeAlongRay, outsideClearing } from "./haze";
 import { cityLightAt } from "./skyglow";
 import { track } from "./loading";
 import { switchedOff } from "./stats";
@@ -178,10 +178,10 @@ export function createHazeVolume(eye: Eye) {
       const through = float(1).toVar();
       const hill = float(1).toVar();
 
+      const transmittance = hazeAlongRay(cameraPosition.y, direction.y);
+
       Loop(DEPTH, ({ i }) => {
-        const far = cameraPosition.add(
-          direction.mul(along(float(i).add(1).div(DEPTH)))
-        );
+        const far = along(float(i).add(1).div(DEPTH));
 
         // The hills' shadows are sharp, and a ray toward a low sun runs
         // along their edges: asked several times a slice. Under the ground
@@ -207,7 +207,7 @@ export function createHazeVolume(eye: Eye) {
 
         const seen = cloudShadowMap.sample(p).mul(hills);
         // What this stretch of haze adds to the ray, of all it could.
-        const beyond = hazeTransmittance(cameraPosition, far).toVar();
+        const beyond = transmittance(far).toVar();
         const share = through.sub(beyond);
 
         lost.addAssign(share.mul(float(1).sub(seen)));

@@ -22,13 +22,16 @@ import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
 import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
 import { useRenderer } from "../renderer";
+import { exposeForCost } from "../cost";
 import { switchedOff } from "../stats";
 import { addLoadingSource, countLoaded, track } from "../loading";
 import { NearSpecies } from "./nearSpecies";
 import { loadBakedAtlas } from "./bakedAtlas";
+import { LEAFY } from "./models";
 import {
   atlasFromLevels,
   createAtlas,
+  createLeafyMaterial,
   createOctMaterial,
   createSpeciesMaterial,
   octOption,
@@ -73,9 +76,13 @@ export interface TreesQuality {
    * As models close by and octahedral impostors past them (octMaterial.ts),
    * which is how they're drawn: every tree this far, m, none past
    * `maxDistance`, and this many kept loaded. The distances above are the
-   * lobed trees' (?off=treeoct).
+   * lobed trees' (?off=treeoct). Beyond `fullDistance` fewer trees are drawn.
    */
-  models: { fullDistance: number; maxDistance: number; maxTrees: number };
+  models: {
+    fullDistance: number;
+    maxDistance: number;
+    maxTrees: number;
+  };
 }
 
 export const TREES_DESKTOP: TreesQuality = {
@@ -84,9 +91,14 @@ export const TREES_DESKTOP: TreesQuality = {
   shadows: true,
   maxTrees: 800_000,
   nearDistance: 200,
-  // 78,741 trees in the overview: about a millisecond of an M1's frame at
-  // 2880 by 1800 (?treefull=1e6 draws every one, for three).
-  models: { fullDistance: 3500, maxDistance: 20_000, maxTrees: 2_500_000 },
+  // 78,741 trees in the overview thinned from 3.5 km: about a millisecond
+  // of an M1's frame at 2880 by 1800 (?treefull=1e6 draws every one, for
+  // three).
+  models: {
+    fullDistance: 3500,
+    maxDistance: 20_000,
+    maxTrees: 2_500_000,
+  },
 };
 
 export const TREES_MOBILE: TreesQuality = {
@@ -97,7 +109,11 @@ export const TREES_MOBILE: TreesQuality = {
   nearDistance: 100,
   // Not as far: about half the desktop's trees in the same view (42,812 in
   // the overview at a desktop's shape, 15,962 at a phone's upright).
-  models: { fullDistance: 2500, maxDistance: 12_000, maxTrees: 1_250_000 },
+  models: {
+    fullDistance: 2500,
+    maxDistance: 12_000,
+    maxTrees: 1_250_000,
+  },
 };
 
 /** Thinned crowns grow up to this much, so tile bounds allow for it, m. */
@@ -132,7 +148,9 @@ interface Near {
     tiles: TreeTile[],
     resident: Map<string, Resident>,
     camera: Vector3,
-    nearDistance: number
+    nearDistance: number,
+    /** What the camera sees. */
+    view: Frustum
   ): void;
   dispose(): void;
 }
@@ -256,7 +274,9 @@ function TreeTiles({
       group.add(draws.object);
 
       const species = new NearSpecies(
-        createSpeciesMaterial(index.manifest),
+        LEAFY
+          ? createLeafyMaterial(index.manifest)
+          : createSpeciesMaterial(index.manifest),
         index.manifest
       );
 
@@ -265,13 +285,14 @@ function TreeTiles({
       const near: Near = {
         shadows: (on) => species.shadows(on),
         invalidate: () => species.invalidate(),
-        update: (tiles, resident, camera, nearDistance) =>
+        update: (tiles, resident, camera, nearDistance, view) =>
           species.update(
             tiles,
             (tile) => resident.get(tile.key)?.data,
             (tile) => setBox(tile).distanceToPoint(camera),
             camera,
-            nearDistance
+            nearDistance,
+            view
           ),
         dispose: () => species.dispose(),
       };
@@ -290,9 +311,8 @@ function TreeTiles({
     return { group, material, near, atlas: null, draws };
   }, [index, renderer, quality]);
 
-  // The impostors' atlas, baked ahead and compressed; drawn in a worker as
-  // it was if that can't be had, or with ?off=atlasbake. Nothing shows of
-  // them before.
+  // The baked atlas matches the default leafy models. Draw the other
+  // crowns in a worker, also used if the bake fails or with ?off=atlasbake.
   useEffect(() => {
     if (!atlas) return;
 
@@ -308,16 +328,17 @@ function TreeTiles({
           resolve(atlasFromLevels(data.levels));
         };
 
-        worker.postMessage(0);
+        worker.postMessage({ leafy: LEAFY });
       });
 
-    const map = switchedOff("atlasbake")
-      ? drawn()
-      : loadBakedAtlas(renderer).catch((error) => {
-          console.warn("[trees] the baked atlas:", error);
+    const map =
+      !LEAFY || switchedOff("atlasbake")
+        ? drawn()
+        : loadBakedAtlas(renderer).catch((error) => {
+            console.warn("[trees] the baked atlas:", error);
 
-          return drawn();
-        });
+            return drawn();
+          });
 
     track(
       map.then((map) => {
@@ -340,8 +361,10 @@ function TreeTiles({
     const given = (name: string) => Number(params.get(name)) || undefined;
     const { models } = quality;
 
+    const full = OCT ? models.fullDistance : quality.fullDistance;
+
     return {
-      full: given("treefull") ?? (OCT ? models : quality).fullDistance,
+      full: given("treefull") ?? full,
       most: given("treemax") ?? (OCT ? models : quality).maxDistance,
       near: given("treenear") ?? quality.nearDistance,
       cap: given("treecap") ?? (OCT ? models : quality).maxTrees,
@@ -350,6 +373,7 @@ function TreeTiles({
 
   useEffect(() => {
     treeFullDistance.value = limits.full;
+    exposeForCost({ trees: { full: treeFullDistance } });
     treeMaxDistance.value = limits.most;
     treeNearDistance.value = Math.min(limits.near, limits.full);
     near.shadows(quality.shadows);
@@ -391,6 +415,20 @@ function TreeTiles({
     [state, group, material, near, draws]
   );
 
+  // Reuse the draw lists only after all requests and evictions settle.
+  // The shadow camera can move independently of the viewer.
+  const last = useMemo(
+    () => ({
+      settled: false,
+      projection: new Matrix4(),
+      eye: new Vector3(),
+      shadow: new Frustum(),
+      full: 0,
+      most: 0,
+    }),
+    [draws, limits, quality]
+  );
+
   useFrame(() => {
     const { resident, inFlight, failed } = state;
     const { bands } = index.manifest;
@@ -405,6 +443,26 @@ function TreeTiles({
     // Only tiles inside the near shadow map cast into it; the rest would
     // be drawn into it only to be clipped.
     nearShadowFrustum(shadowFrustum);
+
+    if (
+      last.settled &&
+      last.full === treeFullDistance.value &&
+      last.most === treeMaxDistance.value &&
+      last.eye.equals(cameraPosition) &&
+      last.projection.equals(projScreen) &&
+      shadowFrustum.planes.every((p, i) => p.equals(last.shadow.planes[i]))
+    ) {
+      // Near visibility also depends on the sun direction.
+      near.update(
+        index.tiles,
+        resident,
+        cameraPosition,
+        treeNearDistance.value,
+        frustum
+      );
+
+      return;
+    }
 
     const wanted: { tile: TreeTile; band: number; priority: number }[] = [];
     let loadedTrees = 0;
@@ -481,9 +539,25 @@ function TreeTiles({
       }
     }
 
-    near.update(index.tiles, resident, cameraPosition, treeNearDistance.value);
+    near.update(
+      index.tiles,
+      resident,
+      cameraPosition,
+      treeNearDistance.value,
+      frustum
+    );
 
     state.frame++;
+    last.settled =
+      !inFlight.size && !wanted.length && loadedTrees <= limits.cap;
+
+    if (last.settled) {
+      last.projection.copy(projScreen);
+      last.shadow.copy(shadowFrustum);
+      last.eye.copy(cameraPosition);
+      last.full = treeFullDistance.value;
+      last.most = treeMaxDistance.value;
+    }
   });
 
   function remove(entry: Resident) {
@@ -510,10 +584,13 @@ function TreeTiles({
       if (state.disposed) return;
 
       const previous = resident.get(tile.key);
-      const data = new Uint16Array((previous?.data.length ?? 0) + added.length);
+      let data = added;
 
-      if (previous) data.set(previous.data);
-      data.set(added, previous?.data.length ?? 0);
+      if (previous) {
+        data = new Uint16Array(previous.data.length + added.length);
+        data.set(previous.data);
+        data.set(added, previous.data.length);
+      }
 
       if (previous) remove(previous);
 
@@ -630,7 +707,7 @@ class TileMeshes implements TileDraws {
 
   add(tile: TreeTile, entry: Resident, shadows: boolean) {
     const mesh = OCT
-      ? createOctMesh(tile, entry.data, this.material, OCT.copies, shadows)
+      ? createOctMesh(tile, entry, this.material, OCT.copies, shadows)
       : createTileMesh(tile, entry.data, this.material, shadows);
 
     this.object.add(mesh);
@@ -888,7 +965,7 @@ const CARD_INDEX = new Uint16Array([0, 1, 2, 0, 2, 3]);
  */
 function createOctMesh(
   tile: TreeTile,
-  data: Uint16Array,
+  { data }: Resident,
   material: Material,
   copies: number,
   shadows: boolean
@@ -900,6 +977,7 @@ function createOctMesh(
     "tree",
     new InstancedBufferAttribute(data, 4, true, copies)
   );
+
   geometry.instanceCount = 0;
 
   const mesh = new Mesh(geometry, material);

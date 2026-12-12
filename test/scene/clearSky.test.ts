@@ -1,5 +1,10 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from "vitest";
+import { Color, Vector3, WebGPURenderer } from "three/webgpu";
+import { sunIntensity } from "../../src/components/scene/environment";
+import { createSunDepth } from "../../src/components/scene/clouds/sunDepth";
+import { uniform } from "three/tsl";
+import { createCloudShadowMap } from "../../src/components/scene/clouds/shadow";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSkyRest,
   SETTLE,
@@ -112,4 +117,83 @@ describe("createSkyRest", () => {
 
     expect(resting(true)).toBe(true);
   });
+});
+
+describe("cloud shadow map", () => {
+  it("clears once and wakes immediately for each shadow-casting layer", () => {
+    const renderer = new WebGPURenderer();
+    renderer.setClearColor(0x123456, 0.5);
+
+    const clear = vi.spyOn(renderer, "clearColor").mockImplementation(() => {
+      expect(renderer.getClearColor(new Color()).getHex()).toBe(0xffffff);
+      expect(renderer.getClearAlpha()).toBe(1);
+    });
+
+    const render = vi.spyOn(renderer, "render").mockImplementation(() => {});
+    vi.spyOn(renderer, "setRenderTarget").mockImplementation(() => {});
+    const map = createCloudShadowMap(uniform(new Vector3(0, 1, 0)));
+    const frame = (delta = 0.01) => map.update(renderer, 0, 0, delta);
+
+    set(sky(0));
+    frame();
+    frame(1);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(render).not.toHaveBeenCalled();
+    expect(renderer.getClearColor(new Color()).getHex()).toBe(0x123456);
+    expect(renderer.getClearAlpha()).toBe(0.5);
+
+    for (const add of [
+      () => (cloudLayers.low.shape.value.z = 0.2),
+      () => (cloudLayers.mid.shape.value.z = 0.2),
+      () => (deckLid.value = 0.1),
+      () => (rainField.deck.value = 1),
+    ]) {
+      render.mockClear();
+      clear.mockClear();
+      add();
+      frame();
+      expect(render).toHaveBeenCalledTimes(1);
+      set(sky(0));
+      rainField.deck.value = 0;
+      frame();
+      frame(1);
+      expect(render).toHaveBeenCalledTimes(1);
+      expect(clear).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
+it("rebuilds the whole sun-depth volume when moonlight returns", async () => {
+  const renderer = new WebGPURenderer();
+  const compute = vi.spyOn(renderer, "compute").mockImplementation(() => {});
+  vi.spyOn(renderer, "compileComputeAsync").mockResolvedValue(undefined);
+  const map = createSunDepth(4, false);
+  const frame = () => map.update(renderer, 0, 0);
+  const previous = sunIntensity.value;
+
+  try {
+    sunIntensity.value = 1;
+    frame();
+    await vi.waitFor(() => {
+      frame();
+      expect(map.ready.value).toBe(1);
+    });
+    const whole = compute.mock.calls[0][0];
+    frame();
+    expect(compute.mock.lastCall?.[0]).not.toBe(whole);
+    compute.mockClear();
+
+    sunIntensity.value = 0;
+    frame();
+    expect(compute).not.toHaveBeenCalled();
+    expect(map.ready.value).toBe(0);
+
+    sunIntensity.value = 0.001;
+    frame();
+    expect(compute.mock.calls[0][0]).toBe(whole);
+    expect(map.ready.value).toBe(1);
+  } finally {
+    sunIntensity.value = previous;
+    map.dispose();
+  }
 });

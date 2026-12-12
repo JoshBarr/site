@@ -404,10 +404,9 @@ export function createCloudNode({
       const dt = stepFor(tNear).toVar();
       t.addAssign(dt.mul(jitter));
 
-      // Negative until a step's marched toward the sun.
-      const toSun = float(-1).toVar();
-      // The sun let through the mid layer onto the step, if it's under it.
-      const throughMid = float(1).toVar();
+      // Subsamples share the first cloudy point's sun depth and mid
+      // shadow. Keep the resulting light too, including all octaves.
+      const direct = float(-1).toVar();
 
       /** A sample at `at` along the ray, standing for `length` of it. */
       const sample = (at, length, columns: LayerColumn[]) => {
@@ -430,9 +429,9 @@ export function createCloudNode({
           // most, and the rest are lit as it is.
           // Each sample at the middle of the stretch it stands for, so the
           // depth is Beer's integral of what's actually there.
-          If(toSun.lessThan(0), () => {
-            toSun.assign(0);
-            throughMid.assign(1);
+          If(direct.lessThan(0), () => {
+            const toSun = float(0).toVar();
+            const throughMid = float(1).toVar();
             const underMid = p.y.lessThan(mid.shape.x);
 
             const toward = ({ along, stride }) =>
@@ -464,24 +463,28 @@ export function createCloudNode({
                 throughMid.assign(cloudShadowMap.sampleMid(p));
               });
             }
+
+            // The sun through the cloud, scattered once or in octaves.
+            const sunward = scattering
+              ? octaves.reduce(
+                  (sum: any, octave, i) =>
+                    sum.add(
+                      octave.mul(exp(toSun.mul(-EXTINCTION * DEPTH ** i)))
+                    ),
+                  float(0)
+                )
+              : exp(toSun.mul(-EXTINCTION)).mul(cloudPhase);
+
+            // Dark edges on the sunny side of dense cloud ("powder").
+            const powder = float(1).sub(exp(toSun.mul(-EXTINCTION * 2)));
+
+            direct.assign(
+              sunward
+                .mul(mix(1, powder, POWDER))
+                .mul(sunLight)
+                .mul(throughMid)
+            );
           });
-
-          // The sun through the cloud, scattered once or in octaves.
-          const sunward = scattering
-            ? octaves.reduce(
-                (sum: any, octave, i) =>
-                  sum.add(octave.mul(exp(toSun.mul(-EXTINCTION * DEPTH ** i)))),
-                float(0)
-              )
-            : exp(toSun.mul(-EXTINCTION)).mul(cloudPhase);
-
-          // Dark edges on the sunny side of dense cloud ("powder").
-          const powder = float(1).sub(exp(toSun.mul(-EXTINCTION * 2)));
-
-          const direct = sunward
-            .mul(mix(1, powder, POWDER))
-            .mul(sunLight)
-            .mul(throughMid);
 
           // The open sky's light, brighter toward the tops: it's spent on
           // its way down through a layer, and what's under the mid layer has
@@ -529,7 +532,9 @@ export function createCloudNode({
           Break();
         });
 
-        toSun.assign(-1);
+        // A moonlit night can have positive intensity too. Without
+        // either light, keep extinction, ambient and city glow only.
+        direct.assign(sunIntensity.greaterThan(0).select(-1, 0));
 
         const columns = columnsAt(
           cameraPosition.add(direction.mul(t)),

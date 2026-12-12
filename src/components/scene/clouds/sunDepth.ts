@@ -33,7 +33,7 @@ import {
   MID_STYLE,
 } from "./density";
 import { rainDeck, rainField } from "./rainField";
-import { sunDirection } from "../environment";
+import { sunDirection, sunIntensity } from "../environment";
 import { track } from "../loading";
 import { switchedOff } from "../stats";
 
@@ -233,7 +233,19 @@ export function createSunDepth(lightSteps: number, filterable32: boolean) {
       };
     },
 
+    invalidate() {
+      ready.value = 0;
+      filled = false;
+      next = 0;
+    },
+
     update(renderer: WebGPURenderer, x: number, z: number) {
+      if (sunIntensity.value <= 0) {
+        this.invalidate();
+
+        return;
+      }
+
       slice ??= build(SIZE * SIZE);
       whole ??= build(SIZE * SIZE * SLICES);
 

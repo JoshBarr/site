@@ -29,6 +29,8 @@ import {
   float,
   floor,
   fwidth,
+  Fn,
+  If,
   ivec2,
   linearDepth,
   log,
@@ -335,6 +337,15 @@ function roughMirror(mirror: ReturnType<typeof reflector>, slope, rough, view) {
   );
 
   const nearest = mix(horizon, screenUV.y, 0.1);
+
+  // With no simulation every tap has exactly this same position.
+  if (rough === null) {
+    const uv = base.add(moved);
+    mirror.uvNode = vec2(uv.x, max(uv.y, nearest));
+
+    return mirror.rgb;
+  }
+
   const spread: any = sqrt(rough.mul(0.5)).mul(lens).min(WIDEST);
 
   let sum: any = vec3(0);
@@ -404,48 +415,78 @@ function createMaterial(
   const gusting = !switchedOff("seawind");
   const sheltering = !switchedOff("shelter");
 
-  const windy = gusting ? seaWindiness(world, rootSize) : null;
-
   const open = openAt(world);
 
-  // (open sea, 89 m cascade, 13 m cascade, share whitecapped)
-  const local: any = varying(
-    mix(
-      vec4(
-        sheltering ? seaStanding(world, rootSize) : float(1),
-        windy ? windy.built : vec2(1),
-        windy ? windy.whitecaps : float(0)
-      ),
-      vec4(1, 1, 1, windy ? openWhitecaps() : float(0)),
-      open
-    )
+  // Both maps end at the root. In open water skip the shelter and flow
+  // samples, the upwind search for land and the gust noise.
+  const standing: any = varying(
+    Fn(() => {
+      const height = float(1).toVar();
+
+      if (sheltering) {
+        If(open.lessThan(1), () => {
+          height.assign(mix(seaStanding(world, rootSize), 1, open));
+        });
+      }
+
+      return height;
+    })()
   );
 
-  // The wind here, m/s.
-  const breeze: any = varying(
-    windy ? mix(windy.speed, openWind.length(), open) : openWind.length()
+  // 89 m and 13 m cascades, share whitecapped and speed in m/s.
+  const wind: any = varying(
+    Fn(() => {
+      const outside = vec4(
+        1,
+        1,
+        gusting ? openWhitecaps() : float(0),
+        openWind.length()
+      );
+
+      const here = outside.toVar();
+
+      if (gusting) {
+        If(open.lessThan(1), () => {
+          const { built, whitecaps, speed } = seaWindiness(world, rootSize);
+          here.assign(mix(vec4(built, whitecaps, speed), outside, open));
+        });
+      }
+
+      return here;
+    })()
   );
+
+  const breeze = wind.w;
 
   const builtUp = (c: number) =>
-    c === 0 ? local.x : c === 1 ? local.y : local.z;
+    c === 0 ? standing : c === 1 ? wind.x : wind.y;
 
   // The land's drawn this much taller than it is (../terrain/Terrain.tsx),
   // and its sea with it: the waves' rise, and so their slopes.
   const rise = vec3(1, VERTICAL_SCALE, 1);
 
-  let displacement: any = vec3(0);
-  cascades.forEach(({ size }, c) => {
-    // Vertex density falls with distance, so drop each cascade once its
-    // waves are smaller than the mesh can carry.
-    const fade = float(1).sub(smoothstep(size * 4, size * 16, distance));
-    displacement = displacement.add(
-      texture(displacements[c], world.div(size))
-        .level(float(0))
-        .xyz.mul(fade)
-        .mul(builtUp(c))
-        .mul(rise)
-    );
-  });
+  const displacement: any = Fn(() => {
+    const moved = vec3(0).toVar();
+
+    cascades.forEach(({ size }, c) => {
+      // Outside the fade the cascade contributes exactly zero.
+      const fade = float(1).sub(smoothstep(size * 4, size * 16, distance));
+
+      const wave = vec3(0).toVar();
+
+      If(fade.greaterThan(0), () => {
+        wave.assign(
+          texture(displacements[c], world.div(size)).level(float(0)).xyz
+        );
+      });
+
+      // Outside the branch so the generated vertex shader shares the
+      // wind search between cascades and the fragment varyings.
+      moved.addAssign(wave.mul(fade).mul(builtUp(c)).mul(rise));
+    });
+
+    return moved;
+  })();
 
   // The vertex's rise, for the shore foam. Passed down: used as is in the
   // fragment stage, each pixel would sample the three cascades again.
@@ -572,7 +613,7 @@ function createMaterial(
     ? vec3(0.04)
     : switchedOff("searough")
       ? roughMirrorBefore(mirror, slope)
-      : roughMirror(mirror, slope, rough, view);
+      : roughMirror(mirror, slope, simulation ? rough : null, view);
 
   const sunAmount = max(dot(reflected, sunDirection), 0);
 
@@ -634,7 +675,7 @@ function createMaterial(
   // there whitecaps (./seaWind.ts). The drawn waves' squeeze barely grows
   // with the wind, so at a fixed squeeze a gale had no more than a breeze,
   // and a windy harbour none. Too far off to draw, their share of the sea.
-  const capped = local.w;
+  const capped = wind.z;
 
   const squeezed = float(1)
     .sub(jacobian)
@@ -657,14 +698,14 @@ function createMaterial(
   // copy of the frame's depth as it stands when the sea's drawn.
   const behind = fromLast ? null : viewportDepthTexture();
 
-  const thickness: any = behind
-    ? linearDepth(behind).sub(linearDepth()).mul(cameraFar.sub(cameraNear))
-    : thicknessLast();
-
   // With the last frame's depth, deep water's known by the map alone: what
   // the depth has there is the sheet that stands in for the sea's own
   // (createDeepSheet), which would read as no water at all.
   const deep: any = fromLast ? smoothstep(DEEP_FROM, DEEP_BY, depth) : float(0);
+
+  const thickness: any = behind
+    ? linearDepth(behind).sub(linearDepth()).mul(cameraFar.sub(cameraNear))
+    : thicknessLast(max(gone, deep));
 
   // A continuous band that swells and recedes with the waves. Not past
   // the map: there's only the far land's coast behind the water there, too
@@ -751,8 +792,24 @@ const LAST_PIXELS = [
  * what was drawn there then is the sea floor now, unless it was something
  * in front of the sea or off the screen.
  */
-function thicknessLast() {
-  const was = lastDepth.into.mul(vec4(positionWorld, 1));
+function thicknessLast(opaque) {
+  return Fn(() => {
+    const was = lastDepth.into.mul(vec4(positionWorld, 1)).toVar();
+    // Derivatives must see the whole quad, even at the edge of the branch.
+    const slack = fwidth(was.w).mul(1.5).add(0.2).toVar();
+    const thickness = float(UNSEEN).toVar();
+
+    // Where the map already makes the water opaque and foam-free,
+    // neither shoreline foam nor opacity depends on last frame's depth.
+    If(opaque.lessThan(1), () => {
+      thickness.assign(reconstructThickness(was, slack));
+    });
+
+    return thickness;
+  })();
+}
+
+function reconstructThickness(was, slack) {
   const at = was.xy.div(was.w);
   const uv = vec2(at.x.mul(0.5).add(0.5), at.y.mul(-0.5).add(0.5));
 
@@ -783,10 +840,6 @@ function thicknessLast() {
     .greaterThan(0)
     .and(abs(at.x).lessThan(1))
     .and(abs(at.y).lessThan(1));
-
-  // A pixel's worth of the sea's own depth: the pixel read is the nearest,
-  // which at a shore may be the land a step up from the water.
-  const slack = fwidth(here).mul(1.5).add(0.2);
 
   // Looking low across shallow water, the floor's a pixel's depth further
   // off with each row up the screen, several times the water over it, and

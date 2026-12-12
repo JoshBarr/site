@@ -1,4 +1,5 @@
 import {
+  Color,
   HalfFloatType,
   NodeMaterial,
   QuadMesh,
@@ -8,6 +9,7 @@ import {
 } from "three/webgpu";
 import {
   Fn,
+  If,
   abs,
   exp,
   float,
@@ -35,7 +37,7 @@ import {
 } from "./density";
 import { sunUnderCloud } from "../cloudLight";
 import { stagger } from "../stagger";
-import { rainDeck } from "./rainField";
+import { rainDeck, rainField } from "./rainField";
 
 // The clouds' shadows, worked out once a frame into a small map over the
 // country around the camera, rather than for every pixel lit. Each texel holds
@@ -108,7 +110,7 @@ export function createCloudShadowMap(toSun) {
   const beyond = sunUnderCloud;
 
   /** Depth through a layer along the ray crossing the plane at c. */
-  const through = (
+  const transmittance = (
     c,
     layer: CloudLayerUniforms,
     style: LayerStyle,
@@ -147,6 +149,27 @@ export function createCloudShadowMap(toSun) {
     return exp(depth.mul(dy.div(ray.y)).div(TAPS).mul(-EXTINCTION));
   };
 
+  const through = (
+    c,
+    layer: CloudLayerUniforms,
+    style: LayerStyle,
+    samples: number
+  ) => {
+    const light = float(1).toVar();
+    const covered = layer.shape.z.greaterThan(0);
+
+    const present =
+      layer === low
+        ? covered.or(deckLid.greaterThan(0)).or(rainField.deck.greaterThan(0))
+        : covered;
+
+    If(present, () => {
+      light.assign(transmittance(c, layer, style, samples));
+    });
+
+    return light;
+  };
+
   // Low and mid layers apart, so ground up in the low cloud can be spared
   // its shadow.
   const material = new NodeMaterial();
@@ -162,6 +185,8 @@ export function createCloudShadowMap(toSun) {
   })();
   const quad = new QuadMesh(material);
   let sinceDrawn = Infinity;
+  const clearColor = new Color();
+  let cleared: WeakRef<WebGPURenderer> | undefined;
 
   /**
    * The map where p's ray to the sun crosses its plane, and how far past
@@ -200,6 +225,38 @@ export function createCloudShadowMap(toSun) {
     },
 
     update(renderer: WebGPURenderer, x: number, z: number, delta: number) {
+      const clear =
+        low.shape.value.z <= 0 &&
+        mid.shape.value.z <= 0 &&
+        deckLid.value <= 0 &&
+        rainField.deck.value <= 0;
+
+      if (clear) {
+        // Keep the outside-map blend centred as the camera moves.
+        centre.value.set(
+          Math.round(x / TEXEL) * TEXEL,
+          Math.round(z / TEXEL) * TEXEL
+        );
+
+        if (cleared?.deref() === renderer) return;
+
+        // A first quad draw can be skipped during pipeline compilation.
+        // Clear the target explicitly so it cannot stay black all day.
+        const previous = renderer.getRenderTarget();
+        const alpha = renderer.getClearAlpha();
+        renderer.getClearColor(clearColor);
+        renderer.setRenderTarget(target);
+        renderer.setClearColor(0xffffff, 1);
+        renderer.clearColor();
+        renderer.setClearColor(clearColor, alpha);
+        renderer.setRenderTarget(previous);
+        cleared = new WeakRef(renderer);
+        sinceDrawn = Infinity;
+
+        return;
+      }
+
+      cleared = undefined;
       sinceDrawn += delta;
 
       // It takes its turn among the frame's occasional work (../stagger.ts),

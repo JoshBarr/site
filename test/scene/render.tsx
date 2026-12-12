@@ -162,6 +162,7 @@ function createRenderer({
   // is typed against another declaration of OffscreenCanvas.
   const renderer = new WebGPURenderer({ canvas: canvas as HTMLCanvasElement });
   vi.spyOn(renderer, "render").mockImplementation(() => {});
+  vi.spyOn(renderer, "clearColor").mockImplementation(() => {});
   vi.spyOn(renderer, "compute").mockImplementation(() => undefined);
   vi.spyOn(renderer, "compileComputeAsync").mockResolvedValue(undefined);
 

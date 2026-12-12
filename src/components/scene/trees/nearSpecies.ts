@@ -1,12 +1,15 @@
 import {
   BufferAttribute,
+  Frustum,
   Group,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
   Material,
   Mesh,
+  Sphere,
   Vector3,
 } from "three/webgpu";
+import { sunDirection } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
@@ -16,7 +19,10 @@ import {
   type TreesManifest,
   type TreeTile,
 } from "./manifest";
-import { buildTree, SPECIES, TreeModel, VARIANTS } from "./species";
+import { shaderHash } from "./crown";
+import { leafyModels } from "./leafy";
+import { drawnDetails, LEAFY } from "./models";
+import { lumpyTree, SPECIES, type TreeModel, VARIANTS } from "./species";
 import { bakedKinds, speciesOf } from "./speciesOf";
 
 // The trees close to the camera as models
@@ -24,11 +30,27 @@ import { bakedKinds, speciesOf } from "./speciesOf";
 // far enough or tiles have come or gone: an instanced mesh for each kind,
 // shape and level of detail, each tree in the one it belongs to.
 
+/** Trunks start this far underground (octMaterial.ts's), m. */
+const SINK = 1.5;
+
 /** Gathered this far past the near distance; again after half of it, m. */
 const SLACK = 40;
 
-/** Closer than this, a tree's the finer of its two models, m. */
-const CLOSE = 90;
+/** The models drawn of each tree, nearest first: two, or the leafy trees' three. */
+const DRAWN = drawnDetails(LEAFY);
+
+/**
+ * Closer than the first, a tree's its finest model (a leafy tree's every
+ * spray of leaves and branchlet); closer than the second, the next; the
+ * leafy trees' plainest past that, m. `?treeclose=` for another first.
+ */
+const CLOSE = Number(
+  (typeof location !== "undefined" &&
+    new URLSearchParams(location.search).get("treeclose")) ||
+    (LEAFY ? 60 : 90)
+);
+
+const MID = CLOSE * 2;
 
 /**
  * Each model's trees drawn nearest first, so the ones behind fail the depth
@@ -41,27 +63,68 @@ const NEAREST_FIRST = !(
   typeof location !== "undefined" && switchedOff("nearfront")
 );
 
-/** Scratch for sorting a bucket's trees by distance. */
-let order = new Uint32Array(0);
-let spareTrees = new Uint16Array(0);
-let spareTiles = new Float32Array(0);
+/**
+ * Only the models whose trees are in view are drawn (?off=nearcull: every
+ * one gathered, behind the camera too). They're gathered all round it, to
+ * be there whichever way it turns, and each is a few hundred to a few
+ * thousand vertices that the GPU works through whether or not it's in the
+ * picture: among Mt Victoria's trees, 356 trees were 311,000 vertices a
+ * frame, and the 139 in view 115,000. On an M1 that's about 0.1 ms of GPU
+ * a frame, which is as small as the meter reads (scripts/perf/cost.mjs,
+ * three rounds each way, 2026-12-12: the models 0.18 to 0.35 ms against
+ * 0.32 to 0.39, the frame 13.49 against 13.63).
+ */
+const IN_VIEW_ONLY = !(
+  typeof location !== "undefined" && switchedOff("nearcull")
+);
+
+/** A tree out of view is still drawn while its shadow may be in it: so far, m. */
+const SHADOW_REACH = 60;
+
+/** A tree sways and flutters this far past its lidar size, m. */
+const SWAY = 1.5;
+
+/**
+ * The view the trees are tried against may be the frame before's, if the
+ * camera's moved after the layers' turn in a frame (not checked): each
+ * tree is taken as wider by this much of its distance, a frame's turn at
+ * 140° a second.
+ */
+const TURN = 0.04;
+
+/** Scratch for which of a bucket's trees are in view. */
+let seen = new Uint32Array(0);
+
+const sphere = new Sphere();
 
 /** The trees of one model. */
 class Bucket {
   readonly mesh: Mesh<InstancedBufferGeometry>;
+  /** Trees gathered. */
   count = 0;
   private capacity = 0;
+  /** The trees gathered, in tile order. Only their indices are sorted. */
   private trees = new Uint16Array(0);
   private tiles = new Float32Array(0);
   /** Each tree's squared distance from the camera, as gathered. */
   private far = new Float32Array(0);
+  private order = new Uint32Array(0);
+  /** A ball round each: its middle, its radius and the tree's height. */
+  private bounds = new Float32Array(0);
+  /** The ones drawn, as the GPU has them, and which of the gathered they are. */
+  private drawnTrees = new Uint16Array(0);
+  private drawnTiles = new Float32Array(0);
+  private random = new Float32Array(0);
+  private drawn = new Uint32Array(0);
+  private shown = 0;
+  private stale = true;
   private attributes: InstancedBufferAttribute[] = [];
   private model: TreeModel;
   private castsShadows = false;
 
   constructor(model: TreeModel, material: Material, aspect: number) {
     this.model = model;
-    this.mesh = new Mesh(this.allocate(256), material);
+    this.mesh = new Mesh(this.allocate(32), material);
     this.mesh.matrixAutoUpdate = false;
     // Placed in the shader: the model's bounds aren't the trees'.
     this.mesh.frustumCulled = false;
@@ -76,8 +139,22 @@ class Bucket {
     else this.mesh.receiveShadow = true;
   }
 
-  /** The tree at `i` of a tile's records, `far` squared metres away. */
-  push(data: Uint16Array, i: number, tile: TreeTile, far: number) {
+  /**
+   * The tree at `i` of a tile's records, `far` squared metres away, inside
+   * the ball of `radius` round (x, y, z), `height` tall.
+   */
+  push(
+    data: Uint16Array,
+    i: number,
+    tile: TreeTile,
+    key: number,
+    far: number,
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    height: number
+  ) {
     if (this.count === this.capacity) {
       this.mesh.geometry.dispose();
       this.mesh.geometry = this.allocate(this.capacity * 2, this.count);
@@ -85,78 +162,173 @@ class Bucket {
       if (this.castsShadows) castsNearShadow(this.mesh);
     }
 
-    this.trees.set(data.subarray(i, i + 4), this.count * 4);
-    this.tiles[this.count * 4] = tile.minX;
-    this.tiles[this.count * 4 + 1] = tile.minZ;
-    this.tiles[this.count * 4 + 2] = tile.size;
-    this.tiles[this.count * 4 + 3] = tile.count;
-    this.far[this.count] = far;
+    const at = this.count;
+    this.order[at] = at;
+    this.trees[at * 4] = data[i];
+    this.trees[at * 4 + 1] = data[i + 1];
+    this.trees[at * 4 + 2] = data[i + 2];
+    this.trees[at * 4 + 3] = data[i + 3];
+    this.tiles[at * 4] = tile.minX;
+    this.tiles[at * 4 + 1] = tile.minZ;
+    this.tiles[at * 4 + 2] = tile.size;
+    // Near models don't need a tile count. Keep the PCG key beside
+    // the tile so it follows the tree through the distance sort.
+    this.tiles[at * 4 + 3] = key;
+    this.far[at] = far;
+    this.bounds[at * 5] = x;
+    this.bounds[at * 5 + 1] = y;
+    this.bounds[at * 5 + 2] = z;
+    this.bounds[at * 5 + 3] = radius;
+    this.bounds[at * 5 + 4] = height;
     this.count++;
   }
 
+  /** The gathering's done: in order, and to be drawn afresh. */
   commit() {
-    if (NEAREST_FIRST && this.count > 1) this.sort();
+    if (NEAREST_FIRST && this.count > 1) {
+      const { far } = this;
+      this.order.subarray(0, this.count).sort((a, b) => far[a] - far[b]);
+    }
 
-    this.mesh.geometry.instanceCount = this.count;
-    this.mesh.visible = this.count > 0;
+    this.stale = true;
+  }
+
+  /**
+   * Draws the trees gathered that are in `view`, or whose shadows may be:
+   * each one's ball is stretched down the light, `shade` its way along the
+   * ground for each metre of height (zero for no shadows). Every tree with
+   * no `view`. Nothing's sent to the GPU while the same trees are in view.
+   */
+  show(view: Frustum | null, shade: Vector3, camera: Vector3, limit2: number) {
+    const { count, bounds, drawn } = this;
+
+    if (seen.length < count) seen = new Uint32Array(this.capacity);
+
+    let shown = 0;
+    let same = !this.stale;
+
+    for (let n = 0; n < count; n++) {
+      const i = this.order[n];
+      const at = i * 5;
+      // The gather includes a margin for motion. Don't transform all the
+      // vertices of trees the shader would collapse to a point. Leave the
+      // exact swap to the shader (packed coordinates round differently).
+      const dx = bounds[at] - camera.x;
+      const dy = bounds[at + 1] - bounds[at + 4] * 0.5 - camera.y;
+      const dz = bounds[at + 2] - camera.z;
+
+      if (dx * dx + dy * dy + dz * dz > limit2) continue;
+
+      if (view) {
+        const reach = Math.min(bounds[at + 4] * shade.y, SHADOW_REACH) / 2;
+
+        sphere.center.set(
+          bounds[at] + shade.x * reach,
+          bounds[at + 1],
+          bounds[at + 2] + shade.z * reach
+        );
+        sphere.radius = bounds[at + 3] + reach;
+
+        if (!view.intersectsSphere(sphere)) continue;
+      }
+
+      if (same && (shown >= this.shown || drawn[shown] !== i)) same = false;
+
+      seen[shown++] = i;
+    }
+
+    if (same && shown === this.shown) return;
+
+    for (let n = 0; n < shown; n++) {
+      const from = seen[n];
+
+      if (!this.stale && n < this.shown && drawn[n] === from) continue;
+
+      drawn[n] = from;
+      const key = this.tiles[from * 4 + 3];
+      const start = n * 4;
+
+      for (let j = 0; j < 4; j++) {
+        this.drawnTrees[start + j] = this.trees[from * 4 + j];
+      }
+
+      // Replace the CPU key with the sine in the uploaded tile. Together
+      // with the cosine this rotates both positions and normals, including
+      // the shadow draw, without trigonometry per vertex.
+      const angle = Math.fround(
+        shaderHash(Math.fround(key + 3)) * Math.fround(Math.PI * 2)
+      );
+
+      this.drawnTiles[start] = this.tiles[from * 4];
+      this.drawnTiles[start + 1] = this.tiles[from * 4 + 1];
+      this.drawnTiles[start + 2] = this.tiles[from * 4 + 2];
+      this.drawnTiles[start + 3] = Math.sin(angle);
+      this.random[start] = Math.cos(angle);
+
+      for (let j = 1; j < 4; j++) {
+        this.random[start + j] = shaderHash(Math.fround(key + (3 + j)));
+      }
+    }
+
+    this.shown = shown;
+    this.stale = false;
+    this.mesh.geometry.instanceCount = shown;
+    this.mesh.visible = shown > 0;
 
     for (const attribute of this.attributes) {
       attribute.clearUpdateRanges();
-      attribute.addUpdateRange(0, this.count * 4);
+      attribute.addUpdateRange(0, shown * 4);
       attribute.needsUpdate = true;
     }
   }
 
-  /** The trees in order of distance, nearest first. */
-  private sort() {
-    const { count, far } = this;
-
-    if (order.length < count) {
-      order = new Uint32Array(this.capacity);
-      spareTrees = new Uint16Array(this.capacity * 4);
-      spareTiles = new Float32Array(this.capacity * 4);
-    }
-
-    const by = order.subarray(0, count);
-
-    for (let i = 0; i < count; i++) by[i] = i;
-    by.sort((a, b) => far[a] - far[b]);
-
-    for (let i = 0; i < count; i++) {
-      const from = by[i];
-      spareTrees.set(this.trees.subarray(from * 4, from * 4 + 4), i * 4);
-      spareTiles.set(this.tiles.subarray(from * 4, from * 4 + 4), i * 4);
-    }
-
-    this.trees.set(spareTrees.subarray(0, count * 4));
-    this.tiles.set(spareTiles.subarray(0, count * 4));
-  }
-
-  /** A geometry for `capacity` trees, keeping the first `keep` of the old. */
+  /** A geometry for `capacity` trees, keeping the first `keep` gathered. */
   private allocate(capacity: number, keep = 0) {
     const trees = new Uint16Array(capacity * 4);
     const tiles = new Float32Array(capacity * 4);
     const far = new Float32Array(capacity);
+    const bounds = new Float32Array(capacity * 5);
     trees.set(this.trees.subarray(0, keep * 4));
     tiles.set(this.tiles.subarray(0, keep * 4));
     far.set(this.far.subarray(0, keep));
+    bounds.set(this.bounds.subarray(0, keep * 5));
     this.trees = trees;
     this.tiles = tiles;
     this.far = far;
+    // Growth happens during a gather, before the distance sort.
+    this.order = new Uint32Array(capacity);
+
+    for (let i = 0; i < keep; i++) this.order[i] = i;
+
+    this.bounds = bounds;
+    this.drawnTrees = new Uint16Array(capacity * 4);
+    this.drawnTiles = new Float32Array(capacity * 4);
+    this.random = new Float32Array(capacity * 4);
+    this.drawn = new Uint32Array(capacity);
+    this.shown = 0;
+    this.stale = true;
     this.capacity = capacity;
 
-    const { at, facing, paint, index } = this.model;
+    const { at, facing, paint, skin, index } = this.model;
     const geometry = new InstancedBufferGeometry();
     geometry.setAttribute("at", new BufferAttribute(at, 3));
     geometry.setAttribute("facing", new BufferAttribute(facing, 3));
     geometry.setAttribute("paint", new BufferAttribute(paint, 3));
-    geometry.setIndex(new BufferAttribute(index, 1));
+    geometry.setAttribute("skin", new BufferAttribute(skin, 3));
+    geometry.setIndex(
+      new BufferAttribute(
+        at.length / 3 < 65535 ? new Uint16Array(index) : index,
+        1
+      )
+    );
     this.attributes = [
-      new InstancedBufferAttribute(trees, 4, true),
-      new InstancedBufferAttribute(tiles, 4),
+      new InstancedBufferAttribute(this.drawnTrees, 4, true),
+      new InstancedBufferAttribute(this.drawnTiles, 4),
+      new InstancedBufferAttribute(this.random, 4),
     ];
     geometry.setAttribute("tree", this.attributes[0]);
     geometry.setAttribute("treeTile", this.attributes[1]);
+    geometry.setAttribute("treeRandom", this.attributes[2]);
     geometry.instanceCount = 0;
 
     return geometry;
@@ -166,11 +338,18 @@ class Bucket {
 export class NearSpecies {
   readonly group = new Group();
   private material: Material;
-  /** By kind, shape, then detail: close, mid. */
+  /** By kind, shape, then detail: DRAWN's order. */
   private buckets: Bucket[] = [];
+  private gatheredDistance = -1;
   private gatheredAt = new Vector3(Infinity, 0, 0);
   private stale = true;
   private encoding: TreesManifest["encoding"];
+  private castsShadows = false;
+  /** Which way a shadow lies along the ground, and how long a metre casts. */
+  private shade = new Vector3();
+  private lastShade = new Vector3();
+  private lastEye = new Vector3();
+  private lastView = new Frustum();
 
   constructor(material: Material, { encoding }: TreesManifest) {
     this.material = material;
@@ -180,12 +359,12 @@ export class NearSpecies {
 
     SPECIES.forEach(({ aspect }, kind) => {
       for (let variant = 0; variant < VARIANTS; variant++) {
-        for (const detail of ["close", "mid"] as const) {
-          const bucket = new Bucket(
-            buildTree(kind, variant, detail),
-            material,
-            aspect
-          );
+        const models = LEAFY
+          ? leafyModels(kind, variant, DRAWN)
+          : DRAWN.map((detail) => lumpyTree(kind, variant, detail));
+
+        for (const model of models) {
+          const bucket = new Bucket(model, material, aspect);
 
           this.buckets.push(bucket);
           this.group.add(bucket.mesh);
@@ -195,6 +374,8 @@ export class NearSpecies {
   }
 
   shadows(on: boolean) {
+    this.castsShadows = on;
+
     for (const bucket of this.buckets) bucket.shadows(on);
   }
 
@@ -204,23 +385,67 @@ export class NearSpecies {
 
   /**
    * `tiles` with the records loaded for each (`dataOf`) and how far each is
-   * from the camera (`distanceTo`).
+   * from the camera (`distanceTo`); `view` is what the camera sees.
    */
   update(
     tiles: TreeTile[],
     dataOf: (tile: TreeTile) => Uint16Array | undefined,
     distanceTo: (tile: TreeTile) => number,
     camera: Vector3,
-    nearDistance: number
+    nearDistance: number,
+    view: Frustum
   ) {
+    const regather =
+      this.stale ||
+      this.gatheredDistance !== nearDistance ||
+      camera.distanceToSquared(this.gatheredAt) >= (SLACK / 2) ** 2;
+
+    if (regather) {
+      this.gather(tiles, dataOf, distanceTo, camera, nearDistance);
+    }
+
+    // Down the light from the trees, as the near shadow map's aimed
+    // (environment.ts's sunDirection, which is the moon's by night).
+    const { shade } = this;
+    const toward = sunDirection.value;
+
+    if (this.castsShadows && toward.y > 0.02) {
+      const level = Math.hypot(toward.x, toward.z) || 1;
+      shade.set(-toward.x / level, level / toward.y, -toward.z / level);
+    } else {
+      shade.set(0, 0, 0);
+    }
+
+    // Wind runs in the shader. Visibility only depends on the gathered
+    // trees, the eye, the view planes and the direction of the shadows.
     if (
-      !this.stale &&
-      camera.distanceToSquared(this.gatheredAt) < (SLACK / 2) ** 2
+      !regather &&
+      this.lastEye.equals(camera) &&
+      this.lastShade.equals(shade) &&
+      view.planes.every((plane, i) => plane.equals(this.lastView.planes[i]))
     ) {
       return;
     }
 
+    this.lastEye.copy(camera);
+    this.lastShade.copy(shade);
+    this.lastView.copy(view);
+    const limit2 = (nearDistance + 1) ** 2;
+
+    for (const bucket of this.buckets) {
+      bucket.show(IN_VIEW_ONLY ? view : null, shade, camera, limit2);
+    }
+  }
+
+  private gather(
+    tiles: TreeTile[],
+    dataOf: (tile: TreeTile) => Uint16Array | undefined,
+    distanceTo: (tile: TreeTile) => number,
+    camera: Vector3,
+    nearDistance: number
+  ) {
     this.stale = false;
+    this.gatheredDistance = nearDistance;
     this.gatheredAt.copy(camera);
     const reach = nearDistance + SLACK;
     const scale = VERTICAL_SCALE;
@@ -246,20 +471,39 @@ export class NearSpecies {
 
         if (far > reach * reach) continue;
 
-        const { kind, variant } = speciesOf(
+        const height = (data[i + 3] >> 8) * heightStep;
+        const radius = (data[i + 3] & 255) * radiusStep;
+
+        const { kind, variant, key } = speciesOf(
           data[i],
           data[i + 1],
-          (data[i + 3] >> 8) * heightStep,
-          (data[i + 3] & 255) * radiusStep,
+          height,
+          radius,
           baked ? kindOf(data[i + 2], encoding) : null
         );
 
-        const detail = far < CLOSE * CLOSE ? 0 : 1;
-        this.buckets[(kind * VARIANTS + variant) * 2 + detail].push(
+        const detail = Math.min(
+          far < CLOSE * CLOSE ? 0 : far < MID * MID ? 1 : 2,
+          DRAWN.length - 1
+        );
+
+        const { aspect, girth } = SPECIES[kind];
+
+        this.buckets[(kind * VARIANTS + variant) * DRAWN.length + detail].push(
           data,
           i,
           tile,
-          far
+          key,
+          far,
+          dx + camera.x,
+          dy + camera.y + height / 2,
+          dz + camera.z,
+          // Its trunk's foot to its furthest leaf, from its middle, and
+          // what a frame's turn moves it by.
+          Math.hypot(height / 2 + SINK, (radius * girth) / aspect) +
+            SWAY +
+            Math.sqrt(far) * TURN,
+          height
         );
       }
     }
