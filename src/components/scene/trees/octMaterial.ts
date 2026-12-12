@@ -105,10 +105,6 @@ const TONE = [0.72, 1.28];
 /** Mip levels sharper than a frame's texels to the screen's pixels. */
 const LOD_BIAS = -0.5;
 
-/** Where a crown's middle is up each kind of tree, and how deep it is. */
-const CROWN_MIDDLE = [0.65, 0.72, 0.65, 0.7, 0.84, 0.62];
-const CROWN_DEPTH = [0.7, 0.55, 0.7, 0.6, 0.34, 0.7];
-
 /** Copies of a tree (?treeoctx) stand within this of it, m. */
 const SCATTER = 9;
 
@@ -294,16 +290,15 @@ export function createOctMaterial(
 
   const centre = decoded.base.add(vec3(scatter.x, tall.mul(0.5), scatter.y));
 
-  // The direction to the eye in the model's space.
-  const toEye = treeViewer.sub(centre);
-
-  const view = normalize(
+  // Undo the tree's rotation and stretch for both the eye and the sun.
+  const toModel = (direction: any) =>
     vec3(
-      toEye.x.mul(c).add(toEye.z.mul(s)).div(across),
-      toEye.y.div(tall),
-      toEye.z.mul(c).sub(toEye.x.mul(s)).div(across)
-    )
-  );
+      direction.x.mul(c).add(direction.z.mul(s)).div(across),
+      direction.y.div(tall),
+      direction.z.mul(c).sub(direction.x.mul(s)).div(across)
+    );
+
+  const view = normalize(toModel(treeViewer.sub(centre)));
 
   /** Across and up a picture taken from a direction, and half its height. */
   const axes = (toward: any) => {
@@ -317,19 +312,38 @@ export function createOctMaterial(
     };
   };
 
+  // A direction's place in the atlas grid. The L1 division cancels
+  // any common scale, so the direction needn't be normalised.
+  const gridFor = (direction: any) => {
+    const above = vec3(direction.x, max(direction.y, 0), direction.z);
+    const folded = above.xz.div(abs(above.x).add(above.y).add(abs(above.z)));
+
+    return vec2(folded.x.add(folded.y), folded.x.sub(folded.y))
+      .mul(0.5)
+      .add(0.5)
+      .mul(FRAMES - 1);
+  };
+
+  // Each frame's own picture: where it was taken from, and its axes.
+  const frameAxes = (frame: any) => {
+    const unfolded = frame
+      .div(FRAMES - 1)
+      .mul(2)
+      .sub(1);
+
+    const x = unfolded.x.add(unfolded.y).mul(0.5);
+    const z = unfolded.x.sub(unfolded.y).mul(0.5);
+
+    const toward = normalize(
+      vec3(x, max(float(1).sub(abs(x)).sub(abs(z)), 0), z)
+    );
+
+    return { toward, ...axes(toward) };
+  };
+
+  // The three corners of the half-cell the view is in.
   const facing = axes(view);
-
-  // The frames about the view: its place in the grid of directions, and the
-  // three corners of the half-cell it's in.
-  // The L1 division below cancels any common scale.
-  const above = vec3(view.x, max(view.y, 0), view.z);
-  const folded = above.xz.div(abs(above.x).add(above.y).add(abs(above.z)));
-
-  const grid = vec2(folded.x.add(folded.y), folded.x.sub(folded.y))
-    .mul(0.5)
-    .add(0.5)
-    .mul(FRAMES - 1);
-
+  const grid = gridFor(view);
   const cell = min(floor(grid), FRAMES - 2);
   const within = grid.sub(cell);
   const lower = within.x.add(within.y).lessThan(1);
@@ -355,23 +369,6 @@ export function createOctMaterial(
         },
       ];
 
-  // Each frame's own picture: where it was taken from, and its axes.
-  const taken = frames.map(({ frame, weight }) => {
-    const unfolded = frame
-      .div(FRAMES - 1)
-      .mul(2)
-      .sub(1);
-
-    const x = unfolded.x.add(unfolded.y).mul(0.5);
-    const z = unfolded.x.sub(unfolded.y).mul(0.5);
-
-    const toward = normalize(
-      vec3(x, max(float(1).sub(abs(x)).sub(abs(z)), 0), z)
-    );
-
-    return { frame, weight, toward, ...axes(toward) };
-  });
-
   // The mip level the frames are read at: a frame's texels to the pixels
   // the card covers.
   const pixel = max(decoded.distance.mul(pixelAngle), 1e-4);
@@ -387,14 +384,17 @@ export function createOctMaterial(
   );
 
   // Where the corner is, from the tree's middle, in the model's space.
-  const place: any = facing.right
-    .mul(corner.x.mul(girth))
-    .add(facing.up.mul(corner.y.mul(facing.half)));
+  const card = ({ right, up, half }: ReturnType<typeof axes>): any =>
+    right.mul(corner.x.mul(girth)).add(up.mul(corner.y.mul(half)));
+
+  const place = card(facing);
 
   // Where the eye's ray through the corner meets each frame's picture: the
   // picture as a card through the tree's middle, facing where it was taken
   // from.
-  const pictures = taken.map(({ frame, weight, toward, right, up, half }) => {
+  const pictures = frames.map(({ frame, weight }) => {
+    const { toward, right, up, half } = frameAxes(frame);
+
     const met = place.sub(
       view.mul(dot(place, toward).div(max(dot(view, toward), 0.2)))
     );
@@ -416,14 +416,14 @@ export function createOctMaterial(
     .mul(float(0.012).add(gust.mul(0.006)))
     .mul(max(corner.y, 0).mul(tall).mul(0.15));
 
-  const flat: any = vec2(
-    place.x.mul(across).mul(c).sub(place.z.mul(across).mul(s)),
-    place.x.mul(across).mul(s).add(place.z.mul(across).mul(c))
-  );
+  const toWorld = (point: any) =>
+    vec3(
+      point.x.mul(across).mul(c).sub(point.z.mul(across).mul(s)),
+      point.y.mul(tall),
+      point.x.mul(across).mul(s).add(point.z.mul(across).mul(c))
+    );
 
-  const stood = vec3(flat.x.add(lean.x), place.y.mul(tall), flat.y.add(lean.y));
-
-  const world = centre.add(stood);
+  const world = centre.add(toWorld(place).add(vec3(lean.x, 0, lean.y)));
 
   const material = new MeshLambertNodeMaterial();
 
@@ -458,14 +458,14 @@ export function createOctMaterial(
   // in the atlas would show.
   const inset = pow(float(2), level).mul(0.5 / FRAME);
 
-  const read = (origin: any, at: any): any =>
+  const read = (origin: any, at: any, mip = level, margin = inset): any =>
     atlas
       .sample(
         origin
-          .add(clamp(at, inset, float(1).sub(inset)))
+          .add(clamp(at, margin, float(1).sub(margin)))
           .div(vec2(COLUMNS * FRAMES, ROWS * FRAMES))
       )
-      .level(level);
+      .level(mip);
 
   let mixed: any = read(origins.xy, places.xy).mul(shares.x);
 
@@ -502,25 +502,19 @@ export function createOctMaterial(
   material.opacityNode = cover;
   material.alphaTestNode = mix(CUT[0], CUT[1], level.div(LEVELS - 1));
 
-  // Its shadow: the crown as a ball, a round card turned to the sun.
-  const crownAt: any = byKind(CROWN_MIDDLE).mul(tall);
-  const crownHalf = byKind(CROWN_DEPTH).mul(tall).mul(0.5);
-  const level0 = max(length(sunDirection.xz), 1e-4);
-  const sunRight = vec3(sunDirection.z, 0, sunDirection.x.negate()).div(level0);
-  const sunUp = cross(sunDirection, sunRight);
+  // Cast the silhouette the sun sees. A single frame on its own plane
+  // keeps the gaps between branches and needs just one atlas read.
+  const sunFrame = floor(gridFor(toModel(sunDirection)).add(0.5));
+  const shadowCard = card(frameAxes(sunFrame));
+  material.castShadowPositionNode = centre.add(toWorld(shadowCard));
 
-  const shadowTall = sqrt(
-    crownHalf
-      .mul(level0)
-      .mul(crownHalf.mul(level0))
-      .add(radius.mul(sunDirection.y).mul(radius.mul(sunDirection.y)))
+  const shadowUV: any = varying(
+    vec4(block.add(sunFrame), corner.mul(0.5).add(0.5))
   );
 
-  material.castShadowPositionNode = decoded.base
-    .add(vec3(scatter.x, crownAt, scatter.y))
-    .add(sunRight.mul(corner.x.mul(radius)))
-    .add(sunUp.mul(corner.y.mul(shadowTall)));
-  material.maskShadowNode = length(varying(corner)).lessThan(1);
+  // One mip down smooths individual leaves without filling in the crown.
+  const silhouette = read(shadowUV.xy, shadowUV.zw, float(1), float(1 / FRAME));
+  material.maskShadowNode = silhouette.a.greaterThan(CUT[0]);
   // The card faces the sun, and three draws shadows from back faces.
   material.shadowSide = DoubleSide;
 
