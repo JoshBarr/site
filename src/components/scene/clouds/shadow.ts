@@ -1,6 +1,7 @@
 import {
   Color,
   HalfFloatType,
+  MathUtils,
   NodeMaterial,
   QuadMesh,
   RenderTarget,
@@ -11,6 +12,7 @@ import {
 import {
   Fn,
   If,
+  Loop,
   abs,
   exp,
   float,
@@ -27,21 +29,26 @@ import {
   vec4,
 } from "three/tsl";
 import {
+  BASE_RISE,
   CloudLayerUniforms,
   cloudLayers,
+  COLUMN_THRESHOLD,
+  DECK_FLOOR,
   deckLid,
   EXTINCTION,
   layerDensity,
   LayerStyle,
   LOW_STYLE,
+  MID_BODY_TOP,
   MID_STYLE,
 } from "./density";
+import { cloudField } from "./cloudField";
 import { sunUnderCloud } from "../cloudLight";
 import { skyMarched } from "./clearSky";
 import { stagger } from "../stagger";
 import { rainDeck, rainField } from "./rainField";
 
-// The clouds' shadows, worked out once a frame into a small map over the
+// The clouds' shadows, worked out periodically into a small map over the
 // country around the camera, rather than for every pixel lit. Each texel holds
 // the sun let through along its ray; a surface finds its ray by following it
 // up to the map's plane.
@@ -75,6 +82,19 @@ const SPREAD = 0.06;
  */
 const LOW_SAMPLES = 4;
 const MID_SAMPLES = 3;
+
+// The staggered rays together sample the centres of evenly spaced
+// intervals. Average the minimum density of a full deck at those heights.
+const count = TAPS * LOW_SAMPLES;
+
+const deckMean =
+  Array.from({ length: count }, (_, i) => {
+    const h = (i + 0.5) / count;
+    const base = MathUtils.smoothstep(h, 0, BASE_RISE);
+    const top = MathUtils.smoothstep(1 - h, 0, 1 - LOW_STYLE.flatTop);
+
+    return DECK_FLOOR * base * top;
+  }).reduce((sum, each) => sum + each, 0) / count;
 
 /**
  * Less than the clouds' own erosion (0.5 on average), so a shadow spreads a
@@ -132,8 +152,13 @@ export function createCloudShadowMap(toSun) {
         vec2(Math.cos(angle) * spread, Math.sin(angle) * spread)
       );
 
-      for (let i = 0; i < samples; i++) {
-        const y = base.add(dy.mul(i + stagger));
+      // At height (i + stagger) / samples. Omit empty samples at the
+      // top while preserving each ray's original spacing and weight.
+      const count =
+        layer === mid ? Math.ceil(MID_BODY_TOP * samples - stagger) : samples;
+
+      Loop(count, ({ i }) => {
+        const y = base.add(dy.mul(float(i).add(stagger)));
         const xz = origin.add(slope.mul(y.sub(plane)));
         const q = vec3(xz.x, y, xz.y);
         depth.addAssign(
@@ -145,7 +170,7 @@ export function createCloudShadowMap(toSun) {
             lid: layer === low ? lid(xz) : null,
           })
         );
-      }
+      });
     }
 
     // Each sample stands for dy of height, dy / ray.y of ray.
@@ -167,7 +192,34 @@ export function createCloudShadowMap(toSun) {
         : covered;
 
     If(present, () => {
-      light.assign(transmittance(c, layer, style, samples));
+      const trace = () => {
+        light.assign(transmittance(c, layer, style, samples));
+      };
+
+      if (layer === mid) {
+        trace();
+
+        return;
+      }
+
+      // Even a clear satellite cell retains 1 - pull of the deck.
+      // Rain can only thicken it. Beyond optical depth 17.5 the light
+      // rounds to zero in RG16F (exp(-17.5) < 2^-25).
+      const closure = deckLid.mul(cloudField.pull.oneMinus());
+
+      const depth = layer.shape.y
+        .sub(layer.shape.x)
+        .mul(layer.shape.w)
+        .mul(closure)
+        .mul(deckMean * EXTINCTION);
+
+      const opaque = closure
+        .greaterThan(COLUMN_THRESHOLD)
+        .and(depth.greaterThan(ray.y.mul(17.5)));
+
+      If(opaque, () => {
+        light.assign(0);
+      }).Else(trace);
     });
 
     return light;

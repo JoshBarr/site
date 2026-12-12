@@ -235,6 +235,18 @@ export const MID_STYLE: LayerStyle = {
 };
 
 /**
+ * From 79% height the mid layer's taper is at most 0.382 and its
+ * cloudiness at most 0.9 × (1 - 0.45 × 0.79) < 0.581. Both decrease
+ * from there, so even full body noise fails fill()'s profile test.
+ * Only the low layer can close into a deck independently of that test.
+ */
+export const MID_BODY_TOP = 0.79;
+
+/** Where the base is fully rounded, and the density floor of a closed deck. */
+export const BASE_RISE = 0.12;
+export const DECK_FLOOR = 0.5;
+
+/**
  * What a layer holds over a point on the ground, whatever the height: the
  * part of its density that comes from the 2D maps. See layerColumn.
  */
@@ -317,7 +329,7 @@ function fill(
   const { body: bodyNoise, detail: detailNoise } = cloudNoise;
 
   // Rounded bases, tapering tops.
-  const profile = smoothstep(0, 0.12, h).mul(smoothstep(1, flatTop, h));
+  const profile = smoothstep(0, BASE_RISE, h).mul(smoothstep(1, flatTop, h));
 
   // Regions narrow with height for rounded tops rather than columns.
   const cloudiness = whole.mul(float(1).sub(h.mul(0.45)));
@@ -383,7 +395,9 @@ function fill(
 
     // Overcast closes the low layer into an unbroken stratus deck.
     if (lidded) {
-      value.assign(max(value, closing.mul(profile).mul(mix(0.5, 0.8, base))));
+      value.assign(
+        max(value, closing.mul(profile).mul(mix(DECK_FLOOR, 0.8, base)))
+      );
     }
 
     density.assign(value.mul(shape.w));

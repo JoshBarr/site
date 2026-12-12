@@ -40,6 +40,7 @@ import {
   layerColumn,
   LayerStyle,
   LOW_STYLE,
+  MID_BODY_TOP,
   MID_STYLE,
   remap,
   saturate,
@@ -253,13 +254,10 @@ export function createCloudNode({
 
       const climb = direction.y.mul(step).mul(0.5).abs();
 
-      // The mid layer has no deck. Above 80% height its taper is at
-      // most 0.352 and cloudiness at most 0.9 × (1 - 0.45 × 0.8) =
-      // 0.576, so even full body noise fails fill()'s profile test.
       // Keep the full slab for ray spacing and test the entire step.
       const top = lidded
         ? layer.shape.y
-        : mix(layer.shape.x, layer.shape.y, 0.8);
+        : mix(layer.shape.x, layer.shape.y, MID_BODY_TOP);
 
       const reaches = p.y
         .add(climb)
