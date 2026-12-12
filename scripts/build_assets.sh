@@ -51,7 +51,11 @@
 #              structures, the sign gantries and the power towers (from
 #              power's grid.ts); decks, not walls, over the highways'
 #              lanes and the railway, so it reads the trains step's
-#              network.json: when that or grid.ts changes, run this again)
+#              network.json: when that or grid.ts changes, run this again;
+#              decks too where a model reaches across a street, from the
+#              terrain step's .cache/terrain/osm_roads.json, and all deck
+#              where it's one of OpenStreetMap's bridges, fetched once to
+#              .cache/buildings/osm_bridges.json)
 #   heroes     src/components/scene/buildings/heroes.ts: floodlit landmarks (OSM)
 #   venues     src/components/scene/events/venues.ts: venues lit for what's on
 #              in them (OSM, and the DEM)

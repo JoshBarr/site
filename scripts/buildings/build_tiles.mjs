@@ -137,6 +137,9 @@ const ROOF_TONES = path.join(CACHE_DIR, "roof_tones.json");
 const ROOFS = path.join(CACHE_DIR, "roofs.json");
 const CABLE_CAR = path.join(ROOT, "public/rail/cablecar.json");
 const ROADS = path.join(ROOT, "public/roads/roads.json");
+
+// The terrain step's OpenStreetMap streets, as it fetched them.
+const STREETS = path.join(ROOT, ".cache/terrain/osm_roads.json");
 const RAIL = path.join(ROOT, "public/rail/network.json");
 
 /**
@@ -188,6 +191,57 @@ const WALL_STEP = 1;
  */
 const BRIDGE_SHARE = 0.1;
 
+/**
+ * OpenStreetMap's bridges in the council's city: ways tagged as on one,
+ * roads, paths and railways, and the outlines drawn of some
+ * (man_made=bridge). Cached; delete the file to fetch them again.
+ */
+const BRIDGES = path.join(CACHE_DIR, "osm_bridges.json");
+
+const BRIDGES_QUERY = `
+[out:json][timeout:180][bbox:-41.37,174.60,-41.13,174.92];
+(
+  way[bridge][bridge!=no][highway];
+  way[bridge][bridge!=no][railway];
+  way[man_made=bridge];
+  relation[man_made=bridge];
+);
+out tags geom;`;
+
+const OVERPASS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+];
+
+/**
+ * How far from a mapped bridge's centreline a roof counts as the bridge's,
+ * m: a path's, a service road's, a street's, a railway's. Narrower than
+ * most are, so the shares below are of what's surely the bridge.
+ */
+const SPAN_HALF = { path: 2, service: 2.5, street: 4, rail: 3 };
+
+/**
+ * A model with this share of its roof on OpenStreetMap's bridges, and
+ * `SPAN_ROOF` m² of it, `SPAN_ABOVE` m or more over the ground, is the
+ * bridge's own: the Kelburn viaduct, the Aotea Quay overbridge, the
+ * footbridge over the lagoon. It's all deck: its walls are cut wherever
+ * its roof is `SPAN_CLEARANCE` m or more above the ground under it, whatever
+ * that is (a gully, a stream, the sea), and stand where the ground comes up
+ * to it, as abutments. The share's low because the ways are counted
+ * narrow: of the models at it and over, the one that wasn't a bridge by
+ * name (2026-12-12) was 40 m of building a walkway runs into, which
+ * `SPAN_TALL`, m from a model's lowest point to its highest, leaves out.
+ */
+const SPAN_SHARE = 0.25;
+const SPAN_TALL = 25;
+const SPAN_ROOF = 30;
+const SPAN_ABOVE = 2.5;
+const SPAN_CLEARANCE = 3;
+
+/** The spacing of the ground heights kept under a bridge's model, m. */
+const SPAN_GROUND = 2;
+
 /** Half a railway track's width, m, from its centreline. */
 const TRACK_HALF = 1.5;
 
@@ -198,6 +252,43 @@ const TRACK_HALF = 1.5;
  * guess.
  */
 const BRIDGE_HALF = 6;
+
+/**
+ * Kerb to kerb, m, by OpenStreetMap's class of street, where it gives no
+ * width: the terrain's own guesses (scripts/terrain/build_tiles.py
+ * ROAD_WIDTHS and road_width), so a deck clears what's painted under it.
+ */
+const STREET_WIDTHS = {
+  motorway: 9,
+  trunk: 8.5,
+  primary: 11,
+  secondary: 10,
+  tertiary: 9,
+  unclassified: 6,
+  residential: 7,
+  living_street: 5,
+  busway: 7,
+  pedestrian: 6,
+};
+
+const STREET_LINK = 5.5;
+const STREET_LANE = 3.3;
+
+/** Squares the streets' segments are looked up by, m. */
+const STREET_CELL = 25;
+
+/**
+ * A model with this much of its roof (m², in plan) over streets' kerb to
+ * kerb, `DECK_CLEARANCE` or more above them, and that share of its roof
+ * there, is a bridge over the street: the City to Sea bridge over Jervois
+ * Quay, the footbridges. Its walls are cut over the street as over a
+ * highway's lanes. A share, so that a tower with a lane through it, or a
+ * skybridge to its neighbour, keeps its walls: cut along a street that
+ * OpenStreetMap has a few metres out, it would hang in the air.
+ */
+const STREET_ROOF = 30;
+const STREET_ACROSS = 0.6;
+const STREET_SHARE = 0.15;
 
 /** Highway lanes, m, as build_roads.mjs has them: open road, and town. */
 const LANE = 3.5;
@@ -1439,6 +1530,395 @@ function nearestLane(highways, e, n) {
   return { beside, road };
 }
 
+/** Overpass's answer to `query`, from `file` once it's been fetched. */
+async function fetchOverpass(query, file) {
+  if (existsSync(file)) return JSON.parse(await readFile(file, "utf8"));
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    for (const mirror of OVERPASS) {
+      try {
+        const response = await fetch(mirror, {
+          method: "POST",
+          headers: {
+            "User-Agent": "scene builder",
+            Accept: "application/json",
+          },
+          body: new URLSearchParams({ data: query }),
+          signal: AbortSignal.timeout(300_000),
+        });
+
+        if (response.ok) {
+          const answer = await response.json();
+          await writeFile(file, JSON.stringify(answer));
+
+          return answer;
+        }
+
+        console.log(`${mirror}: ${response.status}`);
+      } catch (error) {
+        console.log(`${mirror}: ${error.message}`);
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 15_000 * 2 ** attempt));
+  }
+
+  throw new Error("overpass: every mirror failed");
+}
+
+/**
+ * OpenStreetMap's bridges, by every STREET_CELL square each reaches: a
+ * way's segments { a, b, half }, and an outline { ring }. `onBridge` looks
+ * in one.
+ */
+async function loadBridges() {
+  const { elements } = await fetchOverpass(BRIDGES_QUERY, BRIDGES);
+  const grid = new Map();
+  const cell = (v) => Math.floor(v / STREET_CELL);
+
+  const add = (west, south, east, north, item) => {
+    for (let x = cell(west); x <= cell(east); x++) {
+      for (let y = cell(south); y <= cell(north); y++) {
+        const key = `${x},${y}`;
+
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(item);
+      }
+    }
+  };
+
+  for (const { type, tags = {}, geometry, members = [] } of elements) {
+    const lines =
+      type === "relation"
+        ? members.flatMap((member) =>
+            member.geometry ? [member.geometry] : []
+          )
+        : [geometry ?? []];
+
+    for (const line of lines) {
+      const points = line.map(({ lat, lon }) => toNztm(lat, lon));
+
+      if (points.length < 2) continue;
+
+      if (tags.man_made === "bridge") {
+        const es = points.map(([e]) => e);
+        const ns = points.map(([, n]) => n);
+
+        add(
+          Math.min(...es),
+          Math.min(...ns),
+          Math.max(...es),
+          Math.max(...ns),
+          {
+            ring: points,
+          }
+        );
+
+        continue;
+      }
+
+      const half = tags.railway
+        ? SPAN_HALF.rail
+        : tags.highway === "service"
+          ? SPAN_HALF.service
+          : tags.highway in STREET_WIDTHS || tags.highway.endsWith("_link")
+            ? SPAN_HALF.street
+            : SPAN_HALF.path;
+
+      for (let i = 0; i + 1 < points.length; i++) {
+        const [a, b] = [points[i], points[i + 1]];
+
+        add(
+          Math.min(a[0], b[0]) - half,
+          Math.min(a[1], b[1]) - half,
+          Math.max(a[0], b[0]) + half,
+          Math.max(a[1], b[1]) + half,
+          { a, b, half }
+        );
+      }
+    }
+  }
+
+  return grid;
+}
+
+/** Whether e, n is on one of OpenStreetMap's `bridges`. */
+function onBridge(bridges, e, n) {
+  const key = `${Math.floor(e / STREET_CELL)},${Math.floor(n / STREET_CELL)}`;
+
+  return (bridges.get(key) ?? []).some(({ ring, a, b, half }) => {
+    if (ring) {
+      let inside = false;
+
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [ei, ni] = ring[i];
+        const [ej, nj] = ring[j];
+
+        if (ni > n !== nj > n && e < ((ej - ei) * (n - ni)) / (nj - ni) + ei) {
+          inside = !inside;
+        }
+      }
+
+      return inside;
+    }
+
+    const de = b[0] - a[0];
+    const dn = b[1] - a[1];
+
+    const along =
+      ((e - a[0]) * de + (n - a[1]) * dn) / (de * de + dn * dn || 1);
+
+    const u = Math.min(Math.max(along, 0), 1);
+
+    return Math.hypot(e - a[0] - u * de, n - a[1] - u * dn) <= half;
+  });
+}
+
+/**
+ * How much of `b`'s roof is on OpenStreetMap's `bridges`, SPAN_ABOVE or
+ * more over the ground: m² in plan.
+ */
+async function onBridges(b, bridges, groundHeight) {
+  let on = 0;
+
+  for (const [e, n, h, plan] of roofPoints(b)) {
+    if (!onBridge(bridges, e, n)) continue;
+
+    const ground = await groundHeight(e, n);
+
+    if (ground !== undefined && h - ground >= SPAN_ABOVE) on += plan;
+  }
+
+  return on;
+}
+
+/**
+ * The ground under `b`, as a function of e, n: heights every SPAN_GROUND m
+ * across it, read once, since a wall's foot is found without waiting.
+ */
+async function groundUnder(b, groundHeight) {
+  const p = b.positions;
+  let [west, south, east, north] = [Infinity, Infinity, -Infinity, -Infinity];
+
+  for (let i = 0; i < p.length; i += 3) {
+    west = Math.min(west, p[i]);
+    east = Math.max(east, p[i]);
+    south = Math.min(south, p[i + 1]);
+    north = Math.max(north, p[i + 1]);
+  }
+
+  const cols = Math.ceil((east - west) / SPAN_GROUND) + 2;
+  const rows = Math.ceil((north - south) / SPAN_GROUND) + 2;
+  const heights = new Float32Array(cols * rows);
+
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      heights[y * cols + x] =
+        (await groundHeight(west + x * SPAN_GROUND, south + y * SPAN_GROUND)) ??
+        b.ground;
+    }
+  }
+
+  return (e, n) => {
+    const fx = Math.min(Math.max((e - west) / SPAN_GROUND, 0), cols - 1.001);
+    const fy = Math.min(Math.max((n - south) / SPAN_GROUND, 0), rows - 1.001);
+    const [x, y] = [Math.floor(fx), Math.floor(fy)];
+    const [u, v] = [fx - x, fy - y];
+    const at = (dx, dy) => heights[(y + dy) * cols + x + dx];
+
+    return (
+      (at(0, 0) * (1 - u) + at(1, 0) * u) * (1 - v) +
+      (at(0, 1) * (1 - u) + at(1, 1) * u) * v
+    );
+  };
+}
+
+/** OpenStreetMap's street `tags`, kerb to kerb, m. */
+function streetWidth(tags) {
+  const { highway } = tags;
+  const width = parseFloat(tags.width);
+
+  if (width >= 2 && width <= 40) return width;
+
+  const lanes = parseInt(tags.lanes, 10);
+  const trunk = highway === "motorway" || highway === "trunk";
+
+  if (lanes >= 1 && lanes <= 8) return lanes * STREET_LANE + (trunk ? 2 : 1.5);
+
+  if (highway.endsWith("_link")) return STREET_LINK;
+
+  return STREET_WIDTHS[highway] * (tags.oneway === "yes" && !trunk ? 0.65 : 1);
+}
+
+/**
+ * The streets on the ground (not in tunnels, nor on bridges; nor service
+ * roads, which run into car parks and through buildings), as segments
+ * { a, b, half, way } with each end's ground height and the way's id, by
+ * every STREET_CELL square each reaches: `streetAt` looks in one.
+ */
+async function loadStreets(groundHeight) {
+  const grid = new Map();
+
+  if (!existsSync(STREETS)) {
+    console.log("no streets cached: no decks over them (run the terrain step)");
+
+    return grid;
+  }
+
+  const { elements } = JSON.parse(await readFile(STREETS, "utf8"));
+
+  for (const { type, id, tags = {}, geometry = [] } of elements) {
+    if (type !== "way" || geometry.length < 2) continue;
+
+    if (!(tags.highway in STREET_WIDTHS) && !tags.highway?.endsWith("_link")) {
+      continue;
+    }
+
+    // A street tagged as covered is still under what covers it: Jervois
+    // Quay under the City to Sea bridge, Waterloo Quay under the stadium's
+    // walkway.
+    if ((tags.tunnel ?? "no") !== "no") continue;
+
+    if ((tags.bridge ?? "no") !== "no") continue;
+
+    if (tags.area === "yes" || tags.location === "underground") continue;
+
+    const half = streetWidth(tags) / 2;
+    const points = [];
+
+    for (const { lat, lon } of geometry) {
+      const [e, n] = toNztm(lat, lon);
+      points.push([e, n, await groundHeight(e, n)]);
+    }
+
+    for (let i = 0; i + 1 < points.length; i++) {
+      const [a, b] = [points[i], points[i + 1]];
+
+      if (a[2] === undefined || b[2] === undefined) continue;
+
+      const cell = (v) => Math.floor(v / STREET_CELL);
+
+      for (
+        let x = cell(Math.min(a[0], b[0]) - half);
+        x <= cell(Math.max(a[0], b[0]) + half);
+        x++
+      ) {
+        for (
+          let y = cell(Math.min(a[1], b[1]) - half);
+          y <= cell(Math.max(a[1], b[1]) + half);
+          y++
+        ) {
+          const key = `${x},${y}`;
+
+          if (!grid.has(key)) grid.set(key, []);
+          grid.get(key).push({ a, b, half, way: id });
+        }
+      }
+    }
+  }
+
+  return grid;
+}
+
+/**
+ * The street e, n is over, kerb to kerb (the lowest, where streets cross):
+ * its ground height `road`, its `way`, and `across`, where between the
+ * kerbs that is, -1 at the left one and 1 at the right. Undefined off them.
+ */
+function streetAt(streets, e, n) {
+  const key = `${Math.floor(e / STREET_CELL)},${Math.floor(n / STREET_CELL)}`;
+  let found;
+
+  for (const s of streets.get(key) ?? []) {
+    const de = s.b[0] - s.a[0];
+    const dn = s.b[1] - s.a[1];
+
+    const along =
+      ((e - s.a[0]) * de + (n - s.a[1]) * dn) / (de * de + dn * dn || 1);
+
+    const u = Math.min(Math.max(along, 0), 1);
+    const [oe, on] = [e - s.a[0] - u * de, n - s.a[1] - u * dn];
+    const off = Math.hypot(oe, on);
+
+    if (off > s.half) continue;
+
+    const road = s.a[2] + (s.b[2] - s.a[2]) * u;
+
+    if (!found || road < found.road) {
+      const across = (Math.sign(dn * oe - de * on) * off) / s.half;
+      found = { road, way: s.way, across };
+    }
+  }
+
+  return found;
+}
+
+/**
+ * Points spread over `b`'s roof, each [e, n, height, m² in plan it stands
+ * for]: several to a triangle, since the council's roofs have triangles of
+ * a thousand m², whose centres say little.
+ */
+function* roofPoints(b) {
+  const { positions: p, roof } = b;
+
+  for (let t = 0; t < roof.length; t += 3) {
+    const [i, j, k] = [roof[t] * 3, roof[t + 1] * 3, roof[t + 2] * 3];
+
+    const plan =
+      Math.abs(triangleNormal(p, roof[t], roof[t + 1], roof[t + 2])[2]) / 2;
+
+    const rows = Math.max(1, Math.min(12, Math.ceil(Math.sqrt(plan / 4))));
+    const each = plan / ((rows * (rows + 1)) / 2);
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < rows - r; c++) {
+        const u = (r + 1 / 3) / rows;
+        const v = (c + 1 / 3) / rows;
+        const w = 1 - u - v;
+
+        yield [
+          p[i] * u + p[j] * v + p[k] * w,
+          p[i + 1] * u + p[j + 1] * v + p[k + 1] * w,
+          p[i + 2] * u + p[j + 2] * v + p[k + 2] * w + b.shift,
+          each,
+        ];
+      }
+    }
+  }
+}
+
+/**
+ * How much of `b`'s roof is over streets it reaches across, `DECK_CLEARANCE`
+ * or more above them: m² in plan. Across is from `STREET_ACROSS` of the way
+ * to one kerb to as far to the other: a house on a hillside, with its eaves
+ * over a street that's mapped a few metres out, is over one side of it.
+ */
+function overStreets(b, streets) {
+  const ways = new Map();
+
+  for (const [e, n, h, plan] of roofPoints(b)) {
+    const street = streetAt(streets, e, n);
+
+    if (!street || h - street.road < DECK_CLEARANCE) continue;
+
+    if (!ways.has(street.way))
+      ways.set(street.way, { left: 0, right: 0, area: 0 });
+
+    const way = ways.get(street.way);
+    way.left = Math.min(way.left, street.across);
+    way.right = Math.max(way.right, street.across);
+    way.area += plan;
+  }
+
+  let over = 0;
+
+  for (const { left, right, area } of ways.values()) {
+    if (left <= -STREET_ACROSS && right >= STREET_ACROSS) over += area;
+  }
+
+  return over;
+}
+
 /**
  * The railway out of its tunnels (public/rail/network.json, so build the
  * trains step first): `under`, its track added to a copy of `highways`,
@@ -1873,16 +2353,53 @@ async function main() {
   // Anything else over the lanes, or the railway's tracks, gets a deck
   // there, not walls.
   const { under, bridges } = await loadRail(highways);
+  const streets = await loadStreets(groundHeight);
+  const mapped = await loadBridges();
   let decked = 0;
+  let streetBridges = 0;
+  let spans = 0;
 
   for (const b of buildings) {
     let span = false;
+
+    // Footprints are OpenStreetMap's own buildings: none is a bridge.
+    const street = b.footprint ? 0 : overStreets(b, streets);
+
+    const overStreet = street >= STREET_ROOF && street >= STREET_SHARE * b.area;
+
+    if (overStreet) streetBridges++;
+
+    // And OpenStreetMap's bridges' own models, which are all deck.
+    const mappedRoof = b.footprint
+      ? 0
+      : await onBridges(b, mapped, groundHeight);
+
+    const groundAt =
+      mappedRoof >= SPAN_ROOF &&
+      mappedRoof >= SPAN_SHARE * b.area &&
+      b.top - b.base <= SPAN_TALL
+        ? await groundUnder(b, groundHeight)
+        : undefined;
+
+    if (groundAt) spans++;
 
     const deckAt = (e, n, h) => {
       const { beside, road } = nearestLane(under, e, n);
 
       if (beside < SHOULDER && h + b.shift - road >= DECK_CLEARANCE) {
         return h - DECK_DEPTH;
+      }
+
+      if (groundAt && h + b.shift - groundAt(e, n) >= SPAN_CLEARANCE) {
+        return h - DECK_DEPTH;
+      }
+
+      if (overStreet) {
+        const street = streetAt(streets, e, n);
+
+        if (street && h + b.shift - street.road >= DECK_CLEARANCE) {
+          return h - DECK_DEPTH;
+        }
       }
 
       // A railway bridge's own model: its roof at the track's level.
@@ -1918,13 +2435,19 @@ async function main() {
 
     if (!over) continue;
     b.deckAt = deckAt;
-    b.bridge = span || onHighway(b, under).over >= BRIDGE_SHARE * b.area;
+    b.bridge =
+      span ||
+      overStreet ||
+      Boolean(groundAt) ||
+      onHighway(b, under).over >= BRIDGE_SHARE * b.area;
+
     decked++;
   }
 
   console.log(
-    `${decked} over the lanes or tracks, ` +
-      `${buildings.filter((b) => b.bridge).length} of them bridges`
+    `${decked} over the lanes, tracks or streets, ` +
+      `${buildings.filter((b) => b.bridge).length} of them bridges, ` +
+      `${streetBridges} over streets, ${spans} mapped as bridges`
   );
 
   if (process.env.ROOF_DUMP) {
