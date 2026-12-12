@@ -76,7 +76,7 @@ import { keepLastDepth, LAST_DEPTH, wantLastDepth } from "../lastDepth";
 import { AO, updateAO } from "../ao";
 import { exposeForCost } from "../cost";
 import { ownedTargets } from "../owned";
-import { unpackCloudNoise } from "./noiseGen";
+import { type CloudNoiseBytes, unpackCloudNoise } from "./noiseGen";
 import noiseBake from "./noiseBake.json";
 
 /**
@@ -123,22 +123,19 @@ function useCloudNoise() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const { shapeData, weatherData } = cloudNoise;
     let worker: Worker | null = null;
     let cancelled = false;
 
-    const filled = () => {
-      cloudNoise.filled();
+    const filled = ({ shape, weather }: CloudNoiseBytes) => {
+      cloudNoise.filled(shape, weather);
       setReady(true);
     };
 
     const work = () => {
       if (cancelled) return;
       worker = new Worker(new URL("./noiseWorker.ts", import.meta.url));
-      worker.onmessage = ({ data }) => {
-        shapeData.set(data.shape);
-        weatherData.set(data.weather);
-        filled();
+      worker.onmessage = ({ data }: MessageEvent<CloudNoiseBytes>) => {
+        filled(data);
         worker?.terminate();
       };
 
@@ -156,13 +153,17 @@ function useCloudNoise() {
         .then((buffer) => {
           if (cancelled) return;
 
-          if (
-            !unpackCloudNoise(new Uint8Array(buffer), shapeData, weatherData)
-          ) {
+          const noise = unpackCloudNoise(
+            new Uint8Array(buffer),
+            NOISE_SIZE,
+            WEATHER_SIZE
+          );
+
+          if (!noise) {
             throw new Error("the baked noise isn't the size it was baked at");
           }
 
-          filled();
+          filled(noise);
         })
         .catch((error) => {
           console.warn("clouds: baked noise not loaded, working it out", error);

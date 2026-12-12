@@ -103,19 +103,19 @@ export const remap = (v: number, a: number, b: number, c: number, d: number) =>
  * Stretch each channel to the full 0..255 range. FBM clusters around the
  * middle, which would make coverage thresholds barely bite.
  */
-export function normalise(data: Uint8Array, channels: number[]) {
+export function normalise(data: Uint8Array, channels: number[], stride = 4) {
   for (const c of channels) {
     let lo = 255;
     let hi = 0;
 
-    for (let i = c; i < data.length; i += 4) {
+    for (let i = c; i < data.length; i += stride) {
       lo = Math.min(lo, data[i]);
       hi = Math.max(hi, data[i]);
     }
 
     const scale = 255 / Math.max(hi - lo, 1);
 
-    for (let i = c; i < data.length; i += 4) {
+    for (let i = c; i < data.length; i += stride) {
       data[i] = (data[i] - lo) * scale;
     }
   }

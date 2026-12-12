@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { DataTexture, RGFormat } from "three/webgpu";
 import { describe, expect, it } from "vitest";
+import { coverageMapAt } from "../../src/components/scene/clouds/coverage";
 import {
   cloudNoiseBytes,
   packCloudNoise,
@@ -32,18 +34,33 @@ describe("the baked cloud noise", () => {
   });
 
   it("loads into the very bytes the worker makes", () => {
-    const shape = new Uint8Array(made.shape.length);
-    const weather = new Uint8Array(made.weather.length);
+    const noise = unpackCloudNoise(file, bake.size, bake.weatherSize);
 
-    expect(unpackCloudNoise(file, shape, weather)).toBe(true);
-    expect(Buffer.from(shape).equals(Buffer.from(made.shape))).toBe(true);
-    expect(Buffer.from(weather).equals(Buffer.from(made.weather))).toBe(true);
+    expect(noise?.weather.length).toBe(bake.weatherSize ** 2 * 2);
+    expect(noise?.shape.buffer).toBe(file.buffer);
+    expect(noise?.weather.buffer).toBe(file.buffer);
+    expect(Buffer.from(noise!.shape).equals(Buffer.from(made.shape))).toBe(
+      true
+    );
+    expect(Buffer.from(noise!.weather).equals(Buffer.from(made.weather))).toBe(
+      true
+    );
   });
 
   it("refuses a file of the wrong size", () => {
-    const shape = new Uint8Array(made.shape.length);
-    const weather = new Uint8Array(made.weather.length);
-
-    expect(unpackCloudNoise(file.subarray(1), shape, weather)).toBe(false);
+    expect(
+      unpackCloudNoise(file.subarray(1), bake.size, bake.weatherSize)
+    ).toBeNull();
   });
+});
+
+it("samples both weather channels across the repeating seam for rain on the lens", () => {
+  const bytes = new Uint8Array([0, 20, 40, 60, 80, 100, 120, 140]);
+  const weather = new DataTexture(bytes, 2, 2, RGFormat);
+  // The origin sits halfway between the four corners on both scales.
+  const { broad, map } = coverageMapAt(weather, 0, 0, { x: 0, y: 0 }, 0);
+
+  expect(broad.r).toBeCloseTo(60 / 255);
+  expect(broad.g).toBeCloseTo(80 / 255);
+  expect(map).toBeCloseTo((60 / 255 - 0.5) * 1.9 + 0.5);
 });

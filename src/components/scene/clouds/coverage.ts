@@ -101,7 +101,7 @@ function sampleWeather(weather: DataTexture, u: number, v: number) {
     const column = ((i % width) + width) % width;
     const row = ((j % height) + height) % height;
 
-    return data[(row * width + column) * 4 + channel] / 255;
+    return data[(row * width + column) * 2 + channel] / 255;
   };
 
   const channel = (c: number) => {

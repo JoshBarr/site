@@ -9,8 +9,7 @@
 // (the sizes and the hash of what was baked, which
 // test/scene/cloudNoiseBake.test.ts holds the generator to: change the noise
 // and this has to be run again). The bytes are the worker's exactly: the
-// shape noise's four channels, then the weather map's first two (its blue is
-// always 0 and its alpha 255, so they're put back as it loads).
+// shape noise's four channels, then the weather map's two.
 
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";

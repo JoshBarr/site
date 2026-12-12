@@ -2,7 +2,7 @@ import {
   ClampToEdgeWrapping,
   DataTexture,
   LinearFilter,
-  RGBAFormat,
+  RedFormat,
 } from "three/webgpu";
 import { float, mix, texture, uniform } from "three/tsl";
 
@@ -43,8 +43,8 @@ export interface SeenClouds {
   cells: Uint8Array;
 }
 
-const data = new Uint8Array(FIELD_SIZE * FIELD_SIZE * 4).fill(255);
-const field = new DataTexture(data, FIELD_SIZE, FIELD_SIZE, RGBAFormat);
+const data = new Uint8Array(FIELD_SIZE * FIELD_SIZE).fill(255);
+const field = new DataTexture(data, FIELD_SIZE, FIELD_SIZE, RedFormat);
 
 Object.assign(field, {
   wrapS: ClampToEdgeWrapping,
@@ -84,7 +84,7 @@ export function setCloudField(seen: SeenClouds | null, age = 0): number {
   let sum = 0;
 
   cells.forEach((value, k) => {
-    data.fill(value, k * 4, k * 4 + 4);
+    data[k] = value;
     sum += value;
   });
 

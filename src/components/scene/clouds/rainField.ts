@@ -2,7 +2,7 @@ import {
   ClampToEdgeWrapping,
   DataTexture,
   LinearFilter,
-  RGBAFormat,
+  RedFormat,
 } from "three/webgpu";
 import { float, pow, smoothstep, texture, uniform } from "three/tsl";
 import { RADAR_SIZE, RADAR_SPAN } from "../../../lib/radarGrid";
@@ -83,8 +83,8 @@ const NUDGE = SPAN / SIZE / 4;
  */
 const HOLD = 0.7;
 
-const data = new Uint8Array(SIZE * SIZE * 4).fill(255);
-const field = new DataTexture(data, SIZE, SIZE, RGBAFormat);
+const data = new Uint8Array(SIZE * SIZE).fill(255);
+const field = new DataTexture(data, SIZE, SIZE, RedFormat);
 
 Object.assign(field, {
   wrapS: ClampToEdgeWrapping,
@@ -420,11 +420,7 @@ function draw(now: number, wall: number, fresh: boolean) {
   if (fresh || most > scale || most < scale * HOLD) scale = most;
 
   for (let k = 0; k < shown.length; k++) {
-    data.fill(
-      scale > 0 ? Math.round(Math.min(shown[k] / scale, 1) * 255) : 0,
-      k * 4,
-      k * 4 + 4
-    );
+    data[k] = scale > 0 ? Math.round(Math.min(shown[k] / scale, 1) * 255) : 0;
   }
 
   field.needsUpdate = true;
@@ -606,8 +602,7 @@ function fractionAt(x: number, z: number) {
   const fu = u - i0;
   const fv = v - j0;
 
-  const at = (i: number, j: number) =>
-    data[(clamp(j) * SIZE + clamp(i)) * 4] / 255;
+  const at = (i: number, j: number) => data[clamp(j) * SIZE + clamp(i)] / 255;
 
   const top = at(i0, j0) * (1 - fu) + at(i0 + 1, j0) * fu;
   const bottom = at(i0, j0 + 1) * (1 - fu) + at(i0 + 1, j0 + 1) * fu;

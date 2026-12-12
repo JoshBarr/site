@@ -32,6 +32,7 @@ import { hazeColor, hazeTransmittance, phase } from "../haze";
 import { cloudGlowAtNight, hazeGlowAtNight } from "../skyglow";
 import {
   CloudLayerUniforms,
+  COLUMN_THRESHOLD,
   columnDensity,
   deckLid,
   EXTINCTION,
@@ -545,34 +546,39 @@ export function createCloudNode({
         if (substeps === 1) {
           sample(t, dt, columns);
         } else {
-          // As many as keep the samples MIN_STEP apart, so near the camera
-          // it's still the one.
-          const cloudy = columns
-            .map(({ cloudiness }) => cloudiness)
-            .reduce((most, each) => max(most, each))
-            .greaterThan(WORTH_SAMPLING);
+          // Height only reduces cloudiness in fill(). Only the low layer
+          // can close into a deck. When neither can contribute, advance
+          // exactly as usual without entering the subsample loop.
+          const cover = max(columns[0].cloudiness, columns[1].cloudiness);
 
-          const count = int(
-            cloudy.select(dt.div(MIN_STEP).floor().clamp(1, substeps), 1)
-          ).toVar();
+          If(
+            max(cover, columns[0].closing).greaterThan(COLUMN_THRESHOLD),
+            () => {
+              const cloudy = cover.greaterThan(WORTH_SAMPLING);
 
-          const part = dt.div(float(count)).toVar();
-          const start = t.sub(dt.mul(0.5)).toVar();
+              const count = int(
+                cloudy.select(dt.div(MIN_STEP).floor().clamp(1, substeps), 1)
+              ).toVar();
 
-          // Spread evenly over the step's stretch, the column in its middle.
-          // SAFETY: a loop within a loop needs its own variable's name,
-          // which LoopNode takes and its types leave out.
-          const each: any = {
-            start: int(0),
-            end: count,
-            type: "int",
-            condition: "<",
-            name: "s",
-          };
+              const part = dt.div(float(count)).toVar();
+              const start = t.sub(dt.mul(0.5)).toVar();
 
-          Loop(each, ({ s }: any) => {
-            sample(start.add(part.mul(float(s).add(0.5))), part, columns);
-          });
+              // Spread evenly over the step's stretch, the column in its middle.
+              // SAFETY: a loop within a loop needs its own variable's name,
+              // which LoopNode takes and its types leave out.
+              const each: any = {
+                start: int(0),
+                end: count,
+                type: "int",
+                condition: "<",
+                name: "s",
+              };
+
+              Loop(each, ({ s }: any) => {
+                sample(start.add(part.mul(float(s).add(0.5))), part, columns);
+              });
+            }
+          );
         }
 
         t.addAssign(dt);

@@ -6,6 +6,7 @@ import {
   RedFormat,
   RepeatWrapping,
   RGBAFormat,
+  RGFormat,
   Vector2,
   Vector4,
 } from "three/webgpu";
@@ -105,20 +106,18 @@ function createVolume(
 }
 
 function createNoise() {
-  const shapeData = new Uint8Array(NOISE_SIZE ** 3 * 4);
-  const weatherData = new Uint8Array(WEATHER_SIZE ** 2 * 4);
-  const bodyData = new Uint8Array(NOISE_SIZE ** 3);
-  const detailData = new Uint8Array(NOISE_SIZE ** 3);
-
-  const shape = createVolume(shapeData, RGBAFormat);
-  const body = createVolume(bodyData, RedFormat);
-  const detail = createVolume(detailData, RedFormat);
+  const count = NOISE_SIZE ** 3;
+  const bodyData = new Uint8Array(count * (SPLIT ? 1 : 4));
+  const detailData = SPLIT ? new Uint8Array(count) : bodyData;
+  const body = createVolume(bodyData, SPLIT ? RedFormat : RGBAFormat);
+  const detail = SPLIT ? createVolume(detailData, RedFormat) : body;
+  const weatherData = new Uint8Array(WEATHER_SIZE ** 2 * 2);
 
   const weather = new DataTexture(
     weatherData,
     WEATHER_SIZE,
     WEATHER_SIZE,
-    RGBAFormat
+    RGFormat
   );
 
   weather.wrapS = weather.wrapT = RepeatWrapping;
@@ -128,44 +127,37 @@ function createNoise() {
   weather.needsUpdate = true;
 
   return {
-    shape,
     body,
     detail,
     weather,
-    shapeData,
-    weatherData,
+    filled(shape: Uint8Array, map: Uint8Array) {
+      weatherData.set(map);
 
-    /**
-     * To be called once shapeData and weatherData hold the noise: shares
-     * the shape's out to the textures read, and has them all sent again.
-     */
-    filled() {
-      for (let i = 0; i < bodyData.length; i++) {
-        bodyData[i] = shapeData[i * 4];
+      // Split straight from the bake or worker. Only ?off=noisesplit
+      // needs the original four-channel volume after the upload.
+      if (SPLIT) {
+        const [g, b, a] = DETAIL_WEIGHTS;
 
-        detailData[i] = Math.round(
-          DETAIL_WEIGHTS.reduce(
-            (sum, weight, c) => sum + weight * shapeData[i * 4 + 1 + c],
-            0
-          )
-        );
+        for (let i = 0; i < count; i++) {
+          const j = i * 4;
+          bodyData[i] = shape[j];
+          detailData[i] = Math.round(
+            shape[j + 1] * g + shape[j + 2] * b + shape[j + 3] * a
+          );
+        }
+
+        detail.needsUpdate = true;
+      } else {
+        bodyData.set(shape);
       }
 
-      shape.needsUpdate = true;
       body.needsUpdate = true;
-      detail.needsUpdate = true;
       weather.needsUpdate = true;
     },
   };
 }
 
-/**
- * The clouds' noise textures. Blank, so no cloud anywhere, until Clouds
- * fills shapeData and weatherData (the baked noise, or noiseWorker's) and
- * calls `filled`; they keep their identity so materials built before then
- * pick the noise up. `shape` is the noise as it comes, `body` its red and
- * `detail` the rest summed: see SPLIT for which are read.
- */
+/** Keep the textures' identity so materials built before loading see them fill. */
 export const cloudNoise = createNoise();
 
 /** Extinction per metre at full density. */
@@ -304,6 +296,9 @@ export function layerColumn(
   };
 }
 
+/** A column must exceed this in cloudiness or deck closure to contribute. */
+export const COLUMN_THRESHOLD = 0.01;
+
 /**
  * Sets `density` to the layer's at p, `h` (0..1) of the way up it, given
  * its column there.
@@ -319,11 +314,7 @@ function fill(
   erosion: number,
   lidded: boolean
 ) {
-  const {
-    shape: shapeNoise,
-    body: bodyNoise,
-    detail: detailNoise,
-  } = cloudNoise;
+  const { body: bodyNoise, detail: detailNoise } = cloudNoise;
 
   // Rounded bases, tapering tops.
   const profile = smoothstep(0, 0.12, h).mul(smoothstep(1, flatTop, h));
@@ -331,7 +322,11 @@ function fill(
   // Regions narrow with height for rounded tops rather than columns.
   const cloudiness = whole.mul(float(1).sub(h.mul(0.45)));
 
-  If(cloudiness.greaterThan(0.01).or(closing.greaterThan(0.01)), () => {
+  const present = cloudiness
+    .greaterThan(COLUMN_THRESHOLD)
+    .or(closing.greaterThan(COLUMN_THRESHOLD));
+
+  If(present, () => {
     const drifted = turned(p.xz, offset, angle).add(warp);
     const base = float(0).toVar();
 
@@ -340,7 +335,7 @@ function fill(
     // Most of a cloudy column is the clear air round its clouds.
     If(profile.greaterThan(float(1).sub(cloudiness)), () => {
       const body = texture3D(
-        SPLIT ? bodyNoise : shapeNoise,
+        bodyNoise,
         vec3(drifted.x, p.y, drifted.y).div(scale)
       ).r;
 
@@ -378,7 +373,7 @@ function fill(
         // The three octaves summed already, or summed here.
         const detail = SPLIT
           ? texture3D(detailNoise, at).r
-          : summed(texture3D(shapeNoise, at));
+          : summed(texture3D(detailNoise, at));
 
         value.assign(erode(detail));
       } else if (erosion > 0) {
