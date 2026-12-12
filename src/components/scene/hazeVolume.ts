@@ -2,6 +2,7 @@ import {
   ComputeNode,
   HalfFloatType,
   LinearFilter,
+  type Node,
   Storage3DTexture,
   Texture,
   Vector2,
@@ -87,9 +88,9 @@ function askedRays() {
 }
 
 interface Eye {
-  cameraPosition: any;
-  cameraWorld: any;
-  projectionInverse: any;
+  cameraPosition: Node<"vec3">;
+  cameraWorld: Node<"mat4">;
+  projectionInverse: Node<"mat4">;
 }
 
 /**
@@ -147,12 +148,18 @@ export function createHazeVolume(eye: Eye) {
         );
       }
 
-      /** Whether the sun's over the hills at p: 1 lit, 0 in their shadow. */
-      const overHills = (p) => {
-        if (!sunDepth) return float(1);
+      // Transform the ray once. Each of its 128 shadow tests then needs
+      // only the distance along it, since the sun's camera is orthographic.
+      const origin =
+        sunDepth && shadowMatrix.mul(vec4(cameraPosition, 1)).xyz.toVar();
 
-        const at = shadowMatrix.mul(vec4(p, 1));
-        const coord = at.xyz.div(at.w).toVar();
+      const ray = sunDepth && shadowMatrix.mul(vec4(direction, 0)).xyz.toVar();
+
+      /** Whether the sun's over the hills at distance t along this ray. */
+      const overHills = (t) => {
+        if (!sunDepth || !origin || !ray) return float(1);
+
+        const coord = origin.add(ray.mul(t)).toVar();
         const st = vec2(coord.x, coord.y.oneMinus());
 
         const inside = st.x
@@ -192,11 +199,9 @@ export function createHazeVolume(eye: Eye) {
         for (let sub = 0; sub < SUB; sub++) {
           const t = along(float(i).add(jitter.add(sub).div(SUB)).div(DEPTH));
 
-          hill.assign(
-            t
-              .lessThan(ground)
-              .select(overHills(cameraPosition.add(direction.mul(t))), hill)
-          );
+          If(t.lessThan(ground), () => {
+            hill.assign(overHills(t));
+          });
           hills.addAssign(hill.div(SUB));
         }
 

@@ -25,7 +25,10 @@ export const SETTLE = 120;
  * The cost table's to switch (scripts/perf/cost.mjs), in a page whose sky
  * stays empty.
  */
-export const skyRest = { allowed: !switchedOff("clearskip"), settle: SETTLE };
+export const skyRest = {
+  allowed: typeof location === "undefined" || !switchedOff("clearskip"),
+  settle: SETTLE,
+};
 
 /**
  * 1 while the clouds' passes are drawn, 0 while they rest: what lays their

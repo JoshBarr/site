@@ -9,9 +9,11 @@
 // The view defaults to the city view over the Basin Reserve, live. Env:
 // CYCLES rounds (2), PHASE ms read per spell (2500), ONLY a regex of the
 // parts to run, PORT (3100), ORBIT degrees a second to swing the camera
-// round its target the whole time, 30° each way (off: held still), for
-// what the frame costs while it moves, EXTRA a module of more switches to
-// try (its default export: a name to the code run in the page with `C`,
+// round its target the whole time, SWING degrees each way (30 by default).
+// Use ORBIT=15 SWING=7.5 PHASE=2000 for one complete sweep per reading,
+// so switching off a pass doesn't also change the view being measured.
+// EXTRA points to a module of switches to try (its default export maps
+// each name to the code run in the page with `C`,
 // which returns how to put it back, as PASSES below). Writes the table to
 // .cache/perf/.
 //
@@ -51,6 +53,11 @@ const PHASE = Number(process.env.PHASE ?? 2500);
 const ONLY = process.env.ONLY ? new RegExp(process.env.ONLY, "i") : null;
 
 const ORBIT = Number(process.env.ORBIT ?? 0);
+const SWING = Number(process.env.SWING ?? 30);
+
+if (!(SWING > 0 && Number.isFinite(SWING))) {
+  throw new Error("SWING must be a positive angle in degrees");
+}
 
 const EXTRA = process.env.EXTRA
   ? (await import(pathToFileURL(resolve(process.env.EXTRA)).href)).default
@@ -222,28 +229,29 @@ const found = await page.evaluate(
 
 // Swung to and fro round what it looks at, at a steady ORBIT a second.
 if (ORBIT) {
-  await page.evaluate((rate) => {
-    const { controls } = globalThis.__cost;
-    const speed = (rate * Math.PI) / 180;
-    const swing = Math.PI / 6;
-    let at = 0;
-    let way = 1;
-    let last = performance.now();
+  await page.evaluate(
+    ([rate, angle]) => {
+      const { controls } = globalThis.__cost;
+      const speed = (rate * Math.PI) / 180;
+      const swing = (angle * Math.PI) / 180;
+      const start = performance.now();
+      let at = 0;
 
-    const step = (now) => {
-      const turn = speed * Math.min((now - last) / 1000, 0.1);
+      const step = (now) => {
+        // Reflect at each end without losing the fraction of a frame past it.
+        const travel = (Math.abs(speed) * (now - start)) / 1000;
+        const phase = (travel + swing) % (4 * swing);
+        const next = Math.sign(speed) * (swing - Math.abs(phase - 2 * swing));
 
-      last = now;
+        controls.rotate(next - at, 0, false);
+        at = next;
+        requestAnimationFrame(step);
+      };
 
-      if (Math.abs(at + turn * way) > swing) way = -way;
-
-      at += turn * way;
-      controls.rotate(turn * way, 0, false);
       requestAnimationFrame(step);
-    };
-
-    requestAnimationFrame(step);
-  }, ORBIT);
+    },
+    [ORBIT, SWING]
+  );
 
   await page.waitForTimeout(2000);
 }
@@ -282,15 +290,20 @@ const set = (part) =>
     [part === null ? null : switches[part]]
   );
 
+// A resolution change between spells can look like a saving from a pass.
+const scales = new Set();
+
 /** GPU ms a frame and late frames, read over PHASE ms once settled. */
 async function read() {
   const samples = [];
   const timer = setInterval(() => samples.push(busy()), 250);
 
-  const gaps = await page.evaluate(
+  const { gaps, resolutions } = await page.evaluate(
     (phase) =>
       new Promise((resolve) => {
         const list = [];
+        const seen = new Set();
+        const pass = globalThis.__cost.scenePass;
         let frames = -30;
         let last = 0;
         let start = 0;
@@ -298,12 +311,17 @@ async function read() {
         const tick = (now) => {
           if (frames === 0) start = now;
 
-          if (frames > 0) list.push(now - last);
+          if (frames > 0) {
+            list.push(now - last);
+            seen.add(pass.getResolutionScale());
+          }
+
           last = now;
           frames++;
 
-          if (frames > 0 && now - start > phase) resolve(list);
-          else requestAnimationFrame(tick);
+          if (frames > 0 && now - start > phase) {
+            resolve({ gaps: list, resolutions: [...seen] });
+          } else requestAnimationFrame(tick);
         };
 
         requestAnimationFrame(tick);
@@ -312,6 +330,8 @@ async function read() {
   );
 
   clearInterval(timer);
+
+  for (const scale of resolutions) scales.add(scale);
 
   const shares = samples.slice(3).filter(Number.isFinite);
   const frame = gaps.reduce((a, b) => a + b, 0) / gaps.length;
@@ -395,8 +415,11 @@ const base = {
 const lines = [
   `# GPU cost by part, ${new Date().toISOString()}`,
   "",
-  `View: \`${VIEW}\`${ORBIT ? `, orbiting ${ORBIT}°/s, 30° each way` : ", still"}. ${CYCLES} rounds of ${PHASE} ms spells.`,
+  `View: \`${VIEW}\`${ORBIT ? `, orbiting ${ORBIT}°/s, ${SWING}° each way` : ", still"}. ${CYCLES} rounds of ${PHASE} ms spells.`,
   `With everything on: ${base.gpu.toFixed(2)} ms of GPU a frame, ${base.fps.toFixed(1)} fps, ${base.late.toFixed(1)}% late.`,
+  scales.size > 1
+    ? `Scene resolution changed during the run (${[...scales].join(", ")}). Treat pass comparisons as unreliable.`
+    : `Scene resolution scale held at ${[...scales][0]}.`,
   "",
   "| part | GPU ms a frame | ± |",
   "|---|---:|---:|",

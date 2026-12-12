@@ -22,14 +22,18 @@ import {
   Vector4,
 } from "three/webgpu";
 import {
+  Break,
+  Fn,
+  If,
+  Loop,
   cameraPosition,
   cameraProjectionMatrix,
   cameraWorldMatrix,
   dot,
+  float,
   normalize,
   positionGeometry,
   reflector,
-  select,
   texture,
   uniform,
   varying,
@@ -277,21 +281,33 @@ export function keepMirror(
   // is far off; then what's there says how far, which says where along the
   // ray to look, and so on.
   const far = into.mul(vec4(way, 0));
-  let at: any = far.xy.div(far.w).clamp(-1, 1);
 
-  for (let step = 0; step < STEPS; step++) {
-    const depth = texture(picture.depthTexture!, pictureAt(at)).r;
-    const there = outOf.mul(vec4(at, depth, 1));
-    const reach = dot(there.xyz.div(there.w).sub(cameraPosition), way);
-    const met = into.mul(vec4(cameraPosition.add(way.mul(reach)), 1));
+  const at = Fn(() => {
+    const point = far.xy.div(far.w).clamp(-1, 1).toVar();
 
-    // Sky there: the ray's off past the land, and stays where it is.
-    at = select(
-      depth.lessThan(1).and(met.w.greaterThan(0)),
-      met.xy.div(met.w).clamp(-1, 1),
-      at
-    );
-  }
+    Loop(STEPS, () => {
+      const depth = texture(picture.depthTexture!, pictureAt(point)).level(
+        float(0)
+      ).r;
+
+      // Sky or a hit behind the eye leaves the point unchanged. Every
+      // remaining step would fetch the same depth and give the same answer.
+      If(depth.greaterThanEqual(1), () => {
+        Break();
+      });
+
+      const there = outOf.mul(vec4(point, depth, 1));
+      const reach = dot(there.xyz.div(there.w).sub(cameraPosition), way);
+      const met = into.mul(vec4(cameraPosition.add(way.mul(reach)), 1));
+
+      If(met.w.greaterThan(0).not(), () => {
+        Break();
+      });
+      point.assign(met.xy.div(met.w).clamp(-1, 1));
+    });
+
+    return point;
+  })();
 
   const kept = texture(picture.texture, pictureAt(at));
 
@@ -302,6 +318,7 @@ export function keepMirror(
     depthTest: false,
     depthWrite: false,
     side: DoubleSide,
+    forceSinglePass: true,
     blending: CustomBlending,
     blendSrc: OneFactor,
     blendDst: OneMinusSrcAlphaFactor,

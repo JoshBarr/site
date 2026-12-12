@@ -36,6 +36,7 @@ import {
   MID_STYLE,
 } from "./density";
 import { sunUnderCloud } from "../cloudLight";
+import { skyMarched } from "./clearSky";
 import { stagger } from "../stagger";
 import { rainDeck, rainField } from "./rainField";
 
@@ -211,7 +212,12 @@ export function createCloudShadowMap(toSun) {
       // Ground above the low cloud's base is partly or wholly over it.
       const under = mix(1, map.r, smoothstep(low.shape.y, low.shape.x, p.y));
 
-      return mix(under.mul(map.g), beyond, past);
+      // When the march rests the map is white. Only skip the lookup if
+      // the light beyond its edge is also full strength.
+      return skyMarched
+        .equal(0)
+        .and(beyond.equal(1))
+        .select(1, mix(under.mul(map.g), beyond, past));
     },
 
     /**
