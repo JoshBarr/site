@@ -13,7 +13,6 @@ import {
   TextureLoader,
   Vector2,
   Vector3,
-  WebGPURenderer,
 } from "three/webgpu";
 import {
   abs,
@@ -97,7 +96,7 @@ import {
   DEFAULT_CONDITIONS,
   OceanConditions,
 } from "./spectrum";
-import { useRenderer } from "../renderer";
+import { isWebGPU, useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { createStillView } from "../stillView";
 import { LAST_DEPTH, lastDepth, wantLastDepth } from "../lastDepth";
@@ -954,13 +953,6 @@ function holdDepth(
 
     return copy(frame);
   };
-}
-
-function isWebGPU(renderer: WebGPURenderer) {
-  return (
-    "isWebGPUBackend" in renderer.backend &&
-    renderer.backend.isWebGPUBackend === true
-  );
 }
 
 export function Ocean({

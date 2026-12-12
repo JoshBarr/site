@@ -3,7 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import type { FrameReport } from "../../lib/frames";
 import { renderScale } from "./governor";
 import { hasFirstViewLoaded } from "./loading";
-import { useRenderer } from "./renderer";
+import { isWebGPU, useRenderer } from "./renderer";
 import { sceneShown } from "./visibility";
 
 // How fast the scene draws here, sent once a visit (see lib/frames.ts):
@@ -50,11 +50,7 @@ export function useFrameReport(tier: FrameReport["tier"]) {
     const sorted = intervals.current.sort((a, b) => a - b);
     const canvas = renderer.domElement;
 
-    const backend =
-      "isWebGPUBackend" in renderer.backend &&
-      renderer.backend.isWebGPUBackend === true
-        ? "webgpu"
-        : "webgl";
+    const backend = isWebGPU(renderer) ? "webgpu" : "webgl";
 
     const report: FrameReport = {
       median: quantile(sorted, 0.5),

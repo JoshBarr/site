@@ -4,9 +4,11 @@ import { describe, expect, it } from "vitest";
 import {
   bakeAtlas,
   FRAME,
-  frameHulls,
+  ATLAS_HEIGHT,
+  ATLAS_WIDTH,
+  atlasCorner,
   FRAMES,
-  HULL_BYTES,
+  LEVELS,
   TREE_LAYERS,
 } from "../../src/components/scene/trees/impostor";
 import { LEAFY } from "../../src/components/scene/trees/models";
@@ -18,39 +20,66 @@ import bake from "../../src/components/scene/trees/impostorBake.json";
 // loads with it.
 
 describe("the baked impostor atlas", () => {
-  it("is of the trees as they're modelled now", () => {
-    const hash = createHash("sha256");
-    const levels = bakeAtlas(LEAFY);
+  it.each([
+    ["lumpy", false],
+    ["leafy", true],
+  ])(
+    "holds a tree in every frame, clear of the frame's edges side on, %s",
+    (_, leafy) => {
+      const levels = bakeAtlas(leafy);
 
-    for (const level of levels) hash.update(level);
+      // The shipped texture must match the default models.
+      if (leafy === LEAFY) {
+        const hash = createHash("sha256");
 
-    expect(
-      hash.digest("hex"),
-      "the trees changed: run npx jiti scripts/trees/bake_atlas.ts"
-    ).toBe(bake.source);
+        for (const level of levels) hash.update(level);
 
-    // And the quads round what's drawn in each frame (?hulls) are of it.
-    const hulls = frameHulls(levels[0]);
+        expect(
+          hash.digest("hex"),
+          "the trees changed: run npx jiti scripts/trees/bake_atlas.ts"
+        ).toBe(bake.source);
+      }
 
-    expect(Buffer.from(hulls).toString("base64")).toBe(bake.hulls);
-    expect(hulls).toHaveLength(TREE_LAYERS * FRAMES * FRAMES * HULL_BYTES);
-
-    // Each is inside its frame, the right way round, and none is empty: a
-    // frame with nothing in it would be a tree with no picture.
-    for (let at = 0; at < hulls.length; at += HULL_BYTES) {
-      const [lx, ly, rx, ry, tx, ty, ux, uy] = hulls.subarray(
-        at,
-        at + HULL_BYTES
+      expect(levels).toHaveLength(LEVELS);
+      expect(levels[0]).toHaveLength(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
+      expect(levels[LEVELS - 1]).toHaveLength(
+        (ATLAS_WIDTH >> (LEVELS - 1)) * (ATLAS_HEIGHT >> (LEVELS - 1)) * 4
       );
 
-      expect(Math.max(lx, rx, tx, ux, ty, uy)).toBeLessThanOrEqual(FRAME);
-      expect([ry, uy]).toEqual([ly, ty]);
-      expect(ty).toBeGreaterThan(ly);
-      expect(rx).toBeGreaterThanOrEqual(lx);
-      expect(tx).toBeGreaterThanOrEqual(ux);
-      expect(rx - lx + (tx - ux)).toBeGreaterThan(0);
-    }
-  }, 30_000);
+      const cover = (x: number, y: number) =>
+        levels[0][(y * ATLAS_WIDTH + x) * 4 + 3];
+
+      for (let layer = 0; layer < TREE_LAYERS; layer++) {
+        const [left, top] = atlasCorner(layer);
+
+        for (let j = 0; j < FRAMES; j++) {
+          for (let i = 0; i < FRAMES; i++) {
+            let covered = 0;
+            let onSides = 0;
+
+            for (let y = 0; y < FRAME; y++) {
+              for (let x = 0; x < FRAME; x++) {
+                const solid = cover(
+                  (left + i) * FRAME + x,
+                  (top + j) * FRAME + y
+                );
+
+                if (solid > 127) covered++;
+
+                if (solid > 0 && (x === 0 || x === FRAME - 1)) onSides++;
+              }
+            }
+
+            expect(covered / (FRAME * FRAME)).toBeGreaterThan(
+              leafy ? 0.05 : 0.08
+            );
+            expect(onSides).toBe(0);
+          }
+        }
+      }
+    },
+    30_000
+  );
 
   it("is the file the bake wrote", () => {
     const file = readFileSync("public/trees/impostors.ktx2");

@@ -7,7 +7,6 @@ import {
   LinearFilter,
   LinearMipmapLinearFilter,
   MeshLambertNodeMaterial,
-  NearestFilter,
   NoColorSpace,
   PerspectiveCamera,
   RepeatWrapping,
@@ -29,7 +28,6 @@ import {
   floor,
   hash,
   instanceIndex,
-  ivec2,
   length,
   log2,
   max,
@@ -44,7 +42,6 @@ import {
   smoothstep,
   sqrt,
   texture,
-  textureLoad,
   time,
   transformNormalToView,
   uniform,
@@ -68,13 +65,10 @@ import {
   COLUMNS,
   FRAME,
   FRAMES,
-  HULL_BYTES,
   LEVELS,
   ROWS,
 } from "./impostor";
-import bake from "./impostorBake.json";
 import type { TreesManifest } from "./manifest";
-import { LEAFY } from "./models";
 import { decodeTree, treeViewer, treeWind } from "./material";
 import {
   BROAD_UNDER,
@@ -130,50 +124,6 @@ const LOD_BIAS = -0.5;
 /** Where a crown's middle is up each kind of tree, and how deep it is. */
 const CROWN_MIDDLE = [0.65, 0.72, 0.65, 0.7, 0.84, 0.62];
 const CROWN_DEPTH = [0.7, 0.55, 0.7, 0.6, 0.34, 0.7];
-
-/**
- * Whether the cards are cut to what's drawn on them (impostor.ts
- * frameHulls): only with `?hulls`. The quads round the frames are a half to
- * two thirds of them, but on an M1 the trees cost the same cut as whole
- * where the cards are biggest (1.19 and 1.60 ms against 1.20 and 1.28) and
- * 0.1 to 0.3 ms more across the harbour, where they're a few pixels each
- * and there are the most (1.69 and 1.66 against 1.54 and 1.27;
- * scripts/perf/cost.mjs, 2026-12-12): what the cards cost is how many
- * there are, and each cut card reads three texels more a corner. Not with
- * `?off=leafy`: the quads are the baked atlas's, which isn't of those trees.
- */
-const HULLED =
-  LEAFY &&
-  typeof location !== "undefined" &&
-  new URLSearchParams(location.search).has("hulls");
-
-/**
- * A card's cut this far outside what's drawn in its frames: of the frame,
- * for what the eye's angle between frames moves, and this many texels of
- * the mip level read, for what a level's texels spread.
- */
-const HULL_MARGIN = 0.03;
-const HULL_TEXELS = 1;
-
-/** The frames' hulls, a corner a texel: a layer a row, four a frame. */
-let hulls: DataTexture | null = null;
-
-function hullMap() {
-  if (hulls) return hulls;
-
-  const bytes = Uint8Array.from(atob(bake.hulls), (c) => c.charCodeAt(0));
-  const width = FRAMES * FRAMES * (HULL_BYTES / 2);
-
-  hulls = new DataTexture(bytes, width, bytes.length / (width * 2));
-  hulls.format = RGFormat;
-  hulls.type = UnsignedByteType;
-  hulls.colorSpace = NoColorSpace;
-  hulls.minFilter = hulls.magFilter = NearestFilter;
-  hulls.generateMipmaps = false;
-  hulls.needsUpdate = true;
-
-  return hulls;
-}
 
 /** Copies of a tree (?treeoctx) stand within this of it, m. */
 const SCATTER = 9;
@@ -452,64 +402,10 @@ export function createOctMaterial(
     LEVELS - 1
   );
 
-  // The card's cut to what's drawn on it. Most of a frame is clear round
-  // the tree, and a clear pixel is read and thrown away like any other: so
-  // each frame has a quad round what's drawn in it, worked out when the
-  // atlas is baked (impostor.ts frameHulls), and the card's corners are
-  // pulled in to the three frames' quads, whichever reaches furthest out at
-  // each corner, and a little past, since a smaller mip level's texels
-  // spread. A frame's quad is in its own picture's plane; the card faces
-  // the eye, so each corner's taken along the eye's ray onto the card.
-  let shaped: any = corner;
-
-  if (HULLED) {
-    const hulls = hullMap();
-
-    // Which of the card's corners this is, as the hulls number them.
-    const which = select(
-      corner.y.lessThan(0),
-      select(corner.x.lessThan(0), float(0), float(1)),
-      select(corner.x.lessThan(0), float(3), float(2))
-    );
-
-    let outmost: any = vec2(-1, -1);
-
-    for (const { frame, right, up, half } of taken) {
-      const column: any = frame.x.add(frame.y.mul(FRAMES)).mul(4).add(which);
-
-      const read: any = textureLoad(
-        hulls,
-        ivec2(column.toInt(), layer.toInt())
-      );
-
-      // From texels to the card's own -1 to 1.
-      const drawn: any = read.xy.mul((255 / FRAME) * 2).sub(1);
-
-      const there: any = right
-        .mul(drawn.x.mul(girth))
-        .add(up.mul(drawn.y.mul(half)));
-
-      const onCard = vec2(
-        dot(there, facing.right).div(girth),
-        dot(there, facing.up).div(facing.half)
-      );
-
-      // How far out it is the way this corner goes.
-      outmost = max(outmost, onCard.mul(corner));
-    }
-
-    const spread = pow(float(2), lod)
-      .mul(HULL_TEXELS / FRAME)
-      .add(HULL_MARGIN)
-      .mul(2);
-
-    shaped = min(outmost.add(spread), 1).mul(corner);
-  }
-
   // Where the corner is, from the tree's middle, in the model's space.
   const place: any = facing.right
-    .mul(shaped.x.mul(girth))
-    .add(facing.up.mul(shaped.y.mul(facing.half)));
+    .mul(corner.x.mul(girth))
+    .add(facing.up.mul(corner.y.mul(facing.half)));
 
   // Where the eye's ray through the corner meets each frame's picture: the
   // picture as a card through the tree's middle, facing where it was taken
@@ -534,7 +430,7 @@ export function createOctMaterial(
 
   const lean = treeWind
     .mul(float(0.012).add(gust.mul(0.006)))
-    .mul(max(shaped.y, 0).mul(tall).mul(0.15));
+    .mul(max(corner.y, 0).mul(tall).mul(0.15));
 
   const flat: any = vec2(
     place.x.mul(across).mul(c).sub(place.z.mul(across).mul(s)),

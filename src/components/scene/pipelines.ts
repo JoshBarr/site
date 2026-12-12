@@ -9,7 +9,7 @@ import type {
   WebGPURenderer,
 } from "three/webgpu";
 import { addLoadingSource, countLoaded, hasFirstViewLoaded } from "./loading";
-import { useRenderer } from "./renderer";
+import { isWebGPU, useRenderer } from "./renderer";
 import { switchedOff } from "./stats";
 
 /**
@@ -54,7 +54,7 @@ function compileSlots() {
  * isn't shown with things missing from it. Returns a function that puts
  * three's own way back.
  */
-export function compileInBackground(renderer: { backend: unknown }) {
+export function compileInBackground(renderer: { backend: object }) {
   // SAFETY: the backend's internals are untyped. WebGPUBackend's
   // createRenderPipeline takes a render object and, from compileAsync(), an
   // array for the compiles' promises, made asynchronously when it's given.
@@ -62,7 +62,7 @@ export function compileInBackground(renderer: { backend: unknown }) {
 
   // The WebGL fallback has nothing to gain. ?off=compile measures what it
   // saves.
-  if (backend.isWebGPUBackend !== true || switchedOff("compile")) {
+  if (!isWebGPU(renderer) || switchedOff("compile")) {
     return () => {};
   }
 
@@ -334,10 +334,7 @@ export function usePrecompile(scenePass: PassNode) {
   const scene = useThree((state) => state.scene);
 
   useEffect(() => {
-    // SAFETY: the backend's internals are untyped.
-    const backend = renderer.backend as { isWebGPUBackend?: boolean };
-
-    if (backend.isWebGPUBackend !== true || switchedOff("precompile")) {
+    if (!isWebGPU(renderer) || switchedOff("precompile")) {
       return;
     }
 

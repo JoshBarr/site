@@ -14,3 +14,8 @@ export function useRenderer() {
 
   return gl;
 }
+
+/** Three's WebGPURenderer can be running its WebGL fallback. */
+export function isWebGPU({ backend }: { backend: object }) {
+  return "isWebGPUBackend" in backend && backend.isWebGPUBackend === true;
+}

@@ -55,7 +55,7 @@ import { cloudHistory } from "./temporal";
 import { createSkyRest, skyEmpty, skyMarched, skyRest } from "./clearSky";
 import { lensRain } from "./lensWater";
 import { dryLens, updateWetLens, wetLens } from "./wetLens";
-import { useRenderer } from "../renderer";
+import { isWebGPU, useRenderer } from "../renderer";
 import { setSceneDepth } from "../sceneDepth";
 import {
   overCloudsPass,
@@ -346,9 +346,7 @@ export function Clouds({
 
       const scenePass = keep(pass(scene, camera));
 
-      const webgpu =
-        "isWebGPUBackend" in renderer.backend &&
-        renderer.backend.isWebGPUBackend === true;
+      const webgpu = isWebGPU(renderer);
 
       // The pass's four samples of colour aren't kept once they're resolved
       // to the one the rest of the frame reads: three then asks for a

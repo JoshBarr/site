@@ -655,11 +655,18 @@ function createTileMesh(
   material: Material,
   shadows: boolean
 ) {
-  const geometry = new InstancedBufferGeometry();
-  const { lobe, index } = treeAttributes("far");
-  geometry.setAttribute("lobe", lobe);
-  geometry.setIndex(index);
-  geometry.setAttribute("tree", new InstancedBufferAttribute(data, 4, true));
+  const geometry = OCT ? cardGeometry() : new InstancedBufferGeometry();
+
+  if (!OCT) {
+    const { lobe, index } = treeAttributes("far");
+    geometry.setAttribute("lobe", lobe);
+    geometry.setIndex(index);
+  }
+
+  geometry.setAttribute(
+    "tree",
+    new InstancedBufferAttribute(data, 4, true, OCT?.copies ?? 1)
+  );
   geometry.instanceCount = 0;
 
   const mesh = new Mesh(geometry, material);
@@ -706,9 +713,7 @@ class TileMeshes implements TileDraws {
   }
 
   add(tile: TreeTile, entry: Resident, shadows: boolean) {
-    const mesh = OCT
-      ? createOctMesh(tile, entry, this.material, OCT.copies, shadows)
-      : createTileMesh(tile, entry.data, this.material, shadows);
+    const mesh = createTileMesh(tile, entry.data, this.material, shadows);
 
     this.object.add(mesh);
     entry.mesh = mesh;
@@ -868,9 +873,7 @@ class PooledTiles implements TileDraws {
       // Disposing a geometry frees its attributes' buffers: the old ones
       // go with the old geometries, and each new one has its own corners.
       const old = mesh.geometry;
-      const geometry = new InstancedBufferGeometry();
-      geometry.setAttribute("corner", new BufferAttribute(CARD, 2));
-      geometry.setIndex(new BufferAttribute(CARD_INDEX, 1));
+      const geometry = cardGeometry();
       geometry.setAttribute("tree", this.treeAttribute);
       list.attach(geometry);
       mesh.geometry = geometry;
@@ -958,39 +961,12 @@ class PooledTiles implements TileDraws {
 const CARD = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
 const CARD_INDEX = new Uint16Array([0, 1, 2, 0, 2, 3]);
 
-/**
- * A tile's trees as octahedral impostors, a card
- * each (`copies` of them under ?treeoctx). The same cards as plain
- * triangles, a tree's record on each corner, drew no faster.
- */
-function createOctMesh(
-  tile: TreeTile,
-  { data }: Resident,
-  material: Material,
-  copies: number,
-  shadows: boolean
-) {
+function cardGeometry() {
   const geometry = new InstancedBufferGeometry();
   geometry.setAttribute("corner", new BufferAttribute(CARD, 2));
   geometry.setIndex(new BufferAttribute(CARD_INDEX, 1));
-  geometry.setAttribute(
-    "tree",
-    new InstancedBufferAttribute(data, 4, true, copies)
-  );
 
-  geometry.instanceCount = 0;
-
-  const mesh = new Mesh(geometry, material);
-  mesh.matrixAutoUpdate = false;
-  mesh.userData.tile = new Vector4(tile.minX, tile.minZ, tile.size, tile.count);
-  // Culled per tile above; there's no position attribute to bound.
-  mesh.frustumCulled = false;
-  mesh.visible = false;
-
-  if (shadows) castsNearShadow(mesh);
-  else mesh.receiveShadow = true;
-
-  return mesh;
+  return geometry;
 }
 
 /**

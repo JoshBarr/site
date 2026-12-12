@@ -5,6 +5,7 @@ import {
   InstancedBufferGeometry,
   type Renderer,
 } from "three/webgpu";
+import { isWebGPU } from "./renderer";
 import { switchedOff } from "./stats";
 import { send } from "./upload";
 
@@ -24,11 +25,8 @@ import { send } from "./upload";
  * `?off=multidraw` draws piece by piece anyway.
  */
 export function canMultiDraw(renderer: Renderer) {
-  const { backend } = renderer;
-
   return (
-    "isWebGPUBackend" in backend &&
-    backend.isWebGPUBackend === true &&
+    isWebGPU(renderer) &&
     // Not yet (or never, as in the tests, with no GPU): piece by piece.
     renderer.hasInitialized() &&
     renderer.hasFeature("indirect-first-instance") &&

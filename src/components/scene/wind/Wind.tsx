@@ -9,7 +9,6 @@ import {
   MeshBasicNodeMaterial,
   Vector2,
   Vector3,
-  WebGPURenderer,
 } from "three/webgpu";
 import {
   cameraProjectionMatrix,
@@ -43,7 +42,7 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
-import { useRenderer } from "../renderer";
+import { isWebGPU, useRenderer } from "../renderer";
 import { orbits } from "../landmarks/nearShadow";
 import { lensBlur } from "../lens";
 import { VERTICAL_SCALE } from "../terrain/scale";
@@ -494,13 +493,6 @@ function build(
   mesh.renderOrder = 10;
 
   return { mesh, update, uniforms: u, maps };
-}
-
-function isWebGPU(renderer: WebGPURenderer) {
-  return (
-    "isWebGPUBackend" in renderer.backend &&
-    renderer.backend.isWebGPUBackend === true
-  );
 }
 
 /** Runs before the frame's drawn, after the camera's moved (0.5). */

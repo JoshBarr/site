@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  ATLAS_HEIGHT,
-  ATLAS_WIDTH,
-  FRAME,
   FRAMES,
-  LEVELS,
-  atlasCorner,
-  bakeAtlas,
   frameAxes,
   frameDirection,
 } from "../../src/components/scene/trees/impostor";
@@ -263,53 +257,4 @@ describe("the impostors' atlas", () => {
         (right[0] * up[1] - right[1] * up[0]) * toward[2]
     ).toBeCloseTo(1);
   });
-
-  it.each([
-    ["lumpy", false],
-    ["leafy", true],
-  ])(
-    "holds a tree in every frame, clear of the frame's edges side on, %s",
-    (_, leafy) => {
-      const levels = bakeAtlas(leafy);
-
-      expect(levels).toHaveLength(LEVELS);
-      expect(levels[0]).toHaveLength(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
-      expect(levels[LEVELS - 1]).toHaveLength(
-        (ATLAS_WIDTH >> (LEVELS - 1)) * (ATLAS_HEIGHT >> (LEVELS - 1)) * 4
-      );
-
-      const cover = (x: number, y: number) =>
-        levels[0][(y * ATLAS_WIDTH + x) * 4 + 3];
-
-      for (let layer = 0; layer < SPECIES.length * VARIANTS; layer++) {
-        const [left, top] = atlasCorner(layer);
-
-        for (let j = 0; j < FRAMES; j++) {
-          for (let i = 0; i < FRAMES; i++) {
-            let covered = 0;
-            let onSides = 0;
-
-            for (let y = 0; y < FRAME; y++) {
-              for (let x = 0; x < FRAME; x++) {
-                const solid = cover(
-                  (left + i) * FRAME + x,
-                  (top + j) * FRAME + y
-                );
-
-                if (solid > 127) covered++;
-
-                if (solid > 0 && (x === 0 || x === FRAME - 1)) onSides++;
-              }
-            }
-
-            expect(covered / (FRAME * FRAME)).toBeGreaterThan(
-              leafy ? 0.05 : 0.08
-            );
-            expect(onSides).toBe(0);
-          }
-        }
-      }
-    },
-    30_000
-  );
 });
