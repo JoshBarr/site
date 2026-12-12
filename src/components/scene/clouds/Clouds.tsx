@@ -4,6 +4,7 @@ import {
   HalfFloatType,
   PerspectiveCamera,
   RenderPipeline,
+  RGFormat,
   Scene,
   Vector2,
   Vector3,
@@ -447,14 +448,12 @@ export function Clouds({
         })
       );
 
+      // The second attachment only stores cloud distance and room.
+      const distance = clouds.renderTarget!.textures[1];
+      distance.format = RGFormat;
+
       const history = accumulated
-        ? cloudHistory(
-            clouds,
-            texture(clouds.renderTarget!.textures[1]),
-            camera,
-            offset,
-            sub
-          )
+        ? cloudHistory(clouds, texture(distance), camera, offset, sub)
         : null;
 
       // The haze in the clouds' shadows goes dark, before they're laid over.

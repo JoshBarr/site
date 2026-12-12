@@ -253,10 +253,18 @@ export function createCloudNode({
 
       const climb = direction.y.mul(step).mul(0.5).abs();
 
+      // The mid layer has no deck. Above 80% height its taper is at
+      // most 0.352 and cloudiness at most 0.9 × (1 - 0.45 × 0.8) =
+      // 0.576, so even full body noise fails fill()'s profile test.
+      // Keep the full slab for ray spacing and test the entire step.
+      const top = lidded
+        ? layer.shape.y
+        : mix(layer.shape.x, layer.shape.y, 0.8);
+
       const reaches = p.y
         .add(climb)
         .greaterThan(layer.shape.x)
-        .and(p.y.sub(climb).lessThan(layer.shape.y));
+        .and(p.y.sub(climb).lessThan(top));
 
       If(when.and(reaches), () => {
         const read = layerColumn(p.xz, layer, style, {
@@ -405,9 +413,62 @@ export function createCloudNode({
       const dt = stepFor(tNear).toVar();
       t.addAssign(dt.mul(jitter));
 
-      // Subsamples share the first cloudy point's sun depth and mid
-      // shadow. Keep the resulting light too, including all octaves.
-      const direct = float(-1).toVar();
+      // Optical depth toward the sun, sampled at the middle of each
+      // stretch along the light ray.
+      const directAt = (p) => {
+        const toSun = float(0).toVar();
+        const throughMid = float(1).toVar();
+        const underMid = p.y.lessThan(mid.shape.x);
+
+        const toward = ({ along, stride }) =>
+          toSun.addAssign(
+            sunwardDensity(p.add(sunDirection.mul(along)), dt, underMid).mul(
+              stride
+            )
+          );
+
+        if (sunMap && steps.length > 1) {
+          // The first here, the rest from the map where there's map.
+          toward(steps[0]);
+          const { inside, depth } = sunMap.read(p);
+
+          If(inside, () => {
+            toSun.addAssign(depth);
+          }).Else(() => {
+            for (const each of steps.slice(1)) toward(each);
+          });
+        } else {
+          for (const each of steps) toward(each);
+        }
+
+        // As on the ground: all of its shadow (../cloudLight.ts).
+        if (midShadows) {
+          If(midCloud.and(underMid), () => {
+            throughMid.assign(cloudShadowMap.sampleMid(p));
+          });
+        }
+
+        // The sun through the cloud, scattered once or in octaves.
+        const sunward = scattering
+          ? octaves.reduce(
+              (sum: any, octave, i) =>
+                sum.add(octave.mul(exp(toSun.mul(-EXTINCTION * DEPTH ** i)))),
+              float(0)
+            )
+          : exp(toSun.mul(-EXTINCTION)).mul(cloudPhase);
+
+        // Dark edges on the sunny side of dense cloud ("powder").
+        const powder = float(1).sub(exp(toSun.mul(-EXTINCTION * 2)));
+
+        return sunward
+          .mul(mix(1, powder, POWDER))
+          .mul(sunLight)
+          .mul(throughMid);
+      };
+
+      // All subsamples of a step share the sunlight at its first hit.
+      const first = float(-1).toVar();
+      const weight = float(0).toVar();
 
       /** A sample at `at` along the ray, standing for `length` of it. */
       const sample = (at, length, columns: LayerColumn[]) => {
@@ -421,70 +482,8 @@ export function createCloudNode({
 
         // Not past the scene: a step's samples lie either side of it.
         If(d.greaterThan(0.001).and(at.lessThanEqual(tFar)), () => {
-          If(firstHit.lessThan(0), () => {
-            firstHit.assign(at);
-          });
-
-          // Optical depth toward the sun, in growing steps. Once a step,
-          // from the first of its samples to find cloud: the one that shows
-          // most, and the rest are lit as it is.
-          // Each sample at the middle of the stretch it stands for, so the
-          // depth is Beer's integral of what's actually there.
-          If(direct.lessThan(0), () => {
-            const toSun = float(0).toVar();
-            const throughMid = float(1).toVar();
-            const underMid = p.y.lessThan(mid.shape.x);
-
-            const toward = ({ along, stride }) =>
-              toSun.addAssign(
-                sunwardDensity(
-                  p.add(sunDirection.mul(along)),
-                  dt,
-                  underMid
-                ).mul(stride)
-              );
-
-            if (sunMap && steps.length > 1) {
-              // The first here, the rest from the map where there's map.
-              toward(steps[0]);
-              const { inside, depth } = sunMap.read(p);
-
-              If(inside, () => {
-                toSun.addAssign(depth);
-              }).Else(() => {
-                for (const each of steps.slice(1)) toward(each);
-              });
-            } else {
-              for (const each of steps) toward(each);
-            }
-
-            // As on the ground: all of its shadow (../cloudLight.ts).
-            if (midShadows) {
-              If(midCloud.and(underMid), () => {
-                throughMid.assign(cloudShadowMap.sampleMid(p));
-              });
-            }
-
-            // The sun through the cloud, scattered once or in octaves.
-            const sunward = scattering
-              ? octaves.reduce(
-                  (sum: any, octave, i) =>
-                    sum.add(
-                      octave.mul(exp(toSun.mul(-EXTINCTION * DEPTH ** i)))
-                    ),
-                  float(0)
-                )
-              : exp(toSun.mul(-EXTINCTION)).mul(cloudPhase);
-
-            // Dark edges on the sunny side of dense cloud ("powder").
-            const powder = float(1).sub(exp(toSun.mul(-EXTINCTION * 2)));
-
-            direct.assign(
-              sunward
-                .mul(mix(1, powder, POWDER))
-                .mul(sunLight)
-                .mul(throughMid)
-            );
+          If(first.lessThan(0), () => {
+            first.assign(at);
           });
 
           // The open sky's light, brighter toward the tops: it's spent on
@@ -514,14 +513,15 @@ export function createCloudNode({
           // At night the city lights the base; it's spent a little way in.
           const below = float(1).sub(height);
 
-          const luminance = vec3(direct)
-            .add(ambient)
-            .add(cloudGlowAtNight(p).mul(below.mul(below)));
+          const luminance = ambient.add(
+            cloudGlowAtNight(p).mul(below.mul(below))
+          );
 
           const sigma = d.mul(EXTINCTION);
           const step = exp(sigma.mul(length).negate());
           // Energy-conserving: light scattered over the step, attenuated.
           const shown = float(1).sub(step).mul(transmittance);
+          weight.addAssign(shown);
           scattered.addAssign(luminance.mul(shown));
           depthSum.addAssign(at.mul(shown));
           transmittance.mulAssign(step);
@@ -533,9 +533,8 @@ export function createCloudNode({
           Break();
         });
 
-        // A moonlit night can have positive intensity too. Without
-        // either light, keep extinction, ambient and city glow only.
-        direct.assign(sunIntensity.greaterThan(0).select(-1, 0));
+        first.assign(-1);
+        weight.assign(0);
 
         const columns = columnsAt(
           cameraPosition.add(direction.mul(t)),
@@ -580,6 +579,18 @@ export function createCloudNode({
             }
           );
         }
+
+        If(firstHit.lessThan(0), () => {
+          firstHit.assign(first);
+        });
+
+        // Neighbouring rays hit cloud on different subsamples. Do the
+        // sun march together after the loop, weighted by the sum of
+        // this step's contributions to the visible cloud.
+        If(first.greaterThanEqual(0).and(sunIntensity.greaterThan(0)), () => {
+          const p = cameraPosition.add(direction.mul(first));
+          scattered.addAssign(vec3(directAt(p).mul(weight)));
+        });
 
         t.addAssign(dt);
         dt.assign(stepFor(t));

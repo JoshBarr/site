@@ -4,6 +4,7 @@ import {
   NodeMaterial,
   QuadMesh,
   RenderTarget,
+  RGFormat,
   Vector2,
   WebGPURenderer,
 } from "three/webgpu";
@@ -92,6 +93,7 @@ const EROSION = 0.3;
 export function createCloudShadowMap(toSun) {
   const target = new RenderTarget(MAP_SIZE, MAP_SIZE, {
     type: HalfFloatType,
+    format: RGFormat,
     depthBuffer: false,
   });
 
