@@ -32,17 +32,14 @@ export function prepare() {
     if (C.skipPost === "canvas" && object.name !== "Render Pipeline") return;
 
     if (object.isQuadMesh && target) {
+      // Each RTT renders its input inside its own render call. Holding
+      // the blur also holds the input, and holding bokeh holds all three.
+      if (object.name === `${C.skipPost} [ RTT ]`) return;
+
       if (
         C.skipPost === "depth" &&
         target.width === width &&
         target.height === height
-      )
-        return;
-
-      if (
-        C.skipPost === "lens" &&
-        target.width === Math.floor(width / 2) &&
-        target.height === Math.floor(height / 2)
       )
         return;
     }
@@ -68,7 +65,9 @@ const skip = (part) =>
   `C.skipPost = "${part}"; return () => { delete C.skipPost; };`;
 
 export default {
-  "post: lens": skip("lens"),
+  "post: lens": skip("Lens bokeh"),
+  "post: input": skip("Lens input"),
+  "post: input + blur": skip("Lens blur"),
   "post: final": skip("final"),
   "post: depth": skip("depth"),
   "post: canvas only": skip("canvas"),

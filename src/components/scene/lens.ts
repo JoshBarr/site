@@ -350,17 +350,21 @@ export function depthOfField(color, depth, keep: Keep) {
 
       const scale = step.div(sqrt(float(count))).toVar();
 
-      Loop(
-        { start: int(0), end: count, type: "int", condition: "<" },
-        ({ i }) => {
-          const tap: any = blurTaps.element(i);
-          // The target has one level and neighbouring pixels can stop
-          // at different taps, so no screen derivatives are needed.
-          sum.addAssign(
-            half.sample(at.add(scale.mul(tap))).level(float(0)).rgb
-          );
-        }
-      );
+      const sample = (i) => {
+        const tap: any = blurTaps.element(i);
+        sum.addAssign(half.sample(at.add(scale.mul(tap))).level(float(0)).rgb);
+      };
+
+      // Issue four independent reads per iteration. Finish the spiral in
+      // order so the sample count and floating-point sum stay unchanged.
+      const grouped = count.sub(count.mod(int(4))).toVar();
+
+      Loop({ start: 0, end: grouped, type: "int", update: 4 }, ({ i }) => {
+        for (let j = 0; j < 4; j++) sample(i.add(int(j)));
+      });
+      Loop({ start: grouped, end: count, type: "int" }, ({ i }) => {
+        sample(i);
+      });
 
       return vec4(sum.div(float(count)), amount);
     })(),
@@ -393,10 +397,17 @@ export function depthOfField(color, depth, keep: Keep) {
     halfSize
   );
 
+  half.name = "Lens input";
+  blurred.name = "Lens blur";
+  bokeh.name = "Lens bokeh";
+
   for (const drawn of [half, blurred, bokeh]) keep(drawn);
 
   const soft = bokeh.sample(uv());
 
-  // As three's composite: fully soft from half the largest blur.
-  return vec4(mix(color.rgb, soft.rgb, min(soft.a, 0.5).mul(2)), 1);
+  // Fully soft from half the largest blur. Keep the sharp scene and
+  // its haze inside the other branch, where they still contribute.
+  const sharp = mix(color.rgb, soft.rgb, soft.a.mul(2));
+
+  return vec4(soft.a.greaterThanEqual(0.5).select(soft.rgb, sharp), 1);
 }
