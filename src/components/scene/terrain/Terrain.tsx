@@ -445,7 +445,12 @@ function createMaterial(
   })();
 
   // Gradient is per texel; the source tile's samples are this many metres apart.
-  const cell = size.div(tileB.z).div(tileCells);
+  const spacing = size.div(tileB.z).div(tileCells);
+  // The vertex already has the source texel. Pass it down with the
+  // patch's sample spacing and layer instead of interpolating the grid
+  // position and both tile attributes to reconstruct them per pixel.
+  const source = varying(vec4(texel, spacing, tileA.w));
+  const cell = surface ? source.z : spacing;
   const slope = vec2(gradientX, gradientZ).mul(VERTICAL_SCALE).div(cell);
   const normal = normalize(vec3(slope.x.negate(), 1, slope.y.negate()));
 
@@ -470,27 +475,21 @@ function createMaterial(
   // Bilinear, filtered by the GPU (they're 8-bit, so filterable): the
   // texel coordinate is in samples, the sampler's uv in texels, so the
   // samples sit at texel centres. Edges clamp, as the loads did.
-  const groundUV = texel.add(0.5).div(index.samples);
+  const groundUV = source.xy.add(0.5).div(index.samples);
+  const layer = int(source.w);
 
   // Relief and buildings: smooth enough at the data's spacing.
-  const ground = texture(surface.ground, groundUV).depth(slot).xy;
+  const ground = texture(surface.ground, groundUV).depth(layer).xy;
 
   // Distance from the kerb: a straight edge between samples. Far from any
   // street when switched off, to measure what they cost.
   const roadCode = switchedOff("streets")
     ? float(1)
-    : texture(surface.roads, groundUV).depth(slot).r;
+    : texture(surface.roads, groundUV).depth(layer).r;
 
-  const place = vec2(
-    tileA.x.add(local.x.mul(size)),
-    tileA.y.add(local.y.mul(size))
-  );
-
-  // The cover's worked out inside a branch (below), and what's first worked
-  // out in one is unset after it for the pixels that didn't take it: the
-  // place is read again by the quakes' glow, so it comes down from the
-  // vertices, where no branch has a say.
-  const world = coverUnderSea ? place : varying(place);
+  // The terrain mesh uses world coordinates directly. Lighting already
+  // carries this position, so cover and quake markers can share it.
+  const world = positionWorld.xz;
 
   material.emissiveNode = quakeGlow(world);
 

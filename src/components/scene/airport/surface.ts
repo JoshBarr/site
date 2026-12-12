@@ -26,6 +26,7 @@ import {
   smoothstep,
   texture,
   uniform,
+  varying,
   vec2,
   vec4,
 } from "three/tsl";
@@ -354,10 +355,12 @@ export function shadeAirfield(
     .and(tile.x.add(tile.z).greaterThanEqual(x - MARGIN))
     .and(tile.y.add(tile.z).greaterThanEqual(z - MARGIN));
 
+  const onTile = varying<"float">(overlaps.select(1, 0));
+
   const shaded = Fn(() => {
     const out = vec4(0, 0, 0, 1).toVar();
 
-    If(maps.shown.greaterThan(0).and(overlaps), () => {
+    If(maps.shown.greaterThan(0).and(onTile.greaterThan(0)), () => {
       const { field, paved, albedo, mowing } = shadeInView(maps, {
         world,
         tone,
