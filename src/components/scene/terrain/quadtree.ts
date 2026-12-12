@@ -1,5 +1,5 @@
 import { Box3, Camera, Frustum, Matrix4, Vector3 } from "three/webgpu";
-import { TileIndex, TileInfo } from "./manifest";
+import { type TerrainManifest, TileIndex, TileInfo } from "./manifest";
 import { VERTICAL_SCALE } from "./scale";
 import { TileCache } from "./TileCache";
 
@@ -39,6 +39,41 @@ const box = new Box3();
 const frustum = new Frustum();
 const projScreen = new Matrix4();
 const cameraPosition = new Vector3();
+
+/** The skirt extends this fraction of a patch's width below its edge. */
+export const SKIRT = 0.05;
+
+/**
+ * The reflection draws with a different lens and eye from the one that
+ * chose the detail levels. Keep the full selection resident across turns,
+ * and filter it only when the mirror actually renders.
+ */
+export function mirrorPatches(
+  camera: Camera,
+  nodes: readonly DrawNode[],
+  { offset, scale }: TerrainManifest["encoding"],
+  out: DrawNode[]
+) {
+  projScreen.multiplyMatrices(
+    camera.projectionMatrix,
+    camera.matrixWorldInverse
+  );
+  frustum.setFromProjectionMatrix(projScreen, camera.coordinateSystem);
+  out.length = 0;
+
+  // The patch may still be borrowing a coarser tile. Enclose every height
+  // its two bytes can encode, with a metre of slack for rounding.
+  const bottom = -offset * VERTICAL_SCALE - 1;
+  const top = (65535 / scale - offset) * VERTICAL_SCALE + 1;
+
+  for (const node of nodes) {
+    const { originX, originZ, size } = node;
+    box.min.set(originX, bottom - size * SKIRT, originZ);
+    box.max.set(originX + size, top, originZ + size);
+
+    if (frustum.intersectsBox(box)) out.push(node);
+  }
+}
 
 /**
  * Adds a patch drawn from `data`, or the best loaded ancestor until it

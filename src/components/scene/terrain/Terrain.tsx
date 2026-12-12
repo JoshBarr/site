@@ -51,7 +51,13 @@ import {
 import { TERRAIN_URL, TileIndex, nztmToWorld } from "./manifest";
 import { VERTICAL_SCALE } from "./scale";
 import { decodeHeight, TileCache } from "./TileCache";
-import { DrawNode, selectLevel, selectNodes } from "./quadtree";
+import {
+  DrawNode,
+  mirrorPatches,
+  selectLevel,
+  selectNodes,
+  SKIRT,
+} from "./quadtree";
 import { REFLECTION_LAYER, SHADOW_LAYER, shadowCasters } from "../environment";
 import {
   DETAIL_SIZE,
@@ -402,7 +408,7 @@ function createMaterial(
   const gradientZ = sampled.z;
 
   // Skirts drop a little below the patch to hide cracks.
-  const skirt = positionGeometry.y.mul(size).mul(0.05);
+  const skirt = positionGeometry.y.mul(size).mul(SKIRT);
 
   const material: MeshStandardNodeMaterial | MeshLambertNodeMaterial = smooth
     ? new MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0 })
@@ -629,7 +635,8 @@ class ViewInputs {
 function createPatches(
   gridSize: number,
   maxNodes: number,
-  material: NodeMaterial
+  material: NodeMaterial,
+  mirrorEncoding?: TileIndex["manifest"]["encoding"]
 ) {
   const geometry = createPatchGeometry(gridSize);
   const a = new Float32Array(maxNodes * 4);
@@ -644,14 +651,9 @@ function createPatches(
   mesh.frustumCulled = false;
   const nodes: DrawNode[] = [];
 
-  /**
-   * Refill from a selection that writes into the given list: sent to the
-   * GPU only if it's come out different, as it mostly doesn't from one
-   * frame to the next.
-   */
-  const update = (select: (out: DrawNode[]) => void) => {
-    select(nodes);
-    let changed = nodes.length !== geometry.instanceCount;
+  /** Upload only when the patches to draw have changed. */
+  const upload = (drawn: DrawNode[]) => {
+    let changed = drawn.length !== geometry.instanceCount;
 
     const put = (array: Float32Array, o: number, value: number) => {
       // Stored as float32, as compared.
@@ -661,7 +663,7 @@ function createPatches(
       }
     };
 
-    nodes.forEach((node, i) => {
+    drawn.forEach((node, i) => {
       const o = i * 4;
       put(a, o, node.originX);
       put(a, o + 1, node.originZ);
@@ -673,17 +675,32 @@ function createPatches(
       put(b, o + 3, node.level);
     });
 
-    geometry.instanceCount = nodes.length;
+    geometry.instanceCount = drawn.length;
 
-    if (!nodes.length || !changed) return;
+    if (!drawn.length || !changed) return;
 
     // Upload only the patches in use, not the whole buffer.
     tileA.clearUpdateRanges();
-    tileA.addUpdateRange(0, nodes.length * 4);
+    tileA.addUpdateRange(0, drawn.length * 4);
     tileA.needsUpdate = true;
     tileB.clearUpdateRanges();
-    tileB.addUpdateRange(0, nodes.length * 4);
+    tileB.addUpdateRange(0, drawn.length * 4);
     tileB.needsUpdate = true;
+  };
+
+  if (mirrorEncoding) {
+    const visible: DrawNode[] = [];
+
+    mesh.onBeforeRender = (_renderer, _scene, camera) => {
+      mirrorPatches(camera, nodes, mirrorEncoding, visible);
+      upload(visible);
+    };
+  }
+
+  const update = (select: (out: DrawNode[]) => void) => {
+    select(nodes);
+
+    if (!mirrorEncoding) upload(nodes);
   };
 
   /** Draws the last selection again, keeping its tiles in the cache. */
@@ -834,7 +851,8 @@ export function Terrain({
       createMaterial(cache.texture, index, {
         smooth: false,
         gridSize: REFLECTION.gridSize,
-      })
+      }),
+      index.manifest.encoding
     );
 
     reflection.mesh.layers.set(REFLECTION_LAYER);
