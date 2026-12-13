@@ -1,0 +1,96 @@
+import {
+  BufferGeometry,
+  InstancedMesh,
+  Matrix4,
+  MeshStandardNodeMaterial,
+  Vector3,
+} from "three/webgpu";
+import { describe, expect, it } from "vitest";
+import {
+  LIVE_SHADOW_LAYER,
+  liveBounds,
+  liveShadowLight,
+} from "../../src/components/scene/environment";
+import {
+  LiveRegion,
+  beginLiveFrame,
+  requestLiveShadow,
+} from "../../src/components/scene/landmarks/liveShadow";
+import { MovingModels } from "../../src/components/scene/models/moving";
+import {
+  BLADE,
+  createTurbineGeometry,
+} from "../../src/components/scene/landmarks/turbineGeometry";
+import { SWT_2_3_82 } from "../../src/components/scene/landmarks/turbineModels";
+
+describe("live foreground shadows", () => {
+  it("hands over only on a near refresh, with a margin on re-entry", () => {
+    const region = new LiveRegion();
+    const focus = new Vector3();
+    const at = new Vector3(40, 0, 0);
+    region.begin(true, focus, 64);
+    expect(region.owns("bus", at, 10, true)).toBe(true);
+    expect(region.owns("parked", at, 10, false)).toBe(false);
+    at.x = 50;
+    region.begin(true, focus, 64);
+    expect(region.owns("bus", at, 10, true)).toBe(true);
+    expect(region.owns("other", at, 10, true)).toBe(false);
+    region.begin(false, focus, 0);
+    expect(region.owns("bus", at, 10, false)).toBe(true);
+    expect(region.owns("other", focus, 10, true)).toBe(false);
+    region.begin(true, focus, 0);
+    expect(region.owns("bus", at, 10, true)).toBe(false);
+    expect(region.open).toBe(false);
+  });
+
+  it("does not render or read last frame's map once the last caster leaves", () => {
+    beginLiveFrame(0.1);
+    requestLiveShadow();
+    expect(liveBounds.value.z).toBe(0.1);
+    expect(liveShadowLight.shadow.needsUpdate).toBe(true);
+    beginLiveFrame(0.1);
+    expect(liveBounds.value.z).toBe(0);
+    expect(liveShadowLight.shadow.needsUpdate).toBe(false);
+  });
+
+  it("submits only the selected instance and excludes it from the cached draw", () => {
+    const geometry = new BufferGeometry();
+    const material = new MeshStandardNodeMaterial();
+    const models = new MovingModels(geometry, material, 2, { enabled: true });
+    const matrix = new Matrix4();
+    models.begin();
+    models.add(matrix.makeTranslation(120, 0, 0));
+    models.add(matrix.makeTranslation(2, 0, 0), true);
+    models.end();
+    const child = models.mesh.children[0];
+
+    if (!(child instanceof InstancedMesh))
+      throw new Error("Missing shadow draw");
+    expect(child.layers.isEnabled(LIVE_SHADOW_LAYER)).toBe(true);
+    expect(child.layers.isEnabled(0)).toBe(false);
+    expect(child.geometry).toBe(geometry);
+    expect(child.count).toBe(1);
+    expect(child.instanceMatrix.array[12]).toBe(2);
+    expect([...models.mesh.userData.inLiveMap.array]).toEqual([0, 1]);
+    models.begin();
+    models.add(matrix);
+    models.add(matrix);
+    models.end();
+    expect(child.visible).toBe(false);
+    expect([...models.mesh.userData.inLiveMap.array]).toEqual([0, 0]);
+    models.dispose();
+    material.dispose();
+  });
+
+  it("leaves the turbine tower and nacelle in the cached pass", () => {
+    const geometry = createTurbineGeometry(SWT_2_3_82, true);
+    const part = geometry.getAttribute("part");
+
+    const codes = new Set(
+      Array.from({ length: part.count }, (_, i) => part.getX(i))
+    );
+
+    expect(codes).toEqual(new Set([BLADE, BLADE + 1, BLADE + 2]));
+    geometry.dispose();
+  });
+});

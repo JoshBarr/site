@@ -9,6 +9,9 @@ import {
   Vector3,
 } from "three/webgpu";
 import {
+  LIVE_SHADOWS,
+  liveShadowLight,
+  liveBounds,
   midShadowCasters,
   midShadowLight,
   NEAR_SHADOW_LAYER,
@@ -17,9 +20,13 @@ import {
   SHADOW_MAP_SIZE,
   sunDirection,
 } from "../environment";
+import type { TurbineFarm } from "./WindTurbines";
+import { clearAround, clearRadius } from "../haze";
+import { subject } from "../follow/store";
+import { beginLiveFrame, liveRegion } from "./liveShadow";
 import { exposeForCost } from "../cost";
 import { stagger } from "../stagger";
-import { switchedOff } from "../stats";
+import { addSwitch, switchedOff } from "../stats";
 
 /** The near map spans this many times the camera's distance to its target. */
 const SPAN = 2.5;
@@ -71,8 +78,17 @@ const MID_REFRESH = 0.5;
  */
 const REFRESH = 0.1;
 
+const dynamic = { on: LIVE_SHADOWS };
+
+if (LIVE_SHADOWS) addSwitch("Live shadows", dynamic);
+
 exposeForCost({
-  shadows: { near: nearShadowLight.shadow, mid: midShadowLight.shadow },
+  liveShadows: dynamic,
+  shadows: {
+    near: nearShadowLight.shadow,
+    mid: midShadowLight.shadow,
+    live: liveShadowLight.shadow,
+  },
 });
 
 /** Puts an object's meshes into the near shadow map, casting and receiving. */
@@ -248,7 +264,7 @@ const stepped = (wanted: number, step: number) =>
  */
 function aimLight(light: DirectionalLight, centre: Vector3, extent: number) {
   const half = extent / 2;
-  const texel = extent / SHADOW_MAP_SIZE;
+  const texel = extent / light.shadow.mapSize.x;
   point.copy(centre).applyMatrix4(basis);
 
   // Far enough back to take in everything the square spans, hills and all.
@@ -268,8 +284,8 @@ function aimLight(light: DirectionalLight, centre: Vector3, extent: number) {
     far: reach * 2,
   });
   shadow.camera.updateProjectionMatrix();
-  // About 30 cm of depth bias, and a texel and a half along the normal.
-  shadow.bias = -0.3 / (reach * 2);
+  // One texel of depth bias for foreground details, 30 cm elsewhere.
+  shadow.bias = -(light === liveShadowLight ? texel : 0.3) / (reach * 2);
   shadow.normalBias = texel * 1.5;
   shadow.needsUpdate = true;
 }
@@ -332,6 +348,60 @@ function rendered(last: Fit, extent: number, centre: Vector3) {
 const aim = new Vector3();
 const nearCentre = new Vector3();
 const midCentre = new Vector3();
+const liveCentre = new Vector3();
+let liveWidth = 0;
+
+// When orbiting a tower base, fit around its hub so the full rotor fits.
+const hub = new Vector3();
+
+function liveFocus(farms: TurbineFarm[]) {
+  for (const { positions, model } of farms) {
+    for (const [x, y, z] of positions) {
+      if (Math.abs(x - target.x) > 48 || Math.abs(z - target.z) > 48) continue;
+
+      if (target.y < y - 20 || target.y > y + model.hubHeight + 48) continue;
+
+      return hub.set(x, y + model.hubHeight, z);
+    }
+  }
+
+  return target;
+}
+
+// Freeze the square and the set of casters together until the near map
+// is replaced. A followed ship can need a larger square than a rotor.
+function fitLive(eye: Vector3, nearExtent: number, farms: TurbineFarm[]) {
+  const refresh = nearShadowLight.shadow.needsUpdate;
+  const tracking = clearRadius.value > 0;
+
+  const focus = tracking
+    ? clearAround.value
+    : refresh
+      ? liveFocus(farms)
+      : target;
+
+  const extent = tracking ? Math.max(128, subject.length * 1.5 + 32) : 128;
+  const close = dynamic.on && eye.distanceTo(focus) < Math.max(400, extent * 3);
+  liveRegion.begin(refresh, focus, close ? extent / 2 : 0);
+
+  if (refresh) {
+    liveWidth = close ? extent / nearExtent : 0;
+
+    if (close) {
+      liveCentre.copy(focus).applyMatrix4(inverse);
+      snap(liveCentre, extent / liveShadowLight.shadow.mapSize.x);
+      aimLight(liveShadowLight, liveCentre, extent);
+      liveShadowLight.shadow.updateMatrices(liveShadowLight);
+      liveBounds.value.set(
+        ((liveCentre.x - nearCentre.x) * 2) / nearExtent,
+        ((liveCentre.y - nearCentre.y) * 2) / nearExtent,
+        0
+      );
+    }
+  }
+
+  beginLiveFrame(liveWidth);
+}
 
 /**
  * Fits the shadow maps that follow the view. The near map's square is
@@ -344,15 +414,22 @@ const midCentre = new Vector3();
  * aimed along the sun, and each waits its turn to render (../stagger.ts):
  * when the sun moves both want to, and the far map with them.
  */
-export function useNearShadow() {
+export function useNearShadow(farms: TurbineFarm[]) {
   const controls = useThree((state) => state.controls);
   const near = useRef(newFit());
   const mid = useRef(newFit());
   const midCasters = useRef(-1);
 
+  // After controls (-1), before the vehicles and turbines pack instances.
+  const priority = LIVE_SHADOWS ? -0.1 : 0;
   useFrame(({ camera }, delta) => {
     const nearOff = switchedOff("nearshadow");
     const midOff = switchedOff("midshadow");
+
+    if (LIVE_SHADOWS && nearOff) {
+      liveRegion.begin(true, target, 0);
+      beginLiveFrame(0);
+    }
 
     if (nearOff && midOff) return;
 
@@ -407,6 +484,8 @@ export function useNearShadow() {
           shadow.camera.matrixWorldInverse
         );
       }
+
+      if (LIVE_SHADOWS) fitLive(camera.position, last.extent, farms);
     }
 
     if (!midOff) {
@@ -441,5 +520,5 @@ export function useNearShadow() {
         aimLight(midShadowLight, midCentre, extent);
       }
     }
-  });
+  }, priority);
 }

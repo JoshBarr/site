@@ -81,7 +81,8 @@ import {
 } from "./geometry";
 import { createModelMaterial, HIDDEN, isNear } from "../models/lod";
 import { send } from "../upload";
-import { nearShadowLight } from "../environment";
+import { castsLive } from "../landmarks/liveShadow";
+import { LIVE_SHADOWS, nearShadowLight } from "../environment";
 import { FlightModels, FlightShadows } from "./shadows";
 import {
   buildPath,
@@ -1254,19 +1255,22 @@ export function Flights({
           ? planes.near[detailedFor(airframe.shape, pose)]
           : null;
 
-      const shadowOffset = shadows.offset(
-        aircraft.hex,
-        position,
-        models?.mesh.castShadow ?? false
-      );
+      const running = !pose.ground || motionAt(path, now, pose).speed >= PARKED;
+      const casts = models?.mesh.castShadow ?? false;
+
+      const live =
+        LIVE_SHADOWS &&
+        casts &&
+        castsLive(aircraft.hex, position, size * 0.65 + 10, running);
+
+      const shadowOffset = shadows.offset(aircraft.hex, position, casts, live);
 
       const detailed =
-        models?.addFlight(matrix, shadowOffset) && (!design || level !== "Far");
+        models?.addFlight(matrix, shadowOffset, live) &&
+        (!design || level !== "Far");
 
       mesh.setMatrixAt(slot, design || detailed ? HIDDEN : matrix);
       const rotors = design ? fleet[design].rotors : ROTORS[airframe.shape];
-
-      const running = !pose.ground || motionAt(path, now, pose).speed >= PARKED;
 
       if (running) exhaust.add(design ?? airframe.shape, matrix, pixels);
 

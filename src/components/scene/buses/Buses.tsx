@@ -31,7 +31,10 @@ import {
   useFollowCandidates,
   useFollowSpots,
 } from "../follow/store";
-import { createModelMaterial, isNear, NearModels } from "../models/lod";
+import { createModelMaterial, isNear } from "../models/lod";
+import { MovingModels } from "../models/moving";
+import { LIVE_SHADOWS } from "../environment";
+import { castsLive } from "../landmarks/liveShadow";
 import { send } from "../upload";
 import { highways } from "../traffic/shared";
 import { createLampMap, lampLight } from "../traffic/signs/matrix";
@@ -194,7 +197,7 @@ function createBuses() {
       )
     );
 
-  const detailed = new NearModels(
+  const detailed = new MovingModels(
     createBusGeometry(BUS),
     near.material,
     MAX_DETAILED
@@ -514,7 +517,16 @@ function Fleet({
 
       const detailed =
         isNear(BUS.length, camera.position.distanceTo(centre)) &&
-        fleet.detailed.add(matrix.compose(centre, rotation, ONE));
+        fleet.detailed.add(
+          matrix.compose(centre, rotation, ONE),
+          LIVE_SHADOWS &&
+            castsLive(
+              "bus:" + bus.id,
+              centre,
+              BUS.length * 0.6,
+              speeds[i] > 0.1
+            )
+        );
 
       if (!detailed) {
         fleet.mesh.setMatrixAt(

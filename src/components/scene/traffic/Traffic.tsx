@@ -38,7 +38,10 @@ import { TileIndex } from "../terrain/manifest";
 import { pixelAngle } from "../landmarks/common";
 import { hazeTransmittance } from "../haze";
 import { nearShadowFrustum } from "../landmarks/nearShadow";
-import { NEAR_SHADOW_LAYER } from "../environment";
+import { LIVE_SHADOWS, NEAR_SHADOW_LAYER } from "../environment";
+import { liveRegion, requestLiveShadow } from "../landmarks/liveShadow";
+import { liveInstances } from "../models/moving";
+import { send } from "../upload";
 import { GeometryPool, PoolPiece, viewFrustum } from "../geometryPool";
 import { canMultiDraw } from "../multiDraw";
 import { useRenderer } from "../renderer";
@@ -305,6 +308,16 @@ function createFleet(
   mesh.count = 0;
   mesh.frustumCulled = false;
 
+  // Traffic has never cast into the cached map. Only send the small
+  // subset in the live square, at real size even in the light's camera.
+  const shadow = LIVE_SHADOWS ? liveInstances(geometry, 256) : null;
+
+  if (shadow) {
+    mesh.receiveShadow = true;
+    mesh.add(shadow);
+    geometry.addEventListener("dispose", () => shadow.dispose());
+  }
+
   // Lights, at the front and back: seen from ahead and behind respectively.
   const lights = (
     end: 1 | -1,
@@ -369,12 +382,71 @@ function createFleet(
   const heads = lights(1, HEAD, HEAD_BRIGHTNESS, lit.x);
   const tails = lights(-1, TAIL, TAIL_BRIGHTNESS, lit.y);
 
-  return { mesh, heads, tails, place, shape, glow, capacity, grade, hills };
+  return {
+    mesh,
+    heads,
+    tails,
+    place,
+    shape,
+    glow,
+    capacity,
+    grade,
+    hills,
+    shadow,
+  };
 }
 
 type Fleet = ReturnType<typeof createFleet>;
 
+const carMatrix = new Matrix4();
+const carCentre = new Vector3();
+
 function uploadFleet(fleet: Fleet, n: number) {
+  const { shadow, place, shape, grade } = fleet;
+
+  if (shadow) {
+    let count = 0;
+
+    if (liveRegion.open) {
+      for (let i = 0; i < n && count < shadow.instanceMatrix.count; i++) {
+        carCentre.fromBufferAttribute(place, i);
+        const length = shape.getX(i);
+
+        if (!liveRegion.includes(carCentre, length * 0.6)) continue;
+        const width = shape.getY(i);
+        const c = Math.cos(place.getW(i));
+        const s = Math.sin(place.getW(i));
+        carMatrix.set(
+          c * width,
+          0,
+          s * length,
+          carCentre.x,
+          0,
+          shape.getZ(i),
+          grade.getX(i) * length,
+          carCentre.y,
+          -s * width,
+          0,
+          c * length,
+          carCentre.z,
+          0,
+          0,
+          0,
+          1
+        );
+        shadow.setMatrixAt(count++, carMatrix);
+      }
+    }
+
+    shadow.count = count;
+    shadow.visible = count > 0;
+
+    if (count) {
+      requestLiveShadow();
+      send(shadow.instanceMatrix, count);
+    }
+  }
+
   if (fleet.hills) {
     fleet.grade.clearUpdateRanges();
     fleet.grade.addUpdateRange(0, n);

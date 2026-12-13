@@ -7,6 +7,7 @@ import {
   InstancedBufferGeometry,
   Mesh,
   MeshStandardNodeMaterial,
+  Vector3,
 } from "three/webgpu";
 import {
   attribute,
@@ -28,6 +29,8 @@ import {
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { pixelAngle, random, rotateX, rotateY, rotateZ } from "./common";
+import { LIVE_SHADOW_LAYER, LIVE_SHADOWS } from "../environment";
+import { castsLive } from "./liveShadow";
 import { castsNearShadow } from "./nearShadow";
 import {
   BLADE,
@@ -67,6 +70,7 @@ const YAW_SETTLED = (1 * Math.PI) / 180;
 /** Fastest pitch change, radians per second. */
 const PITCH_RATE = (6 * Math.PI) / 180;
 
+const hub = new Vector3();
 const TAU = 2 * Math.PI;
 const wrap = (angle: number) => angle - TAU * Math.round(angle / TAU);
 
@@ -202,6 +206,8 @@ export function WindTurbines({
       const { pose, first } = turbines.poses[f];
       const hubWind = windAtHub(model, speed);
       const travel = Math.max(hubWind, 1);
+      const blades = turbines.blades?.[f];
+      let count = 0;
 
       farm.forEach((turbine, i) => {
         const { exposure, yawOffset, phase } = variety[f][i];
@@ -259,14 +265,36 @@ export function WindTurbines({
 
         // The meshes face +z; turn that to face the bearing (x east, z
         // south).
-        pose.setXYZ(
-          first + i,
-          Math.PI - turbine.yaw,
-          turbine.angle,
-          turbine.pitch
-        );
+        const yaw = Math.PI - turbine.yaw;
+        pose.setXYZ(first + i, yaw, turbine.angle, turbine.pitch);
+
+        if (blades) {
+          hub.set(x, positions[i][1] + model.hubHeight, z);
+
+          const live = castsLive(
+            blades.ids[i],
+            hub,
+            model.rotorRadius + model.overhang,
+            turbine.rpm > 0.1
+          );
+
+          // The fourth component is only read when casting the cached shadow.
+          pose.setW(first + i, Number(live));
+
+          if (live) {
+            blades.site.setXYZ(count, ...positions[i]);
+            blades.pose.setXYZ(count++, yaw, turbine.angle, turbine.pitch);
+          }
+        }
       });
       pose.needsUpdate = true;
+
+      if (blades) {
+        blades.mesh.visible = count > 0;
+        blades.mesh.geometry.instanceCount = count;
+
+        if (count) blades.site.needsUpdate = blades.pose.needsUpdate = true;
+      }
     });
   });
 
@@ -349,9 +377,33 @@ export function createTurbineObject(farms: TurbineFarm[], multiDraw: boolean) {
     });
   }
 
+  const blades = LIVE_SHADOWS
+    ? farms.map(({ model, positions }, f) => {
+        const geometry = joinGeometries([createTurbineGeometry(model, true)]);
+        geometry.clearGroups();
+        const pose = instance(geometry, positions);
+        const site = geometry.getAttribute("site");
+        const mesh = new Mesh(geometry, material);
+        mesh.layers.set(LIVE_SHADOW_LAYER);
+        mesh.name = "live turbine blades";
+        mesh.frustumCulled = false;
+        mesh.castShadow = true;
+        mesh.visible = false;
+        object.add(mesh);
+
+        return {
+          mesh,
+          site,
+          pose,
+          ids: positions.map((_, i) => `rotor:${f}:${i}`),
+        };
+      })
+    : null;
+
   return {
     object,
     poses,
+    blades,
     dispose() {
       object.traverse((child) => {
         if (child instanceof Mesh) child.geometry.dispose();
@@ -429,10 +481,15 @@ function createTurbineMaterial() {
     wide.add(site),
     select(nacelle, turned, orient(wide, true))
   );
+  const blade = orient(positionGeometry, true);
   material.castShadowPositionNode = select(
     tower,
     positionGeometry.add(site),
-    select(nacelle, turned, orient(positionGeometry, true))
+    select(
+      nacelle,
+      turned,
+      LIVE_SHADOWS ? select(pose.w.greaterThan(0.5), site, blade) : blade
+    )
   );
   material.normalNode = transformNormalToView(
     select(

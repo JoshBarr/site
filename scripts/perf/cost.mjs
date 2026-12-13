@@ -137,6 +137,8 @@ const PASSES = {
   bloom: `const n = C.glow; if (!n) return null; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
   // Held as last rendered: three re-renders a map only when it's asked to.
   "near shadow": hold("near"),
+  "live shadow draw": hold("live"),
+  "live shadows": `const s = C.liveShadows; if (!s?.on) return null; s.on = false; return () => { s.on = true; };`,
   "mid shadow": hold("mid"),
   "shadow maps": `const lights = []; C.scene.traverse((o) => { if (o.isLight && o.castShadow && o.shadow) lights.push([o.shadow, o.shadow.autoUpdate]); }); for (const [s] of lights) { s.autoUpdate = false; s.needsUpdate = false; } return () => { for (const [s, auto] of lights) s.autoUpdate = auto; };`,
 };

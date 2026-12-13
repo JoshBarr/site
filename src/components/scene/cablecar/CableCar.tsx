@@ -1,12 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
-import {
-  Color,
-  InstancedMesh,
-  Matrix4,
-  Quaternion,
-  Vector3,
-} from "three/webgpu";
+import { Color, Matrix4, Quaternion, Vector3 } from "three/webgpu";
 import { sceneNow, useSeek } from "../clock";
 import {
   Candidate,
@@ -15,7 +9,9 @@ import {
   useFollowCandidates,
   useFollowSpots,
 } from "../follow/store";
-import { castsNearShadow } from "../landmarks/nearShadow";
+import { LIVE_SHADOWS } from "../environment";
+import { castsLive } from "../landmarks/liveShadow";
+import { MovingModels } from "../models/moving";
 import { createModelMaterial } from "../models/lod";
 import { switchedOff } from "../stats";
 import { TileIndex } from "../terrain/manifest";
@@ -204,15 +200,10 @@ function Cars({
     const { material, lit } = createModelMaterial({ roughness: 0.5 });
 
     // Seen through the ground in their tunnels, when followed.
-    const mesh = seenUnderground(
-      new InstancedMesh(createCableCarGeometry(), material, 2)
-    );
+    const models = new MovingModels(createCableCarGeometry(), material, 2);
+    seenUnderground(models.mesh);
 
-    // They move every frame; their bounds would always be stale.
-    mesh.frustumCulled = false;
-    castsNearShadow(mesh);
-
-    return { mesh, material, lit };
+    return { models, material, lit };
   }, []);
 
   const trails = useMemo(
@@ -246,9 +237,8 @@ function Cars({
 
   useEffect(
     () => () => {
-      cars.mesh.geometry.dispose();
+      cars.models.dispose();
       cars.material.dispose();
-      cars.mesh.dispose();
       trails.lines.geometry.dispose();
       trails.material.dispose();
     },
@@ -297,11 +287,16 @@ function Cars({
     const later = carsAt(day.runs, now + 1000);
     spots.begin();
 
+    cars.models.begin();
     carsAt(day.runs, now).forEach((at, car) => {
       const way = line.ways[car];
       place(way, at);
       orient(along.subVectors(front, back), rotation);
-      cars.mesh.setMatrixAt(car, matrix.compose(centre, rotation, ONE));
+      cars.models.add(
+        matrix.compose(centre, rotation, ONE),
+        LIVE_SHADOWS &&
+          castsLive("cable:" + car, centre, CAR.length * 0.6, moving)
+      );
 
       const id = String(car + 1);
       spots.add(id, centre.x, centre.y, centre.z, CAR.length);
@@ -324,12 +319,12 @@ function Cars({
       });
     });
 
-    cars.mesh.instanceMatrix.needsUpdate = true;
+    cars.models.end();
   });
 
   return (
     <>
-      <primitive object={cars.mesh} name="cable cars" />
+      <primitive object={cars.models.mesh} name="cable cars" />
       <primitive object={trails.lines} name="cable car trails" />
     </>
   );

@@ -74,8 +74,14 @@ import { send } from "../upload";
 import { viewFrustum } from "../geometryPool";
 import { switchedOff } from "../stats";
 import { Moored } from "./Moored";
+import {
+  LIVE_SHADOWS,
+  LIVE_SHADOW_LAYER,
+  NEAR_SHADOW_LAYER,
+  seaLevel,
+} from "../environment";
+import { castsLive } from "../landmarks/liveShadow";
 import { castsNearShadow } from "../landmarks/nearShadow";
-import { seaLevel } from "../environment";
 import {
   Candidate,
   followed,
@@ -925,6 +931,22 @@ export function Vessels({
       if (simple) fallback = true;
 
       if (model) {
+        if (LIVE_SHADOWS) {
+          const live = castsLive(
+            "ship:" + vessel.mmsi,
+            position,
+            length * 0.6,
+            underWay
+          );
+
+          model.mesh.layers.disable(
+            live ? NEAR_SHADOW_LAYER : LIVE_SHADOW_LAYER
+          );
+          model.mesh.layers.enable(
+            live ? LIVE_SHADOW_LAYER : NEAR_SHADOW_LAYER
+          );
+        }
+
         model.mesh.setMatrixAt(0, ship);
         model.mesh.instanceMatrix.needsUpdate = true;
         model.mesh.visible = true;

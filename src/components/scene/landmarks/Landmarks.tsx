@@ -162,7 +162,6 @@ export function Landmarks({
   lights?: number;
 }) {
   usePixelAngle();
-  useNearShadow();
 
   useEffect(() => {
     obstructionLights.value = lights;
@@ -263,6 +262,7 @@ export function Landmarks({
     [placed]
   );
 
+  useNearShadow(turbines);
   const outputs = useMemo(() => [output], [output]);
 
   return (

@@ -244,20 +244,22 @@ export const BLADE = 2;
  * the model's (cone, tilt, overhang, hub height), and `color` its colour, so
  * that turbines of different models can be drawn as one object.
  */
-export function createTurbineGeometry(model: TurbineModel) {
-  const nacelle = createNacelleGeometry(model);
-  nacelle.translate(0, towerTop(model), 0);
+export function createTurbineGeometry(model: TurbineModel, bladesOnly = false) {
+  const parts: [BufferGeometry, number, number][] = [];
+
+  if (!bladesOnly) {
+    const nacelle = createNacelleGeometry(model);
+    nacelle.translate(0, towerTop(model), 0);
+    parts.push(
+      [createTowerGeometry(model), TOWER, model.towerBaseRadius * 2],
+      [nacelle, NACELLE, 1]
+    );
+  }
+
   const blade = createBladeGeometry(model);
 
-  const parts: [BufferGeometry, number, number][] = [
-    [createTowerGeometry(model), TOWER, model.towerTopRadius * 2],
-    [nacelle, NACELLE, 1],
-    ...[0, 1, 2].map((b): [BufferGeometry, number, number] => [
-      blade,
-      BLADE + b,
-      typicalChord(model),
-    ]),
-  ];
+  for (let b = 0; b < 3; b++)
+    parts.push([blade, BLADE + b, typicalChord(model)]);
 
   const count = (g: BufferGeometry) => g.getAttribute("position").count;
   const vertices = parts.reduce((sum, [g]) => sum + count(g), 0);

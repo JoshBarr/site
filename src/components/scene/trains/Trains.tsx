@@ -62,7 +62,10 @@ import {
   createLocomotiveGeometry,
   createMatangiGeometry,
 } from "./models";
-import { createModelMaterial, isNear, NearModels } from "../models/lod";
+import { createModelMaterial, isNear } from "../models/lod";
+import { MovingModels } from "../models/moving";
+import { LIVE_SHADOWS } from "../environment";
+import { castsLive } from "../landmarks/liveShadow";
 import { send } from "../upload";
 import { useTrains } from "./useTrains";
 import type { Watch } from "./crossingWatch";
@@ -193,22 +196,22 @@ function createDetailedCars() {
   const { material, lit } = createModelMaterial({ roughness: 0.55 });
 
   const models = {
-    fp: new NearModels(
+    fp: new MovingModels(
       createMatangiGeometry(MATANGI, true),
       material,
       MAX_DETAILED
     ),
-    ft: new NearModels(
+    ft: new MovingModels(
       createMatangiGeometry(MATANGI, false),
       material,
       MAX_DETAILED
     ),
-    carriage: new NearModels(
+    carriage: new MovingModels(
       createCarriageGeometry(CARRIAGE),
       material,
       MAX_DETAILED
     ),
-    locomotive: new NearModels(
+    locomotive: new MovingModels(
       createLocomotiveGeometry(LOCOMOTIVE),
       material,
       MAX_DETAILED
@@ -602,7 +605,9 @@ export function Trains({
       watch?.see(run, playhead, target);
 
       // The fix is taken as the middle of the train; it runs toward +s.
-      const head = distanceAt(run, playhead) + run.length / 2;
+      const at = distanceAt(run, playhead);
+      const head = at + run.length / 2;
+      const moving = LIVE_SHADOWS && distanceAt(run, playhead + 1) - at > 0.1;
       let offset = 0;
 
       for (const [k, car] of run.cars.entries()) {
@@ -623,7 +628,16 @@ export function Trains({
 
           if (reversed) turned.multiply(TURN);
 
-          if (model.add(matrix.compose(centre, turned, ONE))) continue;
+          const live =
+            LIVE_SHADOWS &&
+            castsLive(
+              `train:${train.id}:${k}`,
+              centre,
+              car.length * 0.6,
+              moving
+            );
+
+          if (model.add(matrix.compose(centre, turned, ONE), live)) continue;
         }
 
         matrix.compose(

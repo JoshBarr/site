@@ -175,11 +175,18 @@ export const KEPT_MIRROR_LAYER = 5;
  */
 export const MID_SHADOW_LAYER = 6;
 
+// Opt in at page load so the control view pays no sampler or pipeline cost.
+export const LIVE_SHADOWS =
+  typeof location !== "undefined" &&
+  new URLSearchParams(location.search).has("liveshadows");
+
+export const LIVE_SHADOW_LAYER = 7;
+
 /** Bumped when what casts into the mid shadow map changes. */
 export const midShadowCasters = { version: 0 };
 
 /**
- * Both shadow maps' resolution, half on touch screens. Set here, before three
+ * Terrain, near and mid shadow resolution, half on touch screens. Set here, before three
  * first builds the maps, and never changed: three resizes a map by destroying
  * its depth texture mid-frame, and a draw still bound to the old one fails
  * its submit ("Destroyed texture ShadowDepthTexture used in a submit").
@@ -261,10 +268,10 @@ filterOnce(sunLight);
  * A map that stands in for the sun, never added to the scene, so it lights
  * nothing: whoever owns its casters aims and fits it.
  */
-function standIn(layer: number) {
+function standIn(layer: number, size = SHADOW_MAP_SIZE) {
   const light = new DirectionalLight();
   light.shadow.camera.layers.set(layer);
-  light.shadow.mapSize.setScalar(SHADOW_MAP_SIZE);
+  light.shadow.mapSize.setScalar(size);
   light.shadow.autoUpdate = false;
   // Once, empty, so it reads as lit until something fits it.
   light.shadow.needsUpdate = true;
@@ -303,6 +310,18 @@ const nearFactor = float(nearShadow as any);
 // SAFETY: as nearFactor.
 const midFactor = float(midShadow as any);
 
+/** Centre and half-width of the live square in near-map clip coordinates.
+ * Zero width means no live casters this frame. Both lights share a basis. */
+export const liveBounds = uniform(new Vector3());
+export const liveShadowLight = standIn(LIVE_SHADOW_LAYER, SHADOW_MAP_SIZE / 4);
+
+liveShadowLight.shadow.needsUpdate = false;
+
+const liveShadow = slimMap(shadow(liveShadowLight, liveShadowLight.shadow));
+
+// SAFETY: as nearFactor.
+const liveFactor = float(liveShadow as any);
+
 /** How far in from the near square's edge the mid map takes over, of half. */
 const HANDOVER = 0.08;
 
@@ -326,6 +345,15 @@ const localShadow = Fn(() => {
   If(near.lessThan(1), () => {
     lit.assign(mix(midFactor, lit, near));
   });
+
+  if (LIVE_SHADOWS) {
+    If(liveBounds.z.greaterThan(0), () => {
+      const d = abs(across.sub(liveBounds.xy));
+      If(max(d.x, d.y).lessThan(liveBounds.z), () => {
+        lit.mulAssign(liveFactor);
+      });
+    });
+  }
 
   return lit;
 })();
