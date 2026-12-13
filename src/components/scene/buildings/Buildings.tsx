@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Box3, Frustum, Vector3 } from "three/webgpu";
 import {
+  CSM,
   MID_SHADOW_LAYER,
   midShadowCasters,
+  midShadowLight,
+  nearShadowLight,
   NEAR_SHADOW_LAYER,
   REFLECTION_LAYER,
 } from "../environment";
@@ -25,6 +28,7 @@ import { createBuildingMaterial, windowLights, windowsLit } from "./material";
 import { clearModelled, setModelled } from "./modelled";
 import { PooledBuildings, PoolRange, TileDraw } from "./pool";
 import { BuildingCache, selectTiles, tileBounds, TileObjects } from "./tiles";
+import { MidCoverage } from "./midCoverage";
 
 export interface BuildingsQuality {
   lodFactor: number;
@@ -229,6 +233,11 @@ function BuildingTiles({
   /** What's cast into the mid shadow map, summed up, last frame. */
   const midSum = useRef(0);
 
+  const coverage = useMemo(
+    () => (CSM && pool ? new MidCoverage() : null),
+    [pool]
+  );
+
   // With the vertical scale filled in per frame.
   const options = useMemo(() => ({ ...quality, wide }), [quality, wide]);
 
@@ -251,9 +260,16 @@ function BuildingTiles({
     order.length = 0;
 
     // Each shadow map takes the tiles in its square, in view or beside it.
-    nearShadowFrustum(nearFrustum);
-    midShadowFrustum(midFrustum);
     const midOn = !switchedOff("midshadow");
+
+    const drawNear = !coverage || nearShadowLight.shadow.needsUpdate;
+
+    const drawMid = midOn && (!coverage || midShadowLight.shadow.needsUpdate);
+    coverage?.begin();
+
+    if (drawNear) nearShadowFrustum(nearFrustum);
+
+    if (midOn) midShadowFrustum(midFrustum);
     let sum = 0;
 
     // How near the nearest tile is that leaves buildings out: one of a
@@ -274,6 +290,14 @@ function BuildingTiles({
         leftOut = Math.min(leftOut, Math.hypot(dx, dz));
       }
 
+      // A coarse tile can contain only lights, or be an empty placeholder.
+      // It still replaces any finer casters we retained in this branch.
+      if (!objects && !coverage) continue;
+      tileBounds(tile, bounds);
+      const mid = midOn && midFrustum.intersectsBox(bounds);
+
+      if (mid && coverage) coverage.include(tile);
+
       if (!objects) continue;
 
       const only = beside.current.has(tile);
@@ -287,11 +311,8 @@ function BuildingTiles({
         if (only) mirrorOnly.current.add(objects);
       }
 
-      tileBounds(tile, bounds);
-      const mid = midOn && midFrustum.intersectsBox(bounds);
-
       // Its place stands for it: a tile's the only one at its level there.
-      if (mid) {
+      if (mid && !coverage) {
         sum += Math.round(tile.minX) * 3 + Math.round(tile.minZ) * 7;
         sum += tile.level * 11 + 1;
       }
@@ -303,8 +324,8 @@ function BuildingTiles({
           range: objects.range,
           seen: !only,
           mirrored: false,
-          near: !only && nearFrustum.intersectsBox(bounds),
-          mid,
+          near: drawNear && !only && nearFrustum.intersectsBox(bounds),
+          mid: drawMid && mid,
           far: dx * dx + dz * dz,
         });
       }
@@ -312,7 +333,9 @@ function BuildingTiles({
 
     lightPool?.end();
 
-    if (sum !== midSum.current) {
+    if (
+      coverage ? midOn && !drawMid && coverage.missing : sum !== midSum.current
+    ) {
       midSum.current = sum;
       midShadowCasters.version++;
     }
@@ -358,6 +381,25 @@ function BuildingTiles({
       for (const draw of order) {
         draw.mirrored = mirrored;
         pool.draw(draw.range, draw);
+      }
+
+      if (coverage && drawMid) {
+        coverage.refresh((tile) => {
+          if (!midFrustum.intersectsBox(tileBounds(tile, bounds))) return false;
+
+          // A placeholder covers an empty branch without using a draw slot.
+          if (tile.triangles === 0) return true;
+          const range = cache.use(tile)?.range;
+
+          if (!range) return false;
+
+          return pool.draw(range, {
+            seen: false,
+            mirrored: false,
+            near: false,
+            mid: true,
+          });
+        });
       }
 
       pool.end();

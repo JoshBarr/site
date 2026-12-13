@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
   BufferGeometry,
+  Frustum,
   Group,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
   Mesh,
   MeshStandardNodeMaterial,
+  Sphere,
   Vector3,
 } from "three/webgpu";
 import {
@@ -29,9 +31,15 @@ import {
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { pixelAngle, random, rotateX, rotateY, rotateZ } from "./common";
-import { LIVE_SHADOW_LAYER, LIVE_SHADOWS } from "../environment";
+import {
+  CSM,
+  LIVE_SHADOW_LAYER,
+  LIVE_SHADOWS,
+  NEAR_SHADOW_LAYER,
+  nearShadowLight,
+} from "../environment";
 import { castsLive } from "./liveShadow";
-import { castsNearShadow } from "./nearShadow";
+import { castsNearShadow, nearShadowFrustum } from "./nearShadow";
 import {
   BLADE,
   createTurbineGeometry,
@@ -165,6 +173,7 @@ export function WindTurbines({
   }, [turbines]);
 
   useFrame((_, delta) => {
+    if (nearShadowLight.shadow.needsUpdate) turbines.selectCasters?.();
     const dt = Math.min(delta, 0.1) * timeScaleRef.current;
     const t = (time.current += dt);
     const { speed, direction } = windRef.current;
@@ -301,6 +310,65 @@ export function WindTurbines({
   return <primitive object={turbines.object} />;
 }
 
+// The camera draw spans all farms. Give the near map its own draw list,
+// sharing the same geometry and poses. Adjacent sites form a single draw.
+function turbineCasters(source: Mesh, farms: TurbineFarm[]) {
+  const groups = source.geometry.groups.slice();
+  const geometry = new InstancedBufferGeometry();
+
+  for (const [name, data] of Object.entries(source.geometry.attributes)) {
+    geometry.setAttribute(name, data);
+  }
+
+  geometry.setIndex(source.geometry.index);
+
+  const list = new DrawList(
+    farms.reduce((n, farm) => n + farm.positions.length, 0)
+  );
+
+  list.attach(geometry);
+  const mesh = new Mesh(geometry, source.material);
+  mesh.layers.set(NEAR_SHADOW_LAYER);
+  mesh.castShadow = true;
+  mesh.frustumCulled = false;
+  mesh.visible = false;
+  mesh.name = "near turbines";
+  source.layers.disable(NEAR_SHADOW_LAYER);
+  source.add(mesh);
+
+  const frustum = new Frustum();
+  const bound = new Sphere();
+
+  return () => {
+    nearShadowFrustum(frustum);
+    list.begin();
+    let first = 0;
+
+    for (const [i, { model, positions }] of farms.entries()) {
+      const { start, count } = groups[i];
+      const half = model.hubHeight * 0.5;
+      bound.radius = half + model.rotorRadius + model.overhang + 2;
+      let run = 0;
+
+      for (const [x, y, z] of positions) {
+        bound.center.set(x, y + half, z);
+
+        if (frustum.intersectsSphere(bound)) run++;
+        else if (run) {
+          list.push(start, count, first - run, run);
+          run = 0;
+        }
+
+        first++;
+      }
+
+      if (run) list.push(start, count, first - run, run);
+    }
+
+    mesh.visible = list.end() > 0;
+  };
+}
+
 /** The steady wind a turbine runs by at its hub: its farm's output's, if known. */
 function steadyWind(
   model: TurbineModel,
@@ -322,11 +390,16 @@ function steadyWind(
  * view and again in each shadow map); otherwise (the WebGL fallback, or
  * ?off=turbinedraw) a mesh a model. `poses` says where each farm's are.
  */
-export function createTurbineObject(farms: TurbineFarm[], multiDraw: boolean) {
+export function createTurbineObject(
+  farms: TurbineFarm[],
+  multiDraw: boolean,
+  csm = CSM
+) {
   const material = createTurbineMaterial();
   const object = new Group();
   object.name = "wind turbines";
   const geometries = farms.map(({ model }) => createTurbineGeometry(model));
+  let selectCasters: (() => void) | undefined;
   const poses: { pose: InstancedBufferAttribute; first: number }[] = [];
 
   const mesh = (geometry: BufferGeometry) => {
@@ -355,9 +428,11 @@ export function createTurbineObject(farms: TurbineFarm[], multiDraw: boolean) {
       first += positions.length;
     });
 
-    geometry.clearGroups();
     const drawn = list.end();
     const pooled = mesh(geometry);
+
+    if (csm) selectCasters = turbineCasters(pooled, farms);
+    geometry.clearGroups();
     pooled.visible = drawn > 0;
     pooled.renderOrder = POOLED_ORDER;
   } else {
@@ -377,33 +452,35 @@ export function createTurbineObject(farms: TurbineFarm[], multiDraw: boolean) {
     });
   }
 
-  const blades = LIVE_SHADOWS
-    ? farms.map(({ model, positions }, f) => {
-        const geometry = joinGeometries([createTurbineGeometry(model, true)]);
-        geometry.clearGroups();
-        const pose = instance(geometry, positions);
-        const site = geometry.getAttribute("site");
-        const mesh = new Mesh(geometry, material);
-        mesh.layers.set(LIVE_SHADOW_LAYER);
-        mesh.name = "live turbine blades";
-        mesh.frustumCulled = false;
-        mesh.castShadow = true;
-        mesh.visible = false;
-        object.add(mesh);
+  const blades =
+    LIVE_SHADOWS || csm
+      ? farms.map(({ model, positions }, f) => {
+          const geometry = joinGeometries([createTurbineGeometry(model, true)]);
+          geometry.clearGroups();
+          const pose = instance(geometry, positions);
+          const site = geometry.getAttribute("site");
+          const mesh = new Mesh(geometry, material);
+          mesh.layers.set(LIVE_SHADOW_LAYER);
+          mesh.name = "live turbine blades";
+          mesh.frustumCulled = false;
+          mesh.castShadow = true;
+          mesh.visible = false;
+          object.add(mesh);
 
-        return {
-          mesh,
-          site,
-          pose,
-          ids: positions.map((_, i) => `rotor:${f}:${i}`),
-        };
-      })
-    : null;
+          return {
+            mesh,
+            site,
+            pose,
+            ids: positions.map((_, i) => `rotor:${f}:${i}`),
+          };
+        })
+      : null;
 
   return {
     object,
     poses,
     blades,
+    selectCasters,
     dispose() {
       object.traverse((child) => {
         if (child instanceof Mesh) child.geometry.dispose();

@@ -1261,7 +1261,7 @@ export function Flights({
       const live =
         LIVE_SHADOWS &&
         casts &&
-        castsLive(aircraft.hex, position, size * 0.65 + 10, running);
+        castsLive(aircraft.hex, position, size * 0.65 + 10, running, "fast");
 
       const shadowOffset = shadows.offset(aircraft.hex, position, casts, live);
 

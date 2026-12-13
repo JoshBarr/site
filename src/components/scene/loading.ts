@@ -18,6 +18,11 @@ const sources = new Set<Source>();
 /** Loads done since the scene started, for progress. */
 let loaded = 0;
 
+/** Includes loads that started and finished between two frames. */
+export function completedLoads() {
+  return loaded;
+}
+
 /**
  * Counts `inFlight()` as loading, and `queued()` as still to come, until the
  * returned function is called.

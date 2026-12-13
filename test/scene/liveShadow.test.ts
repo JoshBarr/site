@@ -8,8 +8,10 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   LIVE_SHADOW_LAYER,
+  NEAR_SHADOW_LAYER,
   liveBounds,
   liveShadowLight,
+  nearShadowLight,
 } from "../../src/components/scene/environment";
 import {
   LiveRegion,
@@ -80,6 +82,53 @@ describe("live foreground shadows", () => {
     expect([...models.mesh.userData.inLiveMap.array]).toEqual([0, 0]);
     models.dispose();
     material.dispose();
+  });
+
+  it("keeps one live caster when a vehicle changes detail between near refreshes", () => {
+    const region = new LiveRegion();
+    const at = new Vector3(800, 10, 60);
+    const material = new MeshStandardNodeMaterial();
+
+    const detail = new MovingModels(new BufferGeometry(), material, 1, {
+      enabled: true,
+    });
+
+    const simple = new MovingModels(new BufferGeometry(), material, 2, {
+      enabled: true,
+    });
+
+    const shadow = nearShadowLight.shadow;
+    const previous = shadow.needsUpdate;
+    const pose = new Matrix4().makeTranslation(at);
+
+    const draw = (refresh: boolean, detailed: boolean, moving: boolean) => {
+      shadow.needsUpdate = refresh;
+      region.begin(refresh, at, 32);
+      const live = region.owns("bus:1", at, 8, moving);
+      detail.begin();
+      simple.begin();
+      const models = detailed ? detail : simple;
+      models.add(pose, live);
+      detail.end();
+      simple.end();
+    };
+
+    try {
+      draw(true, true, true);
+      expect(detail.mesh.layers.isEnabled(NEAR_SHADOW_LAYER)).toBe(false);
+      draw(false, false, true);
+      expect(detail.mesh.children[0].visible).toBe(false);
+      expect(simple.mesh.children[0].visible).toBe(true);
+      draw(true, false, false);
+      expect(simple.mesh.children[0].visible).toBe(false);
+      expect(simple.mesh.layers.isEnabled(NEAR_SHADOW_LAYER)).toBe(true);
+      expect(simple.mesh.userData.inLiveMap.array[0]).toBe(0);
+    } finally {
+      shadow.needsUpdate = previous;
+      detail.dispose();
+      simple.dispose();
+      material.dispose();
+    }
   });
 
   it("leaves the turbine tower and nacelle in the cached pass", () => {

@@ -32,7 +32,8 @@ const FARMS: TurbineFarm[] = [
 
 const meshes = (object: { children: unknown[] }) =>
   object.children.filter(
-    (child): child is Mesh<InstancedBufferGeometry> => child instanceof Mesh
+    (child): child is Mesh<InstancedBufferGeometry> =>
+      child instanceof Mesh && child.layers.isEnabled(0)
   );
 
 describe("wind turbines", () => {
@@ -63,6 +64,8 @@ describe("wind turbines", () => {
     const turbines = createTurbineObject(FARMS, true);
     const [mesh] = meshes(turbines.object);
     expect(meshes(turbines.object)).toHaveLength(1);
+    expect(turbines.blades).toHaveLength(FARMS.length);
+    expect(turbines.selectCasters).toBeDefined();
 
     const { indirect, indirectOffset } = mesh.geometry;
     const args = Array.from(indirect?.array ?? []);

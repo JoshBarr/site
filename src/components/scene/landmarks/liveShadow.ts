@@ -1,5 +1,11 @@
 import { Vector3 } from "three/webgpu";
-import { liveBounds, liveShadowLight } from "../environment";
+import {
+  CSM,
+  liveBounds,
+  liveShadowLight,
+  SPLIT_CASTERS,
+} from "../environment";
+import { movingCaster, nearActivity } from "./cascades";
 
 /** Ownership changes only when the near map is replaced. Keep a margin for
  * motion until then, and a wider one for admission than for retention. */
@@ -47,16 +53,29 @@ export class LiveRegion {
 
 export const liveRegion = new LiveRegion();
 let width = 0;
+let distant = false;
+let elapsed = Infinity;
 
 /** Start the live pass only if a caster actually turns up. */
-export function beginLiveFrame(halfWidth: number) {
+export function beginLiveFrame(
+  halfWidth: number,
+  delta = 0,
+  refresh = false,
+  remote = false
+) {
+  if (refresh) distant = remote;
+  // A new fit, or a previously empty map, needs depth on its first frame.
+  elapsed = refresh || !liveBounds.value.z ? Infinity : elapsed + delta;
   width = halfWidth;
   liveBounds.value.z = 0;
   liveShadowLight.shadow.needsUpdate = false;
 }
 
-export function requestLiveShadow() {
+export function requestLiveShadow(slow = false) {
   liveBounds.value.z = width;
+
+  if (slow && elapsed < 0.1) return;
+  elapsed = 0;
   liveShadowLight.shadow.needsUpdate = true;
 }
 
@@ -64,10 +83,20 @@ export function castsLive(
   id: string,
   position: Vector3,
   radius: number,
-  moving: boolean
+  moving: boolean,
+  rate: "auto" | "fast" = "auto"
 ) {
-  if (!liveRegion.owns(id, position, radius, moving)) return false;
-  requestLiveShadow();
+  const live = liveRegion.owns(id, position, radius, moving);
+
+  if (moving && (!live || SPLIT_CASTERS)) movingCaster(position, radius, live);
+
+  if (!live) return false;
+
+  // Start the handover before a vehicle drives out of the live square.
+  // Ownership itself must stay fixed until the cached map is rewritten.
+  if (CSM && (!moving || !liveRegion.includes(position, radius + 8)))
+    nearActivity.request();
+  requestLiveShadow(rate === "auto" && distant);
 
   return true;
 }

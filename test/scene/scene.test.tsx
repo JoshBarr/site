@@ -10,6 +10,7 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 import type { Aircraft } from "../../src/lib/flights";
 import type { Train } from "../../src/lib/trains";
+import { LIVE_SHADOW_LAYER } from "../../src/components/scene/environment";
 import {
   follow,
   followVehicle,
@@ -197,11 +198,16 @@ describe("the scene", { timeout: 30_000 }, () => {
       expect(drawn(name), name).not.toHaveLength(0);
     }
 
-    // Every turbine as one object: here, with no GPU to draw indirect, a
-    // mesh for West Wind and Mill Creek's model and one for Brooklyn's.
-    // Kaukau and Mt Victoria.
+    // Without indirect draws each of the two turbine models has a camera
+    // mesh and a separate blade mesh for the live shadow map.
     expect(drawn("wind turbines")).toHaveLength(1);
-    expect(drawn("wind turbines")[0].children).toHaveLength(2);
+    const turbines = drawn("wind turbines")[0].children;
+    expect(turbines.filter((m) => m.layers.isEnabled(0))).toHaveLength(2);
+    expect(
+      turbines.filter((m) => m.layers.isEnabled(LIVE_SHADOW_LAYER))
+    ).toHaveLength(2);
+
+    // Kaukau and Mt Victoria.
     expect(drawn("lattice tower")).toHaveLength(2);
     expect(drawn("container crane")).toHaveLength(2);
     expect(drawn("lighthouse")).toHaveLength(4);

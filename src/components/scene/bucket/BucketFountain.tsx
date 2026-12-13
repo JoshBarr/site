@@ -18,7 +18,13 @@ import {
   uniform,
   uniformArray,
 } from "three/tsl";
-import { POOL_LAYER } from "../environment";
+import {
+  CSM,
+  LIVE_SHADOW_LAYER,
+  NEAR_SHADOW_LAYER,
+  POOL_LAYER,
+} from "../environment";
+import { castsLive } from "../landmarks/liveShadow";
 import { pixelAngle, rotateX, rotateY } from "../landmarks/common";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import type { Wind } from "../landmarks/WindTurbines";
@@ -336,6 +342,16 @@ export function BucketFountain({
       spray.mesh.visible = false;
 
       return;
+    }
+
+    if (CSM) {
+      const live = castsLive("buckets", view.bound.center, BOUND_RADIUS, true);
+      built.bucketMesh.layers.disable(
+        live ? NEAR_SHADOW_LAYER : LIVE_SHADOW_LAYER
+      );
+      built.bucketMesh.layers.enable(
+        live ? LIVE_SHADOW_LAYER : NEAR_SHADOW_LAYER
+      );
     }
 
     looks.forEach(({ clock }) => (clock.value += Math.min(delta, 0.1)));

@@ -32,6 +32,7 @@ interface CostParts {
   /** Whether the grid's towers and wires are drawn by the view (cells.ts). */
   power?: object;
   controls?: object;
+  follow?: object;
   /** The terrain's ground cover worked out under the sea too, or not. */
   terrain?: { coverUnderSea: (everywhere: boolean) => void };
   /** The buildings' ambient occlusion (ao.ts), and whether it's on. */

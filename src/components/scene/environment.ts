@@ -175,10 +175,22 @@ export const KEPT_MIRROR_LAYER = 5;
  */
 export const MID_SHADOW_LAYER = 6;
 
-// Opt in at page load so the control view pays no sampler or pipeline cost.
-export const LIVE_SHADOWS =
-  typeof location !== "undefined" &&
-  new URLSearchParams(location.search).has("liveshadows");
+// Keep the earlier renderers available for side-by-side measurements.
+export function shadowMode(options: URLSearchParams) {
+  const mode = options.get("csm");
+
+  if (mode === "off") return "classic";
+
+  if (mode !== null) return mode === "split" ? "split" : "cached";
+
+  return options.has("liveshadows") ? "live" : "split";
+}
+
+const shadowOptions = new URLSearchParams(globalThis.location?.search);
+const mode = shadowMode(shadowOptions);
+export const SPLIT_CASTERS = mode === "split";
+export const CSM = SPLIT_CASTERS || mode === "cached";
+export const LIVE_SHADOWS = CSM || mode === "live";
 
 export const LIVE_SHADOW_LAYER = 7;
 
@@ -333,7 +345,8 @@ const HANDOVER = 0.08;
  * (both in the band).
  */
 const localShadow = Fn(() => {
-  const across = nearShadowClip.mul(vec4(positionWorld, 1)).xy;
+  const projected = nearShadowClip.mul(vec4(positionWorld, 1)).xy;
+  const across = CSM ? projected.toVar() : projected;
   const edge = max(abs(across.x), abs(across.y));
   const near = float(1).sub(smoothstep(1 - HANDOVER, 1, edge));
   const lit = float(1).toVar();
@@ -347,11 +360,18 @@ const localShadow = Fn(() => {
   });
 
   if (LIVE_SHADOWS) {
+    // Skip the per-pixel bounds test entirely when the live map is empty.
     If(liveBounds.z.greaterThan(0), () => {
       const d = abs(across.sub(liveBounds.xy));
-      If(max(d.x, d.y).lessThan(liveBounds.z), () => {
-        lit.mulAssign(liveFactor);
-      });
+      const inside = max(d.x, d.y).lessThan(liveBounds.z);
+      // For a small group, test its bounds independently of the static
+      // texture result. Waiting on that lookup stalls even pixels outside.
+      If(
+        CSM && !SPLIT_CASTERS ? inside.and(lit.greaterThan(0)) : inside,
+        () => {
+          lit.mulAssign(liveFactor);
+        }
+      );
     });
   }
 

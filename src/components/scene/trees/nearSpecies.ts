@@ -9,7 +9,8 @@ import {
   Sphere,
   Vector3,
 } from "three/webgpu";
-import { sunDirection } from "../environment";
+import { CSM, sunDirection } from "../environment";
+import { nearActivity, SWAY_RANGE } from "../landmarks/cascades";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
@@ -94,6 +95,7 @@ const sphere = new Sphere();
 
 /** The trees of one model. */
 class Bucket {
+  sways = false;
   readonly mesh: Mesh<InstancedBufferGeometry>;
   /** Trees gathered. */
   count = 0;
@@ -200,6 +202,7 @@ class Bucket {
     if (seen.length < count) seen = new Uint32Array(this.capacity);
 
     let shown = 0;
+    this.sways = false;
     let same = !this.stale;
 
     for (let n = 0; n < count; n++) {
@@ -226,6 +229,9 @@ class Bucket {
 
         if (!view.intersectsSphere(sphere)) continue;
       }
+
+      if (CSM && dx * dx + dy * dy + dz * dz < SWAY_RANGE * SWAY_RANGE)
+        this.sways = true;
 
       if (same && (shown >= this.shown || drawn[shown] !== i)) same = false;
 
@@ -391,6 +397,9 @@ export class NearSpecies {
     nearDistance: number,
     view: Frustum
   ) {
+    if (CSM && this.castsShadows && this.buckets.some((bucket) => bucket.sways))
+      nearActivity.request();
+
     const regather =
       this.stale ||
       this.gatheredDistance !== nearDistance ||

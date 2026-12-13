@@ -3,7 +3,6 @@ import { useFrame } from "@react-three/fiber";
 import {
   Color,
   InstancedBufferAttribute,
-  InstancedMesh,
   Matrix4,
   MeshStandardNodeMaterial,
   Quaternion,
@@ -19,7 +18,6 @@ import {
 } from "three/tsl";
 import { TileIndex } from "../terrain/manifest";
 import type { HeightQuery } from "../terrain/Terrain";
-import { castsNearShadow } from "../landmarks/nearShadow";
 import { BODY, createCarGeometry, ROOF, WINDOWS } from "../trains/geometry";
 import { distanceAt, orient, pointAt } from "../trains/run";
 import { createRunLights, createRunTrails } from "../trains/Trains";
@@ -33,8 +31,9 @@ import {
 } from "../follow/store";
 import { createModelMaterial, isNear } from "../models/lod";
 import { MovingModels } from "../models/moving";
-import { LIVE_SHADOWS } from "../environment";
+import { LIVE_SHADOWS, SPLIT_CASTERS } from "../environment";
 import { castsLive } from "../landmarks/liveShadow";
+import { movingCaster } from "../landmarks/cascades";
 import { send } from "../upload";
 import { highways } from "../traffic/shared";
 import { createLampMap, lampLight } from "../traffic/signs/matrix";
@@ -166,14 +165,12 @@ function createBuses() {
     vec3(0)
   );
 
-  const mesh = seenUnderground(
-    new InstancedMesh(createCarGeometry(), material, MAX_BUSES)
-  );
+  const simple = new MovingModels(createCarGeometry(), material, MAX_BUSES, {
+    enabled: SPLIT_CASTERS,
+  });
 
-  // Instances move every frame; their bounds would always be stale.
-  mesh.frustumCulled = false;
-  mesh.count = 0;
-  castsNearShadow(mesh);
+  seenUnderground(simple.mesh);
+
   const near = createModelMaterial({ roughness: 0.55 });
 
   // The detailed buses' signs: lamps, lit day and night, each bus's own
@@ -206,7 +203,8 @@ function createBuses() {
   seenUnderground(detailed.mesh);
 
   return {
-    mesh,
+    simple,
+    material,
     windowsLit,
     detailed,
     detailedMaterial: near.material,
@@ -412,9 +410,8 @@ function Fleet({
 
   useEffect(
     () => () => {
-      fleet.mesh.geometry.dispose();
-      fleet.mesh.material.dispose();
-      fleet.mesh.dispose();
+      fleet.simple.dispose();
+      fleet.material.dispose();
       fleet.detailedMaterial.dispose();
       fleet.detailed.dispose();
       fleet.lampMap.dispose();
@@ -479,7 +476,7 @@ function Fleet({
     // Then any bus in the back of another is held back behind it.
     const push = spacing.resolve(runs.length, BUS.length, GAP);
 
-    let count = 0;
+    fleet.simple.begin();
     const watched = followed("bus");
     fleet.detailed.begin();
     fleet.signs.begin();
@@ -515,24 +512,23 @@ function Fleet({
       orient(along, rotation);
       spots.add(bus.id, centre.x, centre.y, centre.z, BUS.length);
 
+      const detail = isNear(BUS.length, camera.position.distanceTo(centre));
+      const moving = speeds[i] > 0.1;
+      const radius = BUS.length * 0.6;
+
+      const live =
+        LIVE_SHADOWS &&
+        (detail || SPLIT_CASTERS) &&
+        castsLive("bus:" + bus.id, centre, radius, moving);
+
       const detailed =
-        isNear(BUS.length, camera.position.distanceTo(centre)) &&
-        fleet.detailed.add(
-          matrix.compose(centre, rotation, ONE),
-          LIVE_SHADOWS &&
-            castsLive(
-              "bus:" + bus.id,
-              centre,
-              BUS.length * 0.6,
-              speeds[i] > 0.1
-            )
-        );
+        detail &&
+        fleet.detailed.add(matrix.compose(centre, rotation, ONE), live);
 
       if (!detailed) {
-        fleet.mesh.setMatrixAt(
-          count++,
-          matrix.compose(centre, rotation, scale)
-        );
+        if (!SPLIT_CASTERS && LIVE_SHADOWS && moving)
+          movingCaster(centre, radius);
+        fleet.simple.add(matrix.compose(centre, rotation, scale), live);
       } else {
         // Its signs: its route's number, and where it's going.
         const slot = fleet.detailed.size - 1;
@@ -558,6 +554,7 @@ function Fleet({
               ? Math.atan2(along.x, -along.z)
               : subject.heading,
           length: BUS.length,
+          speed: speeds[i],
         });
       }
 
@@ -574,8 +571,7 @@ function Fleet({
       fleet.lampMap.needsUpdate = true;
     }
 
-    fleet.mesh.count = count;
-    send(fleet.mesh.instanceMatrix, count);
+    fleet.simple.end();
     sprites.sprite.count = lit;
     sprites.sprite.visible = lit > 0;
     send(light, lit);
@@ -584,7 +580,7 @@ function Fleet({
 
   return (
     <>
-      <primitive object={fleet.mesh} name="buses" />
+      <primitive object={fleet.simple.mesh} name="buses" />
       <primitive object={fleet.detailed.mesh} name="detailed buses" />
       <primitive object={trails.lines} name="bus trails" />
       <primitive object={sprites.sprite} name="bus lights" />

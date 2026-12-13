@@ -67,7 +67,7 @@ interface View {
 }
 
 function drawTile(view: View, { index, indices, vertex }: PoolRange) {
-  view.list.push(index, indices, 0, 1, undefined, vertex);
+  return view.list.push(index, indices, 0, 1, undefined, vertex);
 }
 
 /** A pass: its layer, and how its meshes take shadows. */
@@ -291,9 +291,10 @@ export class PooledBuildings {
 
     if (near) drawTile(views[SHADOW], range);
 
-    if (mid) drawTile(views[MID_SHADOW], range);
-
     if (mirrored && views[MIRROR]) drawTile(views[MIRROR], range);
+
+    // Never mark an extra tile as cached if its list was already full.
+    return !mid || drawTile(views[MID_SHADOW], range);
   }
 
   end() {

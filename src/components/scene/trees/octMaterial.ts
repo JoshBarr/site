@@ -53,7 +53,8 @@ import {
   vec4,
 } from "three/tsl";
 import fits from "./cardFits.json";
-import { sunDirection } from "../environment";
+import { CSM, sunDirection } from "../environment";
+import { SWAY_RANGE } from "../landmarks/cascades";
 import {
   FOLIAGE_LAYERS,
   FOLIAGE_SIZE,
@@ -72,7 +73,7 @@ import {
   ROWS,
 } from "./impostor";
 import type { TreesManifest } from "./manifest";
-import { decodeTree, treeViewer, treeWind } from "./material";
+import { decodeTree, treeNearDistance, treeViewer, treeWind } from "./material";
 import {
   BROAD_UNDER,
   MAHOE,
@@ -671,8 +672,22 @@ export function createLeafyMaterial(manifest: TreesManifest) {
     treeWind.mul(float(0.012).add(gust.mul(0.006))).mul(reach),
     tremble
   );
-  // Shadows lean without the sway (as material.ts). The leaves' are cast
-  // from further down the sun's rays than the leaves are: a crown of cards
+
+  // Only nearby crowns need a changing shadow in the cached cascades.
+  const reachShadow = min(treeNearDistance, SWAY_RANGE);
+
+  const motion = float(1).sub(
+    smoothstep(reachShadow.mul(0.75), reachShadow, decoded.distance)
+  );
+
+  const cast = CSM
+    ? leaned(
+        treeWind.mul(float(0.012).add(gust.mul(0.006).mul(motion))).mul(reach),
+        tremble.mul(motion)
+      )
+    : leaned(treeWind.mul(0.012).mul(reach), float(0));
+
+  // Cast leaves slightly further down the sun's rays. A crown of cards
   // is full of holes, and the shadow map's texels are a spray's size, so
   // as they stand each leaf would be in the shade of the ones beside it
   // and the whole crown dark on its sunny side. Moved, the crown's lit
@@ -680,10 +695,7 @@ export function createLeafyMaterial(manifest: TreesManifest) {
   // enough.
   const leaf = skin.z.lessThan(SPECIES.length - 0.5);
 
-  material.castShadowPositionNode = leaned(
-    treeWind.mul(0.012).mul(reach),
-    float(0)
-  ).sub(
+  material.castShadowPositionNode = cast.sub(
     sunDirection.mul(
       select(leaf, max(radius.mul(SHADOW_DEPTH), SHADOW_DEPTH_MIN), float(0))
     )

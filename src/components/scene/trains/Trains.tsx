@@ -5,7 +5,6 @@ import {
   Color,
   InstancedBufferAttribute,
   InstancedInterleavedBuffer,
-  InstancedMesh,
   InterleavedBufferAttribute,
   Matrix4,
   MeshStandardNodeMaterial,
@@ -37,7 +36,6 @@ import { LineSegments2 } from "three/examples/jsm/lines/webgpu/LineSegments2.js"
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { TileIndex } from "../terrain/manifest";
 import { pixelAngle } from "../landmarks/common";
-import { castsNearShadow } from "../landmarks/nearShadow";
 import { hazeTransmittance } from "../haze";
 import { TrailMaterial } from "../trailMaterial";
 import { seenUnderground } from "../tunnels/reveal";
@@ -64,8 +62,9 @@ import {
 } from "./models";
 import { createModelMaterial, isNear } from "../models/lod";
 import { MovingModels } from "../models/moving";
-import { LIVE_SHADOWS } from "../environment";
+import { LIVE_SHADOWS, SPLIT_CASTERS } from "../environment";
 import { castsLive } from "../landmarks/liveShadow";
+import { movingCaster } from "../landmarks/cascades";
 import { send } from "../upload";
 import { useTrains } from "./useTrains";
 import type { Watch } from "./crossingWatch";
@@ -175,16 +174,13 @@ function createCars() {
     vec3(0)
   );
 
-  const mesh = seenUnderground(
-    new InstancedMesh(createCarGeometry(), material, MAX_CARS)
-  );
+  const simple = new MovingModels(createCarGeometry(), material, MAX_CARS, {
+    enabled: SPLIT_CASTERS,
+  });
 
-  // Instances move every frame; their bounds would always be stale.
-  mesh.frustumCulled = false;
-  mesh.count = 0;
-  castsNearShadow(mesh);
+  seenUnderground(simple.mesh);
 
-  return { mesh, tints, windowsLit };
+  return { simple, material, tints, windowsLit };
 }
 
 /**
@@ -551,9 +547,8 @@ export function Trains({
 
   useEffect(
     () => () => {
-      cars.mesh.geometry.dispose();
-      cars.mesh.material.dispose();
-      cars.mesh.dispose();
+      cars.simple.dispose();
+      cars.material.dispose();
       trails.lines.geometry.dispose();
       trails.material.dispose();
       sprites.sprite.material.dispose();
@@ -576,7 +571,7 @@ export function Trains({
       lit++;
     };
 
-    let count = 0;
+    cars.simple.begin();
     const watched = followed("train");
     spots.begin();
 
@@ -607,11 +602,12 @@ export function Trains({
       // The fix is taken as the middle of the train; it runs toward +s.
       const at = distanceAt(run, playhead);
       const head = at + run.length / 2;
-      const moving = LIVE_SHADOWS && distanceAt(run, playhead + 1) - at > 0.1;
+      const speed = distanceAt(run, playhead + 1) - at;
+      const moving = LIVE_SHADOWS && speed > 0.1;
       let offset = 0;
 
       for (const [k, car] of run.cars.entries()) {
-        if (count >= MAX_CARS) break;
+        if (cars.simple.size >= MAX_CARS) break;
         pointAt(run, head - offset, front);
         pointAt(run, head - offset - car.length, back);
         centre.addVectors(front, back).multiplyScalar(0.5);
@@ -622,32 +618,31 @@ export function Trains({
         if (along.lengthSq() > 1e-6) orient(along, rotation);
         spots.add(train.id, centre.x, centre.y, centre.z, car.length);
 
-        if (isNear(car.length, camera.position.distanceTo(centre))) {
+        const detail = isNear(car.length, camera.position.distanceTo(centre));
+        const radius = car.length * 0.6;
+
+        const live =
+          LIVE_SHADOWS &&
+          (detail || SPLIT_CASTERS) &&
+          castsLive(`train:${train.id}:${k}`, centre, radius, moving);
+
+        if (detail) {
           const { model, reversed } = detailed.modelFor(car, k);
           turned.copy(rotation);
 
           if (reversed) turned.multiply(TURN);
 
-          const live =
-            LIVE_SHADOWS &&
-            castsLive(
-              `train:${train.id}:${k}`,
-              centre,
-              car.length * 0.6,
-              moving
-            );
-
           if (model.add(matrix.compose(centre, turned, ONE), live)) continue;
         }
 
+        if (!SPLIT_CASTERS && moving) movingCaster(centre, radius);
         matrix.compose(
           centre,
           rotation,
           scale.set(car.width, car.height, car.length)
         );
-        cars.mesh.setMatrixAt(count, matrix);
-        color.setHex(car.tint).toArray(cars.tints.array, count * 3);
-        count++;
+        color.setHex(car.tint).toArray(cars.tints.array, cars.simple.size * 3);
+        cars.simple.add(matrix, live);
       }
 
       if (train.id === watched) {
@@ -660,6 +655,7 @@ export function Trains({
           z: centre.z,
           heading: Math.atan2(nose.x - tail.x, -(nose.z - tail.z)),
           length: run.length,
+          speed,
         });
       }
 
@@ -672,9 +668,8 @@ export function Trains({
     for (const model of Object.values(detailed.models)) model.end();
     watch?.settle(target + DELAY / 1000);
 
-    cars.mesh.count = count;
-    send(cars.mesh.instanceMatrix, count);
-    send(cars.tints, count);
+    cars.simple.end();
+    send(cars.tints, cars.simple.size);
     sprites.sprite.count = lit;
     sprites.sprite.visible = lit > 0;
     send(light, lit);
@@ -683,7 +678,7 @@ export function Trains({
 
   return (
     <>
-      <primitive object={cars.mesh} name="trains" />
+      <primitive object={cars.simple.mesh} name="trains" />
       {Object.entries(detailed.models).map(([name, model]) => (
         <primitive key={name} object={model.mesh} name={`detailed ${name}`} />
       ))}
