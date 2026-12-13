@@ -78,6 +78,9 @@ const TREES_NORFOLK = "cam=1754290,5445350,45,1754140,5445450,8";
 const TREES_KANUKA = "cam=1764300,5443800,420,1764600,5444200,305";
 const TREES_FERN = "cam=1742750,5426850,330,1742600,5427000,300";
 
+/** Across the Ōrongorongo valley, with forest filling most of the frame. */
+const TREES_ORONGORONGO = "cam=1767156,5422746,440,1768110,5426450,310";
+
 /** Where OpenStreetMap's fences are densest, from ~50 m up and ~230 m off. */
 const FENCES_MIRAMAR = "cam=1751975,5424700,50,1752125,5424875,3";
 const FENCES_CANNONS_CREEK = "cam=1756725,5445450,150,1756875,5445625,72";
@@ -164,6 +167,7 @@ const LIST = [
   ],
   ["trees-kanuka-belmont-noon-fine", TREES_KANUKA, NOON, FINE],
   ["trees-fern-karori-noon-fine", TREES_FERN, NOON, FINE],
+  ["trees-orongorongo-noon-fine", TREES_ORONGORONGO, NOON, FINE],
 ];
 
 export const VIEWS = LIST.map(([name, shot, t, weather, wind = WIND]) => ({

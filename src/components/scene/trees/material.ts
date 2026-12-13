@@ -35,15 +35,6 @@ export const treeWind = uniform(new Vector2());
 /** How far thinned crowns grow to fill in for the trees they stand for. */
 const FILL_MAX = 1.6;
 
-/** Share of a tile's trees drawn at a distance. Mirrors drawnShare(). */
-function share(distance) {
-  const ratio = treeFullDistance.div(max(distance, 1));
-
-  return min(ratio.mul(ratio), 1).mul(
-    smoothstep(treeMaxDistance, treeMaxDistance.mul(0.8), distance)
-  );
-}
-
 /** Share of a tile's trees drawn at a distance, for the CPU's counts. */
 export function drawnShare(distance: number) {
   if (distance >= treeMaxDistance.value) return 0;
@@ -97,15 +88,20 @@ export function decodeTree(
   // share drawn where it stands; the last of them shrink away, not pop.
   const base = vec3(x, ground.mul(VERTICAL_SCALE), z);
   const distance = base.sub(treeViewer).length();
-  const drawn = share(distance);
+  const ratio = treeFullDistance.div(max(distance, 1));
+  const density = ratio.mul(ratio);
+
+  const drawn = min(density, 1).mul(
+    smoothstep(treeMaxDistance, treeMaxDistance.mul(0.8), distance)
+  );
+
   const inside = distance.lessThan(treeNearDistance);
   // Each tree is drawn by one of the two levels.
   const ours = select(inside, float(near ? 1 : 0), float(near ? 0 : 1));
   // Where every tree's drawn, none of them shrink: the edge they shrink
   // under is past the last of them by the time the thinning's a little way
   // off, so a tile's last trees don't stand small until they're models.
-  const ratio = treeFullDistance.div(max(distance, 1));
-  const edge = drawn.mul(clamp(ratio.mul(ratio), 1, 1.25));
+  const edge = drawn.mul(clamp(density, 1, 1.25));
   const kept = smoothstep(edge, edge.mul(0.8), rank).mul(ours);
 
   // Enlarge the remaining trees slightly as the forest thins.

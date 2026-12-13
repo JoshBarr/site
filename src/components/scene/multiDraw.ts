@@ -139,6 +139,7 @@ export class DrawList {
   readonly capacity: number;
   private readonly args: Uint32Array;
   private readonly offsets: number[] = [];
+  private readonly distances: number[] = [];
   private readonly size: number;
   private count = 0;
 
@@ -160,17 +161,21 @@ export class DrawList {
   begin() {
     this.count = 0;
     this.offsets.length = 0;
+    this.distances.length = 0;
   }
 
   /**
    * One draw: `count` indices (or vertices) from `first`, `instanceCount`
    * instances from `firstInstance`. False when the list is full.
+   * Supply distances to draw nearest first. Equal distances keep insertion
+   * order, and draws without a distance count as zero.
    */
   push(
     first: number,
     count: number,
     firstInstance: number,
-    instanceCount: number
+    instanceCount: number,
+    distance?: number
   ) {
     if (instanceCount <= 0) return true;
 
@@ -191,12 +196,25 @@ export class DrawList {
     }
 
     this.offsets.push(at * 4);
+
+    if (distance !== undefined) this.distances[this.count] = distance;
     this.count++;
 
     return true;
   }
 
   end() {
+    // Three issues indirect draws in offset order. Leave the argument
+    // buffer and the instance ranges themselves in their original order.
+    if (this.distances.length && this.count > 1) {
+      const stride = this.size * Uint32Array.BYTES_PER_ELEMENT;
+      const distances = this.distances;
+
+      this.offsets.sort(
+        (a, b) => (distances[a / stride] ?? 0) - (distances[b / stride] ?? 0)
+      );
+    }
+
     send(this.attribute, this.count);
 
     return this.count;

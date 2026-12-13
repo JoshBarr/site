@@ -13,6 +13,7 @@ import {
   Object3D,
   StorageBufferAttribute,
   Texture,
+  Vector2,
   Vector3,
   Vector4,
 } from "three/webgpu";
@@ -25,6 +26,7 @@ import { useRenderer } from "../renderer";
 import { exposeForCost } from "../cost";
 import { switchedOff } from "../stats";
 import { addLoadingSource, countLoaded, track } from "../loading";
+import { cardRange, corners, indices, QUAD } from "./cards";
 import { NearSpecies } from "./nearSpecies";
 import { loadBakedAtlas } from "./bakedAtlas";
 import {
@@ -92,6 +94,11 @@ const MAX_IN_FLIGHT = 6;
 const ARRIVAL_RANK = 2;
 
 const OCT = octOption();
+const testCards = OCT.hex || OCT.triangle;
+
+const nearFirst = !(
+  typeof location !== "undefined" && switchedOff("treefront")
+);
 
 interface Resident {
   /** Trees loaded so far, in the tile's order. */
@@ -155,6 +162,7 @@ const box = new Box3();
 const frustum = new Frustum();
 const shadowFrustum = new Frustum();
 const projScreen = new Matrix4();
+const bufferSize = new Vector2();
 const cameraPosition = new Vector3();
 
 function setBox(tile: TreeTile) {
@@ -198,6 +206,18 @@ function TreeTiles({
         : null;
 
     const material = createOctMaterial(index.manifest, atlas, OCT, pool?.node);
+
+    // The benchmark swaps just the pooled camera material on a settled view.
+    if (
+      pool &&
+      new URLSearchParams(location.search).has("cost") &&
+      !testCards
+    ) {
+      exposeForCost({
+        fitCard: (fit) =>
+          createOctMaterial(index.manifest, atlas, { ...OCT, fit }, pool.node),
+      });
+    }
 
     const draws: TileDraws = pool
       ? new PooledTiles(material, pool, index.tiles.length)
@@ -317,6 +337,7 @@ function TreeTiles({
   const last = useMemo(
     () => ({
       settled: false,
+      focal: 0,
       projection: new Matrix4(),
       eye: new Vector3(),
       shadow: new Frustum(),
@@ -351,8 +372,15 @@ function TreeTiles({
     // be drawn into it only to be clipped.
     nearShadowFrustum(shadowFrustum);
 
+    const focal = testCards
+      ? renderer.getDrawingBufferSize(bufferSize).y *
+        camera.projectionMatrix.elements[5] *
+        0.5
+      : 0;
+
     if (
       last.settled &&
+      last.focal === focal &&
       last.full === treeFullDistance.value &&
       last.most === treeMaxDistance.value &&
       last.eye.equals(cameraPosition) &&
@@ -400,10 +428,17 @@ function TreeTiles({
       if (entry) {
         entry.lastUsed = state.frame;
 
+        // Use the centre for ordering. The distance to the padded box
+        // above is for loading and thinning, and can tie at tile edges.
+        const dx = tile.minX + tile.size / 2 - cameraPosition.x;
+        const dz = tile.minZ + tile.size / 2 - cameraPosition.z;
+
         draws.draw(
           entry,
           Math.min(count, loaded),
-          quality.shadows && shadowFrustum.intersectsBox(box)
+          quality.shadows && shadowFrustum.intersectsBox(box),
+          testCards ? (tile.maxHeight * focal) / Math.max(distance, 1) : 0,
+          dx * dx + dz * dz
         );
       }
     }
@@ -446,6 +481,7 @@ function TreeTiles({
       !inFlight.size && !wanted.length && loadedTrees <= limits.cap;
 
     if (last.settled) {
+      last.focal = focal;
       last.projection.copy(projScreen);
       last.shadow.copy(shadowFrustum);
       last.eye.copy(cameraPosition);
@@ -550,10 +586,23 @@ function createTileMesh(
   shadows: boolean
 ) {
   const geometry = cardGeometry();
-  geometry.setAttribute(
-    "tree",
-    new InstancedBufferAttribute(data, 4, true, OCT.copies)
-  );
+  // WebGPU advances an instance attribute every instance, even with
+  // meshPerAttribute set. Only the ?treeoctx stress test needs copies.
+  let records = data;
+
+  if (OCT.copies > 1) {
+    records = new Uint16Array(data.length * OCT.copies);
+
+    for (let i = 0; i < data.length; i += 4) {
+      const tree = data.subarray(i, i + 4);
+
+      for (let j = 0; j < OCT.copies; j++) {
+        records.set(tree, i * OCT.copies + j * 4);
+      }
+    }
+  }
+
+  geometry.setAttribute("tree", new InstancedBufferAttribute(records, 4, true));
   geometry.instanceCount = 0;
 
   const mesh = new Mesh(geometry, material);
@@ -579,7 +628,13 @@ interface TileDraws {
   /** Between `begin` and `end`, a frame's `draw` of each tile in view. */
   begin(): void;
   /** The first `count` of a tile's trees. */
-  draw(entry: Resident, count: number, castShadow: boolean): void;
+  draw(
+    entry: Resident,
+    count: number,
+    castShadow: boolean,
+    pixels: number,
+    distanceSquared: number
+  ): void;
   end(): void;
   dispose(): void;
 }
@@ -753,7 +808,7 @@ class PooledTiles implements TileDraws {
       // Disposing a geometry frees its attributes' buffers: the old ones
       // go with the old geometries, and each new one has its own corners.
       const old = mesh.geometry;
-      const geometry = cardGeometry();
+      const geometry = cardGeometry(mesh === this.mesh && testCards);
       geometry.setAttribute("tree", this.treeAttribute);
       list.attach(geometry);
       mesh.geometry = geometry;
@@ -817,12 +872,27 @@ class PooledTiles implements TileDraws {
     this.shadowList.begin();
   }
 
-  draw(entry: Resident, count: number, castShadow: boolean) {
+  draw(
+    entry: Resident,
+    count: number,
+    castShadow: boolean,
+    pixels: number,
+    distanceSquared: number
+  ) {
     if (entry.start === undefined) return;
     const first = entry.start * SLOT;
-    this.list.push(0, CARD_INDEX.length, first, count);
+    const range = testCards ? cardRange(pixels, OCT.hex, OCT.triangle) : QUAD;
+    // Let opaque foliage reject pixels behind it. Keep the tree order
+    // within each tile for distance thinning, and the shadow list separate.
+    this.list.push(
+      range.first,
+      range.count,
+      first,
+      count,
+      nearFirst ? distanceSquared : undefined
+    );
 
-    if (castShadow) this.shadowList.push(0, CARD_INDEX.length, first, count);
+    if (castShadow) this.shadowList.push(0, QUAD.count, first, count);
   }
 
   end() {
@@ -837,14 +907,18 @@ class PooledTiles implements TileDraws {
   }
 }
 
-/** The corners of an impostor's card, and its two triangles. */
-const CARD = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
-const CARD_INDEX = new Uint16Array([0, 1, 2, 0, 2, 3]);
-
-function cardGeometry() {
+function cardGeometry(experimental = false) {
   const geometry = new InstancedBufferGeometry();
-  geometry.setAttribute("corner", new BufferAttribute(CARD, 2));
-  geometry.setIndex(new BufferAttribute(CARD_INDEX, 1));
+  geometry.setAttribute(
+    "corner",
+    new BufferAttribute(experimental ? corners : corners.subarray(0, 8), 2)
+  );
+  geometry.setIndex(
+    new BufferAttribute(
+      experimental ? indices : indices.subarray(0, QUAD.count),
+      1
+    )
+  );
 
   return geometry;
 }

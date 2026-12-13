@@ -28,6 +28,7 @@ import {
   floor,
   hash,
   instanceIndex,
+  int,
   length,
   log2,
   max,
@@ -38,16 +39,20 @@ import {
   select,
   sin,
   smoothstep,
+  step,
   sqrt,
   texture,
   time,
   transformNormalToView,
   uniform,
+  uniformArray,
+  vertexIndex,
   varying,
   vec2,
   vec3,
   vec4,
 } from "three/tsl";
+import fits from "./cardFits.json";
 import { sunDirection } from "../environment";
 import {
   FOLIAGE_LAYERS,
@@ -89,11 +94,20 @@ export function octOption() {
     typeof location === "undefined" ? "" : location.search
   );
 
+  // Optional geometry experiments. See scripts/perf/parts-cards.mjs.
+  const cards = params.get("treecards");
+
   return {
+    fit:
+      cards === "rect" || cards === "trapezoid" || cards === "fitted"
+        ? cards
+        : null,
+    hex: cards === "hex" || cards === "both",
+    triangle: cards === "triangle" || cards === "both",
     single: params.get("treeoct") === "single",
     /** `?treeoctx=4` draws every tree four times over, to find the limit. */
     copies: Math.max(Math.floor(Number(params.get("treeoctx")) || 1), 1),
-  };
+  } as const;
 }
 
 /** Trunks start this far underground, to stand on coarse terrain too, m. */
@@ -176,34 +190,31 @@ export function setAtlas(atlas: AtlasNode, map: Texture) {
   was.dispose();
 }
 
-/**
- * A tree's value of `values`, one a kind: by the kind the build decided
- * (`kind`), or, when it didn't, by the tree's proportions.
- */
-function kindPicker(slim: any, kind: any, baked: boolean) {
-  return (values: number[]): Node<"float"> => {
-    if (FORCED_KIND !== null) return float(values[FORCED_KIND]);
+/** Select the aspect, girth and atlas kind together, once per vertex. */
+function treeShape(slim: any, kind: any, baked: boolean) {
+  const shape = (index: number) => {
+    const { aspect, girth } = SPECIES[index];
 
-    if (!baked) {
-      return select(
-        slim.greaterThan(PINE_FROM),
-        float(values[PINE]),
-        select(
-          slim.lessThan(BROAD_UNDER),
-          float(values[POHUTUKAWA]),
-          float(values[MAHOE])
-        )
-      );
-    }
-
-    let picked: Node<"float"> = float(values[0]);
-
-    for (let k = 1; k < values.length; k++) {
-      picked = select(kind.equal(k), float(values[k]), picked);
-    }
-
-    return picked;
+    return vec3(aspect, girth, index);
   };
+
+  if (FORCED_KIND !== null) return shape(FORCED_KIND);
+
+  if (!baked) {
+    return select(
+      slim.greaterThan(PINE_FROM),
+      shape(PINE),
+      select(slim.lessThan(BROAD_UNDER), shape(POHUTUKAWA), shape(MAHOE))
+    );
+  }
+
+  let picked: Node<"vec3"> = shape(0);
+
+  for (let k = 1; k < SPECIES.length; k++) {
+    picked = select(kind.equal(k), shape(k), picked);
+  }
+
+  return picked;
 }
 
 /**
@@ -227,12 +238,12 @@ export interface TreePool {
 export function createOctMaterial(
   manifest: TreesManifest,
   atlas: AtlasNode,
-  { single, copies }: { single: boolean; copies: number },
+  { single, copies, hex, triangle, fit }: ReturnType<typeof octOption>,
   pool?: TreePool
 ) {
   const tree = attribute("tree", "vec4");
-  // A card's corner: (±1, ±1).
-  const corner = attribute("corner", "vec2");
+  // Coordinates on the original card, which spans ±1 on each axis.
+  const original = attribute("corner", "vec2");
   let tile: any;
   let which: any;
   let copy: any;
@@ -258,33 +269,34 @@ export function createOctMaterial(
   const rank = which.add(0.5).div(tile.w);
   const decoded = decodeTree(manifest, tile, tree, rank, false);
   const { slim, random, radius, height, turn } = decoded;
-  const byKind = kindPicker(slim, decoded.kind, bakedKinds(manifest.encoding));
+  const shape = treeShape(slim, decoded.kind, bakedKinds(manifest.encoding));
 
   const moved = (k: number) => hash(decoded.seed.mul(1e5).add(copy.mul(7 + k)));
 
-  const scatter = vec2(moved(1), moved(2))
-    .sub(0.5)
-    .mul(2 * SCATTER)
-    .mul(min(copy, 1));
+  const scatter =
+    copies === 1
+      ? vec2(0)
+      : vec2(moved(1), moved(2))
+          .sub(0.5)
+          .mul(2 * SCATTER)
+          .mul(min(copy, 1));
 
-  const spin = turn.add(copy.mul(2.4));
+  const spin = copies === 1 ? turn : turn.add(copy.mul(2.4));
   const c = cos(spin);
   const s = sin(spin);
 
-  const aspect = byKind(SPECIES.map((species) => species.aspect));
+  const aspect = shape.x;
 
   const variant = min(floor(random(9).mul(VARIANTS)), VARIANTS - 1);
 
-  const layer = byKind(SPECIES.map((_, kind) => kind))
-    .mul(VARIANTS)
-    .add(variant);
+  const layer = shape.z.mul(VARIANTS).add(variant);
 
   const row = floor(layer.div(COLUMNS));
   const block = vec2(layer.sub(row.mul(COLUMNS)), row).mul(FRAMES);
 
   // The model's a unit tall: stretched to the tree's height, and across to
   // its crown's width.
-  const girth = byKind(SPECIES.map((species) => species.girth));
+  const girth = shape.y;
   const across: any = max(radius.div(aspect), 1e-3);
   const tall: any = max(height, 1e-3);
 
@@ -346,26 +358,24 @@ export function createOctMaterial(
   const grid = gridFor(view);
   const cell = min(floor(grid), FRAMES - 2);
   const within = grid.sub(cell);
-  const lower = within.x.add(within.y).lessThan(1);
+  // Crossing the diagonal swaps the opposite corner. The shared corners
+  // keep the smaller of their distances to the two opposite edges.
+  const diagonal = within.x.add(within.y);
 
   const frames = single
     ? [{ frame: floor(grid.add(0.5)), weight: float(1) }]
     : [
         {
-          frame: cell.add(select(lower, vec2(0, 0), vec2(1, 1))),
-          weight: select(
-            lower,
-            float(1).sub(within.x).sub(within.y),
-            within.x.add(within.y).sub(1)
-          ),
+          frame: cell.add(vec2(step(1, diagonal))),
+          weight: abs(diagonal.sub(1)),
         },
         {
           frame: cell.add(vec2(1, 0)),
-          weight: select(lower, within.x, float(1).sub(within.y)),
+          weight: min(within.x, float(1).sub(within.y)),
         },
         {
           frame: cell.add(vec2(0, 1)),
-          weight: select(lower, within.y, float(1).sub(within.x)),
+          weight: min(within.y, float(1).sub(within.x)),
         },
       ];
 
@@ -383,11 +393,35 @@ export function createOctMaterial(
     LEVELS - 1
   );
 
-  // Where the corner is, from the tree's middle, in the model's space.
-  const card = ({ right, up, half }: ReturnType<typeof axes>): any =>
-    right.mul(corner.x.mul(girth)).add(up.mul(corner.y.mul(half)));
+  // The fit changes only the camera footprint. UVs still refer to the
+  // original card and the sun sees its own full frame.
+  let corner: any = original;
 
-  const place = card(facing);
+  if (fit && !single) {
+    const table = uniformArray(
+      fits[fit].flatMap((row) =>
+        [0, 2, 4, 6].map((i) => new Vector2(row[i] / 1000, row[i + 1] / 1000))
+      ),
+      "vec2"
+    );
+
+    const band = clamp(floor(view.y.mul(fits.bands)), 0, fits.bands - 1);
+
+    const index = int(layer.mul(fits.bands).add(band).mul(4)).add(
+      int(vertexIndex)
+    );
+
+    const valid = view.y.greaterThanEqual(0).and(lod.lessThanEqual(fits.last));
+    corner = select(valid, table.element(index), original);
+  }
+
+  // Where the corner is, from the tree's middle, in the model's space.
+  const card = (
+    { right, up, half }: ReturnType<typeof axes>,
+    point: any
+  ): any => right.mul(point.x.mul(girth)).add(up.mul(point.y.mul(half)));
+
+  const place = card(facing, corner);
 
   // Where the eye's ray through the corner meets each frame's picture: the
   // picture as a card through the tree's middle, facing where it was taken
@@ -412,9 +446,16 @@ export function createOctMaterial(
   // Out into the world: stretched, turned, leaning in the wind at the top.
   const gust = sin(time.mul(mix(1.1, 1.7, random(4))).add(random(5).mul(6.28)));
 
+  // The quad interpolates 0 to 1 across its height. Continue that line
+  // through intermediate vertices and down to the triangle's tip.
+  const sway =
+    fit || (pool && (hex || triangle))
+      ? corner.y.add(1).mul(0.5)
+      : max(corner.y, 0);
+
   const lean = treeWind
     .mul(float(0.012).add(gust.mul(0.006)))
-    .mul(max(corner.y, 0).mul(tall).mul(0.15));
+    .mul(sway.mul(tall).mul(0.15));
 
   const toWorld = (point: any) =>
     vec3(
@@ -489,27 +530,35 @@ export function createOctMaterial(
   // The model's normal out into the world: against the stretch, and turned.
   const upward = ny.mul(own.z);
 
-  // The rotation below is linear. Normalize once, after turning.
+  // transformNormalToView normalizes after the rotation and stretch.
   const outward = vec3(
     nx.mul(own.x).sub(nz.mul(own.y)),
     upward,
     nx.mul(own.y).add(nz.mul(own.x))
   );
 
-  material.normalNode = transformNormalToView(normalize(outward));
+  material.normalNode = transformNormalToView(outward);
 
   material.colorNode = vec3(mixed.r.div(solid).mul(ALBEDO_SCALE).mul(own.w));
+
+  // The far triangle extends past the edges. Clip to the
+  // original domain before sampling clamped UVs at the coarse mips.
+  if (pool && triangle) {
+    const at = varying(original);
+    material.maskNode = max(abs(at.x), abs(at.y)).lessThanEqual(1);
+  }
+
   material.opacityNode = cover;
   material.alphaTestNode = mix(CUT[0], CUT[1], level.div(LEVELS - 1));
 
   // Cast the silhouette the sun sees. A single frame on its own plane
   // keeps the gaps between branches and needs just one atlas read.
   const sunFrame = floor(gridFor(toModel(sunDirection)).add(0.5));
-  const shadowCard = card(frameAxes(sunFrame));
+  const shadowCard = card(frameAxes(sunFrame), original);
   material.castShadowPositionNode = centre.add(toWorld(shadowCard));
 
   const shadowUV: any = varying(
-    vec4(block.add(sunFrame), corner.mul(0.5).add(0.5))
+    vec4(block.add(sunFrame), original.mul(0.5).add(0.5))
   );
 
   // One mip down smooths individual leaves without filling in the crown.

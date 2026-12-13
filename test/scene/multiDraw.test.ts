@@ -52,6 +52,31 @@ describe("RangePool", () => {
 });
 
 describe("DrawList", () => {
+  it.each([true, false])(
+    "orders only the offsets by distance (indexed %s)",
+    (indexed) => {
+      const list = new DrawList(4, indexed);
+      const geometry = new InstancedBufferGeometry();
+      const stride = indexed ? 20 : 16;
+      list.attach(geometry);
+      list.begin();
+      list.push(0, 6, 64, 7, 900);
+      list.push(0, 6, 128, 0, 1);
+      list.push(0, 6, 256, 4, 100);
+      list.push(0, 6, 512, 5, 100);
+      const args = list.attribute.array.slice();
+      expect(list.end()).toBe(3);
+      expect(geometry.indirectOffset).toEqual([stride, 2 * stride, 0]);
+      expect(list.attribute.array).toEqual(args);
+
+      list.begin();
+      list.push(0, 6, 64, 7);
+      list.push(0, 6, 256, 4);
+      list.end();
+      expect(geometry.indirectOffset).toEqual([0, stride]);
+    }
+  );
+
   it("writes each draw's indices and instances, and points the geometry at them", () => {
     const list = new DrawList(4);
     const geometry = new InstancedBufferGeometry();

@@ -36,6 +36,8 @@ interface CostParts {
   terrain?: { coverUnderSea: (everywhere: boolean) => void };
   /** The buildings' ambient occlusion (ao.ts), and whether it's on. */
   ao?: { on: boolean };
+  /** Build a camera material for the four-vertex comparison. */
+  fitCard?: (fit: "rect" | "trapezoid" | "fitted") => object;
   /** How far every tree's drawn, m: the thinning starts there (material.ts). */
   trees?: { full: { value: number } };
   /** Shadow maps outside the scene's lights (see cost.mjs). */
