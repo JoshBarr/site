@@ -94,6 +94,7 @@ import { Fences, FENCES_DESKTOP, FENCES_MOBILE } from "./fences/Fences";
 import { Flights } from "./flights/Flights";
 import { Railway } from "./trains/Railway";
 import { Birds } from "./birds/Birds";
+import { Sheep } from "./sheep/Sheep";
 import { CableCar } from "./cablecar/CableCar";
 import { Buses } from "./buses/Buses";
 import { Traffic } from "./traffic/Traffic";
@@ -2046,6 +2047,7 @@ export const LAYERS = [
   "buses",
   "flights",
   "birds",
+  "sheep",
 ] as const;
 
 type Layer = (typeof LAYERS)[number];
@@ -2279,6 +2281,7 @@ export function Scene({
           windFrom={conditions.wind.direction}
         />
       )}
+      {shown("sheep") && <Sheep index={index} heightAt={heightAt} />}
       {shown("birds") && (
         <Birds index={index} heightAt={heightAt} sunAltitude={sun.altitude} />
       )}

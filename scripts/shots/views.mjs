@@ -144,6 +144,24 @@ const LIST = [
   ["fences-cannons-creek-evening-fine", FENCES_CANNONS_CREEK, EVENING, FINE],
   ["fences-seaview-noon-fine", FENCES_SEAVIEW, NOON, FINE],
   ["trees-norfolk-titahi-noon-fine", TREES_NORFOLK, NOON, FINE],
+  [
+    "sheep-close",
+    "cam=1743709,5424495,470,1743708.45,5424499.7,466.35",
+    NOON,
+    FINE,
+  ],
+  [
+    "sheep-long-gully",
+    "cam=1743704,5424488,473,1743712,5424504,466",
+    NOON,
+    FINE,
+  ],
+  [
+    "sheep-terawhiti",
+    "cam=1740360,5429040,387,1740392,5429104,355",
+    NOON,
+    FINE,
+  ],
   ["trees-kanuka-belmont-noon-fine", TREES_KANUKA, NOON, FINE],
   ["trees-fern-karori-noon-fine", TREES_FERN, NOON, FINE],
 ];

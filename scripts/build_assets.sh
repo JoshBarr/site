@@ -81,6 +81,7 @@
 #              for, in scripts/traffic/signs.evidence.json
 #   tunnels    public/tunnels/tunnels.json: the road tunnels (the highways'
 #              from roads.json, the rest OSM)
+#   sheep      Grazing groups on open hills (after fences and landcover)
 #   fences     public/details/fences: OSM's fences, walls, hedges, retaining
 #              walls and guard rails, on the terrain's ground, in tiles (needs
 #              terrain's OSM buildings cache, to leave out what's inside them)
@@ -100,7 +101,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic streets trees impostors clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences buses trains stars)
+ALL=(terrain traffic streets trees impostors clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -134,7 +135,7 @@ run() {
   echo "=== $step done in $((SECONDS - start))s"
 }
 
-if wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants power; then
+if wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants power || wants sheep; then
   python_env
 fi
 
@@ -170,6 +171,7 @@ wants power && run power "$PY" -I scripts/power/build_power.py
 wants signs && run signs node scripts/traffic/build_signs.mjs
 wants tunnels && run tunnels node scripts/tunnels/build_tunnels.mjs
 wants fences && run fences node scripts/details/build_fences.mjs
+wants sheep && run sheep "$PY" -I scripts/details/build_sheep.py
 wants buses && run buses node scripts/buses/build_routes.mjs
 wants trains && run trains node scripts/trains/build_rail.mjs
 wants trains && run crossings node scripts/trains/build_crossings.mjs
