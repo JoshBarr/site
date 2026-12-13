@@ -9,12 +9,24 @@ import {
   Vector2,
   Vector3,
 } from "three/webgpu";
-import { Fn, mix, pass, rtt, select, texture, uniform, vec4 } from "three/tsl";
+import {
+  Fn,
+  screenUV,
+  screenSize,
+  mix,
+  pass,
+  rtt,
+  select,
+  texture,
+  uniform,
+  vec4,
+} from "three/tsl";
 import { gaussianBlur } from "three/addons/tsl/display/GaussianBlurNode.js";
 import { cloudShadowMap, overcast } from "../environment";
 import { nightGlow, setNightGlow } from "../glow";
 import { depthOfField } from "../lens";
 import { dithered } from "../dither";
+import { exhaustScene } from "../flights/exhaust";
 import { quakeWarp } from "../quakes/glow";
 import { tvScreen } from "../time/tv";
 import { switchedOff } from "../stats";
@@ -371,9 +383,9 @@ export function Clouds({
       // them, but with no depth of its own for them to stop at.
       let lay = (under) => under;
 
-      if (overlaid) {
-        setOverCloudsDepth(scenePass.getTexture("depth"));
+      setOverCloudsDepth(scenePass.getTexture("depth"));
 
+      if (overlaid) {
         const above = overCloudsPass(camera, keep);
 
         lay = (under) =>
@@ -381,7 +393,9 @@ export function Clouds({
       }
 
       // Bent where a quake's wave is passing.
-      const seen = output.sample(quakeWarp(depth, camera));
+      const displacement = overlayPass(exhaustScene, camera, keep, 0.5)();
+      const heat = displacement.xy.sub(displacement.z).mul(3.2).div(screenSize);
+      const seen = output.sample(quakeWarp(depth, camera).add(heat));
       const color = glow ? seen.add(glow) : seen;
 
       if (!noiseReady || switchedOff("clouds")) {
@@ -526,7 +540,8 @@ export function Clouds({
       // the final shader emit them once. Only read the cloud layer when drawn.
       const picture = Fn(() => {
         const base = lit.toVar();
-        const cloudy = base.mul(soft.a).add(soft.rgb);
+        const sky = soft.getTextureNode().sample(screenUV.add(heat));
+        const cloudy = base.mul(sky.a).add(sky.rgb);
         const visible = cloudsSeen.mul(skyMarched).greaterThan(0);
 
         return vec4(select(visible, mix(base, cloudy, cloudsSeen), base), 1);

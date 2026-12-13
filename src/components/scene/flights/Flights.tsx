@@ -7,6 +7,9 @@ import {
   Color,
   DoubleSide,
   Euler,
+  Group,
+  TextureLoader,
+  type Texture,
   InstancedBufferAttribute,
   InstancedInterleavedBuffer,
   InstancedMesh,
@@ -46,6 +49,18 @@ import { TrailMaterial } from "../trailMaterial";
 import { pixelAngle, random } from "../landmarks/common";
 import { Fix } from "../../../lib/flights";
 import { Airframe, airframeFor, Shape } from "./airframes";
+import {
+  aircraftDesign,
+  aircraftLevel,
+  designIds,
+  fleet,
+  showLivery,
+  registrationIndex,
+  type DesignId,
+} from "./fleet";
+import { aircraftMaterial, PAINT_URL } from "./aircraftMaterial";
+import { createExhaust } from "./exhaust";
+import { createAircraft } from "./aircraftModels";
 import {
   Axis,
   BLADE,
@@ -244,7 +259,8 @@ function lightsFor(
   beacon: [number, number, number],
   landing: [number, number, number],
   /** Wingtips above wingY. */
-  rise = 0
+  rise = 0,
+  tail: LightSpec["at"] = [0, wingY + 0.04, 0.5]
 ): LightSpec[] {
   const tip = (side: number): [number, number, number] => [
     side * span,
@@ -257,7 +273,7 @@ function lightsFor(
     { at: tip(-1), color: RED, pattern: Pattern.Steady, minPixels: 6 },
     { at: tip(1), color: GREEN, pattern: Pattern.Steady, minPixels: 6 },
     {
-      at: [0, wingY + 0.04, 0.5],
+      at: tail,
       color: WHITE,
       pattern: Pattern.Steady,
       minPixels: 5,
@@ -302,6 +318,41 @@ const LIGHTS: Record<Shape, LightSpec[]> = {
   ),
   helicopter: lightsFor(0.1, 0, -0.1, [0, 0.13, 0.1], [0, -0.1, -0.38]),
 };
+
+const aircraftLightOverrides = {
+  kingAir: lightsFor(
+    ...fleet.kingAir.tip,
+    [0, 0.21, 0.398],
+    [0, -0.05, -0.44],
+    0,
+    [0, 0.199, 0.5]
+  ),
+  rescue: lightsFor(
+    ...fleet.rescue.tip,
+    [0, 0.216, 0.431],
+    [0, -0.096, -0.34],
+    0,
+    [0, 0.055, 0.5]
+  ),
+  iwn: lightsFor(
+    ...fleet.iwn.tip,
+    [0, 0.2, 0.421],
+    [0, -0.07, -0.369],
+    0,
+    [0, 0.04, 0.5]
+  ),
+};
+
+function aircraftLights(shape: Shape, design: DesignId | null) {
+  const specs = LIGHTS[shape];
+
+  if (!design) return specs;
+
+  if (design === "rescue" || design === "iwn" || design === "kingAir")
+    return aircraftLightOverrides[design];
+
+  return lightsFor(...fleet[design].tip, specs[0].at, specs[6].at);
+}
 
 const LIGHTS_PER_AIRCRAFT = 7;
 const MAX_LIGHTS = SHAPES.length * MAX_PER_SHAPE * LIGHTS_PER_AIRCRAFT;
@@ -360,25 +411,100 @@ function createPlanes() {
     return models;
   };
 
-  // Up close, a shape's in either of two detailed models.
-  const spinning = (rotor: Rotor) => ({
-    near: turning(rotor, true, 2 * MAX_DETAILED),
-    far: rotor.far ? turning(rotor, false, MAX_PER_SHAPE) : null,
-  });
+  const rotors = new Map<Rotor, { near: NearModels; far: NearModels | null }>();
+  const blades: NearModels[] = [];
+  let blurs = 0;
 
-  const rotors: Record<Shape, ReturnType<typeof spinning>[]> = {
-    jet: ROTORS.jet.map(spinning),
-    prop: ROTORS.prop.map(spinning),
-    twin: ROTORS.twin.map(spinning),
-    light: ROTORS.light.map(spinning),
-    helicopter: ROTORS.helicopter.map(spinning),
+  for (const rotor of [
+    ...SHAPES.flatMap((shape) => ROTORS[shape]),
+    ...designIds.flatMap((id) => fleet[id].rotors),
+  ]) {
+    const near = turning(rotor, true, MAX_PER_SHAPE);
+    const far = rotor.far ? turning(rotor, false, MAX_PER_SHAPE) : null;
+    rotors.set(rotor, { near, far });
+    blades.push(near);
+
+    if (far) blades.push(far);
+    blurs += near.capacity;
+  }
+
+  // Only build the variants that actually enter view. Instances of the
+  // same design share geometry even when they have different operators.
+  const group = new Group();
+  const models = new Map<string, NearModels>();
+  const geometries = new Map<string, BufferGeometry>();
+  const finishes = new Map<boolean, MeshStandardNodeMaterial>();
+  let paint: Texture | undefined;
+
+  function addAircraft(
+    id: DesignId,
+    pixels: number,
+    gear: boolean,
+    livery: boolean,
+    registration: number,
+    transform: Matrix4
+  ) {
+    const level = aircraftLevel(pixels);
+    const down = level !== "Far" && gear && fleet[id].retracts;
+    // Below close range the registration is only a few pixels wide.
+    const code = level === "Close" ? registration : -1;
+    const variant = id + level + Number(down) + ":" + code;
+    const key = variant + Number(livery);
+    let instances = models.get(key);
+
+    if (!instances) {
+      let finish = finishes.get(livery);
+
+      if (!finish) {
+        paint ??= new TextureLoader().load(PAINT_URL);
+        finish = aircraftMaterial(paint, lit, livery ? "operator" : "neutral");
+        finishes.set(livery, finish);
+      }
+
+      const geometry =
+        geometries.get(variant) ?? createAircraft(id, level, down, code);
+
+      geometries.set(variant, geometry);
+      instances = new NearModels(geometry, finish, MAX_PER_SHAPE);
+      instances.mesh.name = fleet[id].name + " " + level;
+
+      if (level === "Far" || level === "Low") instances.mesh.castShadow = false;
+      group.add(instances.mesh);
+      models.set(key, instances);
+    }
+
+    instances.add(transform);
+
+    return level !== "Far";
+  }
+
+  function disposeFleet() {
+    for (const model of models.values()) model.mesh.dispose();
+
+    for (const geometry of geometries.values()) geometry.dispose();
+
+    for (const finish of finishes.values()) finish.dispose();
+    paint?.dispose();
+    paint = undefined;
+    models.clear();
+    geometries.clear();
+    finishes.clear();
+    group.clear();
+  }
+
+  return {
+    far,
+    near,
+    rotors,
+    blades,
+    discs: createDiscs(blurs),
+    material,
+    lit,
+    group,
+    models,
+    addAircraft,
+    disposeFleet,
   };
-
-  const blurs = SHAPES.flatMap((shape) =>
-    rotors[shape].map(({ near }) => near.capacity)
-  ).reduce((sum, n) => sum + n, 0);
-
-  return { far, near, rotors, discs: createDiscs(blurs), material, lit };
 }
 
 /** The blur of a turning rotor's blades, as a faint disc. */
@@ -644,16 +770,13 @@ function createLights() {
   return { sprite, light, style, extra };
 }
 
-/** Every rotor's blades, near and far. */
-function spinningModels({ rotors }: ReturnType<typeof createPlanes>) {
-  return SHAPES.flatMap((shape) =>
-    rotors[shape].flatMap(({ near, far }) => (far ? [near, far] : [near]))
-  );
-}
-
 interface Plane {
   aircraft: Aircraft;
   airframe: Airframe;
+  design: DesignId | null;
+  livery: boolean;
+  registration: number;
+  lightSpecs: LightSpec[];
   path: Path;
   /** Instance within its shape's simple mesh. */
   slot: number;
@@ -787,6 +910,8 @@ export function Flights({
   const { aircraft, skew } = useFlights();
   const { epoch } = useSeek();
   const planes = useMemo(createPlanes, []);
+  const exhaust = useMemo(createExhaust, []);
+  useEffect(() => exhaust.mount(), [exhaust]);
   const trails = useMemo(createTrails, []);
   const sprites = useMemo(createLights, []);
   const spots = useFollowSpots("plane");
@@ -814,6 +939,20 @@ export function Flights({
 
     return aircraft.flatMap((a): Plane[] => {
       const airframe = airframeFor(a);
+      const design = aircraftDesign(a);
+
+      if (design) {
+        airframe.length = fleet[design].length;
+
+        if (design === "iwn" || design === "rescue")
+          airframe.shape = "helicopter";
+
+        if (design === "kingAir") airframe.shape = "twin";
+
+        if (design === "caravan") airframe.shape = "light";
+
+        if (design === "b738" || design === "j320") airframe.shape = "jet";
+      }
 
       if (counts[airframe.shape] >= MAX_PER_SHAPE) return [];
 
@@ -821,6 +960,10 @@ export function Flights({
         {
           aircraft: a,
           airframe,
+          design,
+          livery: design ? showLivery(design, a) : false,
+          registration: design ? registrationIndex(design, a.registration) : -1,
+          lightSpecs: aircraftLights(airframe.shape, design),
           path: buildPath(a.fixes, epoch, toWorld, groundAt, (x, z, heading) =>
             clearance(x, z, heading, airframe.length)
           ),
@@ -1013,10 +1156,11 @@ export function Flights({
 
       for (const near of Object.values(planes.near)) near.dispose();
 
-      for (const models of spinningModels(planes)) models.dispose();
+      for (const models of planes.blades) models.dispose();
       planes.discs.mesh.geometry.dispose();
       planes.discs.mesh.material.dispose();
       planes.discs.mesh.dispose();
+      planes.disposeFleet();
       planes.material.dispose();
 
       trails.lines.geometry.dispose();
@@ -1030,6 +1174,7 @@ export function Flights({
     const now = drawnTime(skew, epoch);
     trailNow.value = now;
     const { light, style, extra } = sprites;
+    exhaust.begin(camera);
     const discs = planes.discs;
     let lit = 0;
     let blurs = 0;
@@ -1038,9 +1183,22 @@ export function Flights({
 
     for (const near of Object.values(planes.near)) near.begin();
 
-    for (const models of spinningModels(planes)) models.begin();
+    for (const instances of planes.models.values()) instances.begin();
 
-    for (const { aircraft, airframe, path, slot, phase, switchOn } of flying) {
+    for (const models of planes.blades) models.begin();
+
+    for (const {
+      aircraft,
+      airframe,
+      design,
+      livery,
+      registration,
+      lightSpecs,
+      path,
+      slot,
+      phase,
+      switchOn,
+    } of flying) {
       const mesh = planes.far[airframe.shape];
 
       if (!poseAt(path, now, pose)) {
@@ -1064,27 +1222,43 @@ export function Flights({
       // which would sink the fuselage into it.
       const ground = heightAt.current?.(pose.x, pose.z) ?? pose.y - pose.height;
 
-      const wheels = Math.max(ground, 0) + size * RIDE_HEIGHT[airframe.shape];
+      const wheels =
+        Math.max(ground, 0) +
+        size * (design ? fleet[design].ride : RIDE_HEIGHT[airframe.shape]);
 
       position.y = pose.ground ? wheels : Math.max(pose.y, wheels);
       euler.set(pose.pitch, -pose.heading, pose.bank);
       rotation.setFromEuler(euler);
       matrix.compose(position, rotation, scale.setScalar(size));
 
-      const detailed =
-        isNear(airframe.length, distance) &&
-        planes.near[detailedFor(airframe.shape, pose)].add(matrix);
+      const detailed = design
+        ? planes.addAircraft(
+            design,
+            airframe.length / (distance * pixelAngle.value),
+            pose.ground || pose.height < GEAR_DOWN,
+            livery,
+            registration,
+            matrix
+          )
+        : isNear(airframe.length, distance) &&
+          planes.near[detailedFor(airframe.shape, pose)].add(matrix);
 
-      mesh.setMatrixAt(slot, detailed ? HIDDEN : matrix);
-      const rotors = ROTORS[airframe.shape];
+      mesh.setMatrixAt(slot, design || detailed ? HIDDEN : matrix);
+      const rotors = design ? fleet[design].rotors : ROTORS[airframe.shape];
+
+      const running = !pose.ground || motionAt(path, now, pose).speed >= PARKED;
+
+      if (running)
+        exhaust.add(
+          design ?? airframe.shape,
+          matrix,
+          airframe.length / (distance * pixelAngle.value)
+        );
 
       if (rotors.length) {
-        const running =
-          !pose.ground || motionAt(path, now, pose).speed >= PARKED;
-
         let spin = spins.get(aircraft.hex);
 
-        if (!spin) {
+        if (!spin || spin.angles.length !== rotors.length) {
           spin = {
             speed: running ? 1 : 0,
             angles: rotors.map((_, i) => (phase + i * 0.37) * 2 * Math.PI),
@@ -1096,7 +1270,7 @@ export function Flights({
         turn(spin, rotors, running, dt);
 
         rotors.forEach((rotor, i) => {
-          const models = planes.rotors[airframe.shape][i];
+          const models = planes.rotors.get(rotor)!;
           const into = detailed ? models.near : models.far;
 
           if (!into) return;
@@ -1148,7 +1322,7 @@ export function Flights({
           ? Math.max(on, 0.5) * facing
           : 0;
 
-      for (const spec of LIGHTS[airframe.shape]) {
+      for (const spec of lightSpecs) {
         if (lit >= MAX_LIGHTS) break;
 
         const intensity = spec.landing
@@ -1179,7 +1353,11 @@ export function Flights({
 
     for (const near of Object.values(planes.near)) near.end();
 
-    for (const models of spinningModels(planes)) models.end();
+    for (const instances of planes.models.values()) instances.end();
+
+    for (const models of planes.blades) models.end();
+
+    exhaust.end();
 
     if (blurs > 0 || discs.mesh.visible) {
       discs.mesh.instanceMatrix.needsUpdate = discs.opacity.needsUpdate = true;
@@ -1196,6 +1374,7 @@ export function Flights({
 
   return (
     <>
+      <primitive object={planes.group} name="Wellington aircraft" />
       <primitive object={planes.far.jet} name="jets" />
       <primitive object={planes.far.prop} name="turboprops" />
       <primitive object={planes.far.twin} name="twins" />
@@ -1204,7 +1383,7 @@ export function Flights({
       {Object.entries(planes.near).map(([name, near]) => (
         <primitive key={name} object={near.mesh} name={`detailed ${name}`} />
       ))}
-      {spinningModels(planes).map((models, i) => (
+      {planes.blades.map((models, i) => (
         <primitive key={i} object={models.mesh} name="rotor blades" />
       ))}
       <primitive object={planes.discs.mesh} name="rotor blur" />

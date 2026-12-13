@@ -1,4 +1,4 @@
-import { ModelBuilder, Vec, WINDOW_GLOW } from "../models/builder";
+import { ModelBuilder, Vec } from "../models/builder";
 import type { Shape } from "./airframes";
 
 // Unit aircraft, scaled by length. Nose toward -z, from z = -0.5 to 0.5; wings
@@ -8,16 +8,17 @@ import type { Shape } from "./airframes";
 // winglets, and, when it's down, gear. Props and rotors are apart, so they
 // can turn.
 
-const BODY = 0xf2f2ef;
-const TAIL = 0x8c8f93;
-const WING = 0xd4d6d8;
-const NACELLE = 0xe0e1e2;
-const DARK = 0x2a2d30;
+const WINDOW_GLOW = 0xcbcbcb;
+const BODY = 0xf2f2f2;
+const TAIL = 0x8f8f8f;
+const WING = 0xd6d6d6;
+const NACELLE = 0xe1e1e1;
+const DARK = 0x2d2d2d;
 
 /** Props' and rotors' blades. */
 export const BLADE = DARK;
-const GLASS = 0x1c2226;
-const STRUT = 0x5a5c5e;
+const GLASS = 0x212121;
+const STRUT = 0x5c5c5c;
 const TYRE = 0x1e1e1e;
 
 /**
@@ -220,11 +221,74 @@ function blades(
   inner: number,
   radius: number,
   width: number,
-  start = Math.PI / 4
+  axis: Axis,
+  detailed: boolean
 ) {
   for (let i = 0; i < count; i++) {
-    const a = start + (i / count) * 2 * Math.PI;
+    const a =
+      (axis === "y" ? Math.PI / 2 : Math.PI / 4) + (i / count) * 2 * Math.PI;
+
     const [c, s] = [Math.cos(a), Math.sin(a)];
+
+    if (detailed && axis === "y") {
+      const station = (at: number, w: number, sweep = 0): Vec[] => {
+        const point = (f: number, t: number): Vec => [
+          x + c * at - s * (sweep + f) * width,
+          y + s * at + c * (sweep + f) * width,
+          z + t * width,
+        ];
+
+        return [
+          point(-w, 0),
+          point(-w * 0.55, 0.15),
+          point(w, 0),
+          point(-w * 0.55, -0.13),
+        ];
+      };
+
+      const band = station(radius * 0.91, 1);
+      b.use(STRUT).loft([
+        station(inner, 0.4),
+        station(radius * 0.13, 0.64),
+        station(radius * 0.2, 1),
+      ]);
+      b.use(BLADE).loft([station(radius * 0.2, 1), band]);
+      b.use(WING).loft([band, station(radius, 0.8, count === 5 ? -0.6 : 0)]);
+      continue;
+    }
+
+    if (detailed && axis === "z") {
+      // Broad, twisted root, narrowing and sweeping back towards a pale tip.
+      const section = (
+        r: number,
+        chord: number,
+        sweep: number,
+        pitch: number
+      ): Vec[] => {
+        const corner = (side: number, h: number): Vec => {
+          const offset = (side * chord + sweep) * width;
+
+          return [
+            x + c * r - s * offset,
+            y + s * r + c * offset,
+            z + width * (pitch * side + h),
+          ];
+        };
+
+        return [corner(-1, 0), corner(0, 0.22), corner(1, 0), corner(0, -0.12)];
+      };
+
+      const band = section(radius * 0.93, 0.69, -0.48, 0.15);
+      b.use(BLADE).loft([
+        section(inner, 0.55, 0, 0.5),
+        section(radius * 0.46, 1.16, 0, 0.45),
+        section(radius * 0.77, 1, -0.12, 0.26),
+        band,
+      ]);
+      b.use(BODY).loft([band, section(radius, 0.52, -0.68, 0.1)]);
+      continue;
+    }
+
     const [nc, ns] = [-s * width, c * width];
     b.slab(
       [
@@ -864,13 +928,22 @@ export const ROTORS: Record<Shape, Rotor[]> = {
   ],
 };
 
-/** A rotor's blades, about its hub: plain ones are pale, to read from afar. */
+/** A rotor's blades, about its hub: keep the main rotor dark and in phase across levels. */
 export function createRotorGeometry(
-  { blades: count, inner, radius, width }: Rotor,
+  { blades: count, inner, radius, width, axis }: Rotor,
   detailed = false
 ) {
-  const b = new ModelBuilder().use(detailed ? BLADE : BODY);
-  blades(b, [0, 0, 0], count, detailed ? inner : 0, radius, width);
+  const b = new ModelBuilder().use(detailed || axis === "y" ? BLADE : BODY);
+  blades(
+    b,
+    [0, 0, 0],
+    count,
+    detailed ? inner : 0,
+    radius,
+    width,
+    axis,
+    detailed
+  );
 
   return b.build();
 }

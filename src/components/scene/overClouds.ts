@@ -34,10 +34,16 @@ export function overCloudsPass(camera: Camera, keep: Keep) {
 }
 
 /** Sample a transparent layer only while it has something visible to draw. */
-export function overlayPass(scene: Scene, camera: Camera, keep: Keep) {
+export function overlayPass(
+  scene: Scene,
+  camera: Camera,
+  keep: Keep,
+  scale = 1
+) {
   // No depth of its own: what's in it tests against the scene's, by hand.
   const drawn = keep(pass(scene, camera, { samples: 0, depthBuffer: false }));
 
+  drawn.setResolutionScale(scale);
   const shown = uniform(0);
   const render = drawn.updateBefore.bind(drawn);
 

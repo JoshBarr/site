@@ -32,6 +32,7 @@
 .viewer figcaption {
   font: 12px var(--font-mono);
 }
+.viewer select,
 .viewer button {
   background: #ffffffa8;
   color: var(--ink);
@@ -171,6 +172,7 @@
     color-scheme: dark;
     background: #191919;
   }
+  .viewer select,
   .viewer button {
     background: #303030;
   }
@@ -230,4 +232,18 @@
     font-size: 13px;
     padding: 8px;
   }
+}
+
+.viewer footer div {
+  flex-wrap: wrap;
+}
+.viewer nav button {
+  text-align: left;
+  gap: 8px;
+}
+.viewer nav button span {
+  white-space: nowrap;
+}
+.viewer nav h3 {
+  margin-top: 12px;
 }
