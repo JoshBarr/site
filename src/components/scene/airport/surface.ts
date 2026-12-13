@@ -370,7 +370,7 @@ export function shadeAirfield(
     });
 
     return out;
-  })();
+  })().toVar();
 
   return {
     field: shaded.x,

@@ -517,8 +517,12 @@ function createMaterial(
     );
   };
 
-  const cover = () =>
-    shadeSurface(surface, {
+  const cover = () => {
+    // Finish the AO and airfield branches before sampling ground cover so
+    // their working values needn't coexist with all the ground samples.
+    const sky = AO ? skySeenAt(positionWorld).toVar() : null;
+
+    const shaded = shadeSurface(surface, {
       tile: tileA,
       world,
       height,
@@ -529,16 +533,11 @@ function createMaterial(
       cell,
     });
 
-  // How much of the sky's light the ground gets: the relief's own guess
-  // (gullies sit in shade), less what the buildings and trees round it shut
-  // off, as the buildings have it from the last frame's depth (../ao.ts):
-  // the dark at a wall's foot. Not under the sea.
-  const skyOn = (shaded: { occlusion: any }) =>
-    mix(
-      float(1),
-      AO ? shaded.occlusion.mul(skySeenAt(positionWorld)) : shaded.occlusion,
-      onLand
-    );
+    // Combine relief with last frame's screen-space occlusion on land.
+    const occlusion = sky ? shaded.occlusion.mul(sky) : shaded.occlusion;
+
+    return { ...shaded, occlusion: mix(float(1), occlusion, onLand) };
+  };
 
   // As it was: the cover worked out for every pixel and mixed away under
   // the sea (?off=coverskip, and the cost table's "sea floor cover" row).
@@ -549,7 +548,7 @@ function createMaterial(
       normalize(mix(normal, shaded.normal, onLand))
     );
     material.colorNode = mix(seabed, shaded.color, onLand);
-    material.aoNode = skyOn(shaded);
+    material.aoNode = shaded.occlusion;
 
     return material;
   }
@@ -572,7 +571,12 @@ function createMaterial(
       const lit = normalize(mix(normal, shaded.normal, onLand));
 
       out.assign(
-        vec4(mix(seabed.x, shaded.color.x, onLand), skyOn(shaded), lit.x, lit.z)
+        vec4(
+          mix(seabed.x, shaded.color.x, onLand),
+          shaded.occlusion,
+          lit.x,
+          lit.z
+        )
       );
     });
 

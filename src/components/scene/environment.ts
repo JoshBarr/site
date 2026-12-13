@@ -15,6 +15,7 @@ import {
   float,
   max,
   mix,
+  normalWorld,
   positionWorld,
   shadow,
   smoothstep,
@@ -337,10 +338,18 @@ const cloudShadow = cloudShadowMap.sample(positionWorld);
  * Lit materials get it through the light; self-shaded ones (the water)
  * multiply it in themselves.
  */
-// SAFETY: as above.
-export const sunlit = float(sunShadow as any)
-  .mul(localShadow)
-  .mul(cloudShadow);
+// A closed deck already blocks all direct light. Test the actual sample
+// so gaps, high ground and the map's edge still get the full shadow test.
+export const sunlit = Fn(() => {
+  // The bias uses the geometric normal. On flat-shaded water that needs
+  // screen derivatives, so compute it before neighbouring pixels diverge.
+  normalWorld.toStack();
+
+  // SAFETY: as above.
+  const ground = float(sunShadow as any).mul(localShadow);
+
+  return cloudShadow.greaterThan(0).select(ground.mul(cloudShadow), 0);
+})();
 
 // When both lights are below the horizon, the direct light is zero.
 // Keep the water's separate use of sunlit intact. It also dims reflections.
