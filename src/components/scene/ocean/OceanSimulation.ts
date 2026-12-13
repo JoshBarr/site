@@ -18,6 +18,7 @@ import {
   instancedArray,
   int,
   ivec2,
+  localId,
   max,
   select,
   sin,
@@ -26,6 +27,9 @@ import {
   uniform,
   vec2,
   vec4,
+  workgroupArray,
+  workgroupBarrier,
+  workgroupId,
 } from "three/tsl";
 import { track } from "../loading";
 import { switchedOff } from "../stats";
@@ -207,34 +211,32 @@ export class OceanSimulation {
 
     this.passes.push(spectrum);
 
-    // Stockham passes: Ns = 1, 2, ... n/2 along rows, then along columns.
+    // A workgroup owns a whole row, then in the next dispatch a whole
+    // column. Each lane computes one butterfly at every Stockham stage.
+    // Only the first read and last write touch the full cascade buffers.
     const stages = Math.log2(n);
-    let src = 0;
 
-    for (const horizontal of [true, false]) {
-      for (let stage = 0; stage < stages; stage++) {
-        const ns = 2 ** stage;
-        const from = src;
-        const to = 1 - src;
+    // Transpose on the way out so both dispatches read consecutive
+    // values. The second transpose restores the original orientation.
+    for (const from of [0, 1]) {
+      const to = 1 - from;
 
-        const pass = Fn(() => {
-          const perCascade = uint((n * n) / 2);
-          const cascade = instanceIndex.div(perCascade);
-          const rest = instanceIndex.mod(perCascade);
-          const line = rest.div(uint(half));
-          const j = rest.mod(uint(half));
+      const pass = Fn(() => {
+        const line = workgroupId.x.mod(uint(n));
+        const base = workgroupId.x.sub(line).mul(uint(n));
+        const j = localId.x;
+        const index = (i) => workgroupId.x.mul(uint(n)).add(i);
+        const transposed = (i) => base.add(i.mul(uint(n))).add(line);
 
-          const index = (i) =>
-            horizontal
-              ? cascade
-                  .mul(uint(n * n))
-                  .add(line.mul(uint(n)))
-                  .add(i)
-              : cascade
-                  .mul(uint(n * n))
-                  .add(i.mul(uint(n)))
-                  .add(line);
+        // Two alternating lines per packed field. A single barrier per
+        // stage suffices because the next writes use the other line.
+        const fields = [a, b].map((buffer) => ({
+          buffer,
+          lines: [workgroupArray("vec4", n), workgroupArray("vec4", n)],
+        }));
 
+        for (let stage = 0; stage < stages; stage++) {
+          const ns = 2 ** stage;
           const k = j.mod(uint(ns));
           const angle = float(k).mul(Math.PI / ns);
           const w = vec2(cos(angle), sin(angle));
@@ -244,34 +246,43 @@ export class OceanSimulation {
             .mul(uint(ns * 2))
             .add(k);
 
-          const i0 = index(j);
-          const i1 = index(j.add(uint(half)));
-          const o0 = index(out);
-          const o1 = index(out.add(uint(ns)));
+          const last = stage === stages - 1;
 
-          for (const buffer of [a, b]) {
-            const v0 = buffer[from].element(i0).toVar();
-            const v1 = buffer[from].element(i1);
+          for (const { buffer, lines } of fields) {
+            // Three's workgroup array types omit element().
+            const source: any =
+              stage === 0 ? buffer[from] : lines[(stage - 1) % 2];
 
-            // The first butterfly has a unit twiddle factor.
+            const target: any = last ? buffer[to] : lines[stage % 2];
+
+            const read = (i): Complex =>
+              source.element(stage === 0 ? index(i) : i);
+
+            const write = (i, value) =>
+              target.element(last ? transposed(i) : i).assign(value);
+
+            const v0 = read(j).toVar();
+            const v1 = read(j.add(uint(half)));
+
             const t = (
               ns === 1 ? v1 : vec4(cmul(v1.xy, w), cmul(v1.zw, w))
             ).toVar();
 
-            buffer[to].element(o0).assign(v0.add(t));
-            buffer[to].element(o1).assign(v0.sub(t));
+            write(out, v0.add(t));
+            write(out.add(uint(ns)), v0.sub(t));
           }
-        })().compute(this.cascades.length * n * half);
 
-        this.passes.push(pass);
-        src = to;
-      }
+          if (!last) workgroupBarrier();
+        }
+      })().compute(count / 2, [half]);
+
+      this.passes.push(pass);
     }
 
     // The FFT no longer reads its other pair of buffers. Ping-pong
     // derivative levels through those, keeping the original cascade stride.
     // Each dispatch finishes its writes before the next level reads them.
-    const scratch = [a[1 - src], b[1 - src]];
+    const scratch = [a[1], b[1]];
     this.cascades.forEach((_, c) => {
       const assemble = Fn(() => {
         const x = instanceIndex.mod(uint(n));
@@ -285,8 +296,8 @@ export class OceanSimulation {
           float(-1)
         );
 
-        const p = a[src].element(i).mul(sign);
-        const q = b[src].element(i).mul(sign);
+        const p = a[0].element(i).mul(sign);
+        const q = b[0].element(i).mul(sign);
         const lambda = this.choppiness;
 
         // p = (dx, dy, dz, dy/dx)   q = (dy/dz, dx/dx, dz/dz, dx/dz)

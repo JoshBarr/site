@@ -120,8 +120,8 @@ export interface OceanQuality {
 }
 
 export const OCEAN_DESKTOP: OceanQuality = {
-  // 256 cost about 4 ms more on an M1: each FFT stage streams every buffer
-  // through memory. The mesh can't carry finer waves than 128 gives anyway.
+  // The mesh can't carry finer waves than 128 gives. Each transform
+  // uses 64 lanes and 8 KiB of workgroup memory at this size.
   fftSize: 128,
   segments: 384,
   reflectionScale: 0.35,
@@ -831,8 +831,6 @@ function reconstructThickness(was, slack) {
   const metres = (depth) =>
     perspectiveDepthToViewZ(depth, lastDepth.near, lastDepth.far).negate();
 
-  const [a, b, c, d] = depths.map(metres);
-
   const here = was.w;
 
   const onScreen = here
@@ -853,8 +851,12 @@ function reconstructThickness(was, slack) {
   // nearest, as before: between a hull and the floor behind it there's
   // nothing. With the camera still the point's on a pixel's middle and
   // it's that pixel's either way. ?off=depthblend for the nearest always.
-  const level = max(max(a, b), max(c, d))
-    .sub(min(min(a, b), min(c, d)))
+  // Perspective depth increases with distance. Only the two extremes
+  // need converting to metres to measure the spread.
+  const [a, b, c, d] = depths;
+
+  const level = metres(max(max(a, b), max(c, d)))
+    .sub(metres(min(min(a, b), min(c, d))))
     .lessThan(slack.mul(2));
 
   const nearest = step(0.5, within);
