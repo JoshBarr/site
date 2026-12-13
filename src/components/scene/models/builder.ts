@@ -7,6 +7,28 @@ import { BufferAttribute, BufferGeometry, Color } from "three/webgpu";
 
 export type Vec = [number, number, number];
 
+// Unit circle at (i + 0.5) * π/4, as used to bake the ship views.
+// A one-ulp difference in Math.sin across platforms changes the centroid
+// of a cap on the centreline and therefore the hash of its Float32 vertices.
+const OCTAGON = [
+  [0.9238795325112867, 0.3826834323650898],
+  [0.38268343236508984, 0.9238795325112867],
+  [-0.3826834323650897, 0.9238795325112867],
+  [-0.9238795325112867, 0.3826834323650899],
+  [-0.9238795325112868, -0.3826834323650896],
+  [-0.38268343236509034, -0.9238795325112865],
+  [0.38268343236509, -0.9238795325112866],
+  [0.9238795325112865, -0.3826834323650904],
+] as const;
+
+function ringPoint(i: number, sides: number): readonly [number, number] {
+  if (sides === 8) return OCTAGON[i];
+
+  const angle = ((i + 0.5) / sides) * 2 * Math.PI;
+
+  return [Math.cos(angle), Math.sin(angle)];
+}
+
 /** Lit windows at night, warm: as the trains' and buses'. */
 export const WINDOW_GLOW = 0xd9c9ad;
 
@@ -150,9 +172,9 @@ export class ModelBuilder {
     this.loft(
       rings.map(([z, r, y, h = r]) =>
         Array.from({ length: this.sides }, (_, i): Vec => {
-          const angle = ((i + 0.5) / this.sides) * 2 * Math.PI;
+          const [cos, sin] = ringPoint(i, this.sides);
 
-          return [x + Math.cos(angle) * r, y + Math.sin(angle) * h, z];
+          return [x + cos * r, y + sin * h, z];
         })
       )
     );
@@ -180,8 +202,9 @@ export class ModelBuilder {
     this.loft(
       [a, b].map((end) =>
         Array.from({ length: this.sides }, (_, i): Vec => {
-          const angle = ((i + 0.5) / this.sides) * 2 * Math.PI;
-          const [c, s] = [Math.cos(angle) * radius, Math.sin(angle) * radius];
+          const [cos, sin] = ringPoint(i, this.sides);
+          const c = cos * radius;
+          const s = sin * radius;
 
           return [
             end[0] + n[0] * c + m[0] * s,
