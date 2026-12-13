@@ -22,6 +22,8 @@ const HEADER = 5;
 const VERTEX = 3;
 
 export interface FarLandMesh {
+  /** The flat terrain's extent, where the Earth starts curving away. */
+  rootSize: number;
   /**
    * Each vertex's world x, height above sea level (m, as surveyed: no
    * vertical scale, on a flat Earth) and world z.
@@ -66,7 +68,7 @@ export function parseFarLand(
   }
 
   // A copy: the file's buffer can go.
-  return { positions, indices: indices.slice() };
+  return { rootSize: manifest.rootSize, positions, indices: indices.slice() };
 }
 
 export async function loadFarLand(manifest: TerrainManifest) {

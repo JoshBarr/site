@@ -4,7 +4,11 @@
 // count each one done; one-off fetches, like the manifests, count until they
 // settle.
 
+// Trees can finish streaming while we trace the buildings.
+type Phase = "drawing" | "paint";
+
 interface Source {
+  phase: Phase;
   inFlight: () => number;
   queued: () => number;
 }
@@ -20,9 +24,10 @@ let loaded = 0;
  */
 export function addLoadingSource(
   inFlight: () => number,
-  queued: () => number = () => 0
+  queued: () => number = () => 0,
+  phase: Phase = "drawing"
 ) {
-  const source = { inFlight, queued };
+  const source = { inFlight, queued, phase };
   sources.add(source);
 
   return () => {
@@ -49,11 +54,13 @@ export function track<T>(promise: Promise<T>): Promise<T> {
   return promise;
 }
 
-/** Loads in flight across the scene. */
-export function loadingCount() {
+/** Loads in flight through this phase, or across the whole scene. */
+export function loadingCount(through: Phase = "paint") {
   let count = 0;
 
-  for (const { inFlight } of sources) count += inFlight();
+  for (const { inFlight, phase } of sources) {
+    if (through === "paint" || phase === "drawing") count += inFlight();
+  }
 
   return count;
 }

@@ -313,7 +313,8 @@ function TreeTiles({
     () =>
       addLoadingSource(
         () => state.inFlight.size,
-        () => state.queued
+        () => state.queued,
+        "paint"
       ),
     [state]
   );

@@ -121,6 +121,66 @@ describe("the corner spinner", () => {
     expect(showing(l)).toBe(false);
   });
 
+  it("waits for buildings and shaders to draw the city, then for the last sweep to unlock", async () => {
+    const l = await load();
+    const ready = vi.fn();
+    const settled = vi.fn();
+    const finishShader = l.addLoadingSource(() => 1);
+
+    const finishForest = l.addLoadingSource(
+      () => 6,
+      () => 20,
+      "paint"
+    );
+
+    const finishCity = l.addLoadingSource(
+      () => 4,
+      () => 2
+    );
+
+    const loading = (revealed: boolean) => (
+      <l.SceneLoading
+        started
+        hidden
+        onReady={ready}
+        revealed={revealed}
+        onSettled={settled}
+      />
+    );
+
+    const { rerender } = l.render(loading(false));
+    await wait(l, 400);
+    expect(ready).not.toHaveBeenCalled();
+
+    finishShader();
+    await wait(l, 400);
+    expect(ready).not.toHaveBeenCalled();
+    finishCity();
+    await wait(l, 200);
+    // Another pipeline is built on the next draw.
+    const finishComposite = l.addLoadingSource(() => 1);
+    await wait(l, 400);
+    expect(ready).not.toHaveBeenCalled();
+    finishComposite();
+    await wait(l, 400);
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(l.loadingCount("drawing")).toBe(0);
+    expect(l.loadingCount()).toBe(6);
+
+    finishForest();
+    expect(l.loadingCount()).toBe(0);
+    await wait(l, 1400);
+    expect(settled).not.toHaveBeenCalled();
+    expect(l.hasFirstViewLoaded()).toBe(false);
+    expect(l.screen.getByRole("status").dataset.settled).toBeUndefined();
+
+    rerender(loading(true));
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(l.hasFirstViewLoaded()).toBe(true);
+    expect(l.screen.getByRole("status").dataset.settled).toBe("true");
+  });
+
   it("settles once the first view's in and nothing's loaded for a second", async () => {
     const l = await load();
     const settled = vi.fn();

@@ -1,3 +1,4 @@
+import { MathUtils, type Vector3 } from "three/webgpu";
 import { abs, cameraPosition, dot, exp, max, pow, smoothstep } from "three/tsl";
 import { hazeTransmittance } from "../haze";
 
@@ -11,6 +12,11 @@ const REFRACTION = 0.13;
 
 /** What the Earth's surface sinks by, m, for the square of its distance, m². */
 const CURVE = (1 - REFRACTION) / (2 * EARTH_RADIUS);
+
+/** Slope down to the sea's horizon, where altitude / distance + CURVE * distance is least. */
+export function horizonSlope(altitude: number) {
+  return 2 * Math.sqrt(altitude * CURVE);
+}
 
 /**
  * The root's own ground is flat. Past its edge the curve comes in over this
@@ -32,6 +38,23 @@ export function earthDrop(xz, rootSize: number) {
   return dot(away, away)
     .mul(CURVE)
     .mul(smoothstep(rootSize / 2, rootSize / 2 + EASE, edge));
+}
+
+/** The same drop in metres for the wireframe projected on the CPU. */
+export function earthDropAt(
+  x: number,
+  z: number,
+  eye: Vector3,
+  rootSize: number
+) {
+  const edge = Math.max(Math.abs(x), Math.abs(z));
+  const squared = (x - eye.x) ** 2 + (z - eye.z) ** 2;
+
+  return (
+    squared *
+    CURVE *
+    MathUtils.smoothstep(edge, rootSize / 2, rootSize / 2 + EASE)
+  );
 }
 
 /**

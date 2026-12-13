@@ -32,6 +32,11 @@ export function setSceneDepth(texture: Texture | null) {
   depth = texture;
 }
 
+/** Borrow the current pass's depth for the opening reveal. */
+export function getSceneDepth() {
+  return depth;
+}
+
 function createReader() {
   // Set in place: the uniform reads them each time it's drawn.
   const uvs = Array.from({ length: DEPTH_POINTS }, () => new Vector2());

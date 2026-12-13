@@ -45,6 +45,7 @@ import { loadManifest, nztmToWorld, TileIndex } from "./terrain/manifest";
 import { addLoadingSource, track } from "./loading";
 import { usePacing } from "./pacing";
 import { stagger } from "./stagger";
+import { SceneReveal, type Reveal } from "./SceneReveal";
 import { SceneLoading } from "./SceneLoading";
 import { CompileInBackground } from "./pipelines";
 import { Travelling } from "./time/Travelling";
@@ -75,7 +76,7 @@ import { Wind, WIND_DESKTOP, WIND_MOBILE } from "./wind/Wind";
 import type { TileCache } from "./terrain/TileCache";
 import { CLOUDS_DESKTOP, CLOUDS_MOBILE } from "./clouds/cloudNode";
 import { Events } from "./events/Events";
-import { FarLand } from "./farland/FarLand";
+import { FarLand, useFarLand } from "./farland/FarLand";
 import { Landmarks } from "./landmarks/Landmarks";
 import { toggleGrid, towersAt } from "./power/energise";
 import { Power } from "./power/Power";
@@ -488,6 +489,7 @@ const EDGE_EASE = 0.12;
  * the map then turns and zooms about the vehicle, carried along with it.
  */
 function Controls({
+  locked,
   index,
   heightAt,
   sea,
@@ -498,6 +500,7 @@ function Controls({
   sea: OceanConditions;
   /** Base of the low cloud, m, or null under a clear sky. */
   deck: number | null;
+  locked: boolean;
 }) {
   const { manifest } = index;
   const half = manifest.rootSize / 2;
@@ -858,6 +861,7 @@ function Controls({
   // Touching the map while following looks around the vehicle, and carries
   // on as that drag or zoom: this runs before the controls see the event.
   useEffect(() => {
+    if (locked) return;
     const element = events ?? renderer.domElement;
 
     const take = () => {
@@ -1272,7 +1276,7 @@ function Controls({
       disposed = true;
       element.style.cursor = "";
     };
-  }, [events, renderer, lookAround, putBack, walk, land, boundary]);
+  }, [locked, events, renderer, lookAround, putBack, walk, land, boundary]);
 
   // Set views, picked from the shot panel, and the view now, for copying.
   useEffect(
@@ -1818,6 +1822,7 @@ function Controls({
   return (
     <CameraControls
       ref={controls}
+      enabled={!locked}
       makeDefault
       minDistance={MIN_DISTANCE}
       maxDistance={MAX_DISTANCE}
@@ -2067,6 +2072,8 @@ function useLayers() {
 
 /** Everything in the Canvas: Wellington at `time`, under `conditions`. */
 export function Scene({
+  reveal,
+  locked = false,
   index,
   conditions,
   gauges = null,
@@ -2076,6 +2083,8 @@ export function Scene({
   mobile,
   wind = false,
 }: {
+  reveal?: Reveal;
+  locked?: boolean;
   index: TileIndex;
   conditions: Conditions;
   /** The rain gauges, null to go by the forecast. */
@@ -2181,6 +2190,7 @@ export function Scene({
     scene.matrixAutoUpdate = false;
   }, [scene]);
 
+  const farLand = useFarLand(index, !switchedOff("farland"));
   const shown = useLayers();
   const watching = useSyncExternalStore(subscribeActive, getActive, getActive);
 
@@ -2215,7 +2225,7 @@ export function Scene({
       )}
       {shown("lakes") && <Lakes index={index} />}
       {shown("rivers") && <Rivers index={index} sea={shown("ocean")} />}
-      {shown("farland") && <FarLand index={index} time={time} />}
+      {shown("farland") && farLand && <FarLand land={farLand} time={time} />}
       {shown("quakes") && <Quakes index={index} />}
       {shown("landmarks") && (
         <Landmarks index={index} wind={conditions.wind} lights={lights} />
@@ -2286,6 +2296,14 @@ export function Scene({
           onFaded={windFaded}
         />
       )}
+      {reveal && (
+        <SceneReveal
+          reveal={reveal}
+          cache={cache}
+          heightAt={heightAt}
+          farLand={farLand}
+        />
+      )}
       <Clouds
         conditions={conditions}
         gauges={placed}
@@ -2295,17 +2313,23 @@ export function Scene({
         night={lights}
         hidden={map}
       />
-      <Controls index={index} heightAt={heightAt} sea={sea} deck={deck} />
+      <Controls
+        locked={locked}
+        index={index}
+        heightAt={heightAt}
+        sea={sea}
+        deck={deck}
+      />
     </>
   );
 }
 
 /**
- * Frames a second while the scene's hidden, still loading. Enough to stream
- * in the view and build its shaders, which happen as frames are drawn,
- * without drawing sixty frames a second nobody sees.
+ * The tile queues start another batch each frame. At 10 fps the opening
+ * view waited ~8 s for tree tiles alone. Keep them moving while the drawing
+ * covers the scene, without rendering it at full refresh.
  */
-const HIDDEN_FPS = 10;
+const HIDDEN_FPS = 30;
 
 /** Draws a frame `fps` times a second, for a Canvas on demand. */
 function Ticker({ fps }: { fps: number }) {
@@ -2331,11 +2355,41 @@ export const WellingtonScene: React.FC<{
   clouds?: boolean;
   /** Trails of the wind over the land and sea. */
   wind?: boolean;
-  /** Kept out of sight, still loading; it fades up when this turns false. */
-  hidden?: boolean;
+  /** On a return visit the view can come straight back. */
+  skipIntro?: boolean;
+  onReveal?: () => void;
   /** Called once the first view has loaded. */
   onSettled?: () => void;
-}> = ({ clouds = true, wind = false, hidden = false, onSettled }) => {
+}> = ({
+  clouds = true,
+  wind = false,
+  skipIntro = false,
+  onReveal,
+  onSettled,
+}) => {
+  const overlay = useRef<HTMLCanvasElement>(null);
+
+  const [reduced] = useState(
+    () => matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+
+  const [ready, setReady] = useState(false);
+  const [revealed, setRevealed] = useState(skipIntro || reduced);
+  const [settled, setSettled] = useState(false);
+  const locked = !skipIntro && !settled;
+  const hidden = locked && (!ready || reduced);
+
+  const begin = useCallback(() => {
+    setReady(true);
+
+    if (!reduced) onReveal?.();
+  }, [onReveal, reduced]);
+
+  const unlock = useCallback(() => {
+    setSettled(true);
+    onSettled?.();
+  }, [onSettled]);
+
   const [index, setIndex] = useState<TileIndex | null>(null);
   const mobile = useIsMobile();
   const forecast = useConditions();
@@ -2371,10 +2425,9 @@ export const WellingtonScene: React.FC<{
         ref={setCanvas}
         style={{
           opacity: hidden ? 0 : 1,
-          pointerEvents: hidden ? "none" : undefined,
-          transition: "opacity 1.6s ease",
+          pointerEvents: locked ? "none" : undefined,
         }}
-        // Scrolled past, the scene stops drawing; hidden, it barely does.
+        // Scrolled past, the scene stops drawing. Under the wireframe it ticks at HIDDEN_FPS.
         frameloop={!inView ? "never" : hidden ? "demand" : "always"}
         shadows="percentage"
         // With 4× MSAA in the scene pass, 2× buys little over 1.5× at
@@ -2406,6 +2459,12 @@ export const WellingtonScene: React.FC<{
         <CompileInBackground />
         {index && (
           <Scene
+            locked={locked}
+            reveal={
+              revealed
+                ? undefined
+                : { overlay, ready, finish: () => setRevealed(true) }
+            }
             index={index}
             conditions={conditions}
             gauges={gauges}
@@ -2419,6 +2478,20 @@ export const WellingtonScene: React.FC<{
         {stats && <Stats />}
         {hidden && inView && <Ticker fps={HIDDEN_FPS} />}
       </Canvas>
+      {!revealed && (
+        <canvas
+          ref={overlay}
+          aria-hidden
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            background: "#141414",
+            pointerEvents: "none",
+          }}
+        />
+      )}
       {/* The long lens's dark edges, zoomed in on a satellite. */}
       <div
         ref={setVignette}
@@ -2434,10 +2507,12 @@ export const WellingtonScene: React.FC<{
       />
       <SceneLoading
         started={index !== null}
-        hidden={hidden}
-        onSettled={onSettled}
+        hidden={locked && !reduced}
+        onReady={begin}
+        revealed={revealed}
+        onSettled={unlock}
       />
-      <Travelling hidden={hidden} />
+      <Travelling hidden={locked} />
     </div>
   );
 };

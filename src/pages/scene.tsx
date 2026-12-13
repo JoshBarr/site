@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useState } from "react";
 import dynamic from "next/dynamic";
 import SEO from "../components/seo";
 import { SceneControls } from "../components/scene/controls/SceneControls";
@@ -11,6 +11,8 @@ const WellingtonScene = dynamic(
 );
 
 const ScenePage: React.FC = () => {
+  const [loaded, setLoaded] = useState(false);
+  const onLoaded = useCallback(() => setLoaded(true), []);
   const [clouds, setClouds] = useState(true);
   const [wind, setWind] = useState(false);
 
@@ -29,13 +31,15 @@ const ScenePage: React.FC = () => {
       }}
     >
       <SEO title="Scene" thumbnail={undefined} />
-      <WellingtonScene clouds={clouds} wind={wind} />
-      <SceneControls
-        clouds={clouds}
-        onCloudsChange={setClouds}
-        wind={wind}
-        onWindChange={setWind}
-      />
+      <WellingtonScene clouds={clouds} wind={wind} onSettled={onLoaded} />
+      {loaded && (
+        <SceneControls
+          clouds={clouds}
+          onCloudsChange={setClouds}
+          wind={wind}
+          onWindChange={setWind}
+        />
+      )}
     </div>
   );
 };

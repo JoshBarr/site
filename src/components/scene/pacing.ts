@@ -41,7 +41,7 @@ export function usePacing() {
     // timeline's, what requestAnimationFrame hands its callbacks): when
     // this runs within the frame wanders by milliseconds once the GPU's
     // behind, and gaps measured from it missed nearly every late frame. Not
-    // while it loads: every frame's long then, behind the fill.
+    // while it loads, when the intro sets its own frame rate.
     longFrames.frame(
       Number(document.timeline.currentTime ?? performance.now()),
       sceneShown() && !loading

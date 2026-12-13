@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from "react";
 import Layout from "../components/layout";
 import SEO from "../components/seo";
 import { Intro } from "../components/Intro";
-import { LoadingFill } from "../components/LoadingFill";
 import { GetStaticProps } from "next";
 import dynamic from "next/dynamic";
 import { SceneControls } from "../components/scene/controls/SceneControls";
@@ -23,41 +22,35 @@ let shownBefore = false;
 const IndexPage: React.FC = () => {
   const [skipIntro] = useState(() => shownBefore);
   const [loaded, setLoaded] = useState(false);
-  const [returned, setReturned] = useState(false);
+  const [revealing, setRevealing] = useState(false);
+  const onReveal = useCallback(() => setRevealing(true), []);
   const [clouds, setClouds] = useState(true);
   const [wind, setWind] = useState(false);
   const onLoaded = useCallback(() => setLoaded(true), []);
   // The intro's shown while the scene loads, then gives way to it.
-  const revealed = returned || loaded;
+  const revealed = skipIntro || loaded;
 
   useEffect(() => {
     if (revealed) shownBefore = true;
   }, [revealed]);
 
-  // A frame after it's mounted hidden, so the scene fades up over its tiles
-  // arriving rather than popping in.
-  useEffect(() => {
-    if (!skipIntro) return;
-
-    const id = requestAnimationFrame(() => setReturned(true));
-
-    return () => cancelAnimationFrame(id);
-  }, [skipIntro]);
-
   return (
     <Layout theme="theme--hero" footer={false} floatingHeader>
       <SEO title="Home" thumbnail={undefined} />
 
-      <div className="hero__scene">
+      <div
+        className={
+          skipIntro ? "hero__scene hero__scene--return" : "hero__scene"
+        }
+      >
         <WellingtonScene
           clouds={clouds}
           wind={wind}
-          hidden={!revealed}
+          skipIntro={skipIntro}
+          onReveal={onReveal}
           onSettled={onLoaded}
         />
-        {/* Back again, the scene fades straight up without it. */}
-        {!skipIntro && <LoadingFill hidden={revealed} />}
-        <Intro hidden={revealed || skipIntro} />
+        <Intro hidden={revealing || revealed} />
         {/* Once the scene's shown, not over the intro. */}
         {revealed && (
           <SceneControls

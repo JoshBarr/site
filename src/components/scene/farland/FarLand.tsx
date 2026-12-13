@@ -140,7 +140,7 @@ function createMaterial(rootSize: number) {
   return material;
 }
 
-function createMesh({ positions, indices }: FarLandMesh, rootSize: number) {
+function createMesh({ positions, indices, rootSize }: FarLandMesh) {
   const geometry = new BufferGeometry();
 
   geometry.setAttribute("position", new BufferAttribute(positions, 3));
@@ -155,10 +155,12 @@ function createMesh({ positions, indices }: FarLandMesh, rootSize: number) {
   return mesh;
 }
 
-export function FarLand({ index, time }: { index: TileIndex; time: Date }) {
+/** Start the one fetch with the terrain so the opening drawing can share it. */
+export function useFarLand(index: TileIndex, enabled: boolean) {
   const [land, setLand] = useState<FarLandMesh | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     let stopped = false;
 
     track(loadFarLand(index.manifest)).then(
@@ -171,17 +173,18 @@ export function FarLand({ index, time }: { index: TileIndex; time: Date }) {
     return () => {
       stopped = true;
     };
-  }, [index]);
+  }, [index, enabled]);
 
-  const mesh = useMemo(
-    () => land && createMesh(land, index.manifest.rootSize),
-    [land, index]
-  );
+  return enabled ? land : null;
+}
+
+export function FarLand({ land, time }: { land: FarLandMesh; time: Date }) {
+  const mesh = useMemo(() => createMesh(land), [land]);
 
   useEffect(
     () => () => {
-      mesh?.geometry.dispose();
-      mesh?.material.dispose();
+      mesh.geometry.dispose();
+      mesh.material.dispose();
     },
     [mesh]
   );
@@ -192,5 +195,5 @@ export function FarLand({ index, time }: { index: TileIndex; time: Date }) {
     snowline.value = snow;
   }, [snow]);
 
-  return mesh && <primitive object={mesh} name="South Island" />;
+  return <primitive object={mesh} name="South Island" />;
 }

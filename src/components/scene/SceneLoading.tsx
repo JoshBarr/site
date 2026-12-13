@@ -89,9 +89,14 @@ export const Spinner: React.FC<{ size: number; spinning?: boolean }> = ({
 export const SceneLoading: React.FC<{
   started: boolean;
   hidden: boolean;
+  /** Start tracing the city once the buildings and shaders are in. */
+  onReady?: () => void;
+  revealed?: boolean;
   onSettled?: () => void;
-}> = ({ started, hidden, onSettled }) => {
-  const [settled, setSettled] = useState(false);
+}> = ({ started, hidden, onReady, revealed = true, onSettled }) => {
+  const [ready, setReady] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const settled = loaded && revealed;
   const [busy, setBusy] = useState(false);
   const isStarted = useRef(started);
   const status = useRef<HTMLDivElement | null>(null);
@@ -106,6 +111,7 @@ export const SceneLoading: React.FC<{
     // Only once tiles have been in flight is the first view on its way: the
     // renderer can still be starting up with nothing asked for yet.
     let streamed = false;
+    let warm = false;
     let pending = true;
     let changedAt = performance.now();
     let done = false;
@@ -127,14 +133,20 @@ export const SceneLoading: React.FC<{
 
       const held = now - changedAt;
 
-      if (streamed && !pending && held >= SETTLE) {
-        done = true;
-        setSettled(true);
-      }
-
-      // What's wanted grows as finer tiles are, so the share can fall back;
-      // the progress shown never does.
       if (streamed && !done) {
+        // Two consecutive polls, so a gap between batches doesn't count.
+        const canDraw = loadingCount("drawing") === 0;
+
+        if (warm && canDraw) setReady(true);
+        warm = canDraw;
+
+        if (!pending && held >= SETTLE) {
+          done = true;
+          setLoaded(true);
+        }
+
+        // What's wanted grows as finer tiles are, so the share can fall
+        // back. The progress shown never does.
         setFirstViewProgress(
           Math.max(
             firstViewProgress(),
@@ -150,6 +162,10 @@ export const SceneLoading: React.FC<{
 
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (ready) onReady?.();
+  }, [ready, onReady]);
 
   useEffect(() => {
     if (!settled) return;
