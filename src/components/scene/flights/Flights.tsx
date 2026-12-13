@@ -56,6 +56,7 @@ import {
   fleet,
   showLivery,
   registrationIndex,
+  type AircraftLevel,
   type DesignId,
 } from "./fleet";
 import { aircraftMaterial, PAINT_URL } from "./aircraftMaterial";
@@ -78,8 +79,10 @@ import {
   TWIN_WING_RISE,
   TWIN_WING_Y,
 } from "./geometry";
-import { createModelMaterial, HIDDEN, isNear, NearModels } from "../models/lod";
+import { createModelMaterial, HIDDEN, isNear } from "../models/lod";
 import { send } from "../upload";
+import { nearShadowLight } from "../environment";
+import { FlightModels, FlightShadows } from "./shadows";
 import {
   buildPath,
   EXTRAPOLATE,
@@ -103,6 +106,9 @@ import {
 
 const SHAPES: Shape[] = ["jet", "prop", "twin", "light", "helicopter"];
 const MAX_PER_SHAPE = 64;
+
+// After the near shadow map is scheduled (0), before the follow camera (0.5).
+const FLIGHT_PRIORITY = 0.25;
 
 /**
  * Planes are drawn this far behind live, ms, so there's nearly always a fix
@@ -385,9 +391,9 @@ function createPlanes() {
   };
 
   const detailed = (geometry: BufferGeometry) =>
-    new NearModels(geometry, material, MAX_DETAILED);
+    new FlightModels(geometry, material, MAX_DETAILED);
 
-  const near: Record<Detailed, NearModels> = {
+  const near: Record<Detailed, FlightModels> = {
     jet: detailed(createJetGeometry(true)),
     jetGear: detailed(createJetGeometry(true, { gear: true })),
     prop: detailed(createPropGeometry(true)),
@@ -399,7 +405,7 @@ function createPlanes() {
   };
 
   const turning = (rotor: Rotor, detailed: boolean, capacity: number) => {
-    const models = new NearModels(
+    const models = new FlightModels(
       createRotorGeometry(rotor, detailed),
       material,
       capacity * rotor.hubs.length
@@ -411,8 +417,12 @@ function createPlanes() {
     return models;
   };
 
-  const rotors = new Map<Rotor, { near: NearModels; far: NearModels | null }>();
-  const blades: NearModels[] = [];
+  const rotors = new Map<
+    Rotor,
+    { near: FlightModels; far: FlightModels | null }
+  >();
+
+  const blades: FlightModels[] = [];
   let blurs = 0;
 
   for (const rotor of [
@@ -431,20 +441,18 @@ function createPlanes() {
   // Only build the variants that actually enter view. Instances of the
   // same design share geometry even when they have different operators.
   const group = new Group();
-  const models = new Map<string, NearModels>();
+  const models = new Map<string, FlightModels>();
   const geometries = new Map<string, BufferGeometry>();
   const finishes = new Map<boolean, MeshStandardNodeMaterial>();
   let paint: Texture | undefined;
 
-  function addAircraft(
+  function aircraftModels(
     id: DesignId,
-    pixels: number,
+    level: AircraftLevel,
     gear: boolean,
     livery: boolean,
-    registration: number,
-    transform: Matrix4
+    registration: number
   ) {
-    const level = aircraftLevel(pixels);
     const down = level !== "Far" && gear && fleet[id].retracts;
     // Below close range the registration is only a few pixels wide.
     const code = level === "Close" ? registration : -1;
@@ -465,7 +473,7 @@ function createPlanes() {
         geometries.get(variant) ?? createAircraft(id, level, down, code);
 
       geometries.set(variant, geometry);
-      instances = new NearModels(geometry, finish, MAX_PER_SHAPE);
+      instances = new FlightModels(geometry, finish, MAX_PER_SHAPE);
       instances.mesh.name = fleet[id].name + " " + level;
 
       if (level === "Far" || level === "Low") instances.mesh.castShadow = false;
@@ -473,9 +481,7 @@ function createPlanes() {
       models.set(key, instances);
     }
 
-    instances.add(transform);
-
-    return level !== "Far";
+    return instances;
   }
 
   function disposeFleet() {
@@ -502,7 +508,7 @@ function createPlanes() {
     lit,
     group,
     models,
-    addAircraft,
+    aircraftModels,
     disposeFleet,
   };
 }
@@ -910,6 +916,7 @@ export function Flights({
   const { aircraft, skew } = useFlights();
   const { epoch } = useSeek();
   const planes = useMemo(createPlanes, []);
+  const shadows = useMemo(() => new FlightShadows(nearShadowLight.shadow), []);
   const exhaust = useMemo(createExhaust, []);
   useEffect(() => exhaust.mount(), [exhaust]);
   const trails = useMemo(createTrails, []);
@@ -1175,6 +1182,7 @@ export function Flights({
     trailNow.value = now;
     const { light, style, extra } = sprites;
     exhaust.begin(camera);
+    shadows.begin();
     const discs = planes.discs;
     let lit = 0;
     let blurs = 0;
@@ -1231,29 +1239,36 @@ export function Flights({
       rotation.setFromEuler(euler);
       matrix.compose(position, rotation, scale.setScalar(size));
 
-      const detailed = design
-        ? planes.addAircraft(
+      const pixels = airframe.length / (distance * pixelAngle.value);
+      const level = aircraftLevel(pixels);
+
+      const models = design
+        ? planes.aircraftModels(
             design,
-            airframe.length / (distance * pixelAngle.value),
+            level,
             pose.ground || pose.height < GEAR_DOWN,
             livery,
-            registration,
-            matrix
+            registration
           )
-        : isNear(airframe.length, distance) &&
-          planes.near[detailedFor(airframe.shape, pose)].add(matrix);
+        : isNear(airframe.length, distance)
+          ? planes.near[detailedFor(airframe.shape, pose)]
+          : null;
+
+      const shadowOffset = shadows.offset(
+        aircraft.hex,
+        position,
+        models?.mesh.castShadow ?? false
+      );
+
+      const detailed =
+        models?.addFlight(matrix, shadowOffset) && (!design || level !== "Far");
 
       mesh.setMatrixAt(slot, design || detailed ? HIDDEN : matrix);
       const rotors = design ? fleet[design].rotors : ROTORS[airframe.shape];
 
       const running = !pose.ground || motionAt(path, now, pose).speed >= PARKED;
 
-      if (running)
-        exhaust.add(
-          design ?? airframe.shape,
-          matrix,
-          airframe.length / (distance * pixelAngle.value)
-        );
+      if (running) exhaust.add(design ?? airframe.shape, matrix, pixels);
 
       if (rotors.length) {
         let spin = spins.get(aircraft.hex);
@@ -1280,7 +1295,10 @@ export function Flights({
             hub.set(...at);
             spun.setFromAxisAngle(Z, spin.angles[i] + j * HUB_STAGGER);
             spun.premultiply(SHAFT[rotor.axis]);
-            into.add(part.compose(hub, spun, ONE).premultiply(matrix));
+            into.addFlight(
+              part.compose(hub, spun, ONE).premultiply(matrix),
+              shadowOffset
+            );
 
             if (!detailed || blur < 0.005 || blurs >= discs.capacity) return;
             part.compose(hub, SHAFT[rotor.axis], scale.setScalar(rotor.radius));
@@ -1370,7 +1388,7 @@ export function Flights({
     send(light, lit);
     send(style, lit);
     send(extra, lit);
-  });
+  }, FLIGHT_PRIORITY);
 
   return (
     <>
