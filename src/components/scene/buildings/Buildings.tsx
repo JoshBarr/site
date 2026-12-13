@@ -19,7 +19,7 @@ import { useRenderer } from "../renderer";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
 import { TileIndex } from "../terrain/manifest";
-import { createLightsMaterial } from "./lights";
+import { createLightsMaterial, PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
 import { createBuildingMaterial, windowLights, windowsLit } from "./material";
 import { clearModelled, setModelled } from "./modelled";
@@ -61,9 +61,6 @@ export const BUILDINGS_MOBILE: BuildingsQuality = {
   // ~1.3 MB.
   preloadLevel: 5,
 };
-
-/** Behind anything in view, when it comes to loading. */
-const PRELOAD_PRIORITY = 1e9;
 
 /**
  * Wellington City's buildings, streamed in tiles over the
@@ -155,7 +152,7 @@ function BuildingTiles({
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
 
-  const { cache, material, lightsMaterial, pool } = useMemo(() => {
+  const { cache, material, lightsMaterial, pool, lightPool } = useMemo(() => {
     const material = createBuildingMaterial(index.manifest);
     const lightsMaterial = createLightsMaterial();
 
@@ -166,8 +163,21 @@ function BuildingTiles({
         ? new PooledBuildings(material, quality.reflections)
         : undefined;
 
+    const lightPool =
+      pool && !switchedOff("lightpool")
+        ? new PooledLights(
+            lightsMaterial,
+            quality.reflections,
+            index.manifest.levels.reduce(
+              (n, level) => n + level.tiles.length,
+              0
+            )
+          )
+        : undefined;
+
     const cache = new BuildingCache(index, material, lightsMaterial, {
       maxTriangles: quality.maxTriangles,
+      preloadLevel: quality.preloadLevel,
       setup: ({ mesh, lights }) => {
         if (mesh) {
           castsNearShadow(mesh);
@@ -179,9 +189,10 @@ function BuildingTiles({
         if (quality.reflections) lights?.layers.enable(REFLECTION_LAYER);
       },
       pool,
+      lightPool,
     });
 
-    return { cache, material, lightsMaterial, pool };
+    return { cache, material, lightsMaterial, pool, lightPool };
   }, [index, quality, renderer]);
 
   useEffect(
@@ -201,20 +212,6 @@ function BuildingTiles({
     },
     [cache, material, lightsMaterial]
   );
-
-  const preload = useMemo(() => {
-    const tiles: BuildingTile[] = [];
-
-    const visit = (tile: BuildingTile) => {
-      if (tile.level > quality.preloadLevel) return;
-      tiles.push(tile);
-      tile.children.forEach(visit);
-    };
-
-    index.roots.forEach(visit);
-
-    return tiles;
-  }, [index, quality]);
 
   const alwaysMirrored = useMemo(() => switchedOff("mirrornight"), []);
   const selected = useRef<BuildingTile[]>([]);
@@ -245,15 +242,10 @@ function BuildingTiles({
       beside.current
     );
 
-    // After the first view: on a cold cache it's hundreds of tiles.
-    if (hasFirstViewLoaded()) {
-      for (const tile of preload) {
-        cache.request(tile, PRELOAD_PRIORITY + tile.level * 1e6, true);
-      }
-    }
-
+    const lit = windowLights.value > 0;
     const next = new Set<TileObjects>();
     const order = pooled.current;
+    lightPool?.begin();
 
     mirrorOnly.current.clear();
     order.length = 0;
@@ -284,10 +276,16 @@ function BuildingTiles({
 
       if (!objects) continue;
 
-      next.add(objects);
       const only = beside.current.has(tile);
 
-      if (only) mirrorOnly.current.add(objects);
+      if (lit && objects.lightRange) lightPool?.draw(objects.lightRange, !only);
+
+      // Only standalone meshes and sprites need a group per tile.
+      if (objects.mesh || (lit && objects.lights)) {
+        next.add(objects);
+
+        if (only) mirrorOnly.current.add(objects);
+      }
 
       tileBounds(tile, bounds);
       const mid = midOn && midFrustum.intersectsBox(bounds);
@@ -312,6 +310,8 @@ function BuildingTiles({
       }
     }
 
+    lightPool?.end();
+
     if (sum !== midSum.current) {
       midSum.current = sum;
       midShadowCasters.version++;
@@ -320,8 +320,6 @@ function BuildingTiles({
     for (const objects of visible.current) {
       if (!next.has(objects)) cache.show(objects, false);
     }
-
-    const lit = windowLights.value > 0;
 
     const mirrored =
       quality.reflections &&
@@ -366,7 +364,7 @@ function BuildingTiles({
     }
 
     visible.current = next;
-    cache.update();
+    cache.update(hasFirstViewLoaded());
 
     setModelled(eye, selected.current.length ? leftOut : 0, delta);
   });

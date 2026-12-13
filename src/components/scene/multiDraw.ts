@@ -168,14 +168,16 @@ export class DrawList {
    * One draw: `count` indices (or vertices) from `first`, `instanceCount`
    * instances from `firstInstance`. False when the list is full.
    * Supply distances to draw nearest first. Equal distances keep insertion
-   * order, and draws without a distance count as zero.
+   * order, and draws without a distance count as zero. For indexed draws,
+   * baseVertex lets each piece keep indices relative to its own vertices.
    */
   push(
     first: number,
     count: number,
     firstInstance: number,
     instanceCount: number,
-    distance?: number
+    distance?: number,
+    baseVertex = 0
   ) {
     if (instanceCount <= 0) return true;
 
@@ -188,8 +190,7 @@ export class DrawList {
     args[at + 2] = first;
 
     if (size === 5) {
-      // No base vertex: the owner's indices count from the buffer's start.
-      args[at + 3] = 0;
+      args[at + 3] = baseVertex;
       args[at + 4] = firstInstance;
     } else {
       args[at + 3] = firstInstance;

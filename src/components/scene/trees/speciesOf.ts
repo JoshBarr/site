@@ -1,4 +1,4 @@
-import { shaderHash } from "./crown";
+import { shaderHash } from "../shaderHash";
 import type { TreeEncoding } from "./manifest";
 import {
   BROAD_UNDER,

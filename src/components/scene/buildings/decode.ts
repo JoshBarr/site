@@ -1,5 +1,6 @@
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { VERTICAL_SCALE } from "../terrain/scale";
+import { emitsLight } from "./seed";
 
 // A building tile's file into what the scene draws. Run in a worker
 // (./tileWorker.ts), which fetches the file too: unpacking the largest tile
@@ -107,27 +108,33 @@ export async function decodeTile(
     const decode = (q: number, { min, range }: EncodedRange) =>
       (q / 65535) * range + min;
 
-    lights = new Float32Array(lightCount * 8);
+    // Count first so the worker transfers only what the GPU will use.
+    let count = 0;
 
-    for (let i = 0; i < lightCount; i++) {
-      const [x, z, ground, height, seed, wall, top, drawn] = raw.subarray(
-        i * 8,
-        i * 8 + 8
-      );
+    for (let i = 0; i < raw.length; i += 8) {
+      if (emitsLight(raw[i + 4], raw[i + 5])) count++;
+    }
 
-      lights.set(
-        [
-          tile.minX + (x / 65535) * (tile.maxX - tile.minX),
-          decode(ground, encoding.ground),
-          tile.minZ + (z / 65535) * (tile.maxZ - tile.minZ),
-          decode(height, encoding.rel),
-          seed,
-          wall,
-          decode(top, encoding.rel),
-          drawn,
-        ],
-        i * 8
-      );
+    if (count) {
+      lights = new Float32Array(count * 8);
+      let at = 0;
+
+      for (let i = 0; i < raw.length; i += 8) {
+        const seed = raw[i + 4];
+        const wall = raw[i + 5];
+
+        if (!emitsLight(seed, wall)) continue;
+
+        lights[at++] = tile.minX + (raw[i] / 65535) * (tile.maxX - tile.minX);
+        lights[at++] = decode(raw[i + 2], encoding.ground);
+        lights[at++] =
+          tile.minZ + (raw[i + 1] / 65535) * (tile.maxZ - tile.minZ);
+        lights[at++] = decode(raw[i + 3], encoding.rel);
+        lights[at++] = seed;
+        lights[at++] = wall;
+        lights[at++] = decode(raw[i + 6], encoding.rel);
+        lights[at++] = raw[i + 7];
+      }
     }
   }
 

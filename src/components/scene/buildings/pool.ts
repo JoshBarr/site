@@ -18,8 +18,8 @@ import { type BuildingData, EXTRA_SIZE } from "./decode";
 // vertices and indices kept in their own ranges of shared buffers, and a
 // list of indirect draws made each frame, one per tile shown (see
 // ../multiDraw.ts, as the trees do). A tile's vertices are in world space
-// (see decode.ts), so a draw needs nothing of its tile but where its
-// indices are. three spends 7–9 µs of the main thread on each object it
+// (see decode.ts), so a draw needs only its index range and base vertex.
+// three spends 7–9 µs of the main thread on each object it
 // draws on an M1; the city view drew 34 tiles in the view alone, more in
 // the sea's mirror and the near shadow map.
 //
@@ -27,7 +27,7 @@ import { type BuildingData, EXTRA_SIZE } from "./decode";
 // fits in none: one set of buffers that doubled as it filled was sent to
 // the GPU whole each time it grew, in one frame, and by the 3.1M triangles
 // a turn over the suburbs loads that was 150 MB of them. A new chunk is
-// 9.5 MB of nothing, and what's loaded stays where it is. So it's an object
+// 7 MiB of nothing, and what's loaded stays where it is. So it's an object
 // a pass for each chunk with a tile in that pass, not one.
 
 /** Where a tile's buildings are in the shared buffers. */
@@ -50,11 +50,9 @@ export interface TileDraw {
 
 /**
  * Vertices and indices a chunk holds: about 350,000 triangles, as the tiles
- * run (0.74 vertices a triangle), in 5 MB of vertices and 4 MB of indices.
- * Making one is a long frame, as three sends a new buffer whole: at twice
- * this size, 133 ms of a main thread slowed four times (an M1's missed a
- * refresh at most), so they're no bigger; and the smaller they are, the
- * more objects a view's tiles are spread over.
+ * run (0.74 vertices a triangle), in 5 MiB of vertices and 2 MiB of
+ * 16-bit indices. Larger chunks take longer to upload on first use, and
+ * smaller chunks spread the tiles in view over more objects.
  */
 const CHUNK_VERTICES = 1 << 18;
 const CHUNK_INDICES = 1 << 20;
@@ -66,6 +64,10 @@ const MAX_DRAWS = 1024;
 interface View {
   mesh: Mesh<InstancedBufferGeometry>;
   list: DrawList;
+}
+
+function drawTile(view: View, { index, indices, vertex }: PoolRange) {
+  view.list.push(index, indices, 0, 1, undefined, vertex);
 }
 
 /** A pass: its layer, and how its meshes take shadows. */
@@ -86,7 +88,7 @@ interface Chunk {
   indices: RangePool;
   positions: Float32Array;
   extras: Uint16Array;
-  indexArray: Uint32Array;
+  indexArray: BuildingData["index"];
   position: BufferAttribute;
   extra: BufferAttribute;
   index: BufferAttribute;
@@ -133,10 +135,14 @@ export class PooledBuildings {
   }
 
   /** A new chunk of buffers, empty, and its object in each pass. */
-  private addChunk(vertices: number, indices: number) {
+  private addChunk(vertices: number, indices: number, wide = false) {
     const positions = new Float32Array(vertices * 3);
     const extras = new Uint16Array(vertices * EXTRA_SIZE);
-    const indexArray = new Uint32Array(indices);
+
+    const indexArray = wide
+      ? new Uint32Array(indices)
+      : new Uint16Array(indices);
+
     const position = new BufferAttribute(positions, 3);
     const extra = new BufferAttribute(extras, EXTRA_SIZE, true);
     const index = new BufferAttribute(indexArray, 1);
@@ -211,16 +217,22 @@ export class PooledBuildings {
     let at = 0;
     let taken: ReturnType<PooledBuildings["take"]> = null;
 
-    for (; at < this.chunks.length && !taken; at++) {
-      taken = this.take(this.chunks[at], vertices, indices);
+    const indexBytes = index.BYTES_PER_ELEMENT;
+
+    for (; at < this.chunks.length; at++) {
+      const chunk = this.chunks[at];
+
+      if (chunk.indexArray.BYTES_PER_ELEMENT !== indexBytes) continue;
+      taken = this.take(chunk, vertices, indices);
+
+      if (taken) break;
     }
 
-    if (taken) {
-      at--;
-    } else {
+    if (!taken) {
       const chunk = this.addChunk(
         Math.max(CHUNK_VERTICES, vertices),
-        Math.max(CHUNK_INDICES, indices)
+        Math.max(CHUNK_INDICES, indices),
+        indexBytes === Uint32Array.BYTES_PER_ELEMENT
       );
 
       taken = this.take(chunk, vertices, indices)!;
@@ -236,11 +248,9 @@ export class PooledBuildings {
     chunk.extra.addUpdateRange(vertex * EXTRA_SIZE, vertices * EXTRA_SIZE);
     chunk.extra.needsUpdate = true;
 
-    // Each tile's indices count from its own first vertex.
-    const out = chunk.indexArray;
-
-    for (let i = 0; i < indices; i++) out[first + i] = index[i] + vertex;
-
+    // Keep the tile's local indices. The draw adds its base vertex, so even
+    // a tile high in a quarter-million-vertex chunk can use 16-bit indices.
+    chunk.indexArray.set(index, first);
     chunk.index.addUpdateRange(first, indices);
     chunk.index.needsUpdate = true;
 
@@ -249,7 +259,7 @@ export class PooledBuildings {
 
   /** What `add` sends to the GPU for a tile, bytes. */
   static bytes({ position, extra, index }: BuildingData) {
-    return position.byteLength + extra.byteLength + index.length * 4;
+    return position.byteLength + extra.byteLength + index.byteLength;
   }
 
   remove({ chunk, vertex, vertices, index, indices }: PoolRange) {
@@ -268,19 +278,16 @@ export class PooledBuildings {
    * sides, for the mirror), in the mirror if `mirrored`, and in the near
    * and mid shadow maps if they take it in.
    */
-  draw(
-    { chunk, index, indices }: PoolRange,
-    { seen, mirrored, near, mid }: TileDraw
-  ) {
-    const { views } = this.chunks[chunk];
+  draw(range: PoolRange, { seen, mirrored, near, mid }: TileDraw) {
+    const { views } = this.chunks[range.chunk];
 
-    if (seen) views[MAIN].list.push(index, indices, 0, 1);
+    if (seen) drawTile(views[MAIN], range);
 
-    if (near) views[SHADOW].list.push(index, indices, 0, 1);
+    if (near) drawTile(views[SHADOW], range);
 
-    if (mid) views[MID_SHADOW].list.push(index, indices, 0, 1);
+    if (mid) drawTile(views[MID_SHADOW], range);
 
-    if (mirrored) views[MIRROR]?.list.push(index, indices, 0, 1);
+    if (mirrored && views[MIRROR]) drawTile(views[MIRROR], range);
   }
 
   end() {

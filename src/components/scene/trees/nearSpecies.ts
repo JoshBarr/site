@@ -19,7 +19,7 @@ import {
   type TreesManifest,
   type TreeTile,
 } from "./manifest";
-import { shaderHash } from "./crown";
+import { shaderHash } from "../shaderHash";
 import { leafyModels } from "./leafy";
 import { SPECIES, type TreeModel, VARIANTS } from "./species";
 import { bakedKinds, speciesOf } from "./speciesOf";

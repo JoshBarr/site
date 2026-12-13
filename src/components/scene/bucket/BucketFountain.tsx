@@ -230,7 +230,11 @@ export function BucketFountain({
       buckets.material.dispose();
       spray.dispose();
       built.poolGeometry.dispose();
-      built.looks.forEach(({ material }) => material.dispose());
+
+      for (const { material, mirror } of built.looks) {
+        material.dispose();
+        mirror?.dispose();
+      }
     },
     [built]
   );

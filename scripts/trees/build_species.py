@@ -275,7 +275,7 @@ def fetch(council=False):
 
 
 def shader_hash(seed):
-    """TSL's hash (crown.ts shaderHash): PCG of the seed cut to a whole number, as f32 / 2^32."""
+    """TSL's hash (shaderHash.ts): PCG of the seed cut to a whole number, as f32 / 2^32."""
     state = (np.floor(seed).astype(np.uint64) * np.uint64(747_796_405) + np.uint64(2_891_336_453)) & np.uint64(
         0xFFFFFFFF
     )

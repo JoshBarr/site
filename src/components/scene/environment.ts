@@ -221,6 +221,15 @@ function slimMap<T extends object>(node: T) {
 /** The sun. Created here so its shadow can be shared (see sunShadow). */
 export const sunLight = new DirectionalLight();
 
+// Three shares a lights node across the scene's cameras. Changing its
+// light set inside a reflection made later draws in the main pass rebuild
+// their pipelines every frame, keeping the Bucket Fountain view loading.
+for (const light of [skyDome, sunLight]) {
+  light.layers.enable(REFLECTION_LAYER);
+  light.layers.enable(KEPT_MIRROR_LAYER);
+  light.layers.enable(POOL_LAYER);
+}
+
 sunLight.shadow.mapSize.setScalar(SHADOW_MAP_SIZE);
 
 /**

@@ -4,6 +4,7 @@ import {
   InstancedBufferGeometry,
   Mesh,
   MeshBasicNodeMaterial,
+  SpriteNodeMaterial,
 } from "three/webgpu";
 import {
   MID_SHADOW_LAYER,
@@ -14,6 +15,7 @@ import {
   BuildingData,
   EXTRA_SIZE,
 } from "../../src/components/scene/buildings/decode";
+import { PooledLights } from "../../src/components/scene/buildings/lights";
 import { PooledBuildings } from "../../src/components/scene/buildings/pool";
 
 // Every building tile in shared buffers, drawn as one object a pass: each
@@ -86,12 +88,49 @@ describe("pooled buildings", () => {
 
     const main = on(pool, 0);
     const index = main.geometry.index!.array;
-    expect(Array.from(index.slice(6, 15))).toEqual([4, 5, 6, 4, 6, 7, 4, 7, 8]);
+    expect(index).toBeInstanceOf(Uint16Array);
+    expect(Array.from(index.slice(6, 15))).toEqual([0, 1, 2, 0, 2, 3, 0, 3, 4]);
     // b's second vertex: x 1, its mark in y and the seed.
     expect(Array.from(attribute(main, "position").slice(15, 18))).toEqual([
       1, 2, 0,
     ]);
     expect(attribute(main, "extra")[5 * EXTRA_SIZE + 1]).toBe(2);
+  });
+
+  it("uses a full base vertex in every pass even for a tile past vertex 65535", () => {
+    const pool = new PooledBuildings(new MeshBasicNodeMaterial(), true);
+    pool.add(tile(40000));
+    pool.add(tile(30001));
+    const data = tile(4);
+    const range = pool.add(data);
+    expect(range.vertex).toBe(70001);
+    expect(PooledBuildings.bytes(data)).toBe(4 * 20 + 6 * 2);
+
+    pool.begin();
+    pool.draw(range, { seen: true, mirrored: true, near: true, mid: true });
+    pool.end();
+
+    for (const mesh of meshes(pool)) {
+      const { index, indirect } = mesh.geometry;
+      expect(index!.array.slice(range.index, range.index + 6)).toEqual(
+        data.index
+      );
+      expect(indirect!.array.slice(0, 5)).toEqual(
+        new Uint32Array([6, 1, range.index, 70001, 0])
+      );
+    }
+  });
+
+  it("keeps a tile with 32-bit indices in its own compatible chunk", () => {
+    const pool = new PooledBuildings(new MeshBasicNodeMaterial(), false);
+    const large = tile(70000);
+    large.index = new Uint32Array([0, 1, 69999]);
+    const range = pool.add(large);
+    const small = pool.add(tile(3));
+    expect(range.chunk).not.toBe(small.chunk);
+    const index = on(pool, 0, range.chunk).geometry.index!.array;
+    expect(index.slice(range.index, range.index + 3)).toEqual(large.index);
+    expect(PooledBuildings.bytes(large)).toBe(70000 * 20 + 3 * 4);
   });
 
   it("draws a tile in the view, the mirror and each shadow map it's in", () => {
@@ -203,5 +242,45 @@ describe("pooled buildings", () => {
 
     expect(big).toMatchObject({ chunk: 1, vertex: 0, vertices: 300_000 });
     expect(attribute(on(pool, 0, 1), "position")).toHaveLength(300_000 * 3);
+  });
+});
+
+describe("pooled window lights", () => {
+  it("shares light data but keeps the extra tiles in the mirror alone", () => {
+    const pool = new PooledLights(new SpriteNodeMaterial(), true, 2);
+    const side = pool.add(new Float32Array(8).fill(1));
+    const front = pool.add(new Float32Array(16).fill(2));
+    const [main, mirror] = front.chunk.views;
+
+    pool.begin();
+    pool.draw(side, false);
+    pool.draw(front, true);
+    pool.end();
+
+    expect(main.sprite.layers.mask).toBe(1);
+    expect(mirror.sprite.layers.mask).toBe(1 << REFLECTION_LAYER);
+    expect(main.sprite.geometry.indirectOffset).toEqual([0]);
+    expect(mirror.sprite.geometry.indirectOffset).toEqual([0, 20]);
+    expect(main.list.attribute.array.slice(0, 5)).toEqual(
+      new Uint32Array([6, 2, 0, 0, 1])
+    );
+    expect(mirror.list.attribute.array.slice(0, 5)).toEqual(
+      new Uint32Array([6, 1, 0, 0, 0])
+    );
+
+    pool.begin();
+    pool.end();
+    expect(main.sprite.visible).toBe(false);
+    expect(mirror.sprite.visible).toBe(false);
+
+    pool.remove(side);
+    const replacement = pool.add(new Float32Array(8).fill(3));
+    expect(replacement.first).toBe(side.first);
+    expect(front.chunk.buffer.array[0]).toBe(3);
+    expect(front.chunk.buffer.array[8]).toBe(2);
+    expect(front.chunk.buffer.updateRanges).toEqual([{ start: 0, count: 8 }]);
+
+    pool.dispose();
+    expect(pool.object.children).toHaveLength(0);
   });
 });

@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { MeshoptEncoder } from "meshoptimizer";
 import { http, HttpResponse } from "msw/http";
 import { describe, expect, it } from "vitest";
 import {
@@ -44,6 +45,48 @@ async function bytes(path: string) {
 }
 
 describe("a building tile decoded", () => {
+  it("drops dark light sprites but keeps lamps and the packed roof tone", async () => {
+    await MeshoptEncoder.ready;
+
+    // The occupancy hash leaves seed 1 dark and seed 2 lit.
+    const lamp = 32768 + 1;
+    const lit = 1024 + 2;
+
+    const records = new Uint16Array(4 * 8);
+    records.set([10, 20, 30, 40, 1024 + 1, 50, 60, 1]);
+    records.set([11, 21, 31, 41, lamp, 51, 61, 0], 8);
+    records.set([12, 22, 32, 42, 2, 0, 62, 1], 16);
+    records.set([13, 23, 33, 43, lit, 53, 63, 1], 24);
+
+    const stream = MeshoptEncoder.encodeVertexBuffer(
+      new Uint8Array(records.buffer),
+      4,
+      16
+    );
+
+    const file = new ArrayBuffer(32 + stream.length);
+
+    const header = new Uint32Array(file, 0, 8);
+    header[0] = 0x33444c42;
+    header[6] = 4;
+    header[7] = stream.length;
+    new Uint8Array(file, 32).set(stream);
+    const range = { min: 0, range: 65535 };
+
+    const { lights } = await decodeTile(file, {
+      minX: 100,
+      minZ: 200,
+      maxX: 65635,
+      maxZ: 65735,
+      encoding: { ground: range, rel: range },
+    });
+
+    expect(lights?.buffer.byteLength).toBe(64);
+    const kept = Array.from(lights!);
+    expect(kept.slice(0, 8)).toEqual([111, 31, 221, 41, lamp, 51, 61, 0]);
+    expect(kept.slice(8)).toEqual([113, 33, 223, 43, lit, 53, 63, 1]);
+  });
+
   it("has its triangles' vertices in the world, inside the tile", async () => {
     const { path, frame, triangles } = await largest();
     const { data } = await decodeTile(await bytes(path), frame);

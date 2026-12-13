@@ -22,7 +22,8 @@ import {
   PerchGrid,
   TREE_STRIDE,
 } from "../../src/components/scene/birds/perches";
-import { crownTop, shaderHash } from "../../src/components/scene/trees/crown";
+import { shaderHash } from "../../src/components/scene/shaderHash";
+import { crownTop } from "../../src/components/scene/trees/crown";
 import { TreeIndex } from "../../src/components/scene/trees/manifest";
 import { roofAbove, roofsOf } from "../../src/components/scene/birds/roofs";
 import type { BuildingsManifest } from "../../src/components/scene/buildings/manifest";

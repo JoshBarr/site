@@ -2,6 +2,7 @@ import {
   AdditiveBlending,
   BufferAttribute,
   BufferGeometry,
+  Group,
   InstancedInterleavedBuffer,
   InterleavedBufferAttribute,
   Sprite,
@@ -23,8 +24,10 @@ import {
   varying,
   vec3,
 } from "three/tsl";
+import { REFLECTION_LAYER } from "../environment";
 import { hazeTransmittance } from "../haze";
 import { devicePixelAngle, pixelAngle } from "../landmarks/common";
+import { DrawList, RangePool } from "../multiDraw";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import {
@@ -76,7 +79,14 @@ const STRIDE = 8;
 
 /** A tile's lights, from their decoded floats. */
 export function createLights(data: Float32Array, material: SpriteNodeMaterial) {
-  // Its own sprite quad, not the shared one: it's disposed with the tile.
+  return lightSprite(new InstancedInterleavedBuffer(data, STRIDE), material);
+}
+
+function lightSprite(
+  buffer: InstancedInterleavedBuffer,
+  material: SpriteNodeMaterial
+) {
+  // Each sprite owns its quad so it can be disposed independently.
   const geometry = new BufferGeometry();
   geometry.setIndex([0, 1, 2, 0, 2, 3]);
 
@@ -89,7 +99,7 @@ export function createLights(data: Float32Array, material: SpriteNodeMaterial) {
     "uv",
     new BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2)
   );
-  const buffer = new InstancedInterleavedBuffer(data, STRIDE);
+
   geometry.setAttribute("light", new InterleavedBufferAttribute(buffer, 4, 0));
   geometry.setAttribute(
     "lightInfo",
@@ -99,11 +109,138 @@ export function createLights(data: Float32Array, material: SpriteNodeMaterial) {
   const sprite = new Sprite(material);
   sprite.name = "window lights";
   sprite.geometry = geometry;
-  sprite.count = data.length / STRIDE;
+  sprite.count = buffer.count;
+  sprite.matrixAutoUpdate = false;
   sprite.frustumCulled = false;
   sprite.renderOrder = 5;
 
   return sprite;
+}
+
+/** Two MiB of instances. New tiles upload only their part of a chunk. */
+const CHUNK_LIGHTS = 1 << 16;
+
+interface LightChunk {
+  sent: boolean;
+  slots: RangePool;
+  buffer: InstancedInterleavedBuffer;
+  views: { sprite: Sprite; list: DrawList }[];
+}
+
+export interface LightRange {
+  chunk: LightChunk;
+  first: number;
+  count: number;
+}
+
+/**
+ * One sprite per chunk and camera on WebGPU. The sea's mirror sees tiles
+ * beyond the frame, so it shares the light data but has its own draw list.
+ */
+export class PooledLights {
+  readonly object = new Group();
+  private readonly chunks: LightChunk[] = [];
+
+  constructor(
+    private readonly material: SpriteNodeMaterial,
+    private readonly mirrored: boolean,
+    private readonly maxTiles: number
+  ) {
+    this.object.matrixAutoUpdate = false;
+  }
+
+  private addChunk(capacity: number) {
+    const buffer = new InstancedInterleavedBuffer(
+      new Float32Array(capacity * STRIDE),
+      STRIDE
+    );
+
+    const layers = this.mirrored ? [0, REFLECTION_LAYER] : [0];
+
+    const views = layers.map((layer) => {
+      const sprite = lightSprite(buffer, this.material);
+      sprite.layers.set(layer);
+      sprite.visible = false;
+      this.object.add(sprite);
+      const list = new DrawList(this.maxTiles);
+      list.attach(sprite.geometry);
+
+      return { sprite, list };
+    });
+
+    const chunk = {
+      slots: new RangePool(capacity),
+      buffer,
+      views,
+      sent: false,
+    };
+
+    this.chunks.push(chunk);
+
+    return chunk;
+  }
+
+  private allocate(count: number): LightRange {
+    for (const chunk of this.chunks) {
+      const first = chunk.slots.allocate(count);
+
+      if (first !== null) return { chunk, first, count };
+    }
+
+    const chunk = this.addChunk(Math.max(count, CHUNK_LIGHTS));
+
+    return { chunk, first: chunk.slots.allocate(count)!, count };
+  }
+
+  add(data: Float32Array) {
+    const range = this.allocate(data.length / STRIDE);
+    const { buffer } = range.chunk;
+    const at = range.first * STRIDE;
+    buffer.array.set(data, at);
+
+    // Until the first night the GPU has no copy. The first upload takes
+    // the whole chunk, so don't queue hundreds of daylight updates.
+    if (range.chunk.sent) {
+      buffer.addUpdateRange(at, data.length);
+      buffer.needsUpdate = true;
+    }
+
+    return range;
+  }
+
+  remove({ chunk, first, count }: LightRange) {
+    chunk.slots.release(first, count);
+  }
+
+  begin() {
+    for (const { views } of this.chunks) {
+      for (const { list } of views) list.begin();
+    }
+  }
+
+  draw({ chunk: { views }, first, count }: LightRange, seen: boolean) {
+    if (seen) views[0].list.push(0, 6, first, count);
+    views[1]?.list.push(0, 6, first, count);
+  }
+
+  end() {
+    for (const chunk of this.chunks) {
+      for (const { list, sprite } of chunk.views) {
+        sprite.visible = list.end() > 0;
+
+        if (sprite.visible) chunk.sent = true;
+      }
+    }
+  }
+
+  dispose() {
+    for (const { views } of this.chunks) {
+      for (const { sprite } of views) sprite.geometry.dispose();
+    }
+
+    this.chunks.length = 0;
+    this.object.clear();
+  }
 }
 
 export function createLightsMaterial() {

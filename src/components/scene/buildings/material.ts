@@ -1,9 +1,15 @@
-import { FrontSide, MeshStandardNodeMaterial } from "three/webgpu";
+import {
+  FrontSide,
+  MeshStandardNodeMaterial,
+  type Light,
+  type Node,
+} from "three/webgpu";
 import {
   Fn,
   If,
   abs,
   attribute,
+  context,
   dot,
   exp,
   float,
@@ -11,9 +17,11 @@ import {
   fract,
   fwidth,
   hash,
+  lightTargetDirection,
   max,
   min,
   mix,
+  normalView,
   normalWorld,
   positionWorld,
   select,
@@ -25,11 +33,18 @@ import {
   vec3,
 } from "three/tsl";
 import { AO, AO_SHOWN, aoShown, skySeenAt } from "../ao";
+import { sunLight } from "../environment";
 import { createVenueGlow } from "../events/glow";
 import { switchedOff } from "../stats";
 import { createFloodlights } from "./floodlights";
 import type { BuildingsManifest } from "./manifest";
 import { ABOVE_GROUND } from "./decode";
+import {
+  DARK_BUILDINGS,
+  OCCUPANCY_OFFSET,
+  SEED_RANDOM,
+  WINDOWLESS_SEED,
+} from "./seed";
 
 // Buildings in the scene's greys: one tone per building, roofs from black
 // iron to pale membrane like the terrain's footprints, darker toward the
@@ -69,9 +84,6 @@ export const BAY = 3;
 const PANE_ACROSS = [0.18, 0.82];
 const PANE_UP = [0.3, 0.85];
 const GLASS = (PANE_ACROSS[1] - PANE_ACROSS[0]) * (PANE_UP[1] - PANE_UP[0]);
-
-/** A share of buildings with every light off. */
-const DARK_BUILDINGS = 0.25;
 
 /**
  * Near white, for the scene's greys: a touch warm for homes, a touch cool
@@ -163,10 +175,7 @@ export function windowsLitAt(date: Date) {
   return v0 + ((v1 - v0) * (hour - h0)) / (h1 - h0);
 }
 
-/** The seed's bits (scripts/buildings/build_tiles.mjs seedOf). */
-const SEED_RANDOM = 1024;
 const ROOF_TONE_LEVELS = 31;
-const WINDOWLESS_SEED = 32768;
 
 /**
  * A building's seed as stored (0..65535, whole) taken apart: its chance,
@@ -192,7 +201,7 @@ export function splitSeed(stored) {
  * and `street` times more at street level.
  */
 export function windowShare(seed, street) {
-  const occupied = hash(seed.add(104729));
+  const occupied = hash(seed.add(OCCUPANCY_OFFSET));
 
   return min(
     windowsLit
@@ -213,9 +222,7 @@ const band = (x, [lo, hi]: number[], w) =>
  * Vertices are in world space, on the exaggerated terrain at their real
  * height (tiles.ts), with their height above the building's ground and its
  * seed beside them. Geometry has no normals, so it's flat shaded from
- * screen-space derivatives, which also means stray back faces light like
- * front faces: it's drawn double-sided rather than trusting every wall's
- * winding.
+ * screen-space derivatives.
  */
 export function createBuildingMaterial({ origin }: BuildingsManifest) {
   // Height above the ground, seed, height above the building's ground: 0..1
@@ -226,6 +233,24 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
     roughness: WALL_ROUGHNESS,
     metalness: 0,
     side: FrontSide,
+  });
+
+  // Both direct lobes multiply by max(N·L, 0). On walls facing away
+  // from the light, skip the cloud, terrain and local shadow lookups.
+  material.contextNode = context({
+    getShadow({
+      light,
+      shadowColorNode,
+    }: {
+      light: Light;
+      shadowColorNode: Node<"vec3">;
+    }) {
+      if (light !== sunLight) return shadowColorNode;
+
+      return dot(normalView, lightTargetDirection(sunLight))
+        .greaterThan(0)
+        .select(shadowColorNode, vec3(0));
+    },
   });
 
   const aboveGround: any = varying(

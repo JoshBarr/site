@@ -245,17 +245,18 @@ export function createCloudShadowMap(toSun) {
 
   /**
    * The map where p's ray to the sun crosses its plane, and how far past
-   * its edge that is (0 within, 1 beyond). `stepped` for a read inside a
-   * march's loop, where the mip level can't be left to the neighbours.
+   * its edge that is (0 within, 1 beyond). This map has one level. Name
+   * it explicitly since a cloud march or a wall facing away from the
+   * light can skip the read on neighbouring pixels.
    */
-  const read = (p, stepped = false) => {
+  const read = (p) => {
     const crossing = p.xz.add(slope.mul(plane.sub(p.y)));
     const at = crossing.sub(centre).div(EXTENT).add(0.5);
     const edge = max(abs(at.x.sub(0.5)), abs(at.y.sub(0.5)));
-    const map = texture(target.texture, at);
+    const map = texture(target.texture, at).level(float(0));
 
     return {
-      map: stepped ? map.level(float(0)) : map,
+      map,
       past: smoothstep(0.4, 0.5, edge),
     };
   };
@@ -279,7 +280,7 @@ export function createCloudShadowMap(toSun) {
      * low cloud, whose own march toward the sun stops short of it.
      */
     sampleMid(p) {
-      const { map, past } = read(p, true);
+      const { map, past } = read(p);
 
       return mix(map.g, 1, past);
     },

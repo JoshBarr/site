@@ -1,3 +1,4 @@
+import { shaderHash } from "../shaderHash";
 import { icosphere } from "./icosphere";
 
 // Birds use a stable approximation of the crown for landing. It follows
@@ -21,16 +22,6 @@ const smoothstep = (from: number, to: number, value: number) => {
 
   return u * u * (3 - 2 * u);
 };
-
-/** TSL's `hash`, as the GPU works it: PCG of the seed cut to a whole number. */
-export function shaderHash(seed: number) {
-  const state = (Math.imul(seed >>> 0, 747_796_405) + 2_891_336_453) >>> 0;
-
-  const word =
-    Math.imul((state >>> ((state >>> 28) + 4)) ^ state, 277_803_737) >>> 0;
-
-  return f32(((word >>> 22) ^ word) >>> 0) * 2 ** -32;
-}
 
 export interface CrownTop {
   /** The top lobe's middle: across from the trunk (x, z) and up from the ground, m. */

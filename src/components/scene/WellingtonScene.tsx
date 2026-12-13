@@ -12,7 +12,6 @@ import { CameraControls, CameraControlsImpl } from "@react-three/drei";
 import {
   Box3,
   DirectionalLight,
-  Light,
   PerspectiveCamera,
   Vector3,
   WebGPURenderer,
@@ -1836,10 +1835,6 @@ const SHADOW_EXTENT = 32000;
 /** Middle of the high-detail core (NZTM). */
 const SHADOW_CENTRE: [number, number] = [1745500, 5429000];
 
-/** Lights are filtered by camera layers too; the reflection needs them. */
-const litForReflections = (light: Light | null) =>
-  light?.layers.enable(environment.REFLECTION_LAYER);
-
 /**
  * Night falls through civil twilight, from the sun going behind the hills:
  * sun altitude, degrees. The lights come on one by one through it, and the
@@ -1961,7 +1956,6 @@ function Sun({
     const half = SHADOW_EXTENT / 2;
     sun.target.position.copy(centre);
     sun.target.updateMatrixWorld();
-    sun.layers.enable(environment.REFLECTION_LAYER);
     sun.castShadow = true;
     Object.assign(sun.shadow.camera, {
       left: -half,
@@ -2195,11 +2189,7 @@ export function Scene({
 
   return (
     <>
-      <primitive
-        object={environment.skyDome}
-        ref={litForReflections}
-        intensity={skylight}
-      />
+      <primitive object={environment.skyDome} intensity={skylight} />
       <Atmosphere rootSize={index.manifest.rootSize} conditions={conditions} />
       <Sun index={index} light={light} />
       {shown("sky") && (

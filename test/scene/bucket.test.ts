@@ -18,6 +18,21 @@ import {
   createTipping,
   FULL_TIP,
 } from "../../src/components/scene/bucket/tipping";
+import {
+  KEPT_MIRROR_LAYER,
+  POOL_LAYER,
+  REFLECTION_LAYER,
+  skyDome,
+  sunLight,
+} from "../../src/components/scene/environment";
+
+it("keeps the same lights in the main view and its reflections", () => {
+  for (const light of [skyDome, sunLight]) {
+    for (const layer of [0, POOL_LAYER, REFLECTION_LAYER, KEPT_MIRROR_LAYER]) {
+      expect(light.layers.isEnabled(layer)).toBe(true);
+    }
+  }
+});
 
 /** Points over a bucket's shell, in the fountain's frame, at a lean. */
 function outline(bucket: Hang, tip: number) {

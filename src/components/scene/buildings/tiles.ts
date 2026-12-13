@@ -26,7 +26,7 @@ import {
   type TileFrame,
   type TileRequest,
 } from "./decode";
-import { createLights } from "./lights";
+import { createLights, type LightRange, type PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile } from "./manifest";
 import { PooledBuildings, PoolRange } from "./pool";
 
@@ -35,6 +35,9 @@ const WORKERS = 2;
 
 /** Among what's arrived, buildings go in after the ground (../arrivals.ts). */
 const ARRIVAL_RANK = 1;
+
+/** Background arrivals go behind anything in view. */
+const PRELOAD_PRIORITY = 1e9;
 
 /**
  * Fetches and decodes tiles in workers (./tileWorker.ts), or here on the
@@ -119,10 +122,12 @@ function createTileMesh(
  * its buildings a mesh of its own, or where they are in the pool.
  */
 export interface TileObjects {
-  object: Object3D;
+  /** Only standalone meshes and lights need a scene object per tile. */
+  object?: Object3D;
   mesh?: Mesh;
   range?: PoolRange;
   lights?: Sprite;
+  lightRange?: LightRange;
 }
 
 interface Resident extends TileObjects {
@@ -152,10 +157,9 @@ export class BuildingCache {
 
   private resident = new Map<string, Resident>();
   private residentTriangles = 0;
-  private wanted = new Map<
-    string,
-    { tile: BuildingTile; priority: number; background: boolean }
-  >();
+  private wanted = new Map<string, { tile: BuildingTile; priority: number }>();
+  private readonly preload: BuildingTile[] = [];
+  private readonly preloadLevel: number;
   /** Keys on their way, and whether each is a background load. */
   private inFlight = new Map<string, boolean>();
   /** For the view, asked for last frame but not started. */
@@ -166,6 +170,7 @@ export class BuildingCache {
   /** ?off=tiledetach: hidden tiles stay in the group (see show). */
   private readonly keepHidden: boolean;
   private readonly pool?: PooledBuildings;
+  private readonly lightPool?: PooledLights;
   private readonly decoder = new TileDecoder();
 
   constructor(
@@ -175,15 +180,19 @@ export class BuildingCache {
     {
       maxTriangles,
       maxInFlight = 4,
+      preloadLevel = -1,
       setup = () => {},
       pool,
+      lightPool,
     }: {
       maxTriangles: number;
       maxInFlight?: number;
+      preloadLevel?: number;
       /** Called on each new tile, e.g. to set layers and shadows. */
       setup?: (objects: TileObjects) => void;
       /** Where the tiles' buildings go, drawn as one; else a mesh a tile. */
       pool?: PooledBuildings;
+      lightPool?: PooledLights;
     }
   ) {
     this.index = index;
@@ -191,11 +200,27 @@ export class BuildingCache {
     this.lightsMaterial = lightsMaterial;
     this.maxTriangles = maxTriangles;
     this.maxInFlight = maxInFlight;
+    // Walk in breadth-first order once. Coarse tiles stay resident, so
+    // each can leave the preload queue as soon as its request starts.
+    this.preloadLevel = preloadLevel;
+
+    const visit = (tile: BuildingTile) => {
+      if (tile.level <= preloadLevel) this.preload.push(tile);
+    };
+
+    index.roots.forEach(visit);
+
+    for (const tile of this.preload) tile.children.forEach(visit);
+    this.preload.reverse();
+
     this.setup = setup;
     this.pool = pool;
+    this.lightPool = lightPool;
     this.group.matrixAutoUpdate = false;
 
     if (pool) this.group.add(pool.object);
+
+    if (lightPool) this.group.add(lightPool.object);
     this.keepHidden =
       typeof location !== "undefined" && switchedOff("tiledetach");
   }
@@ -225,22 +250,23 @@ export class BuildingCache {
     );
   }
 
-  /**
-   * Lower priority loads first. A `background` load is for later, out of
-   * view, so isn't counted as `loading`.
-   */
-  request(tile: BuildingTile, priority: number, background = false) {
+  /** Request a tile in view. Lower priority numbers load first. */
+  request(tile: BuildingTile, priority: number) {
     // Loaded but waiting on its siblings to be drawn: don't evict it, or
     // a view over budget would never finish loading.
     const entry = this.resident.get(tile.key);
 
-    if (entry) entry.lastUsed = this.frame;
+    if (entry) {
+      entry.lastUsed = this.frame;
+
+      return;
+    }
 
     if (this.ready(tile)) return;
 
     // Loading in the background, and now the view's waiting on it too.
     if (this.inFlight.has(tile.key)) {
-      if (!background) this.inFlight.set(tile.key, false);
+      this.inFlight.set(tile.key, false);
 
       return;
     }
@@ -248,13 +274,7 @@ export class BuildingCache {
     const pending = this.wanted.get(tile.key);
 
     if (!pending || priority < pending.priority) {
-      this.wanted.set(tile.key, {
-        tile,
-        priority,
-        background: background && (pending?.background ?? true),
-      });
-    } else if (!background) {
-      pending.background = false;
+      this.wanted.set(tile.key, { tile, priority });
     }
   }
 
@@ -277,6 +297,8 @@ export class BuildingCache {
    * hidden, as it was.
    */
   show({ object }: TileObjects, shown: boolean) {
+    if (!object) return;
+
     if (this.keepHidden) {
       object.visible = shown;
     } else if (!shown) {
@@ -287,18 +309,31 @@ export class BuildingCache {
   }
 
   /** Starts the most wanted loads and evicts. Call once per frame. */
-  update() {
+  update(preload: boolean) {
     const queue = [...this.wanted.values()].sort(
       (a, b) => a.priority - b.priority
     );
 
     this.waiting = 0;
 
-    for (const { tile, background, priority } of queue) {
+    for (const { tile, priority } of queue) {
       if (this.inFlight.size < this.maxInFlight) {
-        this.load(tile, background, priority);
-      } else if (!background) {
+        this.load(tile, false, priority);
+      } else {
         this.waiting++;
+      }
+    }
+
+    // After the first view, use only spare slots for the distant city.
+    while (
+      preload &&
+      this.preload.length &&
+      this.inFlight.size < this.maxInFlight
+    ) {
+      const tile = this.preload.pop()!;
+
+      if (!this.ready(tile) && !this.inFlight.has(tile.key)) {
+        this.load(tile, true, PRELOAD_PRIORITY + tile.level * 1e6);
       }
     }
 
@@ -358,7 +393,6 @@ export class BuildingCache {
     try {
       if (this.disposed) return;
 
-      const object = new Group();
       let mesh: Mesh | undefined;
       let range: PoolRange | undefined;
 
@@ -366,23 +400,30 @@ export class BuildingCache {
         range = this.pool.add(buildings);
       } else if (buildings) {
         mesh = createTileMesh(buildings, this.material);
-        object.add(mesh);
       }
 
-      const lights = data ? createLights(data, this.lightsMaterial) : undefined;
+      const lightRange = data ? this.lightPool?.add(data) : undefined;
 
-      if (lights) {
-        lights.matrixAutoUpdate = false;
-        object.add(lights);
-      }
+      const lights =
+        data && !lightRange
+          ? createLights(data, this.lightsMaterial)
+          : undefined;
 
-      object.matrixAutoUpdate = false;
-      this.setup({ object, mesh, lights });
+      let object: Group | undefined;
 
-      // In the group only while shown (see show), unless kept in hidden.
-      if (this.keepHidden) {
-        object.visible = false;
-        this.group.add(object);
+      if (mesh || lights) {
+        object = new Group();
+        object.matrixAutoUpdate = false;
+
+        if (mesh) object.add(mesh);
+
+        if (lights) object.add(lights);
+        this.setup({ object, mesh, lights });
+
+        if (this.keepHidden) {
+          object.visible = false;
+          this.group.add(object);
+        }
       }
 
       this.resident.set(tile.key, {
@@ -390,6 +431,7 @@ export class BuildingCache {
         mesh,
         range,
         lights,
+        lightRange,
         level: tile.level,
         triangles: tile.triangles,
         lastUsed: this.frame,
@@ -408,7 +450,9 @@ export class BuildingCache {
 
     const idle = [...this.resident].filter(
       ([, entry]) =>
-        entry.lastUsed < this.frame && entry.level >= this.index.maxLevel
+        entry.lastUsed < this.frame &&
+        entry.level >= this.index.maxLevel &&
+        entry.level > this.preloadLevel
     );
 
     idle.sort(([, a], [, b]) => a.lastUsed - b.lastUsed);
@@ -421,12 +465,14 @@ export class BuildingCache {
     }
   }
 
-  private remove({ object, mesh, range, lights }: TileObjects) {
-    this.group.remove(object);
+  private remove({ object, mesh, range, lights, lightRange }: TileObjects) {
+    if (object) this.group.remove(object);
     mesh?.geometry.dispose();
     lights?.geometry.dispose();
 
     if (range) this.pool?.remove(range);
+
+    if (lightRange) this.lightPool?.remove(lightRange);
   }
 
   dispose() {
@@ -435,6 +481,7 @@ export class BuildingCache {
     for (const entry of this.resident.values()) this.remove(entry);
     this.resident.clear();
     this.pool?.dispose();
+    this.lightPool?.dispose();
     this.decoder.dispose();
   }
 }

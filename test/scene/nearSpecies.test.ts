@@ -7,7 +7,7 @@ import {
 } from "three/webgpu";
 import { expect, it, vi } from "vitest";
 import { NearSpecies } from "../../src/components/scene/trees/nearSpecies";
-import { shaderHash } from "../../src/components/scene/trees/crown";
+import { shaderHash } from "../../src/components/scene/shaderHash";
 import type { TreesManifest } from "../../src/components/scene/trees/manifest";
 
 it("keeps the gather margin on the CPU until the camera approaches", () => {
