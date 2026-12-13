@@ -71,7 +71,7 @@ import { exposeForCost } from "../cost";
 import {
   createAirfieldMaps,
   disposeAirfieldMaps,
-  showAirfieldFor,
+  splitAirfield,
 } from "../airport/surface";
 import { FAR_LAND_EAST } from "../farland/mesh";
 import { quakeGlow } from "../quakes/glow";
@@ -518,12 +518,10 @@ function createMaterial(
   };
 
   const cover = () => {
-    // Finish the AO and airfield branches before sampling ground cover so
-    // their working values needn't coexist with all the ground samples.
+    // Finish AO before sampling ground cover to keep fewer values live.
     const sky = AO ? skySeenAt(positionWorld).toVar() : null;
 
     const shaded = shadeSurface(surface, {
-      tile: tileA,
       world,
       height,
       normal,
@@ -723,7 +721,7 @@ function createPatches(
  * Land cover, detail and airfield textures. All are created empty and filled
  * in when they arrive, so the material doesn't wait on them.
  */
-function useSurfaceMaps(index: TileIndex): SurfaceMaps {
+function useSurfaceMaps(index: TileIndex) {
   const maps = useMemo(() => {
     const landcoverBounds = createLandcoverBounds();
     const info = index.manifest.landcover;
@@ -828,25 +826,51 @@ export function Terrain({
 
   const surface = useSurfaceMaps(index);
 
-  const { cache, main, reflection, caster, shadedWith } = useMemo(() => {
+  const { cache, main, airport, reflection, caster } = useMemo(() => {
     const cache = new TileCache(index, quality.slots);
 
-    /** The main view's material, its ground cover under the sea too or not. */
-    const shadedWith = (coverUnderSea: boolean) =>
+    const shadedWith = (airfield: boolean, coverUnderSea: boolean) =>
       createMaterial(cache.texture, index, {
         smooth: true,
         gridSize: quality.gridSize,
-        surface: { ...surface, ground: cache.ground, roads: cache.roads },
+        surface: {
+          ...surface,
+          airfield: airfield ? surface.airfield : undefined,
+          ground: cache.ground,
+          roads: cache.roads,
+        },
         coverUnderSea,
       });
 
-    const main = createPatches(
-      quality.gridSize,
-      quality.maxNodes,
-      shadedWith(switchedOff("coverskip"))
-    );
+    const makeBatch = (airfield: boolean) => {
+      const batch = createPatches(
+        quality.gridSize,
+        quality.maxNodes,
+        shadedWith(airfield, switchedOff("coverskip"))
+      );
 
-    main.mesh.receiveShadow = true;
+      batch.mesh.receiveShadow = true;
+
+      // The cost table can switch both batches to shade the sea floor too.
+      const skipping = batch.mesh.material;
+      let everywhere: NodeMaterial | undefined;
+
+      return {
+        ...batch,
+        coverUnderSea(on: boolean) {
+          if (on) everywhere ??= shadedWith(airfield, true);
+
+          batch.mesh.material = on && everywhere ? everywhere : skipping;
+        },
+        dispose() {
+          everywhere?.dispose();
+          batch.dispose();
+        },
+      };
+    };
+
+    const main = makeBatch(false);
+    const airport = makeBatch(true);
 
     const reflection = createPatches(
       REFLECTION.gridSize,
@@ -874,7 +898,7 @@ export function Terrain({
     caster.mesh.layers.set(SHADOW_LAYER);
     caster.mesh.castShadow = true;
 
-    return { cache, main, reflection, caster, shadedWith };
+    return { cache, main, airport, reflection, caster };
   }, [index, quality, surface]);
 
   useEffect(() => {
@@ -908,38 +932,26 @@ export function Terrain({
     () => () => {
       cache.dispose();
       main.dispose();
+      airport.dispose();
       reflection.dispose();
       caster.dispose();
     },
-    [cache, main, reflection, caster]
+    [cache, main, airport, reflection, caster]
   );
 
   // What the casters drew last: slot and uvScale per node.
   const casterSignature = useRef<number[]>([]);
 
-  // For the cost table (?cost, scripts/perf/cost.mjs): the material that
-  // works the ground cover out under the sea as well, made the first time
-  // it's asked for, put on in place of the one that leaves it out.
   useEffect(() => {
-    const { mesh } = main;
-    const skipping = mesh.material;
-    let everywhere: NodeMaterial | null = null;
-
     exposeForCost({
       terrain: {
         coverUnderSea(on: boolean) {
-          if (on) everywhere ??= shadedWith(true);
-
-          mesh.material = on && everywhere ? everywhere : skipping;
+          main.coverUnderSea(on);
+          airport.coverUnderSea(on);
         },
       },
     });
-
-    return () => {
-      mesh.material = skipping;
-      everywhere?.dispose();
-    };
-  }, [main, shadedWith]);
+  }, [main, airport]);
 
   // Options for each selection.
   const mainOptions = useMemo(
@@ -961,15 +973,20 @@ export function Terrain({
   const casterVersion = useRef(-1);
 
   useFrame(() => {
-    showAirfieldFor(surface.airfield, camera);
     const { version } = cache;
     // As of the last cache.update(): every tile asked for is in or failed.
     const settled = keeping && cache.idle;
 
     if (view.same(camera, version) && settled) {
       main.keep(cache);
+      airport.keep(cache);
     } else {
-      main.update((out) => selectNodes(index, cache, camera, mainOptions, out));
+      main.update((ground) => {
+        selectNodes(index, cache, camera, mainOptions, ground);
+        airport.update((out) =>
+          splitAirfield(surface.airfield.bounds, camera, ground, out)
+        );
+      });
     }
 
     // It asks for nothing, so needn't wait on the cache.
@@ -1020,6 +1037,7 @@ export function Terrain({
   return (
     <>
       <primitive object={main.mesh} name="terrain" />
+      <primitive object={airport.mesh} />
       <primitive object={reflection.mesh} />
       <primitive object={caster.mesh} />
     </>

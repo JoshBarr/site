@@ -16,20 +16,18 @@ import {
   clamp,
   float,
   floor,
-  Fn,
   fwidth,
-  If,
   max,
   min,
   mix,
   sin,
   smoothstep,
+  step,
   texture,
-  uniform,
-  varying,
   vec2,
   vec4,
 } from "three/tsl";
+import type { DrawNode } from "../terrain/quadtree";
 import type { TerrainManifest } from "../terrain/manifest";
 import { AIRFIELD_TEXTURES, RUNWAY } from "./airfield";
 
@@ -92,11 +90,7 @@ export interface AirfieldMaps {
   bounds: [number, number, number, number];
   /** World x/z of the runway's south end. */
   runwayStart: [number, number];
-  /** 1 while the aerodrome's in view (see showAirfieldFor). */
-  shown: ReturnType<typeof createShown>;
 }
-
-const createShown = () => uniform(1);
 
 function loadTexture(name: string, mipmaps = true) {
   const map = new TextureLoader().load(`${AIRFIELD_URL}/${name}`);
@@ -170,7 +164,6 @@ export function createAirfieldMaps(manifest: TerrainManifest): AirfieldMaps {
     designators: createDesignators(),
     bounds: [west - originE, -(north - originN), east - west, north - south],
     runwayStart: [RUNWAY.south[0] - originE, -(RUNWAY.south[1] - originN)],
-    shown: createShown(),
   };
 }
 
@@ -182,12 +175,18 @@ const frustum = new Frustum();
 const viewProjection = new Matrix4();
 
 /**
- * Turns the airfield's shading on while its box is in `camera`'s view. Off,
- * the terrain skips it: every pixel of ground otherwise paid for its
- * textures and runway markings, wherever it was.
+ * Move patches touching the padded airfield into their own draw. The rest
+ * can use a smaller shader without any runway textures or marking maths.
+ * Keep the order within each batch and reuse both arrays across frames.
  */
-export function showAirfieldFor(maps: AirfieldMaps, camera: Camera) {
-  const [x0, z0, width, height] = maps.bounds;
+export function splitAirfield(
+  bounds: AirfieldMaps["bounds"],
+  camera: Camera,
+  ground: DrawNode[],
+  airport: DrawNode[]
+) {
+  airport.length = 0;
+  const [x0, z0, width, height] = bounds;
 
   aerodrome.min.set(x0 - MARGIN, -100, z0 - MARGIN);
   aerodrome.max.set(x0 + width + MARGIN, 200, z0 + height + MARGIN);
@@ -198,7 +197,28 @@ export function showAirfieldFor(maps: AirfieldMaps, camera: Camera) {
     .invert()
     .premultiply(camera.projectionMatrix);
   frustum.setFromProjectionMatrix(viewProjection, camera.coordinateSystem);
-  maps.shown.value = frustum.intersectsBox(aerodrome) ? 1 : 0;
+
+  if (!frustum.intersectsBox(aerodrome)) return;
+
+  const { min, max } = aerodrome;
+  let kept = 0;
+
+  for (const patch of ground) {
+    const { originX, originZ, size } = patch;
+
+    if (
+      originX <= max.x &&
+      originZ <= max.z &&
+      originX + size >= min.x &&
+      originZ + size >= min.z
+    ) {
+      airport.push(patch);
+    } else {
+      ground[kept++] = patch;
+    }
+  }
+
+  ground.length = kept;
 }
 
 export function disposeAirfieldMaps(maps: AirfieldMaps) {
@@ -249,12 +269,7 @@ function line(distance, halfWidth: number) {
  * One end's markings. `t` runs from its threshold down the runway, `s` to
  * the right of a pilot landing there; `wt`, `ws` are their footprints.
  */
-function endMarkings(
-  { t, s, wt, ws },
-  displaced: number,
-  designators: Texture,
-  cell: number
-) {
+function endMarkings({ t, s, wt, ws, cell }, designators: Texture) {
   const side = abs(s);
   const halfWidth = RUNWAY.width / 2;
 
@@ -303,11 +318,13 @@ function endMarkings(
   );
 
   // Arrows down the displaced length, each a shaft and a head.
+  const south = RUNWAY.threshold34;
+  const north = RUNWAY.length - RUNWAY.threshold16;
   let arrows: any = float(0);
 
   for (
     let tip = -ARROW.tip;
-    tip - ARROW.head - ARROW.shaft > -displaced;
+    tip - ARROW.head - ARROW.shaft > -Math.max(south, north);
     tip -= ARROW.spacing
   ) {
     const back = tip - ARROW.head;
@@ -325,7 +342,15 @@ function endMarkings(
       box(s, -CENTRELINE.width, CENTRELINE.width, ws)
     );
 
-    arrows = arrows.add(head).add(shaft);
+    const start = back - ARROW.shaft;
+
+    if (start > -Math.min(south, north)) {
+      arrows = arrows.add(head).add(shaft);
+    } else {
+      const longer = north > south ? cell : float(1).sub(cell);
+
+      arrows = arrows.add(head.add(shaft).mul(longer));
+    }
   }
 
   return max(
@@ -340,47 +365,6 @@ function endMarkings(
  * markings, and a tone for the grass (mowing stripes).
  */
 export function shadeAirfield(
-  maps: AirfieldMaps,
-  { tile, world, tone }: { tile: any; world: any; tone: Texture }
-) {
-  // Branch on the whole terrain patch, never on an individual pixel.
-  // Every vertex (including skirts) carries the same origin and size, so
-  // neighbouring lanes used for derivatives take the same path. Allow
-  // the same filtering and stopway margin as the view test.
-  const [x, z, width, height] = maps.bounds;
-
-  const overlaps = tile.x
-    .lessThanEqual(x + width + MARGIN)
-    .and(tile.y.lessThanEqual(z + height + MARGIN))
-    .and(tile.x.add(tile.z).greaterThanEqual(x - MARGIN))
-    .and(tile.y.add(tile.z).greaterThanEqual(z - MARGIN));
-
-  const onTile = varying<"float">(overlaps.select(1, 0));
-
-  const shaded = Fn(() => {
-    const out = vec4(0, 0, 0, 1).toVar();
-
-    If(maps.shown.greaterThan(0).and(onTile.greaterThan(0)), () => {
-      const { field, paved, albedo, mowing } = shadeInView(maps, {
-        world,
-        tone,
-      });
-
-      out.assign(vec4(field, paved, albedo, mowing));
-    });
-
-    return out;
-  })().toVar();
-
-  return {
-    field: shaded.x,
-    paved: shaded.y,
-    albedo: shaded.z,
-    mowing: shaded.w,
-  };
-}
-
-function shadeInView(
   maps: AirfieldMaps,
   { world, tone }: { world: any; tone: Texture }
 ) {
@@ -460,19 +444,17 @@ function shadeInView(
     wc
   ).mul(stripes(a.sub(firstDash), period, 0, CENTRELINE.dash, dashes, wa));
 
-  const ends = max(
-    endMarkings(
-      { t: a.sub(RUNWAY.threshold34), s: c, wt: wa, ws: wc },
-      RUNWAY.threshold34,
-      maps.designators,
-      0
-    ),
-    endMarkings(
-      { t: float(RUNWAY.threshold16).sub(a), s: c.negate(), wt: wa, ws: wc },
-      RUNWAY.length - RUNWAY.threshold16,
-      maps.designators,
-      1
-    )
+  // The last touchdown stripe ends 623 m from each threshold, well
+  // short of halfway (906 m). Even a wide pixel covers at least as much
+  // of the nearer set as the farther one. Fold the runway at its centre
+  // and turn the number round for an approach from the north.
+  const south = a.sub(RUNWAY.threshold34);
+  const north = float(RUNWAY.threshold16).sub(a);
+  const cell = step(north, south);
+
+  const ends = endMarkings(
+    { t: min(south, north), s: mix(c, c.negate(), cell), wt: wa, ws: wc, cell },
+    maps.designators
   );
 
   // Worn where the tyres run.
@@ -517,5 +499,14 @@ function shadeInView(
     .mul(smoothstep(MOWING / 4, MOWING / 12, wc))
     .add(1);
 
-  return { field, paved, albedo, mowing };
+  // Finish the runway before the ground cover starts sampling, so those
+  // samples needn't stay live through all the marking calculations.
+  const shaded = vec4(field, paved, albedo, mowing).toVar();
+
+  return {
+    field: shaded.x,
+    paved: shaded.y,
+    albedo: shaded.z,
+    mowing: shaded.w,
+  };
 }

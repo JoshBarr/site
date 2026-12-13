@@ -57,7 +57,7 @@ export interface SurfaceMaps {
   detail: DataTexture;
   /** Its blotches (the alpha) alone, in red, filtered plainly. */
   tone: DataTexture;
-  airfield: AirfieldMaps;
+  airfield?: AirfieldMaps;
 }
 
 export function createLandcoverBounds() {
@@ -80,10 +80,13 @@ function canopySlope(sample, period: number, height: number) {
  */
 export function shadeSurface(
   { landcover, landcoverBounds, detail, tone, airfield }: SurfaceMaps,
-  { tile, world, height, normal, relief, building, kerb, cell }
+  { world, height, normal, relief, building, kerb, cell }
 ) {
   // The aerodrome is grass and paving, whatever the land cover map says.
-  const airport = shadeAirfield(airfield, { tile, world, tone });
+  const airport = airfield
+    ? shadeAirfield(airfield, { world, tone })
+    : { field: float(0), paved: float(0), albedo: float(0), mowing: float(1) };
+
   const open = float(1).sub(airport.field);
 
   // Blotches at two scales: break up edges and vary the tone. Each blends
