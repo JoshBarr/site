@@ -22,6 +22,7 @@ import { VIEW_PRIORITY } from "../frameOrder";
 import { devicePixelAngle } from "../landmarks/common";
 import { canMultiDraw, DrawList } from "../multiDraw";
 import { useRenderer } from "../renderer";
+import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
 import { cellSeen, intoCells, lookFrom } from "./cells";
 import { gridDims, gridGlow, gridLight } from "./energise";
@@ -209,6 +210,7 @@ export function Wires({
     const list = new DrawList(sorted.cells.length);
 
     list.attach(geometry);
+    precompileHidden(object);
 
     return {
       mesh: object,

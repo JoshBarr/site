@@ -70,6 +70,28 @@ describe("geometry pool", () => {
     expect(main.geometry.getAttribute("position").getX(7)).toBe(101);
   });
 
+  it("can fit a fixed set of pieces exactly without scanning the pool for sorting", () => {
+    const pool = new GeometryPool(
+      material(),
+      { position: 3, tone: 1 },
+      VIEWS,
+      true,
+      "portals",
+      9
+    );
+
+    pool.add(piece(1));
+    pool.add(piece(2));
+
+    for (const mesh of meshes(pool)) {
+      expect(mesh.geometry.getAttribute("position").count).toBe(9);
+      expect(mesh.geometry.boundingSphere).not.toBeNull();
+      expect(mesh.frustumCulled).toBe(false);
+    }
+
+    pool.dispose();
+  });
+
   it("draws in each view only what the layer asks, first of the opaque objects", () => {
     const pool = new GeometryPool(
       material(),

@@ -9,6 +9,7 @@ import { VIEW_PRIORITY } from "../frameOrder";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { canMultiDraw, DrawList, joinGeometries } from "../multiDraw";
 import { useRenderer } from "../renderer";
+import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
 import { type Cell, cellSeen, intoCells, lookFrom } from "./cells";
 import type { PlacedTower } from "./network";
@@ -164,10 +165,12 @@ export function Pylons({
     const list = new DrawList(draws.length);
 
     list.attach(geometry);
+    const pooled = mesh(geometry, "towers");
+    precompileHidden(pooled);
 
     return {
       material,
-      meshes: [mesh(geometry, "towers")],
+      meshes: [pooled],
       runs: [{ stands, towers: places }],
       squares: { list, draws },
     };

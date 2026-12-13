@@ -1,5 +1,5 @@
 // Fetches and decodes terrain tiles off the main thread.
-// Request: { id, url }
+// Request: { id, url, buffer? } (the last tile’s storage, if available)
 // Response: { id, heights: Uint8Array, ground: Uint8Array, roads: Uint8Array }
 //   | { id, error: string }
 //
@@ -13,12 +13,13 @@
 interface DecodeRequest {
   id: number;
   url: string;
+  buffer?: ArrayBuffer;
 }
 
 let canvas: OffscreenCanvas | null = null;
 let ctx: OffscreenCanvasRenderingContext2D | null = null;
 
-async function decode({ url }: DecodeRequest) {
+async function decode({ url, buffer }: DecodeRequest) {
   const response = await fetch(url);
 
   if (!response.ok) {
@@ -47,9 +48,13 @@ async function decode({ url }: DecodeRequest) {
   const rgba = ctx.getImageData(0, 0, width, height).data;
   // Square without streets, twice as tall with them.
   const samples = width * width;
-  const heights = new Uint8Array(samples * 2);
-  const ground = new Uint8Array(samples * 2);
-  const roads = new Uint8Array(samples).fill(255);
+  // All three views travel together. Overwrite every byte, including
+  // the road distances when the previous tile had streets and this one doesn't.
+  const bytes = samples * 5;
+  const data = buffer?.byteLength === bytes ? buffer : new ArrayBuffer(bytes);
+  const heights = new Uint8Array(data, 0, samples * 2);
+  const ground = new Uint8Array(data, samples * 2, samples * 2);
+  const roads = new Uint8Array(data, samples * 4, samples);
 
   for (let i = 0; i < samples; i++) {
     heights[i * 2] = rgba[i * 4];
@@ -62,6 +67,8 @@ async function decode({ url }: DecodeRequest) {
 
   if (height >= width * 2) {
     for (let i = 0; i < samples; i++) roads[i] = rgba[(samples + i) * 4];
+  } else {
+    roads.fill(255);
   }
 
   return { heights, ground, roads };
@@ -74,7 +81,7 @@ self.onmessage = async (event: MessageEvent<DecodeRequest>) => {
     const { heights, ground, roads } = await decode(event.data);
     self.postMessage(
       { id, heights, ground, roads },
-      { transfer: [heights.buffer, ground.buffer, roads.buffer] }
+      { transfer: [heights.buffer] }
     );
   } catch (e) {
     self.postMessage({ id, error: String(e) });

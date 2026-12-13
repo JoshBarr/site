@@ -177,8 +177,12 @@ function hash2(x: number, y: number, salt: number) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+// The 64 km terrain is only 1,024 chunks across. A numeric key avoids
+// making a string for every candidate in the camera's range every frame.
+const chunkKey = (cx: number, cz: number) => cx * 65536 + cz;
+
 interface Chunk {
-  key: string;
+  key: number;
   cx: number;
   cz: number;
   /** Terrain level its ground came from. */
@@ -294,13 +298,9 @@ const shadowFrustum = new Frustum();
 const projScreen = new Matrix4();
 const cameraPosition = new Vector3();
 
-function setBox(chunk: { cx: number; cz: number; minY: number; maxY: number }) {
-  box.min.set(chunk.cx * CHUNK - 2, chunk.minY - 2, chunk.cz * CHUNK - 2);
-  box.max.set(
-    (chunk.cx + 1) * CHUNK + 2,
-    chunk.maxY + 4,
-    (chunk.cz + 1) * CHUNK + 2
-  );
+function setBox(cx: number, cz: number, minY: number, maxY: number) {
+  box.min.set(cx * CHUNK - 2, minY - 2, cz * CHUNK - 2);
+  box.max.set((cx + 1) * CHUNK + 2, maxY + 4, (cz + 1) * CHUNK + 2);
 
   return box;
 }
@@ -362,7 +362,7 @@ function ShrubChunks({
 
     group.add(draws.object);
 
-    return { group, material, chunks: new Map<string, Chunk>(), draws };
+    return { group, material, chunks: new Map<number, Chunk>(), draws };
   }, [renderer]);
 
   useEffect(() => {
@@ -431,11 +431,14 @@ function ShrubChunks({
 
     for (let cz = r0; cz <= r1; cz++) {
       for (let cx = c0; cx <= c1; cx++) {
-        const key = `${cx}/${cz}`;
+        const key = chunkKey(cx, cz);
         const chunk = chunks.get(key);
 
         const distance = setBox(
-          chunk ?? { cx, cz, minY: ground - 50, maxY: ground + 50 }
+          cx,
+          cz,
+          chunk?.minY ?? ground - 50,
+          chunk?.maxY ?? ground + 50
         ).distanceToPoint(cameraPosition);
 
         const share = shrubShare(distance);
@@ -477,7 +480,7 @@ function ShrubChunks({
       built++;
     }
 
-    const all = [...chunks.values()];
+    const all = spent() ? [] : [...chunks.values()];
 
     for (let n = 0; n < Math.min(RECHECK, all.length) && !spent(); n++) {
       const chunk = all[(recheck.next + n) % all.length];
@@ -493,18 +496,22 @@ function ShrubChunks({
     recheck.next += RECHECK;
 
     // Let go of chunks well out of reach.
-    for (const [key, chunk] of chunks) {
-      const distance = setBox(chunk).distanceToPoint(cameraPosition);
+    for (const chunk of chunks.values()) {
+      const { cx, cz, minY, maxY } = chunk;
+
+      const distance = setBox(cx, cz, minY, maxY).distanceToPoint(
+        cameraPosition
+      );
 
       if (distance > reach * KEEP) {
         draws.remove(chunk);
-        chunks.delete(key);
+        chunks.delete(chunk.key);
       }
     }
   });
 
   function build(cx: number, cz: number) {
-    const key = `${cx}/${cz}`;
+    const key = chunkKey(cx, cz);
     const x = (cx + 0.5) * CHUNK;
     const z = (cz + 0.5) * CHUNK;
     const level = cache.levelAt(x, z);
@@ -534,10 +541,12 @@ function ShrubChunks({
 }
 
 /** Each shrub's place in its chunk's order, for the thinning. */
-function ranks(count: number) {
-  const out = new Float32Array(count);
-
-  for (let i = 0; i < count; i++) out[i] = (i + 0.5) / count;
+function ranks(
+  count: number,
+  out: Float32Array = new Float32Array(count),
+  start = 0
+) {
+  for (let i = 0; i < count; i++) out[start + i] = (i + 0.5) / count;
 
   return out;
 }
@@ -724,7 +733,7 @@ class PooledShrubs implements ShrubDraws {
     }
 
     this.shrubs.set(data, start * 4);
-    this.ranks.set(ranks(count), start);
+    ranks(count, this.ranks, start);
     this.shrubAttribute!.addUpdateRange(start * 4, count * 4);
     this.shrubAttribute!.needsUpdate = true;
     this.rankAttribute!.addUpdateRange(start, count);

@@ -4,6 +4,7 @@ import {
   IndirectStorageBufferAttribute,
   InstancedBufferGeometry,
   type Renderer,
+  Sphere,
 } from "three/webgpu";
 import { isWebGPU } from "./renderer";
 import { switchedOff } from "./stats";
@@ -50,6 +51,16 @@ export function canMultiDraw(renderer: Renderer) {
  * read about 0.25 ms dearer as one object, within what loads differ by.
  */
 export const POOLED_ORDER = -1;
+
+/**
+ * An opaque pool is culled by piece and sorted as a unit at the world
+ * origin. Three otherwise scans every position twice on the first draw of
+ * each pass, including hundreds of thousands of unused slots. The result
+ * would be stale as soon as another piece arrived.
+ */
+export function pooledBounds() {
+  return new Sphere(undefined, Infinity);
+}
 
 /**
  * Ranges of a buffer of `capacity` items, given out first fit and taken

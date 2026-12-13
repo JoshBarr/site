@@ -274,6 +274,27 @@ describe("precompiling what's not been drawn", () => {
     expect(precompiling()).toBe(false);
   });
 
+  it("lists a requested hidden mesh once and preserves later camera changes", async () => {
+    const { precompile, precompileHidden } = await load();
+    const scene = new Scene();
+    const [warm, cold] = [mesh(), mesh()];
+    warm.visible = cold.visible = false;
+    scene.add(warm, cold);
+    precompileHidden(warm);
+    const { pass, listed, finish } = fakePass(scene);
+    const swept = new WeakMap<Material, Set<string>>();
+    const done = precompile(renderer, pass, scene, swept);
+
+    expect(listed[0]).toEqual([{ mesh: warm, culled: false }]);
+    expect(warm.visible).toBe(false);
+    expect(warm.frustumCulled).toBe(true);
+    warm.visible = true;
+    finish();
+    expect(await done).toBe(1);
+    expect(warm.visible).toBe(true);
+    expect(await precompile(renderer, pass, scene, swept)).toBe(0);
+  });
+
   it("hands over only what's come since the last time", async () => {
     const { precompile } = await load();
     const scene = new Scene();

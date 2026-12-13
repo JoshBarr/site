@@ -26,6 +26,7 @@ import { addFocusSubjects } from "../lens";
 import { createModelMaterial } from "../models/lod";
 import { keepShrubsOff } from "../trees/Shrubs";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
+import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { velocity } from "../wind/estimate";
@@ -186,6 +187,9 @@ export function BucketFountain({
 
       return mesh;
     });
+
+    precompileHidden(simple);
+    precompileHidden(pools[1]);
 
     const [mirror] = looks;
 

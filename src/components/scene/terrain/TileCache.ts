@@ -92,13 +92,16 @@ export class TileCache {
   private maxInFlight: number;
   private disposed = false;
 
+  // One transferable buffer per in-flight tile at most. Keep it with
+  // the arrival until all three layers have been copied into the cache.
+  private spare: ArrayBuffer[] = [];
   private workers: Worker[] = [];
   private nextWorker = 0;
   private nextId = 0;
   private callbacks = new Map<
     number,
     (result: {
-      heights?: Uint8Array;
+      heights?: Uint8Array<ArrayBuffer>;
       ground?: Uint8Array;
       roads?: Uint8Array;
       error?: string;
@@ -391,6 +394,8 @@ export class TileCache {
     this.disposed = true;
 
     for (const worker of this.workers) worker.terminate();
+    this.spare.length = 0;
+    this.callbacks.clear();
     this.texture.dispose();
     this.ground.dispose();
     this.roads.dispose();
@@ -429,14 +434,17 @@ export class TileCache {
         apply: () => {
           landed();
 
-          if (!this.disposed) this.store(key, tile, heights, ground, roads);
+          if (this.disposed) return;
+          this.store(key, tile, heights, ground, roads);
+          this.spare.push(heights.buffer);
         },
       });
     });
 
     const worker = this.workers[this.nextWorker];
     this.nextWorker = (this.nextWorker + 1) % this.workers.length;
-    worker.postMessage({ id, url });
+    const buffer = this.spare.pop();
+    worker.postMessage({ id, url, buffer }, buffer ? [buffer] : []);
   }
 
   private store(

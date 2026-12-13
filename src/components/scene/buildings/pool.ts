@@ -11,7 +11,7 @@ import {
   REFLECTION_LAYER,
 } from "../environment";
 import { longFrames } from "../longFrames";
-import { DrawList, POOLED_ORDER, RangePool } from "../multiDraw";
+import { DrawList, POOLED_ORDER, pooledBounds, RangePool } from "../multiDraw";
 import { type BuildingData, EXTRA_SIZE } from "./decode";
 
 // Every building tile as one object a pass, not one a tile: each tile's
@@ -152,6 +152,7 @@ export class PooledBuildings {
       geometry.setAttribute("position", position);
       geometry.setAttribute("extra", extra);
       geometry.setIndex(index);
+      geometry.boundingSphere = pooledBounds();
 
       const mesh = new Mesh(geometry, this.material);
       mesh.layers.set(layer);
@@ -242,17 +243,22 @@ export class PooledBuildings {
     const { vertex, index: first } = taken;
 
     chunk.positions.set(position, vertex * 3);
-    chunk.position.addUpdateRange(vertex * 3, vertices * 3);
-    chunk.position.needsUpdate = true;
     chunk.extras.set(extra, vertex * EXTRA_SIZE);
-    chunk.extra.addUpdateRange(vertex * EXTRA_SIZE, vertices * EXTRA_SIZE);
-    chunk.extra.needsUpdate = true;
 
     // Keep the tile's local indices. The draw adds its base vertex, so even
     // a tile high in a quarter-million-vertex chunk can use 16-bit indices.
     chunk.indexArray.set(index, first);
-    chunk.index.addUpdateRange(first, indices);
-    chunk.index.needsUpdate = true;
+
+    // The first draw uploads the entire chunk. Three leaves any ranges
+    // queued before that upload for the next edit, resending those tiles.
+    if (chunk.sent) {
+      chunk.position.addUpdateRange(vertex * 3, vertices * 3);
+      chunk.position.needsUpdate = true;
+      chunk.extra.addUpdateRange(vertex * EXTRA_SIZE, vertices * EXTRA_SIZE);
+      chunk.extra.needsUpdate = true;
+      chunk.index.addUpdateRange(first, indices);
+      chunk.index.needsUpdate = true;
+    }
 
     return { chunk: at, vertex, vertices, index: first, indices };
   }

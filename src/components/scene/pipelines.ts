@@ -222,6 +222,17 @@ export function drawNothingInPrecompile(
   };
 }
 
+const pending = new WeakSet<Object3D>();
+
+/**
+ * Include this mesh in the next background sweep even when its layer has
+ * hidden it for distance or visibility. Use one small representative per
+ * shader, since Three also uploads its geometry during compilation.
+ */
+export function precompileHidden(object: Object3D) {
+  pending.add(object);
+}
+
 /** What a sweep changed in the scene to list it, to put back. */
 interface Listing {
   /** How many shaders it found that no sweep had. */
@@ -243,9 +254,17 @@ function listUnswept(
   const fresh = new Set<Material>();
   const stale = new Set<Material>();
   const culled: Object3D[] = [];
+  const revealed: Object3D[] = [];
   let count = 0;
 
   scene.traverseVisible((object) => {
+    // traverseVisible visits a parent before testing its children.
+    for (const child of object.children) {
+      if (!pending.delete(child) || child.visible) continue;
+      child.visible = true;
+      revealed.push(child);
+    }
+
     // SAFETY: meshes, lines, points and sprites have one; nothing else does.
     const { material } = object as { material?: Material | Material[] };
 
@@ -278,6 +297,8 @@ function listUnswept(
   return {
     fresh: count,
     restore: () => {
+      for (const object of revealed) object.visible = false;
+
       for (const object of culled) object.frustumCulled = true;
 
       for (const each of hidden) each.visible = true;
@@ -312,12 +333,18 @@ export async function precompile(
   sweeping++;
 
   try {
-    const done = scenePass.compileAsync(renderer);
+    // Restore once, immediately after listing. Visibility can change on
+    // every frame while the compilation promise is pending.
+    let done;
 
-    restore();
+    try {
+      done = scenePass.compileAsync(renderer);
+    } finally {
+      restore();
+    }
+
     await done;
   } finally {
-    restore();
     sweeping--;
   }
 

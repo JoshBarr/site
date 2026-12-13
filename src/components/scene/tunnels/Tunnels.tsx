@@ -21,6 +21,7 @@ import { skyBrightness } from "../environment";
 import { GeometryPool, viewFrustum } from "../geometryPool";
 import { canMultiDraw } from "../multiDraw";
 import { useRenderer } from "../renderer";
+import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
 import { TileIndex } from "../terrain/manifest";
 import { roadColor } from "../traffic/markings";
@@ -177,19 +178,31 @@ export function Bores({
 
     // The portals in view as one object (../geometryPool.ts; ?off=portalpool,
     // a mesh a chunk of them).
+    // All portals are known up front. Allocate only their vertices,
+    // especially for the cable car's handful of tunnel mouths.
+    const pieces = createPortals(bores);
+
+    const vertices = pieces.reduce(
+      (sum, { geometry }) => sum + geometry.getAttribute("position").count,
+      0
+    );
+
     const pool = new GeometryPool(
       materials.portal,
       { position: 3, normal: 3, color: 3, mark: 4 },
       [{ layer: 0, receiveShadow: true }],
       canMultiDraw(renderer) && !switchedOff("portalpool"),
-      "tunnel portals"
+      "tunnel portals",
+      vertices
     );
 
     group.add(pool.object);
 
-    const portals = createPortals(bores).flatMap(
-      ({ geometry }) => pool.add(geometry) ?? []
-    );
+    if (vertices && pool.object.children.length) {
+      precompileHidden(pool.object.children[0]);
+    }
+
+    const portals = pieces.flatMap(({ geometry }) => pool.add(geometry) ?? []);
 
     return { group, portals, pool, lining, materials };
   }, [bores, lined, renderer]);

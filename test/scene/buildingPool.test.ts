@@ -97,6 +97,30 @@ describe("pooled buildings", () => {
     expect(attribute(main, "extra")[5 * EXTRA_SIZE + 1]).toBe(2);
   });
 
+  it("uploads only new ranges after the first draw of a chunk", () => {
+    const pool = new PooledBuildings(new MeshBasicNodeMaterial(), true);
+    const first = pool.add(tile(4));
+    const { geometry } = on(pool, 0);
+    const position = geometry.getAttribute("position");
+
+    if (!(position instanceof BufferAttribute)) throw new Error("position");
+
+    for (const mesh of meshes(pool)) {
+      expect(mesh.geometry.boundingSphere).not.toBeNull();
+    }
+
+    expect(position.updateRanges).toEqual([]);
+    expect(geometry.index!.updateRanges).toEqual([]);
+
+    pool.begin();
+    pool.draw(first, { seen: true, mirrored: false, near: false, mid: false });
+    pool.end();
+    pool.add(tile(5));
+    expect(position.updateRanges).toEqual([{ start: 12, count: 15 }]);
+    expect(geometry.index!.updateRanges).toEqual([{ start: 6, count: 9 }]);
+    pool.dispose();
+  });
+
   it("uses a full base vertex in every pass even for a tile past vertex 65535", () => {
     const pool = new PooledBuildings(new MeshBasicNodeMaterial(), true);
     pool.add(tile(40000));

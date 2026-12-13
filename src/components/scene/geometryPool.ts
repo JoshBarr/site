@@ -10,7 +10,7 @@ import {
   Mesh,
 } from "three/webgpu";
 import { longFrames } from "./longFrames";
-import { DrawList, POOLED_ORDER, RangePool } from "./multiDraw";
+import { DrawList, POOLED_ORDER, pooledBounds, RangePool } from "./multiDraw";
 
 // Pieces of geometry that share a material (the road's chunks, a set of
 // tunnels' portals) drawn as one object a pass, not one a piece:
@@ -68,7 +68,8 @@ export class GeometryPool {
     private readonly layout: Record<string, number>,
     private readonly views: PoolView[],
     private readonly multiDraw: boolean,
-    name: string
+    name: string,
+    initialVertices = FIRST_VERTICES
   ) {
     this.object.name = name;
     this.object.matrixAutoUpdate = false;
@@ -88,7 +89,7 @@ export class GeometryPool {
       this.lists.push(new DrawList(MAX_DRAWS, false));
     }
 
-    this.resize(FIRST_VERTICES);
+    this.resize(initialVertices);
   }
 
   private dress(mesh: Mesh, { layer, castShadow, receiveShadow }: PoolView) {
@@ -130,6 +131,7 @@ export class GeometryPool {
         geometry.setAttribute(name, attribute);
       }
 
+      geometry.boundingSphere = pooledBounds();
       this.lists[v].attach(geometry);
       mesh.geometry = geometry;
       old.dispose();

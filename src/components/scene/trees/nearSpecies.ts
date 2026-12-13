@@ -11,6 +11,7 @@ import {
 } from "three/webgpu";
 import { sunDirection } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
+import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import {
@@ -363,6 +364,9 @@ export class NearSpecies {
         }
       }
     });
+
+    // All species share one material. Warm it with a low-detail model.
+    precompileHidden(this.buckets[DRAWN.length - 1].mesh);
   }
 
   shadows(on: boolean) {
