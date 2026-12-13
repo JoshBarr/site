@@ -1,0 +1,233 @@
+.viewer {
+  --ink: #242424;
+  --active: #343434;
+  --on-active: white;
+  accent-color: var(--active);
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: clamp(250px, 23vw, 370px) 1fr;
+  color: var(--ink);
+  background: #f7f7f7;
+  font-size: 15px;
+}
+.viewer aside {
+  display: flex;
+  flex-direction: column;
+  padding: 18px;
+  overflow: auto;
+}
+.viewer h1,
+.viewer h2 {
+  font-size: 32px;
+  line-height: 1.2;
+  margin: 4px 0 16px;
+  color: inherit;
+}
+.viewer h2 {
+  margin: 0;
+}
+.viewer small,
+.viewer span,
+.viewer figcaption {
+  font: 12px var(--font-mono);
+}
+.viewer button {
+  background: #ffffffa8;
+  color: var(--ink);
+  border: none;
+  padding: 9px 13px;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+}
+.viewer button:where(:hover) {
+  background: #e2e2e2;
+}
+.viewer button[aria-pressed="true"],
+.viewer ::selection {
+  background: var(--active);
+  color: var(--on-active);
+}
+.viewer :focus-visible {
+  outline: 2px solid var(--active);
+  outline-offset: 2px;
+}
+.viewer nav button:focus-visible {
+  outline-offset: -3px;
+  outline-color: currentColor;
+}
+.viewer nav button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 10px;
+  margin-bottom: 2px;
+}
+.viewer section {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+.viewer header,
+.viewer footer {
+  position: absolute;
+  left: 3%;
+  right: 3%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  z-index: 1;
+  pointer-events: none;
+}
+.viewer header {
+  top: 4%;
+}
+.viewer footer {
+  bottom: 4%;
+}
+.viewer header div,
+.viewer footer div,
+.viewer figcaption {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  pointer-events: auto;
+}
+.viewer header div:first-child {
+  flex-direction: column;
+  align-items: start;
+}
+.viewer figure {
+  margin: auto 0 0;
+  padding-top: 12px;
+}
+.viewer figcaption {
+  margin-top: 8px;
+}
+.viewer img {
+  width: 100%;
+  border-radius: 6px;
+  display: block;
+}
+@media (max-width: 760px) {
+  .viewer {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr 32%;
+  }
+  .viewer aside {
+    grid-row: 2;
+    padding: 12px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .viewer aside > small,
+  .viewer h1 {
+    display: none;
+  }
+  .viewer figure {
+    position: sticky;
+    top: 0;
+    padding: 0;
+    margin: 0;
+  }
+  .viewer nav button {
+    font-size: 13px;
+    padding: 6px;
+  }
+  .viewer footer small {
+    display: none;
+  }
+}
+@media (min-width: 761px) {
+  .viewer nav {
+    min-height: 120px;
+    overflow-y: auto;
+  }
+  .viewer figure img {
+    max-height: 23vh;
+    object-fit: contain;
+  }
+  .viewer figcaption button {
+    padding: 5px 10px;
+  }
+}
+.viewer h3 {
+  font: 12px var(--font-mono);
+  margin: 0 0 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: inherit;
+}
+@media (prefers-color-scheme: dark) {
+  .viewer {
+    --ink: #ededed;
+    --active: #d4d4d4;
+    --on-active: #202020;
+    color-scheme: dark;
+    background: #191919;
+  }
+  .viewer button {
+    background: #303030;
+  }
+  .viewer button:where(:hover) {
+    background: #505050;
+  }
+  .viewer aside {
+    border-right: 1px solid #424242;
+  }
+  .viewer small,
+  .viewer figcaption,
+  .viewer h3 {
+    color: #bfbfbf;
+  }
+}
+@media (min-width: 761px) and (max-height: 840px) {
+  .viewer nav button {
+    font-size: 14px;
+    line-height: 20px;
+    padding-block: 5px;
+  }
+  .viewer figure img {
+    max-height: 19vh;
+  }
+}
+.viewer .controls {
+  max-width: 415px;
+  flex-wrap: wrap;
+  justify-content: end;
+}
+.controls button:last-of-type {
+  margin-left: 6px;
+}
+.length {
+  flex-basis: 100%;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: end;
+  margin-top: 8px;
+  font: 13px var(--font-mono);
+}
+.length output {
+  width: 6ch;
+  text-align: right;
+}
+.length input {
+  width: min(240px, 56vw);
+}
+@media (max-width: 760px) {
+  .viewer .controls,
+  .length {
+    justify-content: start;
+  }
+  .viewer .controls button,
+  .viewer footer button {
+    font-size: 13px;
+    padding: 8px;
+  }
+}

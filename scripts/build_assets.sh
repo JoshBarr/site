@@ -23,6 +23,8 @@
 #              from their models (trees/impostor.ts) and compressed (needs
 #              basisu: brew install basis_universal). Not from data: run it
 #              when the models change (test/scene/impostorBake.test.ts says)
+#   ships      public/ships: ship impostors for the harbour and model browser.
+#              Run after changing the ship models or view layout.
 #   clouds     public/clouds/noise.bin: the clouds' tiling noise, baked
 #              (clouds/noiseGen.ts). Not from data: run it when the noise
 #              changes (test/scene/cloudNoiseBake.test.ts says)
@@ -101,7 +103,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic streets trees impostors clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
+ALL=(terrain traffic streets trees impostors ships clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -148,6 +150,7 @@ wants trees && run scrub "$PY" -I scripts/trees/build_trees.py scrub
 wants trees && run species-fetch "$PY" -I scripts/trees/build_species.py fetch
 wants trees && run species "$PY" -I scripts/trees/build_species.py
 wants impostors && run impostors npx jiti scripts/trees/bake_atlas.ts
+wants ships && run ships npx jiti scripts/vessels/bake.ts
 wants clouds && run clouds npx jiti scripts/clouds/bake_noise.ts
 wants landcover && run landcover "$PY" -I scripts/terrain/build_tiles.py landcover
 wants farland && run farland "$PY" -I scripts/farland/build_farland.py

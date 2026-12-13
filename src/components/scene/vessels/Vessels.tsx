@@ -4,6 +4,7 @@ import {
   AdditiveBlending,
   Color,
   Euler,
+  Frustum,
   Group,
   InstancedBufferAttribute,
   InstancedInterleavedBuffer,
@@ -13,6 +14,7 @@ import {
   MeshStandardNodeMaterial,
   NormalBlending,
   Quaternion,
+  Sphere,
   Sprite,
   SpriteNodeMaterial,
   Vector3,
@@ -38,7 +40,7 @@ import {
 import { LineSegments2 } from "three/examples/jsm/lines/webgpu/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { pixelAngle, random } from "../landmarks/common";
+import { pixelAngle } from "../landmarks/common";
 import { hazeTransmittance } from "../haze";
 import { TrailMaterial } from "../trailMaterial";
 import {
@@ -52,12 +54,24 @@ import {
   createWakeGeometry,
 } from "./geometry";
 import { TRAIL, TRAIL_GAP, UNDER_WAY } from "../../../lib/vessels";
-import { useVessels, Vessel } from "./useVessels";
+import { useVessels } from "./useVessels";
 import { sceneNow, useSeek } from "../clock";
 import { useShore } from "./shore";
-import { createShipModel, Kind, Lights, Point } from "./models";
-import { createModelMaterial, HIDDEN, isNear } from "../models/lod";
+import { hullFor } from "./hulls";
+import {
+  createShipModel,
+  Point,
+  CLOSE_PIXELS,
+  LOW_PIXELS,
+  MEDIUM_PIXELS,
+  modelKey,
+  type ShipSpec,
+} from "./models";
+import { shipMaterial } from "./shipMaterial";
+import { createModelMaterial, HIDDEN } from "../models/lod";
+import { createShipCards } from "./shipCards";
 import { send } from "../upload";
+import { viewFrustum } from "../geometryPool";
 import { switchedOff } from "../stats";
 import { Moored } from "./Moored";
 import { castsNearShadow } from "../landmarks/nearShadow";
@@ -165,190 +179,6 @@ const FUTURE = 1e9;
  */
 const BUILDS_PER_FRAME = 1;
 
-function kindOf(type: number): Kind {
-  if (type >= 60 && type < 70) return "passenger";
-
-  if (type >= 70 && type < 80) return "cargo";
-
-  if (type >= 80 && type < 90) return "tanker";
-
-  if (type === 31 || type === 32 || type === 52) return "tug";
-
-  if (type === 50) return "pilot";
-
-  if (type === 36) return "sailing";
-
-  if (type === 37) return "pleasure";
-
-  if (type === 30) return "fishing";
-
-  return "other";
-}
-
-/** Typical size when a ship hasn't reported its own, and its greys. */
-const KINDS: Record<
-  Kind,
-  { length: number; beam: number; hull: number; deck: number }
-> = {
-  passenger: { length: 30, beam: 9, hull: 0xe9e9e9, deck: 0xd8d8d8 },
-  cargo: { length: 160, beam: 27, hull: 0x383838, deck: 0x5e5e5e },
-  tanker: { length: 140, beam: 22, hull: 0x2a2a2a, deck: 0x6a6a6a },
-  tug: { length: 28, beam: 11, hull: 0x1f1f1f, deck: 0x8a8a8a },
-  pilot: { length: 16, beam: 5, hull: 0x2b2b2b, deck: 0x8a8a8a },
-  sailing: { length: 11, beam: 3.6, hull: 0xf0f0f0, deck: 0xcacaca },
-  pleasure: { length: 10, beam: 3.4, hull: 0xf0f0f0, deck: 0xe6e6e6 },
-  fishing: { length: 20, beam: 6, hull: 0x4a4a4a, deck: 0x7e7e7e },
-  other: { length: 15, beam: 5, hull: 0x3f3f3f, deck: 0x8a8a8a },
-};
-
-const WHITE = 0xf2f2f2;
-
-/** Container stacks, light to dark, so cargo ships still vary. */
-const CONTAINERS = [0x9a9a9a, 0x7a7a7a, 0x5c5c5c, 0x8a8a8a];
-
-/** A block on deck, from `from` to `to` of the length, bow (0) to stern (1). */
-interface Part {
-  from: number;
-  to: number;
-  /** Fraction of the beam. */
-  width: number;
-  height: number;
-  color: number;
-}
-
-interface Hull {
-  kind: Kind;
-  length: number;
-  beam: number;
-  /** Deck height above the water. */
-  freeboard: number;
-  /** Hull centre from the AIS antenna: metres forward, metres to starboard. */
-  offset: [number, number];
-  /** The antenna, 0 at the bow to 1 at the stern, if the ship says. */
-  antenna: number | null;
-  hull: number;
-  deck: number;
-  parts: Part[];
-  lights: Lights;
-  /** Radians, so a harbour of boats doesn't bob in step. */
-  phase: number;
-  /** How far through lighting-up its crew switch the lights on, 0..1. */
-  switchOn: number;
-}
-
-function lightsFor(
-  parts: Part[],
-  length: number,
-  beam: number,
-  freeboard: number
-): Lights {
-  const bridge = parts[0];
-  const tallest = parts.reduce((a, b) => (b.height > a.height ? b : a));
-  const top = freeboard + tallest.height + 0.3;
-
-  const side = (sign: number): Point => [
-    (sign * bridge.width * beam) / 2,
-    freeboard + bridge.height * 0.7,
-    (bridge.from - 0.5) * length,
-  ];
-
-  return {
-    masthead: [0, top, (tallest.from - 0.5) * length],
-    port: side(-1),
-    starboard: side(1),
-    stern: [0, freeboard + 0.3, length * 0.49],
-    anchor: [0, top, ((tallest.from + tallest.to) / 2 - 0.5) * length],
-  };
-}
-
-function partsFor(kind: Kind, length: number, mmsi: number): Part[] {
-  const block = (
-    from: number,
-    to: number,
-    width: number,
-    height: number,
-    color = WHITE
-  ) => ({ from, to, width, height, color });
-
-  switch (kind) {
-    case "passenger":
-      // Cook Strait ferries are mostly superstructure; harbour ferries less so.
-      return length >= 80
-        ? [block(0.1, 0.8, 0.92, length * 0.11)]
-        : [block(0.25, 0.8, 0.85, Math.max(2.5, length * 0.1))];
-    case "cargo":
-      return [
-        block(0.8, 0.93, 0.95, length * 0.13),
-        block(
-          0.12,
-          0.78,
-          0.9,
-          length * 0.04,
-          CONTAINERS[Math.floor(random(mmsi) * CONTAINERS.length)]
-        ),
-      ];
-    case "tanker":
-      return [block(0.82, 0.94, 0.95, length * 0.12)];
-    case "tug":
-      return [block(0.2, 0.5, 0.75, Math.max(3, length * 0.18))];
-    case "pilot":
-      return [block(0.25, 0.55, 0.75, Math.max(2, length * 0.16))];
-    case "sailing":
-      return [
-        block(0.35, 0.6, 0.5, Math.max(0.6, length * 0.05)),
-        // The mast.
-        block(0.3, 0.32, 0.04, length * 1.4, 0xdddddd),
-      ];
-    case "pleasure":
-      return [block(0.3, 0.65, 0.7, Math.max(1.2, length * 0.12))];
-    case "fishing":
-      return [block(0.2, 0.45, 0.8, Math.max(2.5, length * 0.15))];
-    default:
-      return [block(0.3, 0.6, 0.75, Math.max(2, length * 0.14))];
-  }
-}
-
-function hullFor({ mmsi, type, dimension }: Vessel): Hull {
-  const kind = kindOf(type);
-  const typical = KINDS[kind];
-  let length = typical.length;
-  let beam = typical.beam;
-  let offset: [number, number] = [0, 0];
-  let antenna: number | null = null;
-
-  if (dimension) {
-    const [bow, stern, port, starboard] = dimension;
-
-    // Some transponders are set up with nonsense; keep to plausible ships.
-    if (bow + stern <= 400 && port + starboard <= 70) {
-      length = Math.max(bow + stern, 3);
-      beam = Math.max(port + starboard, 1);
-      offset = [(bow - stern) / 2, (starboard - port) / 2];
-      antenna = bow + stern > 0 ? bow / (bow + stern) : null;
-    }
-  }
-
-  const freeboard =
-    length >= 80 ? Math.min(14, length * 0.065) : Math.max(0.8, length * 0.09);
-
-  const parts = partsFor(kind, length, mmsi);
-
-  return {
-    kind,
-    length,
-    beam,
-    freeboard,
-    offset,
-    antenna,
-    hull: typical.hull,
-    deck: typical.deck,
-    parts,
-    lights: lightsFor(parts, length, beam, freeboard),
-    phase: random(mmsi + 1) * 2 * Math.PI,
-    switchOn: random(mmsi + 2),
-  };
-}
-
 /** Where a ship is drawn: eased from report to report. */
 interface Track {
   time: number;
@@ -445,7 +275,8 @@ interface Detailed {
   /** What it was built for: rebuilt if the ship's size or name changes. */
   key: string;
   mesh: InstancedMesh;
-  lights: Lights;
+  low?: ReturnType<typeof createShipModel>;
+  full?: ReturnType<typeof createShipModel>;
 }
 
 /**
@@ -455,43 +286,50 @@ interface Detailed {
 function createDetailed() {
   const group = new Group();
   const { material, lit } = createModelMaterial({ roughness: 0.6 });
+  const closeMaterial = shipMaterial(lit);
   const models = new Map<number, Detailed>();
 
-  const keyOf = (vessel: Vessel, hull: Hull) =>
-    `${vessel.name}|${hull.length}|${hull.beam}|${hull.antenna}`;
-
   /** A ship's model, if it's built or there's time this frame to build it. */
-  const get = (vessel: Vessel, hull: Hull, budget: { builds: number }) => {
-    const key = keyOf(vessel, hull);
-    const model = models.get(vessel.mmsi);
+  const get = (spec: ShipSpec, budget: { builds: number }, pixels: number) => {
+    const key = modelKey(spec);
+    let model = models.get(spec.mmsi);
 
-    if (model?.key === key) return model;
+    if (model && model.key !== key) {
+      remove(spec.mmsi);
+      model = undefined;
+    }
 
-    if (budget.builds <= 0) return null;
-    budget.builds--;
+    const tier = pixels > MEDIUM_PIXELS ? "full" : "low";
+    let shape = model?.[tier];
 
-    if (model) remove(vessel.mmsi);
+    // Keep a loaded mesh on screen while the next tier is queued.
+    if (!shape && budget.builds > 0 && pixels > LOW_PIXELS) {
+      budget.builds--;
+      shape = createShipModel(spec, tier === "low");
 
-    const { geometry, lights } = createShipModel({
-      mmsi: vessel.mmsi,
-      name: vessel.name,
-      kind: hull.kind,
-      length: hull.length,
-      beam: hull.beam,
-      freeboard: hull.freeboard,
-      antenna: hull.antenna,
-    });
+      if (!model) {
+        const mesh = new InstancedMesh(shape.geometry, material, 1);
+        mesh.name = spec.name ?? String(spec.mmsi);
+        mesh.frustumCulled = false;
+        mesh.visible = false;
+        castsNearShadow(mesh);
+        group.add(mesh);
+        model = { key, mesh };
+        models.set(spec.mmsi, model);
+      }
 
-    const mesh = new InstancedMesh(geometry, material, 1);
-    mesh.name = vessel.name ?? String(vessel.mmsi);
-    mesh.frustumCulled = false;
-    mesh.visible = false;
-    castsNearShadow(mesh);
-    group.add(mesh);
-    const built = { key, mesh, lights };
-    models.set(vessel.mmsi, built);
+      model[tier] = shape;
+    }
 
-    return built;
+    shape ??= model?.low ?? model?.full;
+
+    if (!model || !shape) return null;
+    const close = pixels > CLOSE_PIXELS && shape === model.full;
+    model.mesh.geometry = shape.geometry;
+    model.mesh.material = close ? closeMaterial : material;
+    shape.geometry.setDrawRange(0, close ? Infinity : shape.mediumCount);
+
+    return { mesh: model.mesh, lights: shape.lights };
   };
 
   const remove = (mmsi: number) => {
@@ -499,7 +337,8 @@ function createDetailed() {
 
     if (!model) return;
     group.remove(model.mesh);
-    model.mesh.geometry.dispose();
+    model.low?.geometry.dispose();
+    model.full?.geometry.dispose();
     model.mesh.dispose();
     models.delete(mmsi);
   };
@@ -513,6 +352,7 @@ function createDetailed() {
 
   const dispose = () => {
     keep(new Set());
+    closeMaterial.dispose();
     material.dispose();
   };
 
@@ -667,6 +507,8 @@ function inArc(bearing: number, from: number, to: number) {
 }
 
 const matrix = new Matrix4();
+const frustum = new Frustum();
+const bounds = new Sphere();
 const ship = new Matrix4();
 const local = new Matrix4();
 const rotation = new Quaternion();
@@ -747,6 +589,15 @@ export function Vessels({
           {
             vessel,
             hull,
+            spec: {
+              mmsi: vessel.mmsi,
+              name: vessel.name,
+              kind: hull.kind,
+              length: hull.length,
+              beam: hull.beam,
+              freeboard: hull.freeboard,
+              antenna: hull.antenna,
+            },
             at,
             // How far it can reckon its way on before running aground.
             reach: underWay
@@ -768,6 +619,11 @@ export function Vessels({
       })
       .slice(0, MAX_VESSELS);
   }, [vessels, index, epoch, shore]);
+
+  // Keep the texture array proportional to the fleet rather than MAX_VESSELS.
+  const capacity = 2 ** Math.ceil(Math.log2(Math.max(8, ships.length)));
+  const cards = useMemo(() => createShipCards(capacity), [capacity]);
+  useEffect(() => () => cards.dispose(), [cards]);
 
   // Moored ships the AIS has: the generic boats leave their berths to them.
   const taken = useMemo(
@@ -850,7 +706,8 @@ export function Vessels({
     }
 
     detailed.keep(present);
-  }, [ships, meshes, detailed]);
+    cards.keep(present);
+  }, [ships, meshes, detailed, cards]);
 
   useEffect(() => {
     detailed.lit.value = lights;
@@ -875,7 +732,7 @@ export function Vessels({
     [meshes, trails, sprites, detailed]
   );
 
-  useFrame(({ camera, clock }, delta) => {
+  useFrame(({ camera, clock, viewport }, delta) => {
     if (!shore) return;
     const { hulls, parts, wakes } = meshes;
     const now = sceneNow();
@@ -890,6 +747,9 @@ export function Vessels({
     let lit = 0;
     const watched = followed("ship");
     spots.begin();
+    viewFrustum(camera, frustum);
+    cards.begin(lights);
+    let fallback = false;
     const budget = { builds: BUILDS_PER_FRAME };
     const shown = new Set<number>();
 
@@ -901,7 +761,7 @@ export function Vessels({
       lit++;
     };
 
-    ships.forEach(({ vessel, hull, at, reach, head }, i) => {
+    ships.forEach(({ vessel, hull, spec, at, reach, head }, i) => {
       const { course: reported } = vessel;
       const underWay = vessel.speed > UNDER_WAY && reported !== null;
       let track = tracks.current.get(vessel.mmsi);
@@ -1041,9 +901,28 @@ export function Vessels({
         scale.set(1, 1, 1)
       );
 
-      const model = isNear(length, camera.position.distanceTo(position))
-        ? detailed.get(vessel, hull, budget)
-        : null;
+      const distance = camera.position.distanceTo(position);
+
+      const pixels = length / (distance * pixelAngle.value);
+
+      // Leave room for masts and start fetching a little before the hull
+      // enters the frame. Offscreen contacts still update trails and wakes.
+      bounds.set(position, Math.max(length * 1.6, beam));
+
+      const inRange =
+        pixels > MEDIUM_PIXELS || frustum.intersectsSphere(bounds);
+
+      const card =
+        inRange && pixels <= LOW_PIXELS
+          ? cards.add(spec, ship, camera.position, pixels * viewport.dpr)
+          : null;
+
+      const model =
+        inRange && !card ? detailed.get(spec, budget, pixels) : null;
+
+      const simple = inRange && !card && !model;
+
+      if (simple) fallback = true;
 
       if (model) {
         model.mesh.setMatrixAt(0, ship);
@@ -1052,8 +931,9 @@ export function Vessels({
         shown.add(vessel.mmsi);
       }
 
-      matrix.multiplyMatrices(ship, local.makeScale(beam, freeboard, length));
-      hulls.setMatrixAt(i, model ? HIDDEN : matrix);
+      if (simple)
+        matrix.multiplyMatrices(ship, local.makeScale(beam, freeboard, length));
+      hulls.setMatrixAt(i, simple ? matrix : HIDDEN);
       spots.add(String(vessel.mmsi), cx, sea + heave + freeboard, cz, length);
 
       if (String(vessel.mmsi) === watched) {
@@ -1068,16 +948,18 @@ export function Vessels({
       }
 
       for (const { from, to, width, height } of hull.parts) {
+        if (!simple) {
+          parts.setMatrixAt(partCount++, HIDDEN);
+          continue;
+        }
+
         const aft = ((from + to) / 2 - 0.5) * length;
         local.compose(
           position.set(0, freeboard, aft),
           STILL,
           scale.set(width * beam, height, (to - from) * length)
         );
-        parts.setMatrixAt(
-          partCount++,
-          model ? HIDDEN : matrix.multiplyMatrices(ship, local)
-        );
+        parts.setMatrixAt(partCount++, matrix.multiplyMatrices(ship, local));
       }
 
       const on = lights > hull.switchOn ? 1 : 0;
@@ -1092,7 +974,7 @@ export function Vessels({
           dx * forward[0] + dz * forward[1]
         );
 
-        const at = model?.lights ?? hull.lights;
+        const at = model?.lights ?? card ?? hull.lights;
 
         if (underWay) {
           show(
@@ -1131,8 +1013,9 @@ export function Vessels({
       if (!shown.has(mmsi)) mesh.visible = false;
     }
 
-    hulls.count = ships.length;
-    parts.count = partCount;
+    cards.end();
+    hulls.count = fallback ? ships.length : 0;
+    parts.count = fallback ? partCount : 0;
     wakes.count = wakeCount;
 
     for (const mesh of [hulls, parts, wakes]) {
@@ -1150,6 +1033,7 @@ export function Vessels({
 
   return (
     <>
+      <primitive object={cards.group} name="ship impostors" />
       <primitive object={meshes.hulls} name="ships" />
       <primitive object={meshes.parts} />
       <primitive object={meshes.wakes} />

@@ -50,11 +50,4 @@ export function rotateZ(v, angle) {
   return vec3(v.x.mul(c).sub(v.y.mul(s)), v.x.mul(s).add(v.y.mul(c)), v.z);
 }
 
-/** Deterministic 0..1 values from an integer, for per-instance variety. */
-export function random(seed: number) {
-  let t = (seed + 0x6d2b79f5) | 0;
-  t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-}
+export { random } from "../random";

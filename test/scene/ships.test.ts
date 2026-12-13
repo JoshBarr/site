@@ -1,0 +1,291 @@
+import {
+  readPack,
+  ViewBlend,
+  views,
+  FRAME,
+  layerBytes,
+  frameSize,
+} from "../../src/components/scene/vessels/shipBake";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { Vector3 } from "three/webgpu";
+import {
+  designs,
+  designForCard,
+} from "../../src/components/scene/vessels/shipDesigns";
+import { bakeView } from "../../scripts/vessels/raster";
+import type { Point } from "../../src/components/scene/vessels/models";
+import { describe, expect, it } from "vitest";
+import {
+  fleet,
+  harbourShip,
+} from "../../src/components/scene/vessels/harbourShips";
+import { hullFor } from "../../src/components/scene/vessels/hulls";
+import { createShipModel } from "../../src/components/scene/vessels/models";
+
+describe("Wellington ships", () => {
+  it.each(fleet)(
+    "builds four ranges for $name without AIS dimensions",
+    ({ name, length, beam }) => {
+      const vessel = { name, mmsi: 512000001, type: 0, dimension: null };
+      const hull = hullFor(vessel);
+      expect(hull).toMatchObject({ length, beam });
+      expect(hull.parts.length).toBeLessThanOrEqual(2);
+
+      const { geometry, lights, mediumCount } = createShipModel({
+        ...hull,
+        ...vessel,
+      });
+
+      const count = geometry.attributes.position.count;
+      expect(mediumCount % 3).toBe(0);
+      expect(mediumCount).toBeGreaterThan(0);
+      expect(mediumCount).toBeLessThan(count);
+
+      for (const attribute of Object.values(geometry.attributes)) {
+        expect(attribute.count).toBe(count);
+        expect(attribute.array.every(Number.isFinite)).toBe(true);
+      }
+
+      expect(Object.values(lights).flat().every(Number.isFinite)).toBe(true);
+      geometry.dispose();
+    }
+  );
+
+  it.each(designs)(
+    "retains the lights and silhouette on the low mesh for $id",
+    (spec) => {
+      const low = createShipModel(spec, true);
+      const full = createShipModel(spec);
+      expect(low.lights).toEqual(full.lights);
+      expect(low.geometry.attributes.position.count).toBeLessThan(
+        full.mediumCount
+      );
+      expect(low.geometry.attributes.finish).toBeUndefined();
+      low.geometry.computeBoundingBox();
+      const box = low.geometry.boundingBox!;
+      expect(box.min.z).toBeLessThanOrEqual(-spec.length * 0.49);
+      expect(box.max.z).toBeGreaterThanOrEqual(spec.length * 0.49);
+      expect(box.max.y).toBeGreaterThan(spec.freeboard);
+      low.geometry.dispose();
+      full.geometry.dispose();
+    }
+  );
+
+  it("keeps ship paint, glazing, cabin glow and fallback colours neutral", () => {
+    const designs = [
+      ...fleet.map(({ name }) => ({ name, type: 0, length: 0 })),
+      ...[0, 30, 36, 37, 50, 52, 60, 70, 80].map((type) => ({
+        name: null,
+        type,
+        length: 0,
+      })),
+      { name: null, type: 60, length: 170 },
+      { name: "MSC TEST", type: 70, length: 160 },
+    ];
+
+    for (const { name, type, length } of designs) {
+      const spec = { name, type, mmsi: 512000001 };
+
+      const hull = hullFor({
+        ...spec,
+        dimension: length ? [30, length - 30, 12, 12] : null,
+      });
+
+      const label = name ?? hull.kind;
+
+      for (const hex of [
+        hull.hull,
+        hull.deck,
+        ...hull.parts.map((part) => part.color),
+      ]) {
+        expect(hex, label).toBe((hex & 255) * 0x010101);
+      }
+
+      const { geometry } = createShipModel({ ...spec, ...hull });
+
+      for (const channel of ["color", "glow"]) {
+        const rgb = geometry.attributes[channel].array;
+        const tinted = rgb.findIndex((value, i) => value !== rgb[i - (i % 3)]);
+        expect(tinted, label + " " + channel).toBe(-1);
+      }
+
+      geometry.dispose();
+    }
+  });
+
+  it.each([
+    ["Hikitia", 3],
+    ["Kaitaki", 2],
+    ["Tapuhi", 2],
+    ["Ika Rere", 1],
+  ] as const)("uses the appropriate hull finish for %s", (name, profile) => {
+    const spec = { ...harbourShip(name)!, antenna: null, mmsi: 512000001 };
+    const { geometry } = createShipModel(spec);
+    const { finish } = geometry.attributes;
+    const skins = new Set<number>();
+
+    for (let i = 0; i < finish.count; i++) skins.add(finish.getZ(i));
+    expect(skins).toEqual(new Set([0, profile]));
+    geometry.dispose();
+  });
+
+  it("recognises AIS spelling and keeps reported antenna offsets", () => {
+    expect(harbourShip("MV KAIARAHI")?.name).toBe("Kaiārahi");
+    expect(harbourShip("MD TAPUHI")?.name).toBe("Tapuhi");
+    expect(harbourShip("IKA-RERE")?.name).toBe("Ika Rere");
+    expect(
+      hullFor({
+        name: "MV LIVIA",
+        mmsi: 1,
+        type: 70,
+        dimension: [36, 151, 12, 14],
+      })
+    ).toMatchObject({
+      kind: "passenger",
+      length: 187,
+      beam: 26,
+      offset: [-57.5, 1],
+    });
+  });
+});
+
+describe("ship impostors", () => {
+  it.each(fleet)("bakes $name from the bow, side and overhead", (ship) => {
+    const spec = { ...ship, antenna: null, mmsi: 512000001 };
+    const { geometry } = createShipModel(spec);
+
+    const angles: Point[] = [
+      [0, 0, -1],
+      [-1, 0, 0],
+      [0, 1, 0],
+    ];
+
+    for (const direction of angles) {
+      const { pixels, span } = bakeView(geometry, direction, FRAME);
+
+      expect(span).toBeGreaterThanOrEqual(ship.length);
+      expect(pixels.byteLength).toBe(layerBytes(FRAME));
+
+      let covered = 0,
+        maxDepth = 0;
+
+      for (let p = layerBytes(FRAME) / 2; p < layerBytes(FRAME); p += 4) {
+        if (!pixels[p + 2]) continue;
+        covered++;
+        maxDepth = Math.max(maxDepth, pixels[p]);
+      }
+
+      expect(covered).toBeGreaterThan(20);
+      expect(maxDepth).toBeGreaterThan(128);
+    }
+
+    geometry.dispose();
+  });
+});
+
+describe("impostor resolution", () => {
+  it.each([
+    [12, 1, 64],
+    [12, 2, 128],
+    [30, 1, 128],
+    [30, 1.5, 128],
+    [31, 1.5, 256],
+    [100, 1, 256],
+    [100, 1.5, 256],
+  ])("chooses a bake for %i CSS pixels at %f×", (css, dpr, expected) => {
+    expect(frameSize(css * dpr)).toBe(expected);
+  });
+  it.each(designs)("matches the pre-baked views of $id", async (spec) => {
+    expect(designForCard(spec)).toBe(spec);
+    const { geometry, lights } = createShipModel(spec);
+    const { position, color, glow } = geometry.attributes;
+
+    const source = createHash("sha256")
+      .update(position.array)
+      .update(color.array)
+      .update(glow.array)
+      .digest("hex");
+
+    for (const size of [64, 128, 256] as const) {
+      const bytes = readFileSync(`public/ships/${spec.id}-${size}.bin`);
+
+      const pack = await readPack(
+        async (start, end) =>
+          Uint8Array.from(bytes.subarray(start, end)).buffer,
+        size
+      );
+
+      expect(pack.frame.source, "run npm run build:assets -- ships").toBe(
+        source
+      );
+      expect(pack.frame.lights).toEqual(lights);
+
+      const { indices, weights } = views[size].blend(
+        new Vector3(-1, 0, 0),
+        new ViewBlend()
+      );
+
+      const index = indices[weights.indexOf(Math.max(...weights))];
+      const pixels = await pack.image(index);
+      const reference = bakeView(geometry, views[size].directions[index], size);
+      expect(Buffer.from(pixels).equals(Buffer.from(reference.pixels))).toBe(
+        true
+      );
+    }
+
+    geometry.dispose();
+  });
+
+  it("blends continuously across azimuth and elevation boundaries", () => {
+    for (const layout of Object.values(views)) {
+      function shares(az: number, tilt: number) {
+        const toward = new Vector3(
+          Math.sin(az) * Math.cos(tilt),
+          Math.sin(tilt),
+          Math.cos(az) * Math.cos(tilt)
+        );
+
+        const { indices, weights } = layout.blend(toward, new ViewBlend());
+        const result = new Float64Array(layout.directions.length);
+        indices.forEach((i, k) => {
+          result[i] += weights[k];
+        });
+
+        return result;
+      }
+
+      for (const [x, y, z] of layout.directions) {
+        const a = Math.atan2(x, z),
+          b = Math.asin(y);
+
+        const before = shares(a - 1e-7, b - 1e-7),
+          after = shares(a + 1e-7, b + 1e-7);
+
+        expect(
+          before.every((weight, i) => Math.abs(weight - after[i]) < 0.00001)
+        ).toBe(true);
+      }
+
+      const mid = shares(0.11, 0.05);
+      expect(mid.filter((w) => w > 0)).toHaveLength(4);
+      expect(mid.reduce((a, b) => a + b)).toBeCloseTo(1, 10);
+    }
+  });
+  it("finds every baked view including the pole and azimuth wrap", () => {
+    for (const layout of Object.values(views)) {
+      layout.directions.forEach((direction, index) => {
+        const { indices, weights } = layout.blend(
+          new Vector3(...direction),
+          new ViewBlend()
+        );
+
+        let share = 0;
+        indices.forEach((i, k) => {
+          if (i === index) share += weights[k];
+        });
+        expect(share).toBeCloseTo(1, 9);
+      });
+    }
+  });
+});
