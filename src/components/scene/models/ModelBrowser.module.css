@@ -247,3 +247,27 @@
 .viewer nav h3 {
   margin-top: 12px;
 }
+
+.filter {
+  position: sticky;
+  top: 0;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 6px;
+  background: inherit;
+  color: inherit;
+  padding: 8px;
+  font: inherit;
+}
+.viewer nav {
+  background: inherit;
+}
+.viewer aside {
+  background: inherit;
+}
+
+.viewer header a {
+  color: inherit;
+  text-underline-offset: 3px;
+}

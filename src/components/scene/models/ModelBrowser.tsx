@@ -13,6 +13,8 @@ type Level = (typeof levels)[number];
 export interface PreviewModel {
   name: string;
   reference: string;
+  search?: string;
+  code?: string;
   length: number;
   width: number;
   centre: number;
@@ -23,6 +25,9 @@ export interface PreviewModel {
   airborne?: boolean;
   retracts?: boolean;
   registrations?: string[];
+  variants?: PreviewModel[];
+  sharedWith?: string;
+  drawing?: { name: string; url: string };
   build: (
     level: Level,
     gear: boolean,
@@ -32,6 +37,20 @@ export interface PreviewModel {
     draw: (wire: boolean, pixels?: number) => ReactNode;
     dispose?: () => void;
   };
+}
+
+const normalize = (s: string) =>
+  s
+    .normalize("NFD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+
+function exactVariant(entry: PreviewModel, term: string) {
+  if (!term) return -1;
+
+  return (
+    entry.variants?.findIndex((v) => v.code && normalize(v.code) === term) ?? -1
+  );
 }
 
 const categories = [
@@ -79,11 +98,18 @@ function Frame({
 }
 
 export default function ModelBrowser({ photos }: { photos: string[] }) {
-  const [item, setItem] = useState(categories[0].items[0]);
+  const [selected, setSelected] = useState(categories[0].items[0]);
   const [level, setLevel] = useState<Level>("Close");
   const [registration, setRegistration] = useState(0);
+  const item = selected.variants?.[registration] ?? selected;
+
+  const choices =
+    selected.variants?.map((v) => v.name) ?? selected.registrations;
+
   const [gear, setGear] = useState(false);
   const [wire, setWire] = useState(false);
+  const [query, setQuery] = useState("");
+
   const [photo, setPhoto] = useState(0);
   const [reset, setReset] = useState(0);
   const [view, setView] = useState<"orbit" | "side" | "top">("orbit");
@@ -128,6 +154,24 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
     .toLowerCase()
     .replaceAll(" ", "-");
 
+  const term = normalize(query);
+
+  const matches = categories.flatMap(({ name, items }) => {
+    const filtered = items.filter((entry) =>
+      normalize(entry.name + " " + (entry.search ?? "")).includes(term)
+    );
+
+    // Match ICAO codes before substrings such as C130 inside EC130.
+    if (term) {
+      const exact = (entry: PreviewModel) =>
+        normalize(entry.code ?? "") === term || exactVariant(entry, term) >= 0;
+
+      filtered.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+    }
+
+    return filtered.length ? [{ name, items: filtered }] : [];
+  });
+
   const references = photos.filter((file) => file.toLowerCase().includes(slug));
 
   return (
@@ -136,22 +180,51 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
         <small>Wellington Harbour</small>
         <h1>Models</h1>
         <nav>
-          {categories.map(({ name, items }) => (
+          <input
+            className={styles.filter}
+            type="search"
+            aria-label="Filter models"
+            placeholder="Name, type or registration"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {!matches.length && <p>No matching models</p>}
+          {matches.map(({ name, items }) => (
             <div key={name}>
               <h3>{name}</h3>
               {items.map((entry) => (
                 <button
                   key={entry.name}
-                  aria-pressed={entry === item}
+                  aria-pressed={entry === selected}
                   onClick={() => {
-                    setItem(entry);
+                    setSelected(entry);
                     setPhoto(0);
                     setGear(false);
-                    setRegistration(0);
+
+                    const exact = exactVariant(entry, term);
+
+                    const index =
+                      exact >= 0
+                        ? exact
+                        : entry.variants
+                          ? entry.variants.findIndex((variant) =>
+                              normalize(
+                                variant.name + " " + (variant.search ?? "")
+                              ).includes(term)
+                            )
+                          : entry.registrations?.findIndex((code) =>
+                              normalize(code).includes(term)
+                            );
+
+                    setRegistration(Math.max(0, index ?? 0));
                   }}
                 >
                   {entry.name}
-                  <span>{entry.length} m</span>
+                  <span>
+                    {entry.variants
+                      ? entry.variants.length + " variants"
+                      : entry.length + " m"}
+                  </span>
                 </button>
               ))}
             </div>
@@ -189,6 +262,18 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
               {item.length} × {item.width} m ·{" "}
               {model.triangles.toLocaleString("en-NZ")} triangles
             </small>
+            {item.sharedWith && <small>Shared with {item.sharedWith}</small>}
+            {item.drawing && (
+              <small>
+                <a
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  href={item.drawing.url}
+                >
+                  {item.drawing.name} drawing ↗
+                </a>
+              </small>
+            )}
             {bake && (
               <small>
                 {bake.size} × {bake.size} · {bake.views} baked views
@@ -308,13 +393,16 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
             {item.thresholds.join(" / ")} px
           </small>
           <div>
-            {item.registrations && (
+            {choices && (
               <select
-                aria-label="Registration"
+                aria-label={selected.variants ? "Variant" : "Registration"}
                 value={registration}
-                onChange={(e) => setRegistration(Number(e.target.value))}
+                onChange={(e) => {
+                  setRegistration(Number(e.target.value));
+                  setPhoto(0);
+                }}
               >
-                {item.registrations.map((reg, i) => (
+                {choices.map((reg, i) => (
                   <option key={reg} value={i}>
                     {reg}
                   </option>

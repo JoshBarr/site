@@ -1,8 +1,22 @@
+import {
+  WHITE,
+  WING,
+  EDGE,
+  ALLOY,
+  DARK,
+  fin,
+  flyingSurface,
+  wheels,
+  type Chord,
+} from "./aircraftParts";
+import { trainer } from "./trainers";
+import { visitingAircraft } from "./visitingAircraft";
 import { rotorcraft } from "./rotorcraft";
 import { BufferAttribute, Vector3 } from "three/webgpu";
 import { ModelBuilder, type Vec } from "../models/builder";
 import {
   paintPanel,
+  isTrainer,
   registrationPanel,
   paintAtlas,
   fleet,
@@ -13,12 +27,6 @@ import {
 // Sections in thousandths of the length, nose at zero, tail at 1000.
 // Each is [station, half-width, centre height, optional half-height].
 export type Section = [number, number, number, number?];
-
-const WHITE = 0xeeeeee,
-  WING = 0xcacaca,
-  EDGE = 0xaaaaaa,
-  ALLOY = 0x777777,
-  DARK = 0x242424;
 
 type PaintSurface = "body" | "nacelle" | "fin" | "winglet";
 
@@ -163,118 +171,6 @@ export class AirframeBuilder extends ModelBuilder {
     geometry.scale(0.001, 0.001, 0.001);
 
     return geometry;
-  }
-}
-
-type Chord = [number, number, number, number, number]; // span, height, front, back, thickness
-
-function flyingSurface(
-  b: AirframeBuilder,
-  sections: Chord[],
-  tone = WING,
-  leadingEdge = EDGE
-) {
-  for (const side of [-1, 1]) {
-    const rings = sections.map(([x, y, front, back, t]) => {
-      const at = (u: number, h: number): Vec => [
-        side * x,
-        y + h * t,
-        front + (back - front) * u,
-      ];
-
-      return b.medium
-        ? [
-            at(0, 0),
-            at(0.035, 0.28),
-            at(0.24, 0.65),
-            at(0.65, 0.42),
-            at(1, 0),
-            at(0.64, -0.22),
-            at(0.2, -0.35),
-          ]
-        : [at(0, 0), at(0.25, 0.55), at(1, 0), at(0.25, -0.35)];
-    });
-
-    b.use(tone).loft(rings);
-
-    if (!b.close) continue;
-
-    for (let i = 1; i < rings.length; i++) {
-      const p = rings[i - 1],
-        q = rings[i];
-
-      const strip = (a: Vec, c: Vec, f: number): Vec => [
-        a[0],
-        a[1] + (c[1] - a[1]) * f + 0.22,
-        a[2] + (c[2] - a[2]) * f,
-      ];
-
-      // Keep the reference below this panel, even on wings with dihedral.
-      const inside: Vec = [q[0][0], q[0][1] - 30, q[0][2]];
-
-      for (const [start, amount, width] of [
-        [1, 0.04, 0.16],
-        [3, 0.21, 0.016],
-      ]) {
-        const edge = (s: Vec[], f: number) => strip(s[start], s[start + 1], f);
-        b.use(start === 1 ? leadingEdge : ALLOY).quad(
-          inside,
-          edge(p, amount),
-          edge(q, amount),
-          edge(q, amount + width),
-          edge(p, amount + width)
-        );
-      }
-    }
-  }
-}
-
-function fin(
-  b: AirframeBuilder,
-  points: [number, number][],
-  width: number,
-  x = 0
-) {
-  b.painted(
-    () =>
-      b.slab(
-        points.map(([z, y]): Vec => [x - width / 2, y, z]),
-        [width, 0, 0]
-      ),
-    "fin"
-  );
-}
-
-function wheels(
-  b: AirframeBuilder,
-  x: number,
-  z: number,
-  top: number,
-  r: number,
-  spread: number,
-  single = false
-) {
-  const y = -fleet[b.id].ride * 1000 + r;
-  const at: Vec = [x, y, z];
-  const from: Vec = [spread, top, z - 4];
-  b.sides = b.close ? 14 : b.medium ? 8 : 5;
-  b.use(EDGE).cylinder(from, at, r * 0.2);
-
-  if (b.close)
-    b.use(ALLOY).cylinder([spread, top, z + 16], [x, y + 6, z], r * 0.11);
-
-  for (const side of single ? [1] : [-1, 1]) {
-    const axle = (d: number): Vec => [
-      x + side * r * (d - (single ? 0.43 : 0)),
-      y,
-      z,
-    ];
-
-    b.use(DARK).cylinder(axle(0.13), axle(0.73), r);
-
-    if (b.medium) b.use(EDGE).cylinder(axle(0.09), axle(0.77), r * 0.5);
-
-    if (b.close) b.use(ALLOY).cylinder(axle(0.08), axle(0.79), r * 0.24);
   }
 }
 
@@ -1024,6 +920,11 @@ function kingAir(b: AirframeBuilder, gear: boolean) {
 }
 
 function caravan(b: AirframeBuilder) {
+  // The 208 has one fewer cabin bay than the stretched 208B. Preserve
+  // the real wing span, cabin cross section, wheel track and prop diameter.
+  const short = b.id === "C208";
+  const k = fleet.caravan.length / fleet[b.id].length;
+
   const sections: Section[] = [
     [46, 30, -22, 26],
     [60, 42, -21, 32],
@@ -1048,7 +949,11 @@ function caravan(b: AirframeBuilder) {
     return Array.from({ length: n }, (_, i) => {
       const a = ((i + 0.5) * 2 * Math.PI) / n;
 
-      return [w * corner(Math.cos(a)), y + h * corner(Math.sin(a)), z];
+      return [
+        k * w * corner(Math.cos(a)),
+        k * (y + h * corner(Math.sin(a))),
+        z,
+      ];
     });
   };
 
@@ -1065,8 +970,8 @@ function caravan(b: AirframeBuilder) {
   b.use(ALLOY).shell([
     [0, 1, -22],
     [18, 12, -22],
-    [39, 17, -22],
-    [51, 17, -22],
+    [39 * k, 17 * k, -22 * k],
+    [51 * k, 17 * k, -22 * k],
   ]);
 
   const pod: Section[] = [
@@ -1080,21 +985,21 @@ function caravan(b: AirframeBuilder) {
 
   b.smooth(() => b.use(0x999999).loft(pod.map(outline)));
   flyingSurface(b, [
-    [0, 58, 320, 478, 27],
-    [351, 73, 335, 465, 20],
-    [627, 87, 352, 449, 12],
+    [0, 58 * k, 320, 320 + 158 * k, 27 * k],
+    [351 * k, 73 * k, 335, 335 + 130 * k, 20 * k],
+    [627 * k, 87 * k, 352, 352 + 97 * k, 12 * k],
   ]);
   flyingSurface(b, [
-    [0, 35, 859, 998, 15],
-    [248, 38, 891, 984, 7],
+    [0, 35 * k, 998 - 139 * k, 998, 15 * k],
+    [248 * k, 38 * k, 984 - 93 * k, 984, 7 * k],
   ]);
   fin(
     b,
     [
       [701, 46],
       [881, 92],
-      [947, 218],
-      [998, 218],
+      [short ? 940 : 947, 218 * k],
+      [998, 218 * k],
       [995, 26],
     ],
     17
@@ -1108,8 +1013,12 @@ function caravan(b: AirframeBuilder) {
   }
 
   for (const side of [-1, 1]) {
-    b.use(WING).cylinder([side * 57, -41, 372], [side * 284, 71, 435], 6);
-    wheels(b, side * 139, 469, -46, 25, side * 57, true);
+    b.use(WING).cylinder(
+      [side * 57 * k, -41 * k, 372],
+      [side * 284 * k, 71 * k, 435],
+      6 * k
+    );
+    wheels(b, side * 139 * k, 469, -46 * k, 25 * k, side * 57 * k, true);
 
     if (!b.close) continue;
     b.use(EDGE).shell(
@@ -1132,7 +1041,7 @@ function caravan(b: AirframeBuilder) {
     );
   }
 
-  wheels(b, 0, 101, -47, 20, 0, true);
+  wheels(b, 0, 101 * k, -47 * k, 20 * k, 0, true);
 }
 
 export function createAircraft(
@@ -1159,11 +1068,21 @@ export function createAircraft(
     case "kingAir":
       kingAir(b, down);
       break;
+    case "C208":
     case "caravan":
       caravan(b);
       break;
-    default:
+    case "iwn":
+    case "rescue":
       rotorcraft(b);
+      break;
+    case "tomahawk":
+    case "skyhawk":
+      trainer(b, down);
+      break;
+    default:
+      if (isTrainer(id)) trainer(b, down);
+      else visitingAircraft(b, id, down);
   }
 
   return b.build();

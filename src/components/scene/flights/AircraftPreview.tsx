@@ -10,19 +10,32 @@ import { aircraftMaterial, PAINT_URL } from "./aircraftMaterial";
 import {
   aircraftThresholds,
   designIds,
+  trainerFamily,
+  isVisitor,
+  sharedTypes,
   fleet,
   registrations,
   type DesignId,
 } from "./fleet";
+import { examples } from "./visitorDrawings";
+import { visitors, exemplars } from "./visitors";
 import { createRotorGeometry, type Rotor } from "./geometry";
 import type { PreviewModel } from "../models/ModelBrowser";
 
-function Body({ geometry, wire }: { geometry: BufferGeometry; wire: boolean }) {
+function Body({
+  geometry,
+  wire,
+  neutral,
+}: {
+  geometry: BufferGeometry;
+  wire: boolean;
+  neutral: boolean;
+}) {
   const map = useLoader(TextureLoader, PAINT_URL);
 
   const material = useMemo(
-    () => aircraftMaterial(map, undefined, "reference"),
-    [map]
+    () => aircraftMaterial(map, undefined, neutral ? "neutral" : "reference"),
+    [map, neutral]
   );
 
   useEffect(() => () => material.dispose(), [material]);
@@ -34,13 +47,67 @@ function Body({ geometry, wire }: { geometry: BufferGeometry; wire: boolean }) {
   );
 }
 
-function preview(id: DesignId): PreviewModel {
+function preview(id: DesignId, neutral = false): PreviewModel {
   const design = fleet[id];
   const { name, length, span, reference, rotors, retracts } = design;
-  const helicopter = id === "iwn" || id === "rescue";
+  const helicopter = rotors[0]?.axis === "y";
+
+  const aliases = Array.from(sharedTypes).flatMap(([type, [design]]) =>
+    id === design && (id !== "a320" || neutral) ? [type] : []
+  );
 
   return {
-    name,
+    drawing: isVisitor(id)
+      ? {
+          url: examples[visitors[id].family].drawing,
+          name: visitors[exemplars[visitors[id].family]].name,
+        }
+      : undefined,
+    code: id,
+    name: neutral ? name + " · Unbranded" : name,
+    sharedWith:
+      id === "a320" && neutral
+        ? "A318, A319, A220 and 737 variants"
+        : aliases.join(", "),
+    search: [
+      id,
+      ...aliases,
+      ...(registrations[id] ?? []),
+      ...({
+        a320: neutral
+          ? [
+              "737",
+              "737 MAX",
+              "737-400",
+              "737-800",
+              "Airbus A220",
+              "A220-100",
+              "A220-300",
+            ]
+          : ["Air New Zealand", "A20N"],
+        a321: ["Air New Zealand", "A21N"],
+        cessna: [
+          "Cessna 150",
+          "Cessna 152",
+          "ZK-LRF",
+          "ZK-NJL",
+          "ZK-NSE",
+          "ZK-TAC",
+          "ZK-WUK",
+        ],
+        C182: ["Cessna 206", "Stationair"],
+        C185: ["Cessna 180", "ZK-SKD"],
+        skyhawk: ["C172"],
+        tomahawk: ["PA38"],
+        rescue: ["Life Flight", "CFL06", "ZK-IXS", "ZK-IXM", "EC45"],
+        dash: ["DH8C"],
+        atr: ["AT76", "AT75"],
+        kingAir: ["BE20"],
+        caravan: ["C208"],
+        j320: ["A320"],
+        j321: ["A21N"],
+      }[id] ?? []),
+    ].join(" "),
     length,
     width: span,
     reference,
@@ -49,7 +116,9 @@ function preview(id: DesignId): PreviewModel {
     planCentre: helicopter
       ? (rotors[0].hubs[0][2] - rotors[0].radius + 0.5) / 2
       : 0,
-    scale: helicopter ? 0.65 : 0.79,
+    scale: helicopter
+      ? 0.65
+      : Math.min(0.79, ((isVisitor(id) ? 0.98 : 1.05) * length) / span),
     thresholds: aircraftThresholds,
     retracts,
     airborne: true,
@@ -89,7 +158,7 @@ function preview(id: DesignId): PreviewModel {
         draw(wire) {
           return (
             <group scale={length}>
-              <Body geometry={body} wire={wire} />
+              <Body geometry={body} wire={wire} neutral={neutral} />
               {moving.map(({ rotor, geometry }) =>
                 rotor.hubs.map((hub, i) => (
                   <mesh
@@ -118,4 +187,66 @@ function preview(id: DesignId): PreviewModel {
   };
 }
 
-export const aircraftPreviews = designIds.map(preview);
+// Keep one browser entry per family. Selecting a configuration also
+// changes its dimensions, gear control and reference photo.
+function group(name: string, variants: PreviewModel[]): PreviewModel {
+  return {
+    ...variants[0],
+    name,
+    variants,
+
+    search: variants.map((v) => v.name + " " + v.search).join(" "),
+  };
+}
+
+export const aircraftPreviews = designIds.flatMap((id): PreviewModel[] => {
+  if (isVisitor(id)) {
+    const { family } = visitors[id];
+
+    if (exemplars[family] !== id) return [];
+    const variants = [preview(id)];
+
+    for (const key of designIds) {
+      if (key !== id && isVisitor(key) && visitors[key].family === family)
+        variants.push(preview(key));
+    }
+
+    if (variants.length === 1) return variants;
+
+    return [group(examples[family].name + " · " + id, variants)];
+  }
+
+  if (id === "skyhawk" || id === "cherokee") {
+    const family = id === "skyhawk" ? "cessna" : "cherokee";
+
+    const variants = designIds.flatMap((key) =>
+      trainerFamily(key) === family ? [preview(key)] : []
+    );
+
+    if (id === "skyhawk") variants.push(preview(id));
+
+    return [
+      group(
+        id === "skyhawk"
+          ? "Cessna · Skyhawk family"
+          : "Piper · Cherokee family",
+        variants
+      ),
+    ];
+  }
+
+  if (trainerFamily(id)) return [];
+
+  if (id === "a320" || id === "a321") {
+    const airNZ = preview(id);
+
+    return [
+      group(airNZ.name, [
+        { ...airNZ, name: airNZ.name + " · Air New Zealand" },
+        preview(id, true),
+      ]),
+    ];
+  }
+
+  return [preview(id)];
+});

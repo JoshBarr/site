@@ -2,10 +2,16 @@
 // Two sides per design, painted in nose-to-tail coordinates. Red stores
 // greyscale paint, excess green the window lighting mask, excess blue glass.
 // A lower blue value encodes the photo registration in browser previews.
+import {
+  visitors,
+  type VisitorId,
+} from "../../src/components/scene/flights/visitors";
 import sharp from "sharp";
 import { mkdirSync, readFileSync } from "node:fs";
 import {
-  designIds,
+  paintIds,
+  symmetricPaint,
+  isVisitor,
   paintPanel,
   registrationPanel,
   registrations,
@@ -393,7 +399,7 @@ const soundsType = readFileSync("scripts/flights/sounds-air.svg", "utf8");
 const soundsGull = readFileSync("scripts/flights/sounds-gull.svg", "utf8");
 const lifeMark = readFileSync("scripts/flights/life-flight.svg", "utf8");
 
-function caravan(reverse: boolean) {
+function caravan(reverse: boolean, short = false) {
   let art = path(
     "M575 82 Q637 51 720 -63 L869 -113 L939 -235 H1005 V90Z",
     "#818181"
@@ -410,15 +416,24 @@ function caravan(reverse: boolean) {
     glass
   );
 
-  for (const [x, w] of [
-    [326, 33],
-    [373, 39],
-    [440, 40],
-    [509, 39],
-    [559, 37],
-    [607, 37],
-    [655, 36],
-  ])
+  for (const [x, w] of short
+    ? [
+        [332, 38],
+        [388, 42],
+        [460, 43],
+        [521, 41],
+        [587, 40],
+        [649, 39],
+      ]
+    : [
+        [326, 33],
+        [373, 39],
+        [440, 40],
+        [509, 39],
+        [559, 37],
+        [607, 37],
+        [655, 36],
+      ])
     art += box(x, -40, w, 26, 4, pane, "#444");
   art += line(
     "M236 -15 L277 -52 L318 -40 V34 Q318 41 312 41 H242 Q236 41 236 32Z M323 -49 V42 M548 -50 V42 H646 V-49 M178 -25 L169 38 M66 -2 L64 37 M123 33 H145 M204 35 H222 M230 -2 h11 M468 -7 h10 M485 38h24",
@@ -613,7 +628,7 @@ function lifeFlight(reverse: boolean) {
 
   art += lettering(lifeMark, reverse ? 245 : 122, -4, reverse, 0.7, 0.65);
   art += caption("RESCUE", 371, -77, 26, reverse, "#232323");
-  art += caption("IXS", 286, -80, 17, reverse);
+  art += caption("IXS", 286, -80, 17, reverse, "#dfdf33");
   art += box(195, -80, 23, 9, 2, "#333", "#bbb");
   art += line(
     "M298 -117V-74 M343 -120 V-72 M446 -99L441 -42 M636 -54H668 M947 -184L932 -131",
@@ -630,20 +645,461 @@ function lifeFlight(reverse: boolean) {
   return art;
 }
 
-const rows = designIds
+// ZK-WAC and ZK-EKE. Mirror the lettering independently of the fin,
+// the aircraft in the club roundel and the shark's teeth.
+// Keep the same window pillars and doors on the club and neutral Cessnas.
+function cessnaCabin() {
+  let art = "";
+  art += path(
+    "M154 -39L212 -82L238 -83L223 -39Z M233 -30L246 -78Q249 -83 260 -82L330 -82Q337 -82 337 -75V-28Z M350 -27V-78H398Q419 -74 429 -35L423 -26Z M442 -27L429 -72Q489 -56 520 -36L522 -29Z",
+    glass
+  );
+  art += line(
+    "M158 -47L158 38M223 -37L240 -86H344V40Q344 47 334 47H240L224 36Z M354 5H414V36H354Z",
+    1.1,
+    "#888"
+  );
+  art += line("M315 -16H331", 3, "#151515");
+
+  art += line(
+    "M45 -18H156M67 -18v-9h36v9 M364 16h9 M353 33h4 M406 33h4 M238 22h-9 M236 -14h-8",
+    1.3,
+    "#818181"
+  );
+
+  return art;
+}
+
+function cessnaTrim() {
+  return (
+    path(
+      "M35 -14 Q310 28 583 -9 L947 -53 Q667 -10 522 4 Q279 28 37 -2Z M809 -51L901 -176H974L887 -81Z",
+      "#464646"
+    ) +
+    path(
+      "M43 4Q340 43 685 -12Q342 52 51 11Z M873 -80 L945 -175H985L967 -154Z",
+      "#979797"
+    ) +
+    line(
+      "M943 -188L961 -43 M815 -63H997 M517 -49V37 M704 -44V17",
+      1.1,
+      "#adadad"
+    )
+  );
+}
+
+// PA-28-181 three-view, Pilot's Operating Handbook VB-1563, section 1.
+function cherokee() {
+  let art = path(
+    "M45 -4 Q314 26 568 0 L987 -46 Q470 42 46 9Z M785 -68Q907 -99 941 -148H1000V-109Z",
+    "#484848"
+  );
+
+  art += path(
+    "M52 15Q350 42 606 4Q348 53 56 22Z M764 -57L985 -92V-82Z",
+    "#8a8a8a"
+  );
+  art += line(
+    "M189 -51V53M60 -23H182M90 -23V-32H140V-23 M292 -84Q269 -68 249 -29V28Q249 38 259 38H362V-84Z M535 -23H614V28H535Z M878 -143L911 -20 M654 -47V37",
+    1.3,
+    "#888"
+  );
+  art += path(
+    "M190 -41Q245 -110 293 -93L247 -34L193 -35Z M258 -25L288 -75Q291 -79 298 -79H345Q352 -79 352 -71V-23Q352 -18 346 -18H264Q255 -18 258 -25Z M366 -19V-76Q366 -79 371 -79H408Q431 -79 445 -32Q448 -19 441 -19Z M462 -22L443 -70Q497 -58 537 -31Q541 -24 533 -22Z",
+    glass
+  );
+  art += line(
+    "M273 -20V-36H304V-20 M541 -4h11 M172 -32v13 M168 -32v13 M164 -32v13",
+    1.5,
+    "#a2a2a2"
+  );
+  art += line("M329 -9H347", 3, "#353535");
+
+  return art;
+}
+
+function aeroClub(high: boolean, reverse: boolean) {
+  const ink = "#151515";
+
+  let art = path(
+    high
+      ? "M775 90L812 -72L870 -204H1020V90Z"
+      : "M687 90L799 -80L867 -232H1020V90Z",
+    ink
+  );
+
+  const cx = high ? 897 : 906,
+    cy = high ? -104 : -116;
+
+  art += line(
+    high
+      ? "M953 -184L962 -42 M801 -61L975 -61"
+      : "M967 -218L905 -12 M843 -143H986",
+    1.4,
+    "#505050"
+  );
+
+  const orbit =
+    '<ellipse rx="58" ry="32" transform="rotate(-19)" stroke="#eee" stroke-width="2.5" fill="none"/>';
+
+  const aeroplane = path(
+    "M49 -29l-10 -4 2 -3 10 2 2 -11 3 -2 1 12 7 -3 -6 8 8 7 -3 2 -10 -6 -5 7 -3 -1Z",
+    "#fff"
+  );
+
+  art += lettering(orbit + aeroplane, cx, cy, reverse, high ? 0.94 : 1);
+
+  for (const [i, label] of ["Wellington", "Aero", "Club"].entries())
+    art += caption(label, cx, cy - 11 + i * 14, 15, reverse, "#fff");
+
+  if (high) {
+    art += path(
+      "M27 -47L198 -48Q305 -6 557 -4Q308 4 33 -25Z M39 -20L183 -12L165 -5L292 2L279 7Q398 14 526 8Q393 23 220 14L233 8L102 3L115 -3L42 -7Z",
+      ink
+    );
+    art += path(
+      "M45 -1L92 4L79 9L209 17L192 21Q325 29 465 21Q325 37 153 26L172 21L51 16Z",
+      "#666"
+    );
+    art += cessnaCabin();
+    art += title("EKE", 618, 9, 51, reverse, ink);
+  } else {
+    art += path(
+      "M178 -30Q240 -107 273 -96L270 -41Q237 -24 178 -30Z M283 -31L284 -78Q284 -91 302 -91H322Q344 -89 344 -77V-31Z M356 -87L481 -43Q415 -22 356 -34Z",
+      glass
+    );
+    art += line(
+      "M273 -38L277 -88Q282 -99 328 -96L352 -88V43H278Z M64 -10H160L170 33M99 -30V-19H133V-30Z",
+      1.2,
+      "#777"
+    );
+    art += title("WAC", 561, 14, 46, reverse, ink);
+    art += path("M49 1Q79 -26 162 -6Q112 -5 79 28Q54 33 49 1Z", ink);
+    art += path("M61 18Q74 10 103 9L78 25Z", "#666");
+
+    for (let i = 0; i < 10; i++) {
+      const x = 54 + i * 9,
+        y = -13 + 0.003 * (x - 101) ** 2;
+
+      art += path(`M${x} ${y}l5 ${10 - i * 0.58} 4 -${10 - i * 0.58}Z`, "#fff");
+
+      if (i < 7)
+        art += path(`M${x} ${24 - Math.abs(x - 72) * 0.51}l3 -8 6 7Z`, "#fff");
+    }
+
+    art += path("M61 -25Q74 -34 90 -17Q73 -20 61 -25Z", ink);
+    art += line("M66 -25L78 -23", 2.5, "#eee");
+  }
+
+  return art;
+}
+
+// Unlettered panels share one side. Match the glass to each cabin's
+// actual beam, roof, cockpit station and number of passenger windows.
+function visitorPaint(id: VisitorId) {
+  const { family: f } = visitors[id];
+
+  const row = (
+    start: number,
+    end: number,
+    y: number,
+    h: number,
+    count: number,
+    ratio = 0.72
+  ) => {
+    if (!count) return "";
+    const pitch = (end - start) / count;
+
+    return Array.from({ length: count }, (_, i) =>
+      box(
+        start + pitch * i,
+        y,
+        pitch * ratio,
+        h,
+        Math.min(h, pitch) * 0.24,
+        pane,
+        "#333"
+      )
+    ).join("");
+  };
+
+  const seam = (d: string) => line(d, 1.65, "#949494");
+  const trim = (d: string) => path(d, "#4a4a4a");
+  const pin = (d: string) => line(d, 3, "#888");
+  const handle = (x: number, y: number) => line(`M${x} ${y}h14`, 4, "#555");
+
+  // Each path uses the same stations as the corresponding profile.
+  // Leave a white roof between the windshield and the side windows.
+  switch (f) {
+    case "rotor": {
+      const compact = id === "H500";
+
+      return (
+        path(
+          "M-8 2V-110H153L94 -8Q63 4 -8 2Z M7 14L86 3L73 52H12Z M102 -6L148 -61Q151 -66 161 -66H202V-6Z",
+          glass
+        ) +
+        (compact
+          ? box(219, -58, 75, 66, 9, glass)
+          : box(222, -57, 78, 61, 6, glass) + box(317, -57, 67, 61, 6, glass)) +
+        seam(
+          compact
+            ? "M87 32L137 -72H211V52H104Z M216 -62H303V49H216Z"
+            : "M88 33L143 -73H211V60H105Z M214 -66H401V59H214Z M308 -65V59 M412 -64L441 35"
+        ) +
+        trim(
+          compact
+            ? "M73 27L340 12L385 19L113 43Z"
+            : "M78 22Q268 40 430 7L581 -53Q480 3 392 23L94 38Z"
+        ) +
+        handle(176, 6) +
+        handle(228, 13)
+      );
+    }
+
+    case "glider":
+      return (
+        path("M51 -28Q113 -114 296 -79L344 -29Q204 1 57 -12Z", glass) +
+        seam("M54 -12Q194 4 347 -29L362 -79M398 -62L375 40M897 -188L916 -10") +
+        trim("M0 9Q200 35 427 5Q235 44 0 15Z M877 -128L995 -159V-120Z")
+      );
+    case "transport":
+      return (
+        path(
+          "M40 -9L74 -49H91L77 -13Z M84 -13L99 -51H118V-13Z M126 -15V-48H150V-17Z M42 2H72L62 24H48Z",
+          glass
+        ) +
+        box(164, -39, 47, 90, 4, "#eee") +
+        box(175, -23, 23, 23, 11, glass) +
+        row(239, 543, -15, 13, 4, 0.17) +
+        seam(
+          "M53 -12V50 M233 -76V61 M582 -65V60 M605 46L846 -53 M905 -289L908 -72 M288 21H572"
+        ) +
+        trim("M-2 -13L50 -9L50 26L-2 33Z M791 -171L955 -194L952 -167Z")
+      );
+    case "business": {
+      const n = id === "C510" ? 3 : id === "C25B" ? 6 : 8;
+
+      return (
+        path(
+          "M148 -28L214 -87H235L200 -26Z M212 -25L238 -66L257 -53L244 -28Z",
+          glass
+        ) +
+        box(268, -52, 69, 107, 6, "#eee") +
+        handle(277, -8) +
+        row(358, 579, -41, 21, n, n === 3 ? 0.48 : 0.63) +
+        trim(
+          "M62 16Q497 52 810 -68Q523 61 62 24Z M738 -103L991 -192L973 -161Z"
+        ) +
+        pin("M221 37Q494 61 717 -27") +
+        seam("M115 -31V51 M885 -130L889 -69 M931 -187L860 -66")
+      );
+    }
+
+    case "airliner": {
+      const n = id === "B789" ? 54 : id === "P8" ? 3 : 44;
+
+      let art = path(
+        "M24 -9L54 -34H64L55 -9Z M61 -9L70 -34L84 -31L87 -10Z M93 -11L90 -30L108 -21L103 -13Z",
+        glass
+      );
+
+      for (const [start, end, k] of [
+        [134, 308, 0.26],
+        [346, 572, 0.35],
+        [618, 812, 0.39],
+      ]) {
+        art += row(
+          start,
+          end,
+          -13,
+          10,
+          Math.max(1, Math.round(n * k)),
+          n === 3 ? 0.055 : 0.55
+        );
+      }
+
+      for (const x of [110, 314, 583, 820]) {
+        art +=
+          box(x, -25, 18, 43, 3, "#e7e7e7", "#777") +
+          box(x + 6, -12, 6, 8, 2, glass);
+      }
+
+      return (
+        art +
+        seam(
+          "M39 -22V36 M153 17H201V42H153Z M694 13H742V34H694Z M968 -185L920 -37 M831 -67H968"
+        )
+      );
+    }
+
+    case "commuter": {
+      const n = id === "BE9L" ? 5 : id === "SF34" ? 12 : 8;
+
+      return (
+        path("M95 -5L154 -52H177L160 -9Z M168 -9L185 -51H210L215 -12Z", glass) +
+        row(268, 659, -37, 26, n, 0.55) +
+        seam(
+          "M62 -5V62 M222 -49H258V55H222Z M703 -31H785V23H703Z M973 -219L890 -60 M462 -67V62"
+        ) +
+        trim(
+          "M19 28Q394 47 857 -21Q578 41 34 41Z M733 -80L989 -205L972 -151Z"
+        ) +
+        pin("M309 40L750 1") +
+        handle(228, 7)
+      );
+    }
+
+    case "biplane":
+      return (
+        seam(
+          "M140 -45V60 M187 -40V66 M252 -38V46H372V-39 M409 -39V41H513V-40 M895 -154V-12"
+        ) +
+        trim(
+          "M34 -23H185V37H36Z M177 7L866 -20L520 7L184 18Z M877 -116L1002 -106V-86Z"
+        )
+      );
+    case "crop":
+      return (
+        path(
+          "M162 -44L233 -119H255L223 -45Z M231 -44L259 -105H327V-44Z",
+          glass
+        ) +
+        seam(
+          "M150 -52V40 M223 -50V34H344V-106 M441 -71H574V29H441Z M931 -242V-39 M176 11H438"
+        ) +
+        box(460, -57, 52, 29, 7, glass) +
+        trim("M42 -24L428 -16L797 -61L439 -31L42 -34Z M840 -162H982V-133H834Z")
+      );
+    case "boat":
+      return (
+        path(
+          "M137 -38Q189 -125 308 -99L303 -26Q216 -10 137 -38Z M321 -61L366 -41L321 -33Z",
+          glass
+        ) +
+        seam("M131 -29L199 5H311V-91 M920 -177L847 -11 M72 39L429 54") +
+        trim("M0 19Q250 66 525 2Q259 79 0 27Z M738 -54L980 -172L963 -129Z")
+      );
+    case "tandem":
+      return (
+        path(
+          "M235 -48Q266 -99 378 -112L361 -52Z M374 -52L393 -135H528L505 -53Z M518 -54L541 -106L642 -52Z",
+          glass
+        ) +
+        seam(
+          "M139 -46V60 M226 -48L638 -48 M336 -47V45 M522 -52V28 M880 -201L918 -24"
+        ) +
+        trim("M41 -16L463 -26L807 -14L469 -8L40 -4Z M818 -136L941 -187V-142Z")
+      );
+    case "trainerJet":
+      return (
+        path(
+          "M146 -42Q190 -148 255 -125L231 -46Z M246 -49L269 -135Q320 -134 436 -69L438 -61Z",
+          glass
+        ) +
+        seam("M122 -41V45 M242 -44L432 -59 M903 -187L881 -47 M552 -64V54") +
+        trim("M-2 -11L112 -29V36H0Z M794 -106L949 -159L944 -128Z")
+      );
+    case "sport":
+    case "twin": {
+      if (id === "PA31")
+        return (
+          path(
+            "M198 -31L291 -93H312L269 -26Z M281 -25L325 -83H374V-19Z",
+            glass
+          ) +
+          row(391, 557, -57, 38, 3, 0.74) +
+          seam("M273 -23V38H381V-18 M921 -172L935 -12") +
+          trim("M47 4Q330 33 834 -20Q480 39 89 19Z M811 -43L975 -147V-116Z")
+        );
+      const twin = f === "twin";
+
+      return (
+        path(
+          twin
+            ? "M216 -33Q264 -112 378 -108L371 -19Q274 -10 216 -33Z M387 -18L396 -103Q496 -95 522 -41L512 -28Z"
+            : "M149 -27Q202 -110 325 -98L313 -13Q201 -2 149 -27Z M329 -14L341 -112Q468 -97 478 -51L449 -25Z",
+          glass
+        ) +
+        seam(
+          twin
+            ? "M198 -28Q308 -1 527 -29 M328 -11V47H408V-10 M950 -170L932 -14"
+            : "M120 -30V66 M149 -21Q215 7 454 -21 M303 -10V51H397V-17 M947 -160L936 -17"
+        ) +
+        trim("M34 12Q295 57 676 -11Q414 57 92 37Z M799 -33L995 -145V-101Z") +
+        pin("M128 47Q330 62 545 16")
+      );
+    }
+
+    case "utility":
+      return (
+        path(
+          "M186 -22L266 -106H291L242 -18Z M251 -13L294 -74H331V-10Z",
+          glass
+        ) +
+        row(350, 622, -66, 56, 4, 0.83) +
+        seam(
+          "M182 -35V80 M239 -19V67H342V-79 M352 -76V69H540V-76Z M651 -84V60 M958 -262L905 -70"
+        ) +
+        trim(
+          "M44 -1Q364 54 866 -51Q439 63 101 21Z M798 -107L991 -230L981 -180Z"
+        ) +
+        handle(308, 0)
+      );
+    case "high":
+      return (
+        path(
+          "M155 -39L232 -98H259L218 -33Z M230 -23L275 -91H350L341 -21Z M358 -25L366 -90Q420 -82 454 -41L446 -27Z",
+          glass
+        ) +
+        trim(
+          "M48 -15Q285 32 754 -24Q396 40 90 6Z M697 -41L965 -187L969 -149Z"
+        ) +
+        pin("M102 16Q332 43 611 -1") +
+        seam(
+          "M161 -42V41 M222 -24L251 -96H354V39Q350 54 341 54H248L224 36Z M917 -186L906 -34"
+        ) +
+        handle(312, -11)
+      );
+    case "low":
+      return (
+        path(
+          "M185 -37Q248 -108 292 -117L251 -37Z M264 -33L303 -95H390L377 -29Z M393 -28L410 -91Q470 -88 502 -54L490 -33Z",
+          glass
+        ) +
+        trim(
+          "M39 -16Q299 41 758 -39Q543 29 137 11Z M755 -50L998 -220L978 -166Z"
+        ) +
+        pin("M160 21Q405 46 650 -10") +
+        seam(
+          "M169 -47V48 M254 -31L284 -102H398L378 41H264Z M505 -27H579V32H505Z M938 -205L910 -56"
+        ) +
+        handle(349, -14)
+      );
+  }
+}
+
+const rows = paintIds
   .map((id) =>
-    [false, true]
+    (symmetricPaint(id) ? [false] : [false, true])
       .map((reverse) => {
-        const art =
-          id === "caravan"
-            ? caravan(reverse)
-            : id === "kingAir"
-              ? kingAir(reverse)
-              : id === "iwn"
-                ? ec130(reverse)
-                : id === "rescue"
-                  ? lifeFlight(reverse)
-                  : airliner(id, reverse);
+        const art = isVisitor(id)
+          ? visitorPaint(id)
+          : id === "cessna"
+            ? cessnaCabin() + cessnaTrim()
+            : id === "cherokee"
+              ? cherokee()
+              : id === "skyhawk" || id === "tomahawk"
+                ? aeroClub(id === "skyhawk", reverse)
+                : id === "caravan" || id === "C208"
+                  ? caravan(reverse, id === "C208")
+                  : id === "kingAir"
+                    ? kingAir(reverse)
+                    : id === "iwn"
+                      ? ec130(reverse)
+                      : id === "rescue"
+                        ? lifeFlight(reverse)
+                        : airliner(id, reverse);
 
         const { x, y, scale } = paintPanel(id, reverse);
 
