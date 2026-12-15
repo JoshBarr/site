@@ -10,6 +10,15 @@ import {
   TileIndex,
 } from "../../src/components/scene/terrain/manifest";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
+import { rampMerges } from "../../scripts/traffic/merges.mjs";
+import {
+  RampMerges,
+  type RampMerge,
+} from "../../src/components/scene/traffic/merges";
+import {
+  createRoadChunks,
+  rampSurface,
+} from "../../src/components/scene/traffic/geometry";
 import { Roads } from "../../src/components/scene/traffic/roads";
 import { buildStreets } from "../../src/components/scene/traffic/streets";
 import { Asphalt } from "../../src/components/scene/traffic/surface";
@@ -156,6 +165,119 @@ describe("Wellington urban motorway exits", () => {
             expect(Math.abs(r[j + 5] - r[j - 4])).toBeLessThan(1.8 * run + 2);
           }
         }
+      }
+    );
+  }
+});
+
+describe("motorway ramp tapers", () => {
+  const published: RampMerge[] = read("roads/streets/manifest").merges;
+  const joins = new RampMerges(highway, published);
+
+  it("rebuilds the Aotea Quay joins and follows the Murphy Street exit across ways", () => {
+    const rebuilt = rampMerges(highway, [{ roads: parts }]);
+
+    for (const id of [5184071, 156110102, 1464300497]) {
+      const merge = rebuilt.find((m) => m.id === id);
+      expect(merge).toBeDefined();
+      expect(published).toContainEqual(merge);
+    }
+
+    expect(
+      joins.trim(parts.filter((p) => [5184820, 1464300496].includes(p.id)))
+    ).toEqual([]);
+    // The local ramp directly under the viaduct retains its own profile.
+    const lower = way(76185419);
+    expect(joins.trim([lower])[0]).toBe(lower);
+  });
+
+  for (const [name, id, step] of [
+    ["Aotea Quay exit", 5184071, 1],
+    ["Aotea Quay entry", 156110102, -1],
+    ["Clifton Terrace entry", 367071113, -1],
+  ] as const) {
+    it(
+      name +
+        " meets both edges of the widened deck with no wall through the lane",
+      () => {
+        const { road, start, fork, width, cut } = published.find(
+          (m) => m.id === id
+        )!;
+
+        const c = highway.carriageways.find((c) => c.name === road)!;
+        expect(Math.sign(fork - start)).toBe(step);
+        const [strip] = joins.trim([way(id)]);
+        const r = strip.rows;
+        expect(step > 0 ? r[7] : r.at(-2)).toBe(cut);
+
+        const { geometry } = buildStreets({
+          roads: [strip],
+          tracks: [],
+          corners: [],
+        });
+
+        const p = geometry.getAttribute("position");
+        const base = step > 0 ? 0 : r.length / 3 - 3;
+
+        const x = c.x[fork],
+          z = c.z[fork];
+
+        const chunk = createRoadChunks(highway, joins).find(
+          ({ box }) =>
+            box.min.x <= x && box.max.x >= x && box.min.z <= z && box.max.z >= z
+        )!;
+
+        const { ground, decks } = chunk.build();
+        const positions = decks!.getAttribute("position");
+        const part = decks!.getAttribute("part");
+        const mark = decks!.getAttribute("mark");
+        const asphalt = new Set<string>();
+
+        for (let i = 0; i < positions.count; i++) {
+          if (!part.getX(i)) {
+            asphalt.add(
+              [positions.getX(i), positions.getY(i), positions.getZ(i)].join()
+            );
+          } else if (
+            mark.getW(i) > 1.5 &&
+            Math.abs(mark.getY(i) - c.s[fork - step]) < 0.01
+          ) {
+            // Only the widened shoulder and median may have a wall.
+            const j = fork - step;
+
+            const lateral =
+              (positions.getX(i) - c.x[j]) * c.rightX[j] +
+              (positions.getZ(i) - c.z[j]) * c.rightZ[j];
+
+            expect(lateral < c.leftEdge(j) - 0.1 || lateral > 0).toBe(true);
+          }
+        }
+
+        for (const i of [base, base + 2])
+          expect(asphalt.has([p.getX(i), p.getY(i), p.getZ(i)].join())).toBe(
+            true
+          );
+
+        const surface = new Asphalt();
+        const taper = rampSurface(joins);
+        surface.add(taper);
+        surface.add(geometry);
+        const middle = c.leftEdge(fork) - width / 2;
+
+        for (const d of [-1, 1]) {
+          const level = surface.height(
+            x + c.rightX[fork] * middle + d * c.rightZ[fork],
+            z + c.rightZ[fork] * middle - d * c.rightX[fork],
+            -100
+          );
+
+          expect(Math.abs(level - c.y[fork])).toBeLessThan(0.1);
+        }
+
+        taper.dispose();
+        geometry.dispose();
+        ground?.dispose();
+        decks?.dispose();
       }
     );
   }

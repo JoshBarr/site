@@ -44,7 +44,14 @@ import { useRenderer } from "../renderer";
 import { distantDim, lampGlow, rowShare } from "../lamps";
 import { ASPHALT, createRoadChunks } from "./geometry";
 import { streetBuses } from "./streetQueue";
-import { StreetTiles, StreetOdometers, placeCars } from "./streets";
+import { RampMerges } from "./merges";
+import {
+  StreetTiles,
+  StreetOdometers,
+  placeCars,
+  loadStreetManifest,
+  type StreetManifest,
+} from "./streets";
 import { roadColor } from "./markings";
 import { loadRoads, Place, Roads, Carriageway } from "./roads";
 import { highways } from "./shared";
@@ -118,7 +125,7 @@ const NEAR_SHADOW = 1;
  * mesh a chunk). A deck's off the ground: its shadow falls on what's under
  * it, so the decks are drawn into the near shadow map too.
  */
-function Surfaces({ roads }: { roads: Roads }) {
+function Surfaces({ roads, merges }: { roads: Roads; merges: RampMerges }) {
   const horizon = useTerrainHorizon();
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
@@ -158,7 +165,7 @@ function Surfaces({ roads }: { roads: Roads }) {
     return {
       pool,
       material,
-      chunks: createRoadChunks(roads).map(
+      chunks: createRoadChunks(roads, merges).map(
         (
           chunk
         ): typeof chunk & {
@@ -168,7 +175,7 @@ function Surfaces({ roads }: { roads: Roads }) {
         } => ({ ...chunk, built: false, ground: null, decks: null })
       ),
     };
-  }, [roads, renderer]);
+  }, [roads, merges, renderer]);
 
   useEffect(
     () => () => {
@@ -577,6 +584,8 @@ function pace() {
 
 /** Simulated traffic, at NZTA's speeds, drawn near the camera. */
 function Vehicles({
+  manifest,
+  merges,
   cache,
   roads,
   index,
@@ -584,6 +593,8 @@ function Vehicles({
   time,
 }: {
   roads: Roads;
+  manifest: StreetManifest | null;
+  merges: RampMerges;
   index: TileIndex;
   cache: TileCache | null;
   lights: number;
@@ -621,7 +632,7 @@ function Vehicles({
   }, [traffic]);
 
   const fleet = useMemo(() => createFleet(limit + 1500), [limit]);
-  const streets = useStreets();
+  const streets = useStreets(manifest, merges);
 
   const override = useMemo(overrideFromUrl, []);
   // The time of day, to the quarter hour: how busy it should be.
@@ -755,7 +766,7 @@ function Vehicles({
   );
 }
 
-function useStreets() {
+function useStreets(manifest: StreetManifest | null, merges: RampMerges) {
   const material = useMemo(() => {
     const m = new MeshStandardNodeMaterial({
       roughness: 0.94,
@@ -776,13 +787,11 @@ function useStreets() {
   }, []);
 
   const streets = useMemo(
-    () => (switchedOff("streets") ? null : new StreetTiles(material)),
-    [material]
+    () => (manifest ? new StreetTiles(material, manifest, merges) : null),
+    [material, manifest, merges]
   );
 
   useEffect(() => {
-    streets?.load();
-
     return () => {
       streets?.dispose();
       material.dispose();
@@ -811,18 +820,48 @@ export function Traffic({
   lights?: number;
   time: Date;
 }) {
-  const [roads, setRoads] = useState<Roads | null>(null);
+  const [network, setNetwork] = useState<{
+    roads: Roads;
+    manifest: StreetManifest | null;
+    merges: RampMerges;
+  } | null>(null);
 
   useEffect(() => {
-    loadRoads(index).then(setRoads, (e) => console.error(e));
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    const streets = switchedOff("streets")
+      ? null
+      : loadStreetManifest(signal).catch((e) => {
+          if (!signal.aborted) console.error(e);
+
+          return null;
+        });
+
+    Promise.all([loadRoads(index), streets]).then(
+      ([roads, manifest]) => {
+        if (!signal.aborted)
+          setNetwork({
+            roads,
+            manifest,
+            merges: new RampMerges(roads, manifest?.merges ?? []),
+          });
+      },
+      (e) => console.error(e)
+    );
+
+    return () => controller.abort();
   }, [index]);
 
-  if (!roads) return null;
+  if (!network) return null;
+  const { roads, manifest, merges } = network;
 
   return (
     <>
-      <Surfaces roads={roads} />
+      <Surfaces roads={roads} merges={merges} />
       <Vehicles
+        manifest={manifest}
+        merges={merges}
         cache={cache}
         roads={roads}
         index={index}

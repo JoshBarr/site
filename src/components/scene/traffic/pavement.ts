@@ -2,6 +2,9 @@
 export const STREET_TOP = 0.19;
 export const DECK_DEPTH = 0.85;
 
+// Street markings extend this many lane units past each outside line.
+export const STREET_MARGIN = 0.09;
+
 // Two cross sections, each ordered kerb, centre, kerb. Use integer
 // decimetres so the bake audit and the renderer agree on collinearity.
 const straight = [0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5];

@@ -13,8 +13,7 @@ const { STREET_TOP } = load("../../src/components/scene/traffic/pavement.ts");
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 const read = async (file) => JSON.parse(await readFile(file, "utf8"));
 const root = process.argv[2] ?? "public/roads/streets";
-const { beds, source, bridges } = await readBeds(root);
-const parts = beds.flatMap(({ roads }) => roads);
+const { beds, parts, source, bridges } = await readBeds(root);
 
 const measurements = [];
 const review = (entry) => measurements.push(entry);

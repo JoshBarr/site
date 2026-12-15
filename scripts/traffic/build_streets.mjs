@@ -9,6 +9,7 @@ import {
 import { lowerRoutes, placePiers, constrainCrossings } from "./overpasses.mjs";
 import { normal, solveGrades, stripHeight } from "./grade.mjs";
 import { controlsFor, lanesFor } from "./junctions.mjs";
+import { rampMerges } from "./merges.mjs";
 import { network, journeys } from "./street_routes.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -154,7 +155,13 @@ async function height(x, z, way) {
 
 const near = await lowerRoutes(terrain, highwayFile);
 const { cuts } = await profileDecks(ways, nodes, height, near);
-const overlap = await highwayOverlap(highwayFile, terrain, height, cuts);
+
+const { roads, overlap } = await highwayOverlap(
+  highwayFile,
+  terrain,
+  height,
+  cuts
+);
 
 let segments = 0,
   total = 0,
@@ -512,6 +519,7 @@ await writeFile(
     source,
     bridges: ways.flatMap((w) => (w.bridge ? [w.id] : [])),
     tiles: manifest,
+    merges: rampMerges(roads, tiles.values()),
   })
 );
 

@@ -1,4 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Vector3 } from "three/webgpu";
+import { STREET_MARGIN } from "./pavement";
+import type { RampMerges } from "./merges";
 import {
   HIGHWAY_DECK as DECK,
   HIGHWAY_SKIRT as SKIRT,
@@ -16,10 +18,6 @@ import {
 /** Parts of the road, for their `part` attribute. */
 export const ASPHALT = 0;
 const CONCRETE = 1;
-
-/** Sealed beyond the outer lanes, m: open road and town. */
-const SHOULDER = 1.2;
-const TOWN_SHOULDER = 0.4;
 
 const PARAPET = 0.9;
 
@@ -110,15 +108,16 @@ class Builder {
 }
 
 /** Across this carriageway's surface at point i: its edges, m from the line. */
-function edges(road: Carriageway, i: number, twoWay: number) {
+function edges(road: Carriageway, i: number, twoWay: number, extra = 0) {
   const kerb = road.kerbAt(i);
   const lanes = road.pavedLanes[i] * road.laneWidth[i];
-  const shoulder = road.laneWidth[i] > 3.4 ? SHOULDER : TOWN_SHOULDER;
+  const left = road.leftEdge(i);
+  const shoulder = kerb - left;
   const shared = (road.flags[i] & twoWay) !== 0;
 
   return {
     kerb,
-    left: kerb - shoulder,
+    left: left - extra,
     right: kerb + lanes + (shared ? 0 : shoulder),
     shared,
   };
@@ -205,7 +204,8 @@ function buildSegment(
   ground: Builder,
   decks: Builder,
   roads: Roads,
-  { road, i }: Segment
+  { road, i }: Segment,
+  merges?: RampMerges
 ) {
   const { bridge, twoWay } = roads.flags;
   const j = i + 1;
@@ -216,24 +216,43 @@ function buildSegment(
     road.clear[j] > LIFTED;
 
   const b = structure ? decks : ground;
-  const ei = edges(road, i, twoWay);
-  const ej = edges(road, j, twoWay);
+
+  // Move the seal, fascia and parapet together. The mainline's lane
+  // coordinates stay fixed on the median side as the new lane opens.
+  const taper = merges?.widths.get(road)?.get(i);
+  const ei = edges(road, i, twoWay, taper?.from);
+  const ej = edges(road, j, twoWay, taper?.to);
 
   const reverse =
-    !ei.shared &&
-    (road.pavedLanes[i] !== road.lanes[i]
-      ? road.joinsLeft(i)
-      : road.joinsLeft(j));
+    !!taper ||
+    (!ei.shared &&
+      (road.pavedLanes[i] !== road.lanes[i]
+        ? road.joinsLeft(i)
+        : road.joinsLeft(j)));
 
-  // Across in lanes from the kerb edge, along, lanes, two-way.
-  const markAt = (k: number, lateral: number, kerb: number) => [
-    reverse
-      ? road.pavedLanes[k] - (lateral - kerb) / road.laneWidth[k]
-      : (lateral - kerb) / road.laneWidth[k],
-    road.s[k],
-    road.pavedLanes[k],
-    ei.shared ? 1 : 0,
-  ];
+  // Keep the dividers in place and run the outside line from the
+  // highway shoulder to the narrower margin of the ramp.
+  const markAt = (k: number, lateral: number, kerb: number) => {
+    const lanes = road.pavedLanes[k];
+    const across = (lateral - kerb) / road.laneWidth[k];
+    let edge = lanes;
+
+    if (taper) {
+      const { full } = taper;
+      const margin = (full * STREET_MARGIN) / (taper.lanes + 2 * STREET_MARGIN);
+      const travel = full + kerb - road.leftEdge(k) - margin;
+      edge +=
+        (((k === i ? taper.from : taper.to) / full) * travel) /
+        road.laneWidth[k];
+    }
+
+    return [
+      reverse ? lanes - across : across,
+      road.s[k],
+      edge,
+      taper ? 2 + lanes + (taper.lanes - 1) : ei.shared ? 1 : 0,
+    ];
+  };
 
   const strip = (
     part: number,
@@ -320,8 +339,45 @@ function buildSegment(
   }
 }
 
+// Local traffic fades on the taper. Index the same triangles for its
+// wheels, wound upwards like the streets, without the deck's other faces.
+export function rampSurface(merges: RampMerges) {
+  const position: number[] = [],
+    indices: number[] = [];
+
+  for (const [road, segments] of merges.widths) {
+    for (const [i, { from: a, to: b }] of segments) {
+      const n = position.length / 3;
+
+      // The bake only joins divided carriageways.
+      const from = edges(road, i, 0, a),
+        to = edges(road, i + 1, 0, b);
+
+      position.push(
+        ...at(road, i, from.left, 0),
+        ...at(road, i + 1, to.left, 0),
+        ...at(road, i + 1, to.right, 0),
+        ...at(road, i, from.right, 0)
+      );
+      indices.push(n, n + 2, n + 1, n, n + 3, n + 2);
+    }
+  }
+
+  const geometry = new BufferGeometry();
+  geometry.setAttribute(
+    "position",
+    new BufferAttribute(new Float32Array(position), 3)
+  );
+  geometry.setIndex(indices);
+
+  return geometry;
+}
+
 /** Every carriageway's surface out of the tunnels, in chunks. */
-export function createRoadChunks(roads: Roads): RoadChunk[] {
+export function createRoadChunks(
+  roads: Roads,
+  merges?: RampMerges
+): RoadChunk[] {
   const { tunnel } = roads.flags;
 
   const cells = new Map<string, { box: Box3; segments: Segment[] }>();
@@ -376,7 +432,7 @@ export function createRoadChunks(roads: Roads): RoadChunk[] {
       const decks = new Builder();
 
       for (const segment of segments) {
-        buildSegment(ground, decks, roads, segment);
+        buildSegment(ground, decks, roads, segment, merges);
       }
 
       return { ground: ground.geometry(), decks: decks.geometry() };

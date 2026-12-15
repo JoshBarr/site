@@ -45,6 +45,11 @@ async function current() {
     streets,
     import.meta.filename,
     "scripts/traffic/probes.mjs",
+    "scripts/traffic/merges.mjs",
+    "public/roads/roads.json",
+    "src/components/scene/traffic/merges.ts",
+    "src/components/scene/traffic/roads.ts",
+    "src/components/scene/traffic/pavement.ts",
     "src/components/scene/terrain/manifest.ts",
     "src/components/scene/terrain/roadbed.ts",
   ]) {

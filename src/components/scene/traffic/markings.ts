@@ -40,7 +40,17 @@ export function roadColor(mark, coverage: typeof mark.x | number = 1) {
   const lanes = mark.z;
   // During a taper the last edge is at a fractional lane. Compare it
   // with the nearest whole divider so the solid line follows the seal.
-  const divider = clamp(round(across), 0, floor(lanes));
+  // For ramp tapers w holds 2 plus the last dashed divider. The
+  // widening includes the old shoulder, so it can exceed a whole lane.
+  const ramp = mark.w.greaterThan(1.5);
+
+  const last = select(
+    ramp,
+    min(round(mark.w.sub(2)), floor(lanes)),
+    floor(lanes)
+  );
+
+  const divider = clamp(round(across), 0, last);
 
   const k = select(
     abs(across.sub(lanes)).lessThan(abs(across.sub(divider))),
@@ -57,9 +67,17 @@ export function roadColor(mark, coverage: typeof mark.x | number = 1) {
     distance
   ).mul(min(float(LINE_HALF * 2).div(blur), 1));
 
+  // On a ramp taper the old edge becomes a dashed divider as soon as
+  // the seal widens. Keep the new outside line solid right to the fork.
   const dashed = k
     .greaterThan(0.5)
-    .and(k.lessThan(lanes.sub(0.5)).or(mark.w.greaterThan(0.5)));
+    .and(
+      select(
+        ramp,
+        k.lessThan(lanes),
+        k.lessThan(lanes.sub(0.5)).or(mark.w.greaterThan(0.5))
+      )
+    );
 
   const dash = mix(
     step(fract(along.div(DASH)), DASH_ON),

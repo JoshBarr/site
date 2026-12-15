@@ -4,6 +4,7 @@
 import { readFile } from "node:fs/promises";
 import { createJiti } from "jiti";
 import sharp from "sharp";
+import { rampMerges } from "./merges.mjs";
 
 const load = createJiti(import.meta.url);
 
@@ -19,12 +20,22 @@ const { cutRoadbed, overlaps } = load(
   "../../src/components/scene/terrain/roadbed.ts"
 );
 
+const { Roads } = load("../../src/components/scene/traffic/roads.ts");
+
+const { RampMerges, taperWidth } = load(
+  "../../src/components/scene/traffic/merges.ts"
+);
+
 const { STREET_TOP } = load("../../src/components/scene/traffic/pavement.ts");
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 
 export async function readBeds(root) {
   const read = async (file) => JSON.parse(await readFile(file, "utf8"));
-  const { tiles, size, source, bridges } = await read(root + "/manifest.json");
+
+  const { tiles, size, source, bridges, merges } = await read(
+    root + "/manifest.json"
+  );
+
   const beds = [];
 
   for (const [x, z] of tiles) {
@@ -38,7 +49,73 @@ export async function readBeds(root) {
     });
   }
 
-  return { beds, source, bridges };
+  // Audit the complete source strips. Cut and probe the adjusted ramps
+  // as well, including the taper now drawn by the highway.
+  const parts = beds.flatMap(({ roads }) => roads);
+
+  if (merges?.length) {
+    const highway = new Roads(
+      await read("public/roads/roads.json"),
+      new TileIndex(await read("public/terrain/manifest.json"))
+    );
+
+    if (JSON.stringify(rampMerges(highway, beds)) !== JSON.stringify(merges))
+      throw new Error("Ramp junctions have changed. Rebuild the street tiles.");
+
+    const ramps = new RampMerges(highway, merges);
+    const ids = new Set(merges.map((m) => m.id));
+
+    for (const bed of beds)
+      bed.roads.push(
+        ...ramps.trim(bed.roads.filter((part) => ids.has(part.id)))
+      );
+
+    for (const merge of merges) {
+      const { road, start, fork, id } = merge;
+      const c = highway.carriageways.find((c) => c.name === road);
+      const rows = [];
+
+      const xs = [],
+        zs = [];
+
+      const step = Math.sign(fork - start);
+
+      for (let i = start; i !== fork + step; i += step) {
+        // Include a narrow strip of the existing shoulder at the tip.
+        const w = taperWidth(c, merge, i);
+
+        const middle = c.leftEdge(i) + (0.5 - w) / 2;
+
+        const x = c.x[i] + c.rightX[i] * middle,
+          z = c.z[i] + c.rightZ[i] * middle;
+
+        const h = ((c.y[i] - STREET_TOP) * 100) / VERTICAL_SCALE;
+        rows.push(
+          x * 10,
+          z * 10,
+          -5 * c.rightX[i] * (w + 0.5),
+          -5 * c.rightZ[i] * (w + 0.5),
+          h,
+          h,
+          h,
+          Math.abs(c.s[i] - c.s[start]) * 10,
+          1
+        );
+        xs.push(x);
+        zs.push(z);
+      }
+
+      beds.push({
+        roads: [{ id, rows }],
+        box: {
+          min: { x: Math.min(...xs) - 16, z: Math.min(...zs) - 16 },
+          max: { x: Math.max(...xs) + 16, z: Math.max(...zs) + 16 },
+        },
+      });
+    }
+  }
+
+  return { beds, parts, source, bridges };
 }
 
 export async function probeTerrain(

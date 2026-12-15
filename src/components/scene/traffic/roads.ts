@@ -336,6 +336,11 @@ export class Carriageway {
     return this.kerb[i];
   }
 
+  /** Left edge of the seal, including the shoulder, before any ramp. */
+  leftEdge(i: number) {
+    return this.kerbAt(i) - (this.laneWidth[i] > 3.4 ? 1.2 : 0.4);
+  }
+
   /** Across from the road's line to the middle of `lane` (0 at the kerb). */
   laneCentre(i: number, lane: number) {
     const shift = this.joinsLeft(i) ? this.lanes[i] - this.pavedLanes[i] : 0;

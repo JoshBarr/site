@@ -14,8 +14,16 @@ import { NEAR_SHADOW_LAYER } from "../environment";
 import { VERTICAL_SCALE } from "../terrain/scale";
 
 import { controlGeometry, controlMaterial } from "./controls";
+import { rampSurface } from "./geometry";
+import type { RampMerge, RampMerges } from "./merges";
 import { StreetQueue } from "./streetQueue";
-import { DECK_DEPTH, pavement, canSpanKerbs, STREET_TOP } from "./pavement";
+import {
+  DECK_DEPTH,
+  pavement,
+  canSpanKerbs,
+  STREET_MARGIN,
+  STREET_TOP,
+} from "./pavement";
 import { Asphalt } from "./surface";
 import { vehicles, passengerModel } from "./vehicles";
 
@@ -33,6 +41,7 @@ interface Track {
 
 interface StreetFile {
   roads: {
+    id?: number;
     counts?: number[];
     deck?: boolean;
     piers?: number[];
@@ -91,7 +100,7 @@ export function buildStreets(
 
       for (let k = 0; k < 3; k++)
         marks.push(
-          paint ? (k * lanes) / 2 + (k - 1) * 0.09 : 0.5,
+          paint ? (k * lanes) / 2 + (k - 1) * STREET_MARGIN : 0.5,
           rows[i + 7] / 10,
           lanes,
           paint ? rows[i + 8] - 1 : -1
@@ -556,7 +565,8 @@ interface Tile {
   drivers?: Track[];
 }
 
-interface Manifest {
+export interface StreetManifest {
+  merges?: RampMerge[];
   size: number;
   tiles: [number, number, number, number][];
 }
@@ -570,6 +580,10 @@ async function read<T>(key: string, signal: AbortSignal): Promise<T> {
   return response.json();
 }
 
+export function loadStreetManifest(signal: AbortSignal) {
+  return read<StreetManifest>("manifest", signal);
+}
+
 // Fetch one new tile per frame, nearest first. Keep a margin for camera
 // movement. Terrain's kerb field remains visible while tiles arrive.
 export class StreetTiles {
@@ -578,32 +592,24 @@ export class StreetTiles {
   readonly queue = new StreetQueue();
   private signs = controlMaterial();
   private tiles: Tile[] = [];
-  private manifest?: AbortController;
-
-  constructor(private material: Material) {}
-
-  load() {
-    const controller = new AbortController();
-    this.manifest = controller;
-    read<Manifest>("manifest", controller.signal)
-      .then(({ tiles, size }) => {
-        if (controller.signal.aborted) return;
-        this.tiles = tiles.map(([x, z, min, max]) => ({
-          key: x + "_" + z,
-          // Include the last sample across a boundary plus the half-width.
-          box: new Box3(
-            new Vector3(x * size - 16, min * VERTICAL_SCALE - 1, z * size - 16),
-            new Vector3(
-              (x + 1) * size + 16,
-              max * VERTICAL_SCALE + 1,
-              (z + 1) * size + 16
-            )
-          ),
-        }));
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted) console.error(error);
-      });
+  constructor(
+    private material: Material,
+    { tiles, size }: StreetManifest,
+    private merges: RampMerges
+  ) {
+    this.surface.add(rampSurface(merges));
+    this.tiles = tiles.map(([x, z, min, max]) => ({
+      key: x + "_" + z,
+      // Include the last sample across a boundary plus the half-width.
+      box: new Box3(
+        new Vector3(x * size - 16, min * VERTICAL_SCALE - 1, z * size - 16),
+        new Vector3(
+          (x + 1) * size + 16,
+          max * VERTICAL_SCALE + 1,
+          (z + 1) * size + 16
+        )
+      ),
+    }));
   }
 
   private async request(tile: Tile) {
@@ -614,6 +620,8 @@ export class StreetTiles {
       const data = await read<StreetFile>(tile.key, controller.signal);
 
       if (controller.signal.aborted) return;
+
+      data.roads = this.merges.trim(data.roads);
 
       const { geometry, drivers, nearCount, farStart } = buildStreets(
         data,
@@ -735,7 +743,6 @@ export class StreetTiles {
   }
 
   dispose() {
-    this.manifest?.abort();
     this.signs.material.dispose();
 
     for (const tile of this.tiles) this.drop(tile);

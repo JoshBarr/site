@@ -44,7 +44,7 @@ export async function highwayOverlap(file, terrain, height, cuts) {
 
   const match = {};
 
-  return (x, z, y, dx, dz) => {
+  const overlap = (x, z, y, dx, dz) => {
     const length = Math.hypot(dx, dz);
 
     return (
@@ -59,6 +59,8 @@ export async function highwayOverlap(file, terrain, height, cuts) {
       )
     );
   };
+
+  return { roads, overlap };
 }
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
