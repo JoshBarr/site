@@ -2264,6 +2264,7 @@ export function Scene({
           terrain={index}
           quality={mobile ? BUILDINGS_MOBILE : BUILDINGS_DESKTOP}
           lights={lights}
+          preloadLights={sun.altitude < DUSK[0] + 1}
           occupancy={windowsLitAt(time)}
         />
       )}

@@ -59,3 +59,67 @@ it("loads the distant city once, behind visible tiles, and promotes a pending lo
 
   cache.dispose();
 });
+
+it("keeps daytime detail through dusk and backfills the skipped light tiles once", async () => {
+  const index = new BuildingIndex({
+    origin: [0, 0],
+    rootSize: 2048,
+    attribution: "",
+    encoding: { rel: { min: 0, range: 1 }, ground: { min: 0, range: 1 } },
+    levels: [
+      {
+        level: 5,
+        error: 0,
+        tiles: [
+          [0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 32, 1],
+          [1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 32, 1],
+        ],
+      },
+      { level: 6, error: 0, tiles: [[0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 32, 1]] },
+    ],
+  });
+
+  const [parent, other] = index.roots;
+  const [child] = parent.children;
+
+  const fetch = vi.spyOn(decode, "fetchTile").mockResolvedValue({
+    data: null,
+    lights: null,
+  });
+
+  const cache = new BuildingCache(
+    index,
+    new MeshBasicNodeMaterial(),
+    new SpriteNodeMaterial(),
+    {
+      maxTriangles: 100,
+      maxInFlight: 1,
+      preloadLevel: 6,
+    }
+  );
+
+  cache.loadLights = false;
+  cache.request(parent, 1);
+  cache.update(true);
+  await vi.waitFor(() => expect(cache.ready(child)).toBe(true));
+  cache.update(true);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([index.url(child)]);
+  cache.loadLights = true;
+  expect(cache.ready(parent)).toBe(true);
+  expect(cache.ready(other)).toBe(false);
+  cache.request(parent, 1);
+  cache.update(true);
+  expect(cache.loading).toBe(1);
+  await vi.waitFor(() => expect(cache.use(parent)).toBeDefined());
+  cache.update(true);
+  expect(cache.loading).toBe(0);
+  await vi.waitFor(() => expect(cache.ready(other)).toBe(true));
+  cache.loadLights = false;
+  cache.update(true);
+  cache.loadLights = true;
+  cache.update(true);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(
+    [child, parent, other].map((t) => index.url(t))
+  );
+  cache.dispose();
+});

@@ -121,6 +121,26 @@ describe("pooled buildings", () => {
     pool.dispose();
   });
 
+  it("combines adjacent uploads but leaves untouched gaps alone", () => {
+    const pool = new PooledBuildings(new MeshBasicNodeMaterial(), false);
+    const first = pool.add(tile(4));
+    const second = pool.add(tile(4));
+    pool.add(tile(4));
+    pool.begin();
+    pool.draw(first, { seen: true, mirrored: false, near: false, mid: false });
+    pool.end();
+    pool.add(tile(4));
+    pool.add(tile(5));
+    pool.remove(second);
+    pool.add(tile(4));
+    const { geometry } = on(pool, 0);
+    expect(geometry.index!.updateRanges).toEqual([
+      { start: 18, count: 15 },
+      { start: 6, count: 6 },
+    ]);
+    pool.dispose();
+  });
+
   it("uses a full base vertex in every pass even for a tile past vertex 65535", () => {
     const pool = new PooledBuildings(new MeshBasicNodeMaterial(), true);
     pool.add(tile(40000));
@@ -272,13 +292,20 @@ describe("pooled buildings", () => {
 describe("pooled window lights", () => {
   it("shares light data but keeps the extra tiles in the mirror alone", () => {
     const pool = new PooledLights(new SpriteNodeMaterial(), true, 2);
-    const side = pool.add(new Float32Array(8).fill(1));
-    const front = pool.add(new Float32Array(16).fill(2));
+
+    const lights = (count: number, mark: number) => ({
+      position: new Float32Array(count * 3).fill(mark),
+      info: new Uint16Array(count * 4).fill(mark),
+    });
+
+    const side = pool.add(lights(1, 1));
+    const front = pool.add(lights(2, 2));
     const [main, mirror] = front.chunk.views;
 
     pool.begin();
-    pool.draw(side, false);
+    // Traversal visits the higher range first.
     pool.draw(front, true);
+    pool.draw(side, false);
     pool.end();
 
     expect(main.sprite.layers.mask).toBe(1);
@@ -298,11 +325,16 @@ describe("pooled window lights", () => {
     expect(mirror.sprite.visible).toBe(false);
 
     pool.remove(side);
-    const replacement = pool.add(new Float32Array(8).fill(3));
+    const replacement = pool.add(lights(1, 3));
     expect(replacement.first).toBe(side.first);
-    expect(front.chunk.buffer.array[0]).toBe(3);
-    expect(front.chunk.buffer.array[8]).toBe(2);
-    expect(front.chunk.buffer.updateRanges).toEqual([{ start: 0, count: 8 }]);
+    const { position, info } = front.chunk.buffer;
+    expect(info.normalized).toBe(true);
+    expect(position.array[0]).toBe(3);
+    expect(position.array[3]).toBe(2);
+    expect(info.array[0]).toBe(3);
+    expect(info.array[4]).toBe(2);
+    expect(position.updateRanges).toEqual([{ start: 0, count: 3 }]);
+    expect(info.updateRanges).toEqual([{ start: 0, count: 4 }]);
 
     pool.dispose();
     expect(pool.object.children).toHaveLength(0);

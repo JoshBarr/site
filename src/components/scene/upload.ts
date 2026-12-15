@@ -24,3 +24,23 @@ export function send(
   attribute.addUpdateRange(start, items * size - start);
   attribute.needsUpdate = true;
 }
+
+/** Queue a changed span in array elements. WebGPU issues a write per
+ * range, so fold consecutive tile arrivals into the last pending write. */
+export function sendRange(
+  attribute: BufferAttribute | InterleavedBuffer,
+  start: number,
+  count: number
+) {
+  const tail = attribute.updateRanges.at(-1);
+
+  if (tail && start <= tail.start + tail.count && start + count >= tail.start) {
+    const end = Math.max(tail.start + tail.count, start + count);
+    tail.start = Math.min(start, tail.start);
+    tail.count = end - tail.start;
+  } else {
+    attribute.addUpdateRange(start, count);
+  }
+
+  attribute.needsUpdate = true;
+}

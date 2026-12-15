@@ -81,11 +81,14 @@ export function Buildings({
   terrain,
   quality,
   lights = 0,
+  preloadLights = false,
   occupancy = 0.4,
 }: {
   terrain: TileIndex;
   quality: BuildingsQuality;
   lights?: number;
+  /** Warm up distant light-only tiles just before dusk. */
+  preloadLights?: boolean;
   occupancy?: number;
 }) {
   const [index, setIndex] = useState<BuildingIndex | null>(null);
@@ -128,7 +131,15 @@ export function Buildings({
     );
   }, [terrain]);
 
-  return index && <BuildingTiles index={index} quality={quality} />;
+  return (
+    index && (
+      <BuildingTiles
+        index={index}
+        quality={quality}
+        loadLights={preloadLights || lights > 0}
+      />
+    )
+  );
 }
 
 /**
@@ -151,16 +162,18 @@ const eye = new Vector3();
 function BuildingTiles({
   index,
   quality,
+  loadLights,
 }: {
   index: BuildingIndex;
   quality: BuildingsQuality;
+  loadLights: boolean;
 }) {
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
 
   const { cache, material, lightsMaterial, pool, lightPool } = useMemo(() => {
     const material = createBuildingMaterial(index.manifest);
-    const lightsMaterial = createLightsMaterial();
+    const lightsMaterial = createLightsMaterial(index.manifest.encoding);
 
     // Every tile's buildings drawn as one object a pass (./pool.ts);
     // ?off=buildingpool, or on the WebGL fallback, a mesh a tile.
@@ -281,6 +294,7 @@ function BuildingTiles({
   const options = useMemo(() => ({ ...quality, wide }), [quality, wide]);
 
   useFrame((_, delta) => {
+    cache.loadLights = loadLights;
     selectTiles(
       index,
       cache,

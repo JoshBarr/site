@@ -9,6 +9,7 @@ import {
   type TileFrame,
 } from "../../src/components/scene/buildings/decode";
 import type { BuildingsManifest } from "../../src/components/scene/buildings/manifest";
+import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import { server } from "../msw";
 
 // A building tile's file into world-space vertices, as the worker does it.
@@ -81,10 +82,20 @@ describe("a building tile decoded", () => {
       encoding: { ground: range, rel: range },
     });
 
-    expect(lights?.buffer.byteLength).toBe(64);
-    const kept = Array.from(lights!);
-    expect(kept.slice(0, 8)).toEqual([111, 31, 221, 41, lamp, 51, 61, 0]);
-    expect(kept.slice(8)).toEqual([113, 33, 223, 43, lit, 53, 63, 1]);
+    expect(lights!.position.byteLength + lights!.info.byteLength).toBe(40);
+    expect(lights!.position).toEqual(
+      new Float32Array([
+        111,
+        31 * VERTICAL_SCALE + 41,
+        221,
+        113,
+        33 * VERTICAL_SCALE + 43,
+        223,
+      ])
+    );
+    expect(lights!.info).toEqual(
+      new Uint16Array([lamp, 51, 61, 0, lit, 53, 63, 1])
+    );
   });
 
   it("has its triangles' vertices in the world, inside the tile", async () => {
@@ -129,7 +140,12 @@ describe("a building tile decoded", () => {
     expect(message.data).not.toBeNull();
     expect(transfer).toContain(message.data!.position.buffer);
     expect(transfer).toContain(message.data!.index.buffer);
-    expect(transfer).toHaveLength(lights > 0 ? 4 : 3);
+    expect(transfer).toHaveLength(lights > 0 ? 5 : 3);
+
+    if (message.lights) {
+      expect(transfer).toContain(message.lights.position.buffer);
+      expect(transfer).toContain(message.lights.info.buffer);
+    }
   });
 
   it("answers with the error where the tile can't be had", async () => {

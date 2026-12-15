@@ -9,6 +9,7 @@ import {
   Matrix4,
   Mesh,
 } from "three/webgpu";
+import { sendRange } from "./upload";
 import { longFrames } from "./longFrames";
 import { DrawList, POOLED_ORDER, pooledBounds, RangePool } from "./multiDraw";
 
@@ -178,8 +179,7 @@ export class GeometryPool {
       const attribute = attributes[name];
 
       if (attribute instanceof BufferAttribute) {
-        attribute.addUpdateRange(first * size, count * size);
-        attribute.needsUpdate = true;
+        sendRange(attribute, first * size, count * size);
       }
     }
 

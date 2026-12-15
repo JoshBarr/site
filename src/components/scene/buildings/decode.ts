@@ -41,11 +41,18 @@ export interface BuildingData {
   index: Uint16Array | Uint32Array;
 }
 
+/** A point of light keeps the file's last four u16s unchanged. */
+export interface LightData {
+  /** World x, y, z including terrain exaggeration. */
+  position: Float32Array;
+  /** Seed, wall area, encoded building height, drawn flag. */
+  info: Uint16Array;
+}
+
 /** A tile's file decoded: either may be missing. */
 export interface Decoded {
   data: BuildingData | null;
-  /** World-space floats, eight a light (see createLights). */
-  lights: Float32Array | null;
+  lights: LightData | null;
 }
 
 interface EncodedRange {
@@ -64,7 +71,7 @@ export interface TileFrame {
 
 /**
  * Decodes a tile file: its buildings, if it has any, with each vertex in
- * world space (see BuildingData), and lights as world-space floats (see
+ * world space (see BuildingData), and lights as world-space points (see
  * createLights), if it has those. The file's vertices are x and z across
  * the tile, the height of the roof or wall over the ground and how far the
  * ground drops under the building, its ground and its seed, six u16s
@@ -94,7 +101,7 @@ export async function decodeTile(
   const indexStart = HEADER_BYTES + padded(vertexBytes);
   const lightStart = indexStart + padded(indexBytes);
 
-  let lights: Float32Array | null = null;
+  let lights: LightData | null = null;
 
   if (lightCount) {
     const raw = new Uint16Array(lightCount * (LIGHT_BYTES / 2));
@@ -116,8 +123,11 @@ export async function decodeTile(
     }
 
     if (count) {
-      lights = new Float32Array(count * 8);
+      const position = new Float32Array(count * 3);
+      const info = new Uint16Array(count * 4);
+      lights = { position, info };
       let at = 0;
+      let meta = 0;
 
       for (let i = 0; i < raw.length; i += 8) {
         const seed = raw[i + 4];
@@ -125,15 +135,16 @@ export async function decodeTile(
 
         if (!emitsLight(seed, wall)) continue;
 
-        lights[at++] = tile.minX + (raw[i] / 65535) * (tile.maxX - tile.minX);
-        lights[at++] = decode(raw[i + 2], encoding.ground);
-        lights[at++] =
+        position[at++] = tile.minX + (raw[i] / 65535) * (tile.maxX - tile.minX);
+        position[at++] =
+          decode(raw[i + 2], encoding.ground) * VERTICAL_SCALE +
+          decode(raw[i + 3], encoding.rel);
+        position[at++] =
           tile.minZ + (raw[i + 1] / 65535) * (tile.maxZ - tile.minZ);
-        lights[at++] = decode(raw[i + 3], encoding.rel);
-        lights[at++] = seed;
-        lights[at++] = wall;
-        lights[at++] = decode(raw[i + 6], encoding.rel);
-        lights[at++] = raw[i + 7];
+        info[meta++] = seed;
+        info[meta++] = wall;
+        info[meta++] = raw[i + 6];
+        info[meta++] = raw[i + 7];
       }
     }
   }
@@ -224,7 +235,14 @@ export async function answer({ id, url, tile }: TileRequest): Promise<{
 }> {
   try {
     const { data, lights } = await fetchTile(url, tile);
-    const arrays = [data?.position, data?.extra, data?.index, lights];
+
+    const arrays = [
+      data?.position,
+      data?.extra,
+      data?.index,
+      lights?.position,
+      lights?.info,
+    ];
 
     return {
       message: { id, data, lights },

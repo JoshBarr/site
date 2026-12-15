@@ -10,6 +10,7 @@ import {
   NEAR_SHADOW_LAYER,
   REFLECTION_LAYER,
 } from "../environment";
+import { sendRange } from "../upload";
 import { longFrames } from "../longFrames";
 import { DrawList, POOLED_ORDER, pooledBounds, RangePool } from "../multiDraw";
 import { type BuildingData, EXTRA_SIZE } from "./decode";
@@ -252,12 +253,9 @@ export class PooledBuildings {
     // The first draw uploads the entire chunk. Three leaves any ranges
     // queued before that upload for the next edit, resending those tiles.
     if (chunk.sent) {
-      chunk.position.addUpdateRange(vertex * 3, vertices * 3);
-      chunk.position.needsUpdate = true;
-      chunk.extra.addUpdateRange(vertex * EXTRA_SIZE, vertices * EXTRA_SIZE);
-      chunk.extra.needsUpdate = true;
-      chunk.index.addUpdateRange(first, indices);
-      chunk.index.needsUpdate = true;
+      sendRange(chunk.position, vertex * 3, vertices * 3);
+      sendRange(chunk.extra, vertex * EXTRA_SIZE, vertices * EXTRA_SIZE);
+      sendRange(chunk.index, first, indices);
     }
 
     return { chunk: at, vertex, vertices, index: first, indices };

@@ -3,8 +3,7 @@ import {
   BufferAttribute,
   BufferGeometry,
   Group,
-  InstancedInterleavedBuffer,
-  InterleavedBufferAttribute,
+  InstancedBufferAttribute,
   Sprite,
   SpriteNodeMaterial,
 } from "three/webgpu";
@@ -22,14 +21,14 @@ import {
   step,
   uv,
   varying,
-  vec3,
 } from "three/tsl";
 import { REFLECTION_LAYER } from "../environment";
 import { hazeTransmittance } from "../haze";
 import { devicePixelAngle, pixelAngle } from "../landmarks/common";
 import { InstanceRuns, RangePool } from "../multiDraw";
+import { sendRange } from "../upload";
 import { switchedOff } from "../stats";
-import { VERTICAL_SCALE } from "../terrain/scale";
+import type { LightData, TileFrame } from "./decode";
 import {
   BAY,
   COOL,
@@ -74,16 +73,20 @@ const BRIGHTNESS = 0.35;
  */
 const WALL_KNEE = 600;
 
-/** Floats per light: x, ground, z, height, seed, wall, top, drawn. */
-const STRIDE = 8;
+function attributes({ position, info }: LightData) {
+  return {
+    position: new InstancedBufferAttribute(position, 3),
+    info: new InstancedBufferAttribute(info, 4, true),
+  };
+}
 
-/** A tile's lights, from their decoded floats. */
-export function createLights(data: Float32Array, material: SpriteNodeMaterial) {
-  return lightSprite(new InstancedInterleavedBuffer(data, STRIDE), material);
+/** A tile's lights on the standalone path. */
+export function createLights(data: LightData, material: SpriteNodeMaterial) {
+  return lightSprite(attributes(data), material);
 }
 
 function lightSprite(
-  buffer: InstancedInterleavedBuffer,
+  buffer: ReturnType<typeof attributes>,
   material: SpriteNodeMaterial
 ) {
   // Each sprite owns its quad so it can be disposed independently.
@@ -100,16 +103,13 @@ function lightSprite(
     new BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2)
   );
 
-  geometry.setAttribute("light", new InterleavedBufferAttribute(buffer, 4, 0));
-  geometry.setAttribute(
-    "lightInfo",
-    new InterleavedBufferAttribute(buffer, 4, 4)
-  );
+  geometry.setAttribute("light", buffer.position);
+  geometry.setAttribute("lightInfo", buffer.info);
 
   const sprite = new Sprite(material);
   sprite.name = "window lights";
   sprite.geometry = geometry;
-  sprite.count = buffer.count;
+  sprite.count = buffer.position.count;
   sprite.matrixAutoUpdate = false;
   sprite.frustumCulled = false;
   sprite.renderOrder = 5;
@@ -117,14 +117,14 @@ function lightSprite(
   return sprite;
 }
 
-/** Two MiB of instances. New tiles upload only their part of a chunk. */
+/** 1.25 MiB of instances. New tiles upload only their part of a chunk. */
 const CHUNK_LIGHTS = 1 << 16;
 
 interface LightChunk {
   sent: boolean;
   slots: RangePool;
-  buffer: InstancedInterleavedBuffer;
-  views: { sprite: Sprite; list: InstanceRuns }[];
+  buffer: ReturnType<typeof attributes>;
+  views: { sprite: Sprite; list: InstanceRuns; ranges: LightRange[] }[];
 }
 
 export interface LightRange {
@@ -150,10 +150,10 @@ export class PooledLights {
   }
 
   private addChunk(capacity: number) {
-    const buffer = new InstancedInterleavedBuffer(
-      new Float32Array(capacity * STRIDE),
-      STRIDE
-    );
+    const buffer = attributes({
+      position: new Float32Array(capacity * 3),
+      info: new Uint16Array(capacity * 4),
+    });
 
     const layers = this.mirrored ? [0, REFLECTION_LAYER] : [0];
 
@@ -165,7 +165,7 @@ export class PooledLights {
       const list = new InstanceRuns(this.maxTiles);
       list.attach(sprite.geometry);
 
-      return { sprite, list };
+      return { sprite, list, ranges: new Array<LightRange>() };
     });
 
     const chunk = {
@@ -192,18 +192,23 @@ export class PooledLights {
     return { chunk, first: chunk.slots.allocate(count)!, count };
   }
 
-  add(data: Float32Array) {
-    const range = this.allocate(data.length / STRIDE);
-    const { buffer } = range.chunk;
-    const at = range.first * STRIDE;
-    buffer.array.set(data, at);
+  add(data: LightData) {
+    const range = this.allocate(data.position.length / 3);
+    const { buffer, sent } = range.chunk;
 
-    // Until the first night the GPU has no copy. The first upload takes
-    // the whole chunk, so don't queue hundreds of daylight updates.
-    if (range.chunk.sent) {
-      buffer.addUpdateRange(at, data.length);
-      buffer.needsUpdate = true;
-    }
+    const put = (
+      attribute: InstancedBufferAttribute,
+      values: Float32Array | Uint16Array
+    ) => {
+      const at = range.first * attribute.itemSize;
+      attribute.array.set(values, at);
+
+      // The first upload takes the whole chunk. Don't queue daylight edits.
+      if (sent) sendRange(attribute, at, values.length);
+    };
+
+    put(buffer.position, data.position);
+    put(buffer.info, data.info);
 
     return range;
   }
@@ -214,18 +219,26 @@ export class PooledLights {
 
   begin() {
     for (const { views } of this.chunks) {
-      for (const { list } of views) list.begin();
+      for (const { ranges } of views) ranges.length = 0;
     }
   }
 
-  draw({ chunk: { views }, first, count }: LightRange, seen: boolean) {
-    if (seen) views[0].list.append(0, 6, first, count);
-    views[1]?.list.append(0, 6, first, count);
+  draw(range: LightRange, seen: boolean) {
+    const { views } = range.chunk;
+
+    if (seen) views[0].ranges.push(range);
+    views[1]?.ranges.push(range);
   }
 
   end() {
     for (const chunk of this.chunks) {
-      for (const { list, sprite } of chunk.views) {
+      for (const { list, sprite, ranges } of chunk.views) {
+        // Additive lights don't need depth order. Walk in buffer order
+        // so adjacent tiles can share a command even after slot reuse.
+        list.begin();
+        ranges.sort((a, b) => a.first - b.first);
+
+        for (const { first, count } of ranges) list.append(0, 6, first, count);
         sprite.visible = list.end() > 0;
 
         if (sprite.visible) chunk.sent = true;
@@ -243,10 +256,13 @@ export class PooledLights {
   }
 }
 
-export function createLightsMaterial() {
-  const light = attribute("light", "vec4");
-  const info = attribute("lightInfo", "vec4");
-  const [wall, top, drawn] = [info.y, info.z, info.w];
+export function createLightsMaterial({ rel }: TileFrame["encoding"]) {
+  const position = attribute("light", "vec3");
+  // Round after normalized vertex fetch so flags and seeds stay exact.
+  const info = attribute("lightInfo", "vec4").mul(65535).round();
+  const wall = info.y;
+  const top = info.z.mul(rel.range / 65535).add(rel.min);
+  const drawn = info.w;
   const { seed, windowless } = splitSeed(info.x);
 
   const material = new SpriteNodeMaterial({
@@ -258,12 +274,6 @@ export function createLightsMaterial() {
   // Haze dims them; its glow is the fog's to add, and additive light can't
   // be fogged toward a colour.
   material.fog = false;
-
-  const position = vec3(
-    light.x,
-    light.y.mul(VERTICAL_SCALE).add(light.w),
-    light.z
-  );
 
   // What the building's windows would give out toward the camera: walls
   // seen side on average a perimeter times their height over pi, less as the

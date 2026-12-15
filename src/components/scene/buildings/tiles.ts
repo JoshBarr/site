@@ -159,7 +159,13 @@ export class BuildingCache {
   private residentTriangles = 0;
   private wanted = new Map<string, { tile: BuildingTile; priority: number }>();
   private readonly preload: BuildingTile[] = [];
+  private readonly lightPreload: BuildingTile[] = [];
   private readonly preloadLevel: number;
+  /** The first daytime view needs geometry only. */
+  loadLights = true;
+  /** Branches already refined through an empty daytime parent must stay
+   * refined when the clock jumps to night and its lights are still loading. */
+  private readonly skippedLights = new Set<BuildingTile>();
   /** Keys on their way, and whether each is a background load. */
   private inFlight = new Map<string, boolean>();
   /** For the view, asked for last frame but not started. */
@@ -204,14 +210,20 @@ export class BuildingCache {
     // each can leave the preload queue as soon as its request starts.
     this.preloadLevel = preloadLevel;
 
-    const visit = (tile: BuildingTile) => {
-      if (tile.level <= preloadLevel) this.preload.push(tile);
-    };
+    // Light-only parents can still have children with buildings.
+    const pending = index.roots.slice();
 
-    index.roots.forEach(visit);
+    for (const tile of pending) {
+      if (tile.level > preloadLevel) continue;
 
-    for (const tile of this.preload) tile.children.forEach(visit);
+      if (tile.triangles) this.preload.push(tile);
+      else if (tile.lights) this.lightPreload.push(tile);
+
+      if (tile.level < preloadLevel) pending.push(...tile.children);
+    }
+
     this.preload.reverse();
+    this.lightPreload.reverse();
 
     this.setup = setup;
     this.pool = pool;
@@ -244,7 +256,8 @@ export class BuildingCache {
   /** True when the tile can be drawn: loaded, empty, or given up on. */
   ready(tile: BuildingTile) {
     return (
-      (tile.triangles === 0 && tile.lights === 0) ||
+      (tile.triangles === 0 &&
+        (!tile.lights || !this.loadLights || this.skippedLights.has(tile))) ||
       this.resident.has(tile.key) ||
       this.failed.has(tile.key)
     );
@@ -262,7 +275,17 @@ export class BuildingCache {
       return;
     }
 
-    if (this.ready(tile)) return;
+    if (this.failed.has(tile.key)) return;
+
+    if (!tile.triangles) {
+      if (!tile.lights) return;
+
+      if (!this.loadLights) {
+        this.skippedLights.add(tile);
+
+        return;
+      }
+    }
 
     // Loading in the background, and now the view's waiting on it too.
     if (this.inFlight.has(tile.key)) {
@@ -310,29 +333,40 @@ export class BuildingCache {
 
   /** Starts the most wanted loads and evicts. Call once per frame. */
   update(preload: boolean) {
-    const queue = [...this.wanted.values()].sort(
-      (a, b) => a.priority - b.priority
-    );
+    // With all workers busy there is no reason to sort a list that
+    // the next selection will replace.
+    this.waiting = this.wanted.size;
 
-    this.waiting = 0;
+    if (this.waiting && this.inFlight.size < this.maxInFlight) {
+      const queue = [...this.wanted.values()].sort(
+        (a, b) => a.priority - b.priority
+      );
 
-    for (const { tile, priority } of queue) {
-      if (this.inFlight.size < this.maxInFlight) {
+      for (const { tile, priority } of queue) {
+        if (this.inFlight.size >= this.maxInFlight) break;
         this.load(tile, false, priority);
-      } else {
-        this.waiting++;
+        this.waiting--;
       }
     }
 
     // After the first view, use only spare slots for the distant city.
-    while (
-      preload &&
-      this.preload.length &&
-      this.inFlight.size < this.maxInFlight
-    ) {
-      const tile = this.preload.pop()!;
+    while (preload && this.inFlight.size < this.maxInFlight) {
+      const light = this.loadLights && this.lightPreload.at(-1);
 
-      if (!this.ready(tile) && !this.inFlight.has(tile.key)) {
+      const queue =
+        light && light.level <= (this.preload.at(-1)?.level ?? Infinity)
+          ? this.lightPreload
+          : this.preload;
+
+      const tile = queue.pop();
+
+      if (!tile) break;
+
+      if (
+        !this.resident.has(tile.key) &&
+        !this.failed.has(tile.key) &&
+        !this.inFlight.has(tile.key)
+      ) {
         this.load(tile, true, PRELOAD_PRIORITY + tile.level * 1e6);
       }
     }
@@ -383,6 +417,7 @@ export class BuildingCache {
   private landed(tile: BuildingTile) {
     if (!this.inFlight.get(tile.key)) countLoaded();
     this.inFlight.delete(tile.key);
+    this.skippedLights.delete(tile);
   }
 
   /** A decoded tile into the scene: its buildings and its lights. */
