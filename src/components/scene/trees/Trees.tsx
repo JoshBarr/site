@@ -28,6 +28,7 @@ import { exposeForCost } from "../cost";
 import { switchedOff } from "../stats";
 import { addLoadingSource, countLoaded, track } from "../loading";
 import { cardRange, corners, indices, QUAD } from "./cards";
+import { joinBands, TreeRecords } from "./treeRecords";
 import { NearSpecies } from "./nearSpecies";
 import { loadBakedAtlas } from "./bakedAtlas";
 import {
@@ -520,7 +521,7 @@ function TreeTiles({
       for (const [key, entry] of idle) {
         if (loadedTrees <= limits.cap) break;
         loadedTrees -= entry.data.length / 4;
-        remove(entry);
+        draws.remove(entry);
         near.invalidate();
         resident.delete(key);
       }
@@ -543,10 +544,6 @@ function TreeTiles({
     }
   });
 
-  function remove(entry: Resident) {
-    draws.remove(entry);
-  }
-
   async function load(tile: TreeTile, band: number, priority: number) {
     const { resident, inFlight, failed } = state;
     const { bands } = index.manifest;
@@ -567,23 +564,23 @@ function TreeTiles({
       if (state.disposed) return;
 
       const previous = resident.get(tile.key);
-      let data = added;
 
-      if (previous) {
-        data = new Uint16Array(previous.data.length + added.length);
-        data.set(previous.data);
-        data.set(added, previous.data.length);
+      if (previous && !added.length) {
+        previous.bands = band + 1;
+        previous.lastUsed = state.frame;
+
+        return;
       }
 
-      if (previous) remove(previous);
+      if (previous) draws.remove(previous);
 
       const entry: Resident = {
-        data,
+        data: added,
         bands: band + 1,
         lastUsed: state.frame,
       };
 
-      if (data.length) draws.add(tile, entry, quality.shadows);
+      if (added.length) draws.add(tile, entry, quality.shadows, previous?.data);
       near.invalidate();
       resident.set(tile.key, entry);
     };
@@ -607,7 +604,7 @@ function TreeTiles({
 
       // Fetched, and put in the scene on a frame with room for it: on its
       // way until then (and so not dropped, nor its next band asked for).
-      // The tile's trees are all sent again, in a new place.
+      // Budget for a relocation even if the prefix can stay in place.
       arrivals.arrived({
         rank: ARRIVAL_RANK,
         priority,
@@ -681,8 +678,13 @@ function createTileMesh(
 interface TileDraws {
   /** In the scene for the whole time. */
   readonly object: Object3D;
-  /** A tile's trees as loaded (`entry.data`), to be drawn. */
-  add(tile: TreeTile, entry: Resident, shadows: boolean): void;
+  /** Join the new band in entry.data to the previous, just released prefix. */
+  add(
+    tile: TreeTile,
+    entry: Resident,
+    shadows: boolean,
+    previous?: Uint16Array
+  ): void;
   remove(entry: Resident): void;
   /** Between `begin` and `end`, a frame's `draw` of each tile in view. */
   begin(): void;
@@ -712,7 +714,13 @@ class TileMeshes implements TileDraws {
     this.object.matrixAutoUpdate = false;
   }
 
-  add(tile: TreeTile, entry: Resident, shadows: boolean) {
+  add(
+    tile: TreeTile,
+    entry: Resident,
+    shadows: boolean,
+    previous?: Uint16Array
+  ) {
+    entry.data = joinBands(previous, entry.data);
     const mesh = createTileMesh(tile, entry.data, this.material, shadows);
 
     this.object.add(mesh);
@@ -806,7 +814,7 @@ class PooledTiles implements TileDraws {
   private readonly table: StorageBufferAttribute;
   private readonly tableArray: Float32Array;
   private readonly maxSlots: number;
-  private trees = new Uint16Array(0);
+  private readonly records = new TreeRecords();
   private treeAttribute?: InstancedBufferAttribute;
   private full = false;
 
@@ -855,9 +863,7 @@ class PooledTiles implements TileDraws {
 
   /** A bigger buffer, the trees in it so far kept where they were. */
   private resize(slots: number) {
-    const trees = new Uint16Array(slots * SLOT * 4);
-    trees.set(this.trees);
-    this.trees = trees;
+    const trees = this.records.resize(slots * SLOT);
     this.treeAttribute = new InstancedBufferAttribute(trees, 4, true);
 
     for (const [mesh, list] of [
@@ -877,8 +883,13 @@ class PooledTiles implements TileDraws {
     this.pool.grow(slots);
   }
 
-  add(tile: TreeTile, entry: Resident) {
-    const count = entry.data.length / 4;
+  add(
+    tile: TreeTile,
+    entry: Resident,
+    _shadows: boolean,
+    previous?: Uint16Array
+  ) {
+    const count = (entry.data.length + (previous?.length ?? 0)) / 4;
     const slots = Math.ceil(count / SLOT);
     let start = this.pool.allocate(slots);
 
@@ -896,13 +907,14 @@ class PooledTiles implements TileDraws {
       // Past twice the cap: the tile waits to be loaded again.
       if (!this.full) console.warn("trees: shared buffer full");
       this.full = true;
+      entry.data = joinBands(previous, entry.data);
 
       return;
     }
 
     const first = start * SLOT;
-    this.trees.set(entry.data, first * 4);
-    this.treeAttribute!.addUpdateRange(first * 4, count * 4);
+    const kept = this.records.place(entry, first, previous);
+    this.treeAttribute!.addUpdateRange(first * 4 + kept, count * 4 - kept);
     this.treeAttribute!.needsUpdate = true;
 
     const table = this.tableArray;
@@ -922,6 +934,7 @@ class PooledTiles implements TileDraws {
 
   remove(entry: Resident) {
     if (entry.start === undefined) return;
+    this.records.remove(entry);
     this.pool.release(entry.start, entry.slots!);
     entry.start = undefined;
   }

@@ -10,7 +10,7 @@ import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
 import { clearUnderpasses, TileIndex, TileInfo, tileKey } from "./manifest";
 import { sampleHeight } from "./sampleHeight";
-import { cutRoadbed, overlaps, type Roadbed } from "./roadbed";
+import { RoadCuts, overlaps, type Roadbed } from "./roadbed";
 
 interface Pending {
   tile: TileInfo;
@@ -267,7 +267,7 @@ export class TileCache {
     const slot = this.slotByKey.get(tileKey(tile.level, tile.x, tile.y));
 
     if (slot !== undefined) {
-      this.lastUsed[slot] = this.frame;
+      this.touch(slot);
     }
 
     return slot;
@@ -421,30 +421,32 @@ export class TileCache {
   }
 
   private beds = new Set<Roadbed>();
-  private original = new Map<number, Uint8Array>();
+  private cuts = new Map<number, RoadCuts>();
 
-  // Retain a copy only for near terrain layers intersecting active
-  // street tiles. Reuse the underlying CPU/GPU array for the fitted bed.
   private fit(tile: TileInfo, slot: number, data: Uint8Array, bed: Roadbed) {
-    if (!this.original.has(slot)) this.original.set(slot, data.slice());
-    cutRoadbed(this.index, tile, data, bed);
+    const cuts = this.cuts.get(slot) ?? new RoadCuts();
+
+    if (!cuts.add(this.index, tile, data, bed)) return false;
+    this.cuts.set(slot, cuts);
+
+    return true;
   }
 
   addRoadbed(bed: Roadbed) {
     const refresh = (remove: boolean) => {
-      for (const { tile, slot } of this.loaded()) {
-        if (!overlaps(this.index, tile, bed)) continue;
-        const bytes = this.index.samples ** 2 * 2;
+      const bytes = this.index.samples ** 2 * 2;
+
+      for (let slot = 0; slot < this.slots; slot++) {
+        const tile = this.tileBySlot[slot];
+
+        if (!tile || !overlaps(this.index, tile, bed)) continue;
         const data = this.heights.subarray(slot * bytes, (slot + 1) * bytes);
 
-        if (remove) {
-          data.set(this.original.get(slot)!);
-          this.original.delete(slot);
+        const changed = remove
+          ? this.cuts.get(slot)?.remove(data, bed)
+          : this.fit(tile, slot, data, bed);
 
-          for (const other of this.beds)
-            if (overlaps(this.index, tile, other))
-              this.fit(tile, slot, data, other);
-        } else this.fit(tile, slot, data, bed);
+        if (!changed) continue;
         this.texture.addLayerUpdate(slot);
         this.texture.needsUpdate = true;
         this.version++;
@@ -481,7 +483,7 @@ export class TileCache {
     this.lastUsed[slot] = tile.level <= PINNED_LEVEL ? 0x7fffffff : this.frame;
 
     clearUnderpasses(this.index, tile, heights);
-    this.original.delete(slot);
+    this.cuts.delete(slot);
 
     for (const bed of this.beds)
       if (overlaps(this.index, tile, bed)) this.fit(tile, slot, heights, bed);

@@ -14,7 +14,7 @@ export class Asphalt {
   private cells = new Map<number, Patch[]>();
 
   add(geometry: BufferGeometry) {
-    const bins = new Map<number, number[]>();
+    const keys: number[] = [];
 
     const p = geometry.getAttribute("position"),
       index = geometry.index!.array;
@@ -28,35 +28,58 @@ export class Asphalt {
         b = index[i + 1],
         c = index[i + 2];
 
-      const x0 = cell(Math.min(p.getX(a), p.getX(b), p.getX(c)));
-      const x1 = cell(Math.max(p.getX(a), p.getX(b), p.getX(c)));
-      const z0 = cell(Math.min(p.getZ(a), p.getZ(b), p.getZ(c)));
-      const z1 = cell(Math.max(p.getZ(a), p.getZ(b), p.getZ(c)));
+      const ax = p.getX(a),
+        az = p.getZ(a);
+
+      const bx = p.getX(b),
+        bz = p.getZ(b);
+
+      const cx = p.getX(c),
+        cz = p.getZ(c);
+
+      // Static tiles. Reject sides and undersides once, before indexing.
+      if ((bx - ax) * (cz - az) - (bz - az) * (cx - ax) >= -1e-6) continue;
+      const x0 = cell(Math.min(ax, bx, cx));
+      const x1 = cell(Math.max(ax, bx, cx));
+      const z0 = cell(Math.min(az, bz, cz));
+      const z1 = cell(Math.max(az, bz, cz));
 
       for (let x = x0; x <= x1; x++)
         for (let z = z0; z <= z1; z++) {
           const k = key(x, z);
-          let faces = bins.get(k);
+          let patches = this.cells.get(k);
 
-          if (!faces) bins.set(k, (faces = []));
-          faces.push(i);
+          if (!patches) this.cells.set(k, (patches = []));
+          // Registration is synchronous. This tile's patch is always
+          // last, so disposal needs only the keys, not another cell map.
+          let patch = patches[patches.length - 1];
+
+          if (patch?.geometry !== geometry) {
+            patch = { geometry, faces: [] };
+            patches.push(patch);
+            keys.push(k);
+          }
+
+          patch.faces.push(i);
         }
     }
 
-    for (const [k, faces] of bins) {
-      const patches = this.cells.get(k) ?? [];
-      patches.push({ geometry, faces });
-      this.cells.set(k, patches);
-    }
+    const release = () => {
+      geometry.removeEventListener("dispose", release);
 
-    geometry.addEventListener("dispose", () => {
-      for (const k of bins.keys()) {
-        const rest = this.cells.get(k)!.filter((p) => p.geometry !== geometry);
+      for (const k of keys) {
+        const patches = this.cells.get(k)!;
 
-        if (rest.length) this.cells.set(k, rest);
-        else this.cells.delete(k);
+        if (patches.length === 1) this.cells.delete(k);
+        else
+          patches.splice(
+            patches.findIndex((p) => p.geometry === geometry),
+            1
+          );
       }
-    });
+    };
+
+    geometry.addEventListener("dispose", release);
   }
 
   height(x: number, z: number, fallback: number) {
@@ -84,7 +107,6 @@ export class Asphalt {
 
         const det = bx * cz - bz * cx;
 
-        if (det >= -1e-6) continue; // Skip deck sides and undersides.
         const u = ((x - x0) * cz - (z - z0) * cx) / det;
         const v = ((z - z0) * bx - (x - x0) * bz) / det;
 

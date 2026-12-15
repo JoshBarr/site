@@ -1,7 +1,9 @@
-import { Box3, Vector3 } from "three/webgpu";
+import { Box3, PerspectiveCamera, Vector3 } from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
 import { arrivals } from "../../src/components/scene/arrivals";
 import { TileIndex } from "../../src/components/scene/terrain/manifest";
+import { cutRoadbed } from "../../src/components/scene/terrain/roadbed";
+import { selectNodes } from "../../src/components/scene/terrain/quadtree";
 import { TileCache } from "../../src/components/scene/terrain/TileCache";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -118,6 +120,25 @@ it("returns a terrain buffer to the worker only after copying all three layers",
     expect(bytes[0] * 256 + bytes[1]).toBe(5);
     remove();
     expect(cache.texture.image.data?.[0]).toBe(10);
+
+    // A single bed can lower the same sample twice. The second bed
+    // only becomes visible when the deeper one leaves first.
+    const deep = bed(600);
+    deep.roads.push(...bed(300).roads);
+    const undo = cache.addRoadbed(deep);
+    const shallow = bed(800);
+    const reveal = cache.addRoadbed(shallow);
+    expect(bytes[0] * 256 + bytes[1]).toBe(3);
+    undo();
+    expect(bytes[0] * 256 + bytes[1]).toBe(8);
+    const expected = new Uint8Array(18).fill(10);
+    cutRoadbed(index, a, expected, shallow);
+    expect(bytes.slice(0, 18)).toEqual(expected);
+    reveal();
+    expect(bytes[0] * 256 + bytes[1]).toBe(2570);
+    const version = cache.version;
+    cache.addRoadbed(bed(1000000))();
+    expect(cache.version).toBe(version);
     expect(cache.ground.image.data?.[0]).toBe(11);
     expect(cache.roads.image.data?.[0]).toBe(12);
     expect(cache.roads.image.data?.[18]).toBe(32);
@@ -126,4 +147,46 @@ it("returns a terrain buffer to the worker only after copying all three layers",
     stop();
     cache.dispose();
   }
+});
+
+it("requests missing ancestors only while they can improve the selected patches", () => {
+  const index = new TileIndex({
+    crs: "",
+    origin: [0, 0],
+    rootSize: 32,
+    tileCells: 2,
+    apron: 0,
+    encoding: { offset: 0, scale: 1 },
+    levels: [0, 1, 2].map((level) => ({
+      level,
+      resolution: 16 / 2 ** level,
+      range: [0, 2 ** level, 0, 2 ** level],
+      tiles: [[0, 0, 0, 1]],
+    })),
+  });
+
+  const cache = new TileCache(index, 4, 0);
+  const request = vi.spyOn(cache, "request");
+  const use = vi.spyOn(cache, "use");
+  const camera = new PerspectiveCamera();
+
+  const draw = () => {
+    request.mockClear();
+    selectNodes(
+      index,
+      cache,
+      camera,
+      { lodFactor: 10, gridSize: 1, maxNodes: 16, frustumCulled: false },
+      []
+    );
+
+    return request.mock.calls.map(([tile]) => tile.level).sort();
+  };
+
+  expect(draw()).toEqual([0, 1, 2]);
+  use.mockImplementation((tile) => (tile.level === 0 ? 0 : undefined));
+  expect(draw()).toEqual([1, 2]);
+  use.mockImplementation((tile) => (tile.level === 2 ? 1 : undefined));
+  expect(draw()).toEqual([]);
+  cache.dispose();
 });

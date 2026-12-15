@@ -94,11 +94,11 @@ function pushNode(
   while (slot === undefined && source.level > 0) {
     source = index.get(source.level - 1, source.x >> 1, source.y >> 1);
 
-    if (!source) return;
+    if (!source) return -1;
     slot = cache.use(source);
   }
 
-  if (slot === undefined) return;
+  if (slot === undefined) return -1;
 
   const f = 2 ** (level - source.level);
   const [originX, originZ] = index.tileOrigin(level, x, y);
@@ -112,6 +112,8 @@ function pushNode(
     v0: (y - source.y * f) / f,
     uvScale: 1 / f,
   });
+
+  return source.level;
 }
 
 /**
@@ -179,7 +181,9 @@ export function selectNodes(
   };
 
   const draw = (level: number, x: number, y: number, data: TileInfo) => {
-    if (out.length < maxNodes) pushNode(index, cache, level, x, y, data, out);
+    return out.length < maxNodes
+      ? pushNode(index, cache, level, x, y, data, out)
+      : Infinity;
   };
 
   // Patches keep splitting past the finest data until their vertices are as
@@ -188,34 +192,46 @@ export function selectNodes(
 
   /**
    * `borrowed` is set when the patch has no tile of its own and is drawn from
-   * an ancestor's data.
+   * an ancestor's data. Return the coarsest source actually drawn below
+   * here (-1 for a hole, Infinity for a culled branch). Only request a
+   * fallback while it can improve a patch. Otherwise an evicted parent
+   * would be fetched again even with every visible child resident.
    */
-  const visit = (level: number, x: number, y: number, borrowed?: TileInfo) => {
+  const visit = (
+    level: number,
+    x: number,
+    y: number,
+    borrowed?: TileInfo
+  ): number => {
     const tile = borrowed ?? index.get(level, x, y);
 
-    if (!tile) return;
-
-    // A patch drawn from an ancestor's data goes by the ancestor's heights:
-    // left out only if all of that is deep enough.
-    if (tile.maxHeight < below) return;
+    if (!tile || tile.maxHeight < below) return Infinity;
 
     setBox(level, x, y, tile);
 
-    if (frustumCulled && !frustum.intersectsBox(box)) return;
+    if (frustumCulled && !frustum.intersectsBox(box)) return Infinity;
 
     const distance = box.distanceToPoint(cameraPosition);
 
-    if (request && !borrowed) {
-      // Coarse levels first, then nearest first.
+    const source =
+      level >= maxLevel || distance > index.tileSize(level) * lodFactor
+        ? draw(level, x, y, tile)
+        : split(level, x, y, tile, !!borrowed);
+
+    if (request && !borrowed && source < level) {
       cache.request(tile, level * 1e6 + distance);
     }
 
-    if (level >= maxLevel || distance > index.tileSize(level) * lodFactor) {
-      draw(level, x, y, tile);
+    return source;
+  };
 
-      return;
-    }
-
+  const split = (
+    level: number,
+    x: number,
+    y: number,
+    tile: TileInfo,
+    borrowed: boolean
+  ) => {
     const next = level + 1;
     // The four children, k = 0..3: x * 2 + (k & 1), y * 2 + (k >> 1).
     let finerData = false;
@@ -227,22 +243,23 @@ export function selectNodes(
     }
 
     if (!finerData && level >= tile.level + extraLevels) {
-      draw(level, x, y, tile);
-
-      return;
+      return draw(level, x, y, tile);
     }
+
+    let source = Infinity;
 
     for (let k = 0; k < 4; k++) {
       const cx = x * 2 + (k & 1);
       const cy = y * 2 + (k >> 1);
 
-      if (!finerData || !index.inRange(next, cx, cy)) {
-        visit(next, cx, cy, tile);
-      } else if (index.get(next, cx, cy)) {
-        visit(next, cx, cy);
-      }
-      // Otherwise the child was generated and is all sea.
+      // A missing tile inside the generated range is all sea.
+      const parent =
+        !finerData || !index.inRange(next, cx, cy) ? tile : undefined;
+
+      source = Math.min(source, visit(next, cx, cy, parent));
     }
+
+    return source;
   };
 
   visit(0, 0, 0);

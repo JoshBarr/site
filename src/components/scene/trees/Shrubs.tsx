@@ -12,9 +12,10 @@ import {
   Object3D,
   Vector3,
 } from "three/webgpu";
+import { PooledShrubs } from "./shrubBatch";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
-import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
+import { canMultiDraw } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { TERRAIN_URL, type TileIndex } from "../terrain/manifest";
@@ -193,8 +194,8 @@ interface Chunk {
   maxY: number;
   /** Its own mesh, drawn piece by piece (WebGL). */
   mesh?: Mesh<InstancedBufferGeometry>;
-  /** Its first instance in the shared buffer, drawn as one (WebGPU). */
-  start?: number;
+  /** Packed positions and sizes for the visible batch (WebGPU). */
+  data?: Float32Array;
 }
 
 const surface = { building: 0, kerb: 0 };
@@ -572,12 +573,10 @@ function ShrubChunks({
 }
 
 /** Each shrub's place in its chunk's order, for the thinning. */
-function ranks(
-  count: number,
-  out: Float32Array = new Float32Array(count),
-  start = 0
-) {
-  for (let i = 0; i < count; i++) out[start + i] = (i + 0.5) / count;
+function ranks(count: number) {
+  const out = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) out[i] = (i + 0.5) / count;
 
   return out;
 }
@@ -667,150 +666,6 @@ class ShrubMeshes implements ShrubDraws {
       if (child instanceof Mesh) child.geometry.dispose();
     }
 
-    this.object.clear();
-  }
-}
-
-/** Shrubs the shared buffer starts with room for; it doubles when full. */
-const POOL_START = 16384;
-
-/**
- * Most chunks a frame can draw: every chunk within the far limit, which
- * is shorter on phones.
- */
-const MAX_CHUNKS = (2 * Math.ceil(SHRUBS_DESKTOP.maxDistance / CHUNK) + 2) ** 2;
-
-/**
- * Every chunk's shrubs in one buffer, each chunk a run of it, drawn as one
- * object: an indirect draw per chunk in view, made new each frame. The near
- * shadow map gets an object of its own on its layer alone, drawing the
- * chunks that cast into it.
- */
-class PooledShrubs implements ShrubDraws {
-  readonly object = new Group();
-  private readonly mesh: Mesh<InstancedBufferGeometry>;
-  private readonly shadowMesh: Mesh<InstancedBufferGeometry>;
-  private readonly list = new DrawList(MAX_CHUNKS);
-  private readonly shadowList = new DrawList(MAX_CHUNKS);
-  private readonly pool = new RangePool(0);
-  private shrubs = new Float32Array(0);
-  private ranks = new Float32Array(0);
-  private shrubAttribute?: InstancedBufferAttribute;
-  private rankAttribute?: InstancedBufferAttribute;
-  /** Set if a chunk had no room in the lists (shouldn't happen). */
-  private overflowed = false;
-
-  constructor(material: Material) {
-    this.object.matrixAutoUpdate = false;
-    this.mesh = this.createMesh(material);
-    this.mesh.receiveShadow = true;
-    this.shadowMesh = this.createMesh(material);
-    this.shadowMesh.layers.set(NEAR_SHADOW_LAYER);
-    this.shadowMesh.castShadow = true;
-    this.shadowMesh.receiveShadow = true;
-    this.resize(POOL_START);
-  }
-
-  private createMesh(material: Material) {
-    const mesh = new Mesh(new InstancedBufferGeometry(), material);
-    mesh.matrixAutoUpdate = false;
-    // Culled per chunk; there's no position attribute to bound.
-    mesh.frustumCulled = false;
-    mesh.visible = false;
-    this.object.add(mesh);
-
-    return mesh;
-  }
-
-  /** A bigger buffer, the shrubs in it so far kept where they were. */
-  private resize(capacity: number) {
-    const shrubs = new Float32Array(capacity * 4);
-    const ranks = new Float32Array(capacity);
-    shrubs.set(this.shrubs);
-    ranks.set(this.ranks);
-    this.shrubs = shrubs;
-    this.ranks = ranks;
-    this.shrubAttribute = new InstancedBufferAttribute(shrubs, 4);
-    this.rankAttribute = new InstancedBufferAttribute(ranks, 1);
-
-    for (const [mesh, list] of [
-      [this.mesh, this.list],
-      [this.shadowMesh, this.shadowList],
-    ] as const) {
-      // Disposing a geometry frees its attributes' buffers: the old ones
-      // go with the old geometries, and each new one has its own lobes.
-      const old = mesh.geometry;
-      const geometry = new InstancedBufferGeometry();
-      const { lobe, index } = shrubAttributes();
-      geometry.setAttribute("lobe", lobe);
-      geometry.setIndex(index);
-      geometry.setAttribute("shrub", this.shrubAttribute);
-      geometry.setAttribute("shrubRank", this.rankAttribute);
-      list.attach(geometry);
-      mesh.geometry = geometry;
-      old.dispose();
-    }
-
-    this.pool.grow(capacity);
-  }
-
-  add(chunk: Chunk, data: Float32Array) {
-    const { count } = chunk;
-    let start = this.pool.allocate(count);
-
-    if (start === null) {
-      this.resize(Math.max(this.pool.capacity * 2, this.pool.used + count));
-      start = this.pool.allocate(count)!;
-    }
-
-    this.shrubs.set(data, start * 4);
-    ranks(count, this.ranks, start);
-    this.shrubAttribute!.addUpdateRange(start * 4, count * 4);
-    this.shrubAttribute!.needsUpdate = true;
-    this.rankAttribute!.addUpdateRange(start, count);
-    this.rankAttribute!.needsUpdate = true;
-    chunk.start = start;
-  }
-
-  remove(chunk: Chunk) {
-    if (chunk.start === undefined) return;
-    this.pool.release(chunk.start, chunk.count);
-    chunk.start = undefined;
-  }
-
-  begin() {
-    this.list.begin();
-    this.shadowList.begin();
-  }
-
-  draw(chunk: Chunk, count: number, far: boolean, castShadow: boolean) {
-    if (chunk.start === undefined) return;
-    const range = SHRUB_RANGES[far ? 1 : 0];
-    let room = this.list.push(range.start, range.count, chunk.start, count);
-
-    if (castShadow) {
-      room &&= this.shadowList.push(
-        range.start,
-        range.count,
-        chunk.start,
-        count
-      );
-    }
-
-    if (!room && !this.overflowed) {
-      this.overflowed = true;
-      console.warn(`shrubs: more than ${MAX_CHUNKS} chunks in view`);
-    }
-  }
-
-  end() {
-    this.mesh.visible = this.list.end() > 0;
-    this.shadowMesh.visible = this.shadowList.end() > 0;
-  }
-
-  dispose() {
-    this.mesh.geometry.dispose();
-    this.shadowMesh.geometry.dispose();
     this.object.clear();
   }
 }

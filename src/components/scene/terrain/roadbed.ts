@@ -35,7 +35,8 @@ export function cutRoadbed(
   index: TileIndex,
   tile: TileInfo,
   data: Uint8Array,
-  bed: Roadbed
+  bed: Roadbed,
+  changes?: number[]
 ) {
   const { tileCells, apron, encoding } = index.manifest;
   const step = index.tileSize(tile.level) / tileCells;
@@ -126,11 +127,69 @@ export function cutRoadbed(
 
           const at = (j * index.samples + k) * 2;
 
-          if (value < ((data[at] << 8) | data[at + 1])) {
+          const previous = (data[at] << 8) | data[at + 1];
+
+          if (value < previous) {
+            // The byte offset can exceed 16 bits. Pack the old and new
+            // heights together in a separate word for streaming eviction.
+            changes?.push(at, (previous << 16) | value);
             data[at] = value >> 8;
             data[at + 1] = value & 255;
           }
         }
     }
+  }
+}
+
+// Each street tile records its cuts against the bare terrain. A sample
+// can be lowered more than once by the same road, so undo in reverse.
+function restore(data: Uint8Array, cuts: Uint32Array) {
+  for (let i = cuts.length - 2; i >= 0; i -= 2) {
+    const at = cuts[i];
+    data[at] = cuts[i + 1] >>> 24;
+    data[at + 1] = cuts[i + 1] >>> 16;
+  }
+}
+
+function applyCuts(data: Uint8Array, cuts: Uint32Array) {
+  for (let i = 0; i < cuts.length; i += 2) {
+    const at = cuts[i];
+    const value = cuts[i + 1] & 65535;
+
+    if (value < ((data[at] << 8) | data[at + 1])) {
+      data[at] = value >> 8;
+      data[at + 1] = value;
+    }
+  }
+}
+
+/** Sparse changes for one terrain layer. Removing a street tile only
+ * replays the recorded samples, without rasterising neighbouring roads. */
+export class RoadCuts {
+  private readonly layers = new Map<Roadbed, Uint32Array>();
+
+  add(index: TileIndex, tile: TileInfo, data: Uint8Array, bed: Roadbed) {
+    for (const cuts of this.layers.values()) restore(data, cuts);
+    const changes: number[] = [];
+    cutRoadbed(index, tile, data, bed, changes);
+
+    for (const cuts of this.layers.values()) applyCuts(data, cuts);
+
+    if (!changes.length) return false;
+    this.layers.set(bed, new Uint32Array(changes));
+
+    return true;
+  }
+
+  remove(data: Uint8Array, bed: Roadbed) {
+    const removed = this.layers.get(bed);
+
+    if (!removed) return false;
+    this.layers.delete(bed);
+    restore(data, removed);
+
+    for (const cuts of this.layers.values()) applyCuts(data, cuts);
+
+    return true;
   }
 }

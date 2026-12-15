@@ -3,6 +3,7 @@ import {
   Group,
   Mesh,
   Material,
+  BufferAttribute,
   BufferGeometry,
   Float32BufferAttribute,
   Frustum,
@@ -283,12 +284,18 @@ export function buildStreets(
   // [fine strips | common faces | coarse strips] gives both views one
   // draw each, with shared buffers, normals, junctions and retaining walls.
   const nearCount = fine.length + indices.length;
-  geometry.setIndex(fine.length ? fine.concat(indices) : indices);
+  // Compute normals on just the near prefix of the final index buffer.
+  const Index = positions.length / 3 > 65535 ? Uint32Array : Uint16Array;
+  const index = new Index(nearCount + coarse.length);
+  index.set(fine);
+  index.set(indices, fine.length);
+  index.set(coarse, nearCount);
+  geometry.setIndex(new BufferAttribute(index.subarray(0, nearCount), 1));
   geometry.computeVertexNormals();
   geometry.computeBoundingSphere();
 
   if (fine.length) {
-    geometry.setIndex(fine.concat(indices, coarse));
+    geometry.setIndex(new BufferAttribute(index, 1));
     geometry.setDrawRange(0, nearCount);
   }
 

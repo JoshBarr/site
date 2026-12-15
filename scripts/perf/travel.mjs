@@ -2,11 +2,13 @@
 // late arrivals. Run against a dev server with a quiet GPU, for example
 // PORT=3000 node scripts/perf/travel.mjs
 // FRAMES=160 for a faster crossing, HEIGHT=900 for a taller screen.
+// TILES=1 counts tile requests and indirect draws in the streaming layers.
 // Each run uses a new browser. Give the scene time for its first sweep.
 
 import { chromium } from "playwright-core";
 
 const port = process.env.PORT ?? "3100";
+const tiles = process.env.TILES === "1";
 const frames = Number(process.env.FRAMES ?? 300);
 const height = Number(process.env.HEIGHT ?? 688);
 const time = process.env.TIME ?? "2026-11-10T00:00:00Z";
@@ -29,6 +31,31 @@ try {
     deviceScaleFactor: 2,
   });
 
+  const requests = new Map();
+
+  if (tiles) {
+    // Include the initial sweep. Repeated URLs can hit the browser cache
+    // but still cost a decode and upload.
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+
+      const layer = url.pathname.match(
+        /^\/(terrain|trees|buildings)\/\d+\//
+      )?.[1];
+
+      if (!layer) return;
+      let stats = requests.get(layer);
+
+      if (!stats) {
+        stats = { count: 0, urls: new Set() };
+        requests.set(layer, stats);
+      }
+
+      stats.count++;
+      stats.urls.add(url.href);
+    });
+  }
+
   page.on("pageerror", (error) => console.error(error.message));
   await page.goto(
     `http://localhost:${port}/scene?shot=airport&t=${time}&cloud=50&rain=0&wind=8,340&freeze&cost&longframes`
@@ -42,7 +69,7 @@ try {
   );
   await page.waitForTimeout(3200);
 
-  const result = await page.evaluate(async (frames) => {
+  const run = async ({ frames, tiles }) => {
     const { controls, renderer } = window.__cost;
     const log = window.__longFrames;
     const origin = controls.getPosition();
@@ -76,6 +103,28 @@ try {
     let lastCallback = performance.now();
     const heap = () => performance.memory.usedJSHeapSize;
     const before = heap();
+    const indirect = new Map();
+
+    if (tiles) {
+      // Three counts an entire indirect list as one object. WebGPU
+      // encodes a separate draw for every offset in the list.
+      const { backend } = renderer;
+      const { draw } = backend;
+
+      backend.draw = function (renderObject, info) {
+        const offsets = renderObject.geometry?.indirectOffset;
+
+        if (Array.isArray(offsets)) {
+          let root = renderObject.object;
+
+          while (root.parent && !root.parent.isScene) root = root.parent;
+          const name = root.name || "unnamed";
+          indirect.set(name, (indirect.get(name) ?? 0) + offsets.length);
+        }
+
+        return draw.call(this, renderObject, info);
+      };
+    }
 
     for (let i = 1; i <= frames + 140; i++) {
       if (i <= frames) {
@@ -127,9 +176,23 @@ try {
       callbackMs: distribution("interval"),
       callbacksOver25ms: samples.filter((s) => s.interval > 25).length,
       heapChangeMiB: Math.round(delta / 2 ** 20),
+      indirectDrawsPerFrame: tiles
+        ? Object.fromEntries(
+            Array.from(indirect, ([name, n]) => [
+              name,
+              +(n / samples.length).toFixed(1),
+            ])
+          )
+        : undefined,
       worst: samples.sort((a, b) => b.cpu - a.cpu).slice(0, 5),
     };
-  }, frames);
+  };
+
+  const result = await page.evaluate(run, { frames, tiles });
+
+  for (const [layer, { count, urls }] of requests) {
+    console.log(layer, count, "tile requests,", count - urls.size, "repeats");
+  }
 
   console.log("Times in ms (median, p95, p99, maximum)");
   console.dir(result, { depth: null });
