@@ -31,13 +31,15 @@ import {
 
 describe("cached cascades", () => {
   it("defaults to the adaptive split and preserves the comparison modes", () => {
-    const select = (query: string) => shadowMode(new URLSearchParams(query));
+    const select = (query: string, virtual = false) =>
+      shadowMode(new URLSearchParams(query), virtual);
 
     expect(select("")).toBe("split");
     expect(select("csm=split")).toBe("split");
     expect(select("csm")).toBe("cached");
     expect(select("csm=off")).toBe("classic");
     expect(select("liveshadows")).toBe("live");
+    expect(select("vsm=world&csm=split", true)).toBe("virtual");
   });
 
   it("keeps the previous grid through small reversals and can jump several steps", () => {

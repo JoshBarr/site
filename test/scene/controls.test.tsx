@@ -29,8 +29,8 @@ import {
 } from "../../src/components/scene/lens";
 
 // The scene's controls: the toolbar's panels for places, following and
-// the camera, the time-travel button, the pills while following or
-// replaying, and where the data's from.
+// the camera, the time-travel button and the pills while following or
+// replaying.
 
 /** What a layer lists to follow, as it would while it's drawn. */
 function Layer({ category, list }: { category: Category; list: Candidate[] }) {
@@ -111,7 +111,7 @@ afterEach(() => {
 });
 
 describe("the scene's controls", () => {
-  it("have a toolbar of map view, clouds, wind, places, following, camera, info and time travel", () => {
+  it("have a toolbar of map view, clouds, wind, places, following, camera and time travel", () => {
     setup();
 
     const toolbar = screen.getByRole("toolbar", { name: "Map" });
@@ -127,7 +127,6 @@ describe("the scene's controls", () => {
       "Places",
       "Follow transport",
       "Camera",
-      "About the data",
       "Time travel",
     ]);
   });
@@ -389,24 +388,6 @@ describe("the scene's controls", () => {
 
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: /Back to live/ })).toBeNull()
-    );
-  });
-
-  it("say where the data's from, with its licences", async () => {
-    const { user } = setup();
-
-    await user.click(screen.getByRole("button", { name: "About the data" }));
-    const panel = await screen.findByRole("dialog");
-
-    expect(within(panel).getByRole("heading", { name: "Map" })).toBeTruthy();
-    expect(within(panel).getByRole("heading", { name: "Live" })).toBeTruthy();
-
-    const links = within(panel).getAllByRole("link");
-
-    expect(links.length).toBeGreaterThan(5);
-    expect(links.some((a) => /Metlink/.test(a.textContent ?? ""))).toBe(true);
-    expect(links.every((a) => a.getAttribute("href")?.startsWith("http"))).toBe(
-      true
     );
   });
 });

@@ -30,7 +30,11 @@ const ScenePage: React.FC = () => {
         background: "#141414",
       }}
     >
-      <SEO title="Scene" thumbnail={undefined} />
+      <SEO
+        title="Wellington scene"
+        description="Full-screen development view of Josh Barr’s interactive Wellington scene."
+        noIndex
+      />
       <WellingtonScene clouds={clouds} wind={wind} onSettled={onLoaded} />
       {loaded && (
         <SceneControls

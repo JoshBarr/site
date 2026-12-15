@@ -54,7 +54,11 @@ const Resume = () => (
         }
       `}
     </style>
-    <SEO title="Resumé" description="My career story" />
+    <SEO
+      title="Résumé (2023)"
+      description="Josh Barr’s 2023 résumé, covering design, engineering and technical leadership."
+      noIndex
+    />
 
     <div className={styles.cv}>
       <h1>Josh Barr</h1>

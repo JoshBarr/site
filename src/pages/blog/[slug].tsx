@@ -10,16 +10,26 @@ import { MDXRemote, MDXRemoteSerializeResult } from "next-mdx-remote";
 import { serialize } from "next-mdx-remote/serialize";
 
 interface ArticleProps {
+  slug: string;
   frontMatter: FrontMatter;
   source: MDXRemoteSerializeResult;
 }
 
 const components = {};
 
-export default function ArticlePage({ source, frontMatter }: ArticleProps) {
+export default function ArticlePage({
+  source,
+  frontMatter,
+  slug,
+}: ArticleProps) {
   return (
     <Layout>
-      <SEO title={`${frontMatter.title}`} description={frontMatter.blurb} />
+      <SEO
+        title={frontMatter.title}
+        description={frontMatter.blurb}
+        path={`/blog/${slug}`}
+        type="article"
+      />
       <div className="container">
         <header className="post-header section-top theme-text">
           <h1 className="page-title">{frontMatter.title}</h1>
@@ -37,16 +47,14 @@ export default function ArticlePage({ source, frontMatter }: ArticleProps) {
   );
 }
 
-export const getStaticProps: GetStaticProps<ArticleProps> = async (req) => {
+export const getStaticProps: GetStaticProps<
+  ArticleProps,
+  { slug: string }
+> = async (req) => {
   const slug = req.params?.slug;
   const pageData = slug ? await getPostBySlug(slug) : undefined;
 
-  if (!pageData) {
-    return {
-      notFound: true,
-      props: {},
-    };
-  }
+  if (!slug || !pageData) return { notFound: true };
 
   const { content, data } = pageData;
 
@@ -60,6 +68,7 @@ export const getStaticProps: GetStaticProps<ArticleProps> = async (req) => {
 
   return {
     props: {
+      slug,
       source: mdxSource,
       frontMatter: data,
       isDark: true,

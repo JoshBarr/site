@@ -225,6 +225,9 @@ const UNKNOWN_AGAIN = 3600_000;
 /** Until one adsb.im didn't answer for is. */
 const FAILED_AGAIN = 60_000;
 
+/** adsb.im requires at least 30 s of callsigns per batch. */
+const ROUTE_BATCH = 30_000;
+
 const lookUpAgain = (airports: unknown[] | null) =>
   airports ? ROUTE_AGAIN : UNKNOWN_AGAIN;
 
@@ -234,6 +237,9 @@ interface Routes {
   known: Map<string, RouteEnd[] | null>;
   /** When each one's to be looked up again, epoch ms. */
   due: Map<string, number>;
+  /** Last position of each callsign due during this batch. */
+  pending: Map<string, LatLon>;
+  nextBatch?: number;
 }
 
 /**
@@ -241,16 +247,16 @@ interface Routes {
  * are due, and stores them. Each callsign's is read from the table the
  * first time this container sees it.
  */
-const updateRoutes = ({ known, due }: Routes, wanted: Map<string, LatLon>) =>
+const updateRoutes = (memory: Routes, wanted: Map<string, LatLon>) =>
   Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
+    const { known, due, pending } = memory;
 
     yield* Effect.forEach(
       [...wanted.keys()].filter((callsign) => !due.has(callsign)),
       (callsign) =>
         newest(routes, routePrefix(callsign)).pipe(
           Effect.map((route) => {
-            if (!route) return due.set(callsign, now);
+            if (!route) return due.set(callsign, 0);
 
             known.set(callsign, route.data.airports);
             due.set(callsign, route.sk.time + lookUpAgain(route.data.airports));
@@ -259,16 +265,27 @@ const updateRoutes = ({ known, due }: Routes, wanted: Map<string, LatLon>) =>
       { concurrency: 10, discard: true }
     );
 
-    const asking = new Map(
-      [...wanted].filter(([callsign]) => (due.get(callsign) ?? 0) <= now)
-    );
+    const now = yield* Clock.currentTimeMillis;
+    memory.nextBatch ??= now + ROUTE_BATCH;
 
-    if (!asking.size) return;
+    // Keep even those seen on just one poll. A later fix replaces an earlier one.
+    for (const [callsign, at] of wanted) {
+      if ((due.get(callsign) ?? 0) <= now) pending.set(callsign, at);
+    }
 
-    // Until it's answered.
-    for (const callsign of asking.keys()) due.set(callsign, now + FAILED_AGAIN);
+    if (now < memory.nextBatch) return;
+    memory.nextBatch = now + ROUTE_BATCH;
 
-    const found = yield* Effect.tryPromise(() => lookupRoutes(asking));
+    if (!pending.size) return;
+
+    // Start a fresh batch even if this request fails.
+    memory.pending = new Map();
+
+    for (const callsign of pending.keys()) {
+      due.set(callsign, now + FAILED_AGAIN);
+    }
+
+    const found = yield* Effect.tryPromise(() => lookupRoutes(pending));
 
     yield* Effect.forEach(
       found,
@@ -620,7 +637,11 @@ const radarFeed = feed({
 
 /** Every feed, made once per container, and what they know of routes. */
 export const makeFeeds = Effect.gen(function* () {
-  const routeMemory: Routes = { known: new Map(), due: new Map() };
+  const routeMemory: Routes = {
+    known: new Map(),
+    due: new Map(),
+    pending: new Map(),
+  };
 
   const logs = yield* Effect.all({
     flights: flightsFeed(routeMemory),

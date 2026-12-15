@@ -55,7 +55,8 @@ export function decodeTree(
   tile: any,
   tree: any,
   rank: any,
-  near: boolean
+  near: boolean,
+  fixed = false
 ) {
   const x = tile.x.add(tree.x.mul(tile.z));
   const z = tile.y.add(tree.y.mul(tile.z));
@@ -107,8 +108,12 @@ export function decodeTree(
   // Enlarge the remaining trees slightly as the forest thins.
   const fill = clamp(pow(max(drawn, 1e-3), -0.2), 1, FILL_MAX).mul(kept);
 
-  radius = radius.mul(fill);
-  height = height.mul(fill);
+  // The world shadow cache gives a resident tree one silhouette
+  // regardless of the current camera representation or thinning rank.
+  if (!fixed) {
+    radius = radius.mul(fill);
+    height = height.mul(fill);
+  }
 
   // Fallback species selection uses the crown proportions.
   const slender = height.div(max(radius.mul(2), 0.5));

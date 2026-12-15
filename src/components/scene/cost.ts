@@ -42,6 +42,7 @@ interface CostParts {
   /** How far every tree's drawn, m: the thinning starts there (material.ts). */
   trees?: { full: { value: number } };
   /** Shadow maps outside the scene's lights (see cost.mjs). */
+  vsm?: object;
   liveShadows?: { on: boolean };
   shadows?: { near: object; mid: object; live: object };
 }

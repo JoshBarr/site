@@ -1,4 +1,3 @@
-import { GLYPHS } from "../traffic/signs/dots";
 import type { Kind, Lights, ShipSpec } from "./models";
 import type { Vec } from "../models/builder";
 import {
@@ -16,6 +15,7 @@ import {
   GLASS,
   BOXES,
 } from "./shipyard";
+import { panelMetres, panels, cellSpan, ferryNames } from "./ferryPaint";
 import { random } from "../random";
 
 // Approximate dimensions for previews and missing AIS reports. Shapes and
@@ -59,99 +59,6 @@ export function harbourShip(name: string | null) {
   return ships.get(id === "HIKITEA" ? "HIKITIA" : id);
 }
 
-// Each run of painted lettering is a single quad. Follow the slight
-// inward slope down to the water and reverse the reading direction to port.
-function lettering(
-  b: ShipBuilder,
-  word: string,
-  w: number,
-  fb: number,
-  z: number,
-  y: number,
-  size: number,
-  colour: number
-) {
-  b.use(colour);
-
-  for (const sign of [-1, 1]) {
-    const point = (u: number, v: number): Vec => {
-      const height = y + (3.5 - v) * size;
-
-      return [
-        sign *
-          (height > fb ? w - 0.12 : w * (0.96 + (0.04 * height) / fb) + 0.045),
-        height,
-        z - sign * (u - 3 * word.length) * size,
-      ];
-    };
-
-    [...word].forEach((letter, i) => {
-      GLYPHS.get(letter)?.forEach((row, j) => {
-        for (const run of row.matchAll(/#+/g)) {
-          const left = 6 * i + run.index;
-          const right = left + run[0].length;
-          b.quad(
-            [0, y, z],
-            point(left, j),
-            point(right, j),
-            point(right, j + 1),
-            point(left, j + 1)
-          );
-        }
-      });
-    });
-  }
-}
-
-// The sweeping crest and leaves break up the long white vehicle decks.
-// Subdivide along the hull so the paint follows the flare at the waterline.
-function crest(
-  b: ShipBuilder,
-  sign: number,
-  w: number,
-  fb: number,
-  centre: number
-) {
-  const point = (u: number, y: number): Vec => [
-    sign * (w * (0.96 + 0.04 * Math.min(y / fb, 1)) + 0.07),
-    y,
-    centre + u,
-  ];
-
-  const inside: Vec = [0, fb, centre];
-  b.use(0x434343);
-
-  for (let i = 0; i < 24; i++) {
-    const strip = (j: number) => {
-      const t = j / 24;
-      const u = -13 + t * 14;
-      const y = 3.1 + 4.7 * Math.sin(t * t * 2.84);
-
-      return [point(u, y), point(u, y + 3.1 * Math.sin(Math.PI * t))];
-    };
-
-    const [a, c] = strip(i),
-      [d, e] = strip(i + 1);
-
-    b.quad(inside, a, c, e, d);
-  }
-
-  for (let i = 0; i < 7; i++) {
-    const u = i * 1.49,
-      y = 4.5 + 0.147 * i * i;
-
-    b.quad(
-      inside,
-      point(u, y),
-      point(u + 1.2, y + 0.14),
-      point(u + 4.4, y + 3.3),
-      point(u + 1.6, y + 2.65)
-    );
-  }
-
-  b.triangle(inside, point(-7, 10.7), point(-3.5, 10.1), point(-4, 13.1));
-}
-
 export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {
   const { length: L, beam: B } = s;
   const w = B / 2;
@@ -182,6 +89,7 @@ export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {
 
   // Enclosed vehicle decks, broken by groups of ventilation openings.
   const deck = fb + (blue ? 7.1 : kaitaki ? 3.2 : 2.7);
+  const vehicleStart = b.size;
   const aft = blue ? z(0.926) : kaitaki ? boatEnd + 3 : z(0.765);
   house(b, {
     z0: front - 1,
@@ -191,6 +99,18 @@ export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {
     y1: deck,
     rake: 1,
     color: WHITE,
+  });
+
+  // One continuous projection over the flared plating and the inset
+  // vehicle deck. Stretch the Interislander layout to each ship's deck.
+  b.livery.push({
+    sides: [...b.topsides, [vehicleStart, b.size]],
+    project(along, height, starboard) {
+      const row = (blue ? 2 : 0) + Number(starboard);
+      const y = blue ? height : (height * 13.2) / deck;
+
+      return [0.5 + along / L, 1 - (row + 1 - y / panelMetres) / panels];
+    },
   });
 
   if (blue) {
@@ -267,23 +187,6 @@ export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {
       ],
       [-sign * 0.6, 0, 0]
     );
-
-    if (blue) {
-      for (let i = 0; i < 2; i++) {
-        const a = z(0.376 + i * 0.003),
-          y = fb + 1.2 + i * 1.24;
-
-        b.use(CHARCOAL).quad(
-          [0, fb, a],
-          [x + sign * 0.08, y, a],
-          [x + sign * 0.08, y, a + 9],
-          [x + sign * 0.08, y + 0.8, a + 10],
-          [x + sign * 0.08, y + 0.8, a + 1]
-        );
-      }
-    } else {
-      crest(b, sign, w, fb, z(kaitaki ? 0.49 : 0.463));
-    }
   }
 
   if (blue) {
@@ -343,12 +246,16 @@ export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {
   const stack = z(kaitaki ? 0.68 : blue ? (livia ? 0.762 : 0.74) : 0.696);
   const base = blue ? deck : fb;
 
+  let stackStart = b.size;
+  let stackEnd: number;
+
   if (blue || kaitaki) {
     const height = top - base + (blue ? 6.2 : 4.8);
     b.use(OFF_WHITE).box(
       [-w * 0.7, base, stack - 10],
       [w * 0.7, base + height * (blue ? 0.08 : 0.29), stack + 11]
     );
+    stackStart = b.size;
     funnel(
       b,
       [0, base + height * (blue ? 0.08 : 0.29), stack],
@@ -358,6 +265,7 @@ export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {
       CHARCOAL,
       blue ? 0.47 : 0.7
     );
+    stackEnd = b.size;
   } else {
     for (const sign of [-1, 1])
       funnel(
@@ -369,6 +277,7 @@ export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {
         CHARCOAL,
         0.78
       );
+    stackEnd = b.size;
     b.use(STEEL).box(
       [-w + 2, top + 1.7, stack + 2],
       [w - 2, top + 2.25, stack + 4]
@@ -376,6 +285,18 @@ export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {
   }
 
   if (!blue) {
+    const height = top - base + (kaitaki ? 4.8 : 3);
+    const foot = base + (kaitaki ? height * 0.29 : 0);
+    b.livery.push({
+      sides: [[stackStart, stackEnd]],
+      project(along, y) {
+        const rise = y - foot;
+        const t = (along - stack - rise * 0.2) / (kaitaki ? 14 : 8);
+
+        return [(4.5 + t) * cellSpan, rise / (base + height - foot) / panels];
+      },
+    });
+
     for (let lane = -3; lane <= 3; lane++) {
       for (let a = aft + 1; a < z(0.98) - 13; a += 14.5) {
         if (
@@ -488,41 +409,48 @@ export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {
       }
     }
 
-    lettering(
-      b,
-      blue ? "BLUEBRIDGE" : "INTERISLANDER",
-      w,
-      fb,
-      z(blue ? 0.557 : 0.309),
-      blue ? fb + 2.4 : fb * 0.773,
-      blue ? 0.334 : 0.417,
-      CHARCOAL
-    );
+    // The nameplates sit just proud of the shell and follow its flare.
+    const index = ferryNames.indexOf(name);
+    const width = name.length * 1.17;
+    const y = fb * 0.69;
 
-    if (blue)
-      lettering(
-        b,
-        "COOK STRAIT FERRIES",
-        w,
-        fb,
-        z(0.557),
-        fb * 0.75,
-        0.154,
-        WHITE
-      );
-    lettering(
-      b,
-      name
-        .normalize("NFD")
-        .toUpperCase()
-        .replace(/[^A-Z]/g, ""),
-      w,
-      fb,
-      z(0.82),
-      fb * 0.69,
-      0.18,
-      blue ? WHITE : CHARCOAL
-    );
+    for (const centre of blue ? [z(0.224), z(0.88)] : [z(0.82)]) {
+      const start = b.size;
+      b.use(blue ? CHARCOAL : WHITE);
+
+      for (const sign of [-1, 1]) {
+        const corner = (u: number, v: number): Vec => {
+          const h = y + v * 1.2;
+
+          return [
+            sign * (w * (0.96 + (0.04 * h) / fb) + 0.04),
+            h,
+            centre + u * width,
+          ];
+        };
+
+        b.quad(
+          [0, y, centre],
+          corner(-0.5, -1),
+          corner(0.5, -1),
+          corner(0.5, 1),
+          corner(-0.5, 1)
+        );
+      }
+
+      b.topsides.push([start, b.size]);
+      b.livery.push({
+        sides: [[start, b.size]],
+        project(along, height, starboard) {
+          const u = (along - centre) / width;
+
+          return [
+            (index + 0.5 + (starboard ? -u : u)) * cellSpan,
+            (0.5 + (height - y) / 6) / panels,
+          ];
+        },
+      });
+    }
 
     for (const sign of [-1, 1]) {
       // Small ports in the forward shell plating.

@@ -12,7 +12,11 @@ const LandmarksPreview = dynamic(
 
 const LandmarksPage: React.FC = () => (
   <div style={{ position: "fixed", inset: 0, background: "#141414" }}>
-    <SEO title="Landmarks" thumbnail={undefined} />
+    <SEO
+      title="Landmarks"
+      description="Development preview of the 3D models of Wellington landmarks."
+      noIndex
+    />
     <LandmarksPreview />
   </div>
 );

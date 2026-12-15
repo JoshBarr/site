@@ -368,6 +368,51 @@ describe("the poller", () => {
       ]);
     });
 
+    it("batches callsigns across polls, keeping the newest position of each", async () => {
+      let heard: (typeof ANZ441 | typeof QFA163)[] = [ANZ441];
+
+      const requests = adsb(() =>
+        HttpResponse.json(airspace(heard, Date.now()))
+      );
+
+      const feed = await coldFeed("flights");
+      await run(feed.poll);
+
+      freezeTime(NOW + 10_000);
+      heard = [{ ...ANZ441, lat: -41.3 }];
+      await run(feed.poll);
+
+      freezeTime(NOW + 20_000);
+      heard = [QFA163];
+      await run(feed.poll);
+      expect(table.records(flights)).toHaveLength(3);
+      expect(requests.routes).toHaveLength(0);
+
+      freezeTime(NOW + 30_000);
+      await run(feed.poll);
+      expect(requests.routes).toHaveLength(1);
+      expect(requests.routes[0].headers.get("user-agent")).toContain(
+        "https://joshbarr.com/resume"
+      );
+      expect(await requests.routes[0].json()).toEqual({
+        planes: [
+          { callsign: "ANZ441", lat: -41.3, lng: ANZ441.lon },
+          { callsign: "QFA163", lat: QFA163.lat, lng: QFA163.lon },
+        ],
+      });
+
+      heard = [{ ...ANZ441, flight: "ANZ449" }];
+      freezeTime(NOW + 40_000);
+      await run(feed.poll);
+      expect(requests.routes).toHaveLength(1);
+
+      freezeTime(NOW + 60_000);
+      await run(feed.poll);
+      expect(await requests.routes[1].json()).toEqual({
+        planes: [{ callsign: "ANZ449", lat: ANZ441.lat, lng: ANZ441.lon }],
+      });
+    });
+
     it("logs what's heard, and stores every airport on each route", async () => {
       const requests = adsb(
         () => HttpResponse.json(airspace([ANZ441, QFA163, TAXIING])),
@@ -378,7 +423,10 @@ describe("the poller", () => {
           ])
       );
 
-      await run((await coldFeed("flights")).poll);
+      const feed = await coldFeed("flights");
+      await run(feed.poll);
+      freezeTime(NOW + 30_000);
+      await run(feed.poll);
 
       const [{ data }] = table.records(flights);
 
@@ -402,12 +450,12 @@ describe("the poller", () => {
 
       expect(stored.map(({ sk, expires }) => ({ sk, expires }))).toEqual([
         {
-          sk: { callsign: "ANZ441", time: NOW },
-          expires: NOW / 1000 + 30 * DAY,
+          sk: { callsign: "ANZ441", time: NOW + 30_000 },
+          expires: NOW / 1000 + 30 + 30 * DAY,
         },
         {
-          sk: { callsign: "QFA163", time: NOW },
-          expires: NOW / 1000 + 30 * DAY,
+          sk: { callsign: "QFA163", time: NOW + 30_000 },
+          expires: NOW / 1000 + 30 + 30 * DAY,
         },
       ]);
 
@@ -457,6 +505,8 @@ describe("the poller", () => {
       const feed = await coldFeed("flights");
 
       await run(feed.poll);
+      freezeTime(NOW + 30_000);
+      await run(feed.poll);
 
       expect(await requests.routes[0].json()).toEqual({
         planes: [{ callsign: "QFA163", lat: QFA163.lat, lng: QFA163.lon }],
@@ -465,7 +515,7 @@ describe("the poller", () => {
       // Each looked up from the table once.
       const asked = table.queries.length;
 
-      freezeTime(NOW + 10_000);
+      freezeTime(NOW + 60_000);
       await run(feed.poll);
 
       expect(requests.routes).toHaveLength(1);
@@ -490,16 +540,18 @@ describe("the poller", () => {
       const feed = await coldFeed("flights");
 
       await run(feed.poll);
+      freezeTime(NOW + 30_000);
+      await run(feed.poll);
 
       expect(table.records(flights)).toHaveLength(1);
       expect(table.records(routes)).toEqual([]);
 
-      freezeTime(NOW + 10_000);
+      freezeTime(NOW + 60_000);
       await run(feed.poll);
 
       expect(requests.routes).toHaveLength(1);
 
-      freezeTime(NOW + 60_000);
+      freezeTime(NOW + 90_000);
       await run(feed.poll);
 
       expect(requests.routes).toHaveLength(2);
@@ -1636,6 +1688,8 @@ describe("publishing the positions", () => {
 
     const { flights, publish } = await coldStart();
 
+    await run(flights.poll);
+    freezeTime(NOW + 30_000);
     await run(flights.poll);
     await run(publish.poll);
 

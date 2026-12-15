@@ -1,3 +1,6 @@
+import { canMultiDraw } from "../multiDraw";
+import { VIRTUAL } from "../vsm/receiver";
+import { SIDE, WORLD } from "../vsm/pages";
 import { useRef } from "react";
 import { type RootState, useFrame, useThree } from "@react-three/fiber";
 import {
@@ -7,6 +10,7 @@ import {
   Matrix4,
   Object3D,
   Vector3,
+  WebGPURenderer,
 } from "three/webgpu";
 import {
   CSM,
@@ -504,10 +508,12 @@ export function useNearShadow(farms: TurbineFarm[]) {
 
   // After controls (-1), before the vehicles and turbines pack instances.
   const priority = LIVE_SHADOWS ? -0.1 : 0;
-  useFrame(({ camera }, delta) => {
+  useFrame(({ camera, gl }, delta) => {
     const nearOff = switchedOff("nearshadow");
 
-    const midOff = switchedOff("midshadow");
+    const midOff =
+      (VIRTUAL && gl instanceof WebGPURenderer && canMultiDraw(gl)) ||
+      switchedOff("midshadow");
 
     if (LIVE_SHADOWS && nearOff) {
       liveRegion.begin(true, target, 0);
@@ -545,8 +551,9 @@ export function useNearShadow(farms: TurbineFarm[]) {
       const texel = extent / SHADOW_MAP_SIZE;
 
       if (switchedOff("nearfit")) {
+        // World tags require whole pages even with footprint fitting off.
         nearCentre.copy(aim);
-        snap(nearCentre, texel);
+        snap(nearCentre, WORLD && VIRTUAL ? extent / SIDE : texel);
       } else {
         const bottom = placeFootprint(camera, target.y, extent);
         fitOver(nearCentre, aim, extent, bottom);

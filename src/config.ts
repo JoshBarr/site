@@ -1,12 +1,12 @@
 export const config = {
   metadata: {
-    title: `Josh Barr`,
-    description: `UX Engineer, software architect, designer, guitarist and live audio engineer,
-        from Wellington, New Zealand.`,
-    author: `@joshbarrnz`,
-    siteUrl: `https://joshbarr.com`,
+    title: "Josh Barr",
+    siteUrl: "https://www.joshbarr.com",
     social: {
-      twitter: "joshbarrnz",
+      twitter: "@joshbarrnz",
+      image: "/images/wellington-harbour.jpg",
+      imageAlt:
+        "Sunlight over the hills, city and port in Josh Barr’s 3D view of Wellington Harbour.",
     },
   },
 };

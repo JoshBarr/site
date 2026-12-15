@@ -311,67 +311,6 @@
   color: var(--muted);
 }
 
-.Section {
-  margin: 6px 0 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-/* Info: the data's sources, scrolling if the screen's short. */
-
-.InfoPanel {
-  width: min(340px, calc(100vw - 32px));
-  /* The room above the toolbar, as for .Choices. */
-  max-height: min(var(--room, 560px), 560px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  user-select: text;
-  -webkit-user-select: text;
-
-  & .Section:first-of-type {
-    margin-top: 0;
-  }
-}
-
-.Credit {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.5;
-  color: var(--muted);
-
-  &::first-letter {
-    text-transform: uppercase;
-  }
-}
-
-.CreditWhat {
-  color: var(--ink);
-}
-
-.Link {
-  color: var(--label);
-  text-decoration: underline;
-  text-decoration-color: var(--border);
-  text-underline-offset: 2px;
-  transition:
-    color 150ms,
-    text-decoration-color 150ms;
-
-  &:hover {
-    color: var(--ink);
-    text-decoration-color: currentColor;
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 1px;
-    border-radius: 2px;
-  }
-}
-
 /* Rows: a label at the left, a value or control at the right. Buttons
    are rows too, and the classes after .Button are each used with both. */
 
@@ -808,9 +747,8 @@
   }
 }
 
-/* A phone's width: the eight buttons a little smaller, so the toolbar fits
-   across a 360px screen. */
-@media (pointer: coarse) and (max-width: 480px) {
+/* Keep the seven buttons within the drawer's gutters on narrow phones. */
+@media (pointer: coarse) and (max-width: 345px) {
   .ToolButton {
     width: 40px;
     height: 40px;

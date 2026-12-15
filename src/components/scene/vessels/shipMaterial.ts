@@ -1,4 +1,5 @@
-import { MeshStandardNodeMaterial } from "three/webgpu";
+import { darkInk, lightInk } from "./ferryPaint";
+import { MeshStandardNodeMaterial, type Texture } from "three/webgpu";
 import {
   abs,
   attribute,
@@ -19,14 +20,28 @@ import {
   positionViewDirection,
   reflect,
   smoothstep,
+  step,
+  texture,
   uniform,
   vec2,
 } from "three/tsl";
 
 // Only the closest ships get the surface treatment. Coordinates are hull
 // metres so the marks travel with the ship, even in the scaled preview.
-export function shipMaterial(lit = uniform(0)) {
-  const material = new MeshStandardNodeMaterial();
+export function shipMaterial(lit = uniform(0), map?: Texture, close = true) {
+  const material = new MeshStandardNodeMaterial({ roughness: 0.6 });
+  const base = attribute<"vec3">("color", "vec3");
+  const ink = mix(lightInk, darkInk, step(0.5, base.r));
+  const paint = map ? mix(base, ink, texture(map).r) : base;
+
+  material.emissiveNode = attribute<"vec3">("glow", "vec3").mul(lit);
+
+  if (!close) {
+    material.colorNode = paint;
+
+    return material;
+  }
+
   const finish = attribute<"vec3">("finish", "vec3");
   const hull = finish.z.min(1);
   const plate = finish.z.sub(1).clamp(0, 1);
@@ -70,7 +85,6 @@ export function shipMaterial(lit = uniform(0)) {
     .sub(seam.mul(0.12))
     .add(heads.mul(0.24));
 
-  material.emissiveNode = attribute<"vec3">("glow", "vec3").mul(lit);
   material.roughnessNode = finish.x
     .add(weather)
     .sub(waterline.mul(0.12))
@@ -108,7 +122,7 @@ export function shipMaterial(lit = uniform(0)) {
 
   const sky = smoothstep(-0.36, 0.24, reflected.y);
   const sheen = grazing.mul(0.15).add(0.012).add(sky.mul(0.048)).mul(gloss);
-  material.colorNode = attribute<"vec3">("color", "vec3").add(sheen).mul(tone);
+  material.colorNode = paint.add(sheen).mul(tone);
 
   return material;
 }

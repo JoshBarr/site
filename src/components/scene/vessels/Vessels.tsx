@@ -17,6 +17,8 @@ import {
   Sphere,
   Sprite,
   SpriteNodeMaterial,
+  TextureLoader,
+  type Texture,
   Vector3,
 } from "three/webgpu";
 import {
@@ -67,6 +69,7 @@ import {
   modelKey,
   type ShipSpec,
 } from "./models";
+import { FERRY_PAINT } from "./ferryPaint";
 import { shipMaterial } from "./shipMaterial";
 import { createModelMaterial, HIDDEN } from "../models/lod";
 import { createShipCards } from "./shipCards";
@@ -293,6 +296,21 @@ function createDetailed() {
   const group = new Group();
   const { material, lit } = createModelMaterial({ roughness: 0.6 });
   const closeMaterial = shipMaterial(lit);
+  let paint: Texture | undefined;
+  const painted = new Map<boolean, MeshStandardNodeMaterial>();
+
+  function ferryMaterial(close: boolean) {
+    let finish = painted.get(close);
+
+    if (!finish) {
+      paint ??= new TextureLoader().load(FERRY_PAINT);
+      finish = shipMaterial(lit, paint, close);
+      painted.set(close, finish);
+    }
+
+    return finish;
+  }
+
   const models = new Map<number, Detailed>();
 
   /** A ship's model, if it's built or there's time this frame to build it. */
@@ -332,7 +350,11 @@ function createDetailed() {
     if (!model || !shape) return null;
     const close = pixels > CLOSE_PIXELS && shape === model.full;
     model.mesh.geometry = shape.geometry;
-    model.mesh.material = close ? closeMaterial : material;
+    model.mesh.material = shape.geometry.attributes.uv
+      ? ferryMaterial(close)
+      : close
+        ? closeMaterial
+        : material;
     shape.geometry.setDrawRange(0, close ? Infinity : shape.mediumCount);
 
     return { mesh: model.mesh, lights: shape.lights };
@@ -358,6 +380,11 @@ function createDetailed() {
 
   const dispose = () => {
     keep(new Set());
+
+    for (const finish of painted.values()) finish.dispose();
+    painted.clear();
+    paint?.dispose();
+    paint = undefined;
     closeMaterial.dispose();
     material.dispose();
   };

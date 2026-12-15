@@ -26,7 +26,7 @@
 #              basisu: brew install basis_universal). Not from data: run it
 #              when the models change (test/scene/impostorBake.test.ts says)
 #   aircraft   public/aircraft: paint and window masks for the Wellington fleet.
-#   ships      public/ships: ship impostors for the harbour and model browser.
+#   ships      public/ships: ferry paint and ship impostors for the harbour and model browser.
 #              Run after changing the ship models or view layout.
 #   clouds     public/clouds/noise.bin: the clouds' tiling noise, baked
 #              (clouds/noiseGen.ts). Not from data: run it when the noise
@@ -154,6 +154,7 @@ wants trees && run species-fetch "$PY" -I scripts/trees/build_species.py fetch
 wants trees && run species "$PY" -I scripts/trees/build_species.py
 wants impostors && run impostors npx jiti scripts/trees/bake_atlas.ts
 wants aircraft && run aircraft npx jiti scripts/flights/liveries.ts
+wants ships && run liveries npx jiti scripts/vessels/liveries.ts
 wants ships && run ships npx jiti scripts/vessels/bake.ts
 wants clouds && run clouds npx jiti scripts/clouds/bake_noise.ts
 wants landcover && run landcover "$PY" -I scripts/terrain/build_tiles.py landcover

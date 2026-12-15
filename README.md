@@ -45,7 +45,7 @@ The Wellington scene shows ships in the harbour at their live AIS positions, wit
 - **Source:** [Open Waters AIS](https://openwaters.io/ais/), an open network of shore receivers (with [AISHub](https://www.aishub.net)'s), free for personal use. It keeps every ship's last known state and the positions heard from it, so there's nothing to listen to: one request gives the harbour, and one per ship under way gives its track.
 - **`/api/vessels`:** answers from a snapshot in Upstash Redis ([src/lib/vesselStore.ts](src/lib/vesselStore.ts)). When it's 20 seconds old, the first request to take a lock (`SET NX`) fetches a new one, so Open Waters is asked at most three times a minute (plus tracks) however many people are watching. Tracks are fetched from where each ship's trail ends, so each is only the last few positions.
 - **Last known good:** the snapshot never expires. If Open Waters is down, the scene keeps showing it: moored ships for up to 12 hours, ships under way until they're 10 minutes out of date.
-- **Credits:** Open Waters and AISHub ask to be credited wherever the data is shown; that's in the homepage footer.
+- **Credits:** Open Waters and AISHub ask to be credited wherever the data is shown; both are listed on the [Credits page](src/pages/credits.tsx), linked from the main navigation.
 
 ## Live buses
 

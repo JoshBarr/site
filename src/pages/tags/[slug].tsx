@@ -12,9 +12,13 @@ interface TagsPageProps {
   posts: PostMetaWithFrontMatter[];
 }
 
-const Tags: React.FC<TagsPageProps> = ({ name, posts }) => (
+const Tags: React.FC<TagsPageProps> = ({ name, slug, posts }) => (
   <Layout>
-    <SEO title="Tags" thumbnail={undefined} />
+    <SEO
+      title={`Posts tagged “${name}”`}
+      description={`Read Josh Barr’s blog posts tagged “${name}”.`}
+      path={`/tags/${slug}`}
+    />
     <div className="container generic-page ">
       <h1 className="page-title section-top theme-text space--large">
         Tag: {name}

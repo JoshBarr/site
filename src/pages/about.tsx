@@ -16,7 +16,11 @@ interface AboutPageProps {
 
 const AboutPage: React.FC<AboutPageProps> = ({ allPosts }) => (
   <Layout theme="theme--hero">
-    <SEO title="About" thumbnail={undefined} />
+    <SEO
+      title="About"
+      description="Josh Barr is a designer, software engineer and guitarist from Te Whanganui-a-Tara / Wellington, New Zealand. He builds healthcare tools at Stedi."
+      path="/about"
+    />
 
     <div className="hero theme-text relative">
       <div className="container grid relative">
@@ -44,9 +48,10 @@ const AboutPage: React.FC<AboutPageProps> = ({ allPosts }) => (
           <a className="theme-link" href="https://www.stedi.com">
             Stedi
           </a>
-          , helping shape the future of healthcare. Outside of work, you'll find
-          me making music and exploring beautiful natural environment of
-          Aotearoa<span className="dim">/</span>New Zealand.
+          , building healthcare tools for doctors, patients and payers. Outside
+          of work, you'll find me making music and exploring the beautiful
+          natural environment of Aotearoa<span className="dim">/</span>New
+          Zealand.
         </p>
         <ul className="list-inline hero__social grid-span-12">
           <li>
@@ -80,7 +85,7 @@ const AboutPage: React.FC<AboutPageProps> = ({ allPosts }) => (
             <p className="font-secondary tiny-caps mb0">2026 &ndash; Present</p>
             <p className="font-secondary tiny-caps">stedi.com</p>
           </div>
-          <p className="grid-span-9 grid-span-6@medium theme-body-text">
+          <p className="grid-span-12 grid-span-6@medium theme-body-text">
             Tech Lead, Accounts &amp; Identity Team.
           </p>
 
@@ -92,7 +97,7 @@ const AboutPage: React.FC<AboutPageProps> = ({ allPosts }) => (
             <p className="font-secondary tiny-caps mb0">2023 &ndash; 2026</p>
             <p className="font-secondary tiny-caps">vital.io</p>
           </div>
-          <p className="grid-span-9 grid-span-6@medium theme-body-text">
+          <p className="grid-span-12 grid-span-6@medium theme-body-text">
             Led a major rewrite of the entire application stack, that cut our
             platform cost-to-serve by 43% and laid the foundations to process
             upwards of 15% of all Emergency Room visits in the USA.
@@ -107,7 +112,7 @@ const AboutPage: React.FC<AboutPageProps> = ({ allPosts }) => (
             <p className="font-secondary tiny-caps">stedi.com</p>
           </div>
 
-          <div className="grid-span-9 grid-span-6@medium theme-body-text">
+          <div className="grid-span-12 grid-span-6@medium theme-body-text">
             <p className="">
               Built an evergreen API docs platform, that aggregated API changes
               from our CI pipelines into our public docs site in seconds.
@@ -128,7 +133,7 @@ const AboutPage: React.FC<AboutPageProps> = ({ allPosts }) => (
             <p className="font-secondary tiny-caps mb0">2016 &ndash; 2021</p>
             <p className="font-secondary tiny-caps">xero.com</p>
           </div>
-          <div className="grid-span-9 grid-span-6@medium theme-body-text">
+          <div className="grid-span-12 grid-span-6@medium theme-body-text">
             <p>
               Designed and delivered Xero's Public API Gateway, a mission
               critical system processing two billion requests a month.
@@ -164,7 +169,7 @@ const AboutPage: React.FC<AboutPageProps> = ({ allPosts }) => (
             <p className="font-secondary tiny-caps mb0">2011 &ndash; 2016</p>
             <p className="font-secondary tiny-caps">springload.co.nz</p>
           </div>
-          <div className="grid-span-9 grid-span-6@medium theme-body-text">
+          <div className="grid-span-12 grid-span-6@medium theme-body-text">
             <p>
               Delivered the first ever in-browser OpenType Tester for Klim Type
               Foundry.

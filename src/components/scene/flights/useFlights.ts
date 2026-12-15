@@ -85,9 +85,13 @@ export function useFlights(): Flights {
               for (const fix of fixes) merged.set(fix[3], fix);
               known.set(details.hex, {
                 ...details,
-                // A lookup that failed this time keeps the last answer.
+                // A pending or failed lookup can reuse the last answer
+                // only while the aircraft still has the same callsign.
                 route:
-                  details.route === undefined ? before?.route : details.route,
+                  details.route === undefined &&
+                  before?.callsign === details.callsign
+                    ? before.route
+                    : details.route,
                 fixes: [...merged.values()].sort((a, b) => a[3] - b[3]),
               });
             }

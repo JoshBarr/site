@@ -12,7 +12,11 @@ interface BlogIndexProps {
 
 const BlogIndex: React.FC<BlogIndexProps> = ({ allPosts }: BlogIndexProps) => (
   <Layout theme="theme--hero">
-    <SEO title="Blog" thumbnail={undefined} />
+    <SEO
+      title="Blog"
+      description="Writing by Josh Barr on design, software engineering and building for the web, from early experiments in typography to scaling the Xero developer platform."
+      path="/blog"
+    />
     <div className="container generic-page">
       <h1 className="page-title section-top theme-text space--large">Blog</h1>
 

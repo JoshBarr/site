@@ -1,58 +1,48 @@
-import React from "react";
 import Head from "next/head";
 import { config } from "../config";
 
-interface SEOProps {
-  description?: string;
-  lang?: string;
-  meta?: {
-    name: string;
-    content: string;
-  }[];
+type SEOProps = {
   title: string;
-  thumbnail?: string;
-  data?: {
-    site?: {
-      siteMetadata: {
-        title: string;
-        description: string;
-        author: string;
-      };
-    };
-    placeholderImage?: {
-      childImageSharp: {
-        fixed: string;
-      };
-    };
-  };
-}
+  description: string;
+  type?: "website" | "article";
+} & ({ path: string; noIndex?: false } | { path?: never; noIndex: true });
 
-const SEO = ({ description, title }: SEOProps) => {
-  const siteTitle = config.metadata.title;
-  const pageDescription = description || config.metadata.description;
+const SEO = ({
+  title,
+  description,
+  path,
+  type = "website",
+  noIndex,
+}: SEOProps) => {
+  const { title: siteTitle, siteUrl, social } = config.metadata;
+  const pageTitle = `${title} | ${siteTitle}`;
+  const image = siteUrl + social.image;
 
   return (
     <Head>
-      <title>{`${title} | ${siteTitle}`}</title>
-      <meta name="description" content={pageDescription} />
-      <meta
-        name="keywords"
-        content={[`frontend development`, `architecture`, `react`].join(" ")}
-      />
-      <link rel="shortcut icon" href="/images/favicon.png" />
-      <meta property="og:image" content="/images/cover-image.png" />
-      <meta property="twitter:image" content="/images/cover-image.png" />
-      <meta property="og:type" content="website" />
-      <meta property="og:title" content={title} />
-      <meta property="og:description" content={pageDescription} />
+      <title>{pageTitle}</title>
+      <meta name="description" content={description} />
+      <meta name="author" content={siteTitle} />
+      <link rel="icon" type="image/png" href="/images/favicon.png" />
+      {noIndex && <meta name="robots" content="noindex" />}
+      {path && <link rel="canonical" href={siteUrl + path} />}
+      {path && <meta property="og:url" content={siteUrl + path} />}
+      <meta property="og:type" content={type} />
+      <meta property="og:locale" content="en_NZ" />
       <meta property="og:site_name" content={siteTitle} />
-      <meta property="twitter:card" content="summary" />
-      <meta
-        property="twitter:creator"
-        content={config.metadata.social.twitter}
-      />
-      <meta property="twitter:title" content={title} />
-      <meta property="twitter:description" content={pageDescription} />
+      <meta property="og:title" content={pageTitle} />
+      <meta property="og:description" content={description} />
+      <meta property="og:image" content={image} />
+      <meta property="og:image:type" content="image/jpeg" />
+      <meta property="og:image:width" content="1200" />
+      <meta property="og:image:height" content="630" />
+      <meta property="og:image:alt" content={social.imageAlt} />
+      <meta name="twitter:card" content="summary_large_image" />
+      <meta name="twitter:creator" content={social.twitter} />
+      <meta name="twitter:title" content={pageTitle} />
+      <meta name="twitter:description" content={description} />
+      <meta name="twitter:image" content={image} />
+      <meta name="twitter:image:alt" content={social.imageAlt} />
     </Head>
   );
 };

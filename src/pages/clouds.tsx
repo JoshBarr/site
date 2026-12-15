@@ -11,7 +11,11 @@ const CloudsPreview = dynamic(
 
 const CloudsPage: React.FC = () => (
   <div style={{ position: "fixed", inset: 0, background: "#141414" }}>
-    <SEO title="Clouds" thumbnail={undefined} />
+    <SEO
+      title="Clouds"
+      description="Development preview of cloud rendering over Wellington."
+      noIndex
+    />
     <CloudsPreview />
   </div>
 );

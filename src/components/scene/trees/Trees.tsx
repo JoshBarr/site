@@ -13,11 +13,16 @@ import {
   Mesh,
   Object3D,
   StorageBufferAttribute,
+  StorageInstancedBufferAttribute,
   Texture,
   Vector2,
   Vector3,
   Vector4,
 } from "three/webgpu";
+import { WorldCards } from "../vsm/worldCards";
+import { SPLIT, WORLD } from "../vsm/pages";
+import { VIRTUAL } from "../vsm/receiver";
+import { CardTiles } from "../vsm/trees";
 import { storage } from "three/tsl";
 import { arrivals } from "../arrivals";
 import { NEAR_SHADOW_LAYER } from "../environment";
@@ -196,7 +201,7 @@ function TreeTiles({
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
 
-  const { group, material, near, atlas, draws } = useMemo(() => {
+  const { group, material, near, atlas, draws, cards, world } = useMemo(() => {
     const group = new Group();
     // Tiles are placed in the shader; their matrices never change.
     group.matrixAutoUpdate = false;
@@ -224,8 +229,23 @@ function TreeTiles({
       });
     }
 
+    const world =
+      WORLD && VIRTUAL && pool && quality.shadows
+        ? new WorldCards(index.manifest.encoding, pool.node.size)
+        : null;
+
     const draws: TileDraws = pool
-      ? new PooledTiles(material, pool, index.tiles.length)
+      ? new PooledTiles(
+          material,
+          pool,
+          index.tiles.length,
+          world,
+          (trees, ids) =>
+            createOctMaterial(index.manifest, atlas, OCT, pool.node, {
+              trees,
+              ids,
+            })
+        )
       : new TileMeshes(material);
 
     group.add(draws.object);
@@ -237,8 +257,17 @@ function TreeTiles({
 
     group.add(near.group);
 
-    return { group, material, near, atlas, draws };
+    const cards =
+      SPLIT && !WORLD && quality.shadows && canMultiDraw(renderer)
+        ? new CardTiles()
+        : null;
+
+    if (cards) material.userData.staticTreeShadow = true;
+
+    return { group, material, near, atlas, draws, cards, world };
   }, [index, renderer, quality]);
+
+  useEffect(() => world?.mount(), [world]);
 
   // Build the same atlas in a worker if the compressed texture is unavailable.
   useEffect(() => {
@@ -267,8 +296,11 @@ function TreeTiles({
 
     track(
       map.then((map) => {
-        if (live) setAtlas(atlas, map);
-        else map.dispose();
+        if (live) {
+          setAtlas(atlas, map);
+          cards?.invalidate();
+          world?.invalidate();
+        } else map.dispose();
       })
     );
 
@@ -277,7 +309,7 @@ function TreeTiles({
       worker?.terminate();
       atlas.value.dispose();
     };
-  }, [atlas, renderer]);
+  }, [atlas, renderer, cards, world]);
 
   // ?treefull=, ?treemax=, ?treenear= try other distances, m,
   // and ?treecap= another count kept loaded.
@@ -298,8 +330,8 @@ function TreeTiles({
     exposeForCost({ trees: { full: treeFullDistance } });
     treeMaxDistance.value = limits.most;
     treeNearDistance.value = Math.min(limits.near, limits.full);
-    near.shadows(quality.shadows);
-  }, [quality, limits, near]);
+    near.shadows(quality.shadows && !world);
+  }, [quality, limits, near, world]);
 
   const state = useMemo(
     () => ({
@@ -366,6 +398,7 @@ function TreeTiles({
     () => () => {
       state.disposed = true;
 
+      cards?.invalidate();
       draws.dispose();
 
       state.resident.clear();
@@ -373,7 +406,7 @@ function TreeTiles({
       material.dispose();
       near.dispose();
     },
-    [state, group, material, near, draws]
+    [state, group, material, near, draws, cards]
   );
 
   // Reuse the draw lists only after all requests and evictions settle.
@@ -486,6 +519,7 @@ function TreeTiles({
         if (!casts && horizon?.hidesBox(box, cameraPosition)) continue;
         const drawn = Math.min(count, loaded);
 
+        if (casts && drawn) cards?.add(tile.key, entry.data, drawn, box);
         draws.draw(
           entry,
           drawn,
@@ -497,6 +531,7 @@ function TreeTiles({
     }
 
     draws.end();
+    cards?.end();
 
     wanted.sort((a, b) => a.priority - b.priority);
 
@@ -807,7 +842,7 @@ function createPoolTable(index: TreeIndex, kept: number) {
 class PooledTiles implements TileDraws {
   readonly object = new Group();
   private readonly mesh: Mesh<InstancedBufferGeometry>;
-  private readonly shadowMesh: Mesh<InstancedBufferGeometry>;
+  private readonly shadowMesh: Mesh<InstancedBufferGeometry, Material>;
   private readonly list: DrawList;
   private readonly shadowList: DrawList;
   private readonly pool = new RangePool(0);
@@ -832,7 +867,12 @@ class PooledTiles implements TileDraws {
       /** Slots the buffer starts with. */
       first: number;
     },
-    tiles: number
+    tiles: number,
+    private world: WorldCards | null,
+    private shadowMaterial: (
+      trees: StorageInstancedBufferAttribute,
+      ids: StorageBufferAttribute
+    ) => Material
   ) {
     this.table = attribute;
     this.tableArray = array;
@@ -864,7 +904,18 @@ class PooledTiles implements TileDraws {
   /** A bigger buffer, the trees in it so far kept where they were. */
   private resize(slots: number) {
     const trees = this.records.resize(slots * SLOT);
-    this.treeAttribute = new InstancedBufferAttribute(trees, 4, true);
+
+    if (this.world) {
+      const input = new StorageInstancedBufferAttribute(trees, 4);
+      input.normalized = true;
+      this.treeAttribute = input;
+      this.world.resize(input);
+
+      if (this.shadowMesh.material !== this.mesh.material)
+        this.shadowMesh.material.dispose();
+      this.shadowMesh.material = this.shadowMaterial(input, this.world.ids);
+      this.shadowMesh.userData.worldTree = true;
+    } else this.treeAttribute = new InstancedBufferAttribute(trees, 4, true);
 
     for (const [mesh, list] of [
       [this.mesh, this.list],
@@ -874,8 +925,15 @@ class PooledTiles implements TileDraws {
       // go with the old geometries, and each new one has its own corners.
       const old = mesh.geometry;
       const geometry = cardGeometry(mesh === this.mesh && testCards);
-      geometry.setAttribute("tree", this.treeAttribute);
-      list.attach(geometry);
+
+      if (this.world && mesh === this.shadowMesh) {
+        geometry.setIndirect(this.world.args);
+        geometry.instanceCount = 1;
+      } else {
+        geometry.setAttribute("tree", this.treeAttribute);
+        list.attach(geometry);
+      }
+
       mesh.geometry = geometry;
       old.dispose();
     }
@@ -928,6 +986,14 @@ class PooledTiles implements TileDraws {
 
     this.table.addUpdateRange(start * 4, slots * 4);
     this.table.needsUpdate = true;
+    this.world?.add(
+      first,
+      count,
+      tile.key,
+      tile.minX,
+      tile.minZ,
+      setBox(tile).clone()
+    );
     entry.start = start;
     entry.slots = slots;
   }
@@ -935,6 +1001,7 @@ class PooledTiles implements TileDraws {
   remove(entry: Resident) {
     if (entry.start === undefined) return;
     this.records.remove(entry);
+    this.world?.remove(entry.start * SLOT);
     this.pool.release(entry.start, entry.slots!);
     entry.start = undefined;
   }
@@ -964,17 +1031,24 @@ class PooledTiles implements TileDraws {
       nearFirst ? distanceSquared : undefined
     );
 
-    if (castShadow) this.shadowList.push(0, QUAD.count, first, count);
+    if (!this.world && castShadow)
+      this.shadowList.push(0, QUAD.count, first, count);
   }
 
   end() {
     this.mesh.visible = this.list.end() > 0;
-    this.shadowMesh.visible = this.shadowList.end() > 0;
+    this.shadowMesh.visible = !!this.world || this.shadowList.end() > 0;
   }
 
   dispose() {
     this.mesh.geometry.dispose();
     this.shadowMesh.geometry.dispose();
+
+    if (this.world) {
+      this.shadowMesh.material.dispose();
+      this.world.dispose();
+    }
+
     this.object.clear();
   }
 }

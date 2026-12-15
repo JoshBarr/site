@@ -30,7 +30,7 @@ const Layout: FC<LayoutProps> = ({
             <ul className="list-inline">
               <li>
                 © {new Date().getFullYear()}, built with{" "}
-                <a href="https://www.nextjs.org" className="theme-link">
+                <a href="https://nextjs.org" className="theme-link">
                   Next.js
                 </a>
               </li>
@@ -39,7 +39,7 @@ const Layout: FC<LayoutProps> = ({
                   className="theme-link"
                   href="https://github.com/JoshBarr/site"
                 >
-                  Source code on Github
+                  Source code on GitHub
                 </a>
               </li>
             </ul>

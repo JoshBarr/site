@@ -37,6 +37,10 @@ const config: NextConfig = {
   async headers() {
     return [
       {
+        source: "/resume-josh-barr-2023.pdf",
+        headers: [{ key: "X-Robots-Tag", value: "noindex" }],
+      },
+      {
         source: "/:layer(terrain|terrain-baked|trees|buildings)/:z/:x/:tile",
         headers: [{ key: "Cache-Control", value: TILE_CACHE }],
       },

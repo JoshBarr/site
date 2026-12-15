@@ -340,6 +340,21 @@ describe("the flights layer", () => {
     ]);
   });
 
+  it("drops the old flight's route while a new callsign awaits its lookup", async () => {
+    let aircraft = anz([fix(60)], AKL_WLG);
+    route("/api/flights", () => answer([aircraft])());
+    const { result } = renderHook(() => useFlights());
+    await wait(0);
+
+    aircraft = { ...anz([fix(0)]), callsign: "ANZ442" };
+    await wait(10 * SECOND);
+    expect(result.current.aircraft[0].route).toBeUndefined();
+
+    aircraft.route = { from: AKL_WLG.to, to: AKL_WLG.from };
+    await wait(10 * SECOND);
+    expect(result.current.aircraft[0].route).toEqual(aircraft.route);
+  });
+
   it("lets fixes go once they're older than its history, and the aircraft with them", async () => {
     route("/api/flights", answer([anz([fix(6 * 60), fix(10)])]));
 

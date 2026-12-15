@@ -138,7 +138,9 @@ export async function fetchAirspace(): Promise<Sighting[]> {
 // nothing), with every airport the callsign stops at. Which leg an aircraft
 // is flying is picked from its own fixes when it's drawn.
 
-const ROUTES = "https://adsb.im/api/0/routeset";
+// adsb.im requires plain HTTP, a contact URL and 30 s batches (poller/feeds.ts).
+// Only public callsigns and positions go over this connection.
+const ROUTES = "http://adsb.im/api/0/routeset";
 
 /**
  * Airports further than this from Wellington, km, are replaced by a point
@@ -227,9 +229,10 @@ function toRouteEnd(
 async function askRoutes(wanted: Map<string, LatLon>) {
   const response = await fetch(ROUTES, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
-      "User-Agent": "joshbarr.com scene",
+      "User-Agent": "joshbarr.com scene (https://joshbarr.com/resume)",
     },
     body: JSON.stringify({
       planes: [...wanted].map(([callsign, [lat, lng]]) => ({

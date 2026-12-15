@@ -1,7 +1,7 @@
 ---
 date: "2016-02-29T15:00:00.962Z"
 title: "Wagtail CMS: Cape Town sprint"
-blurb: ""
+blurb: "I joined the Wagtail maintainers in Cape Town for a week of work on the editing experience."
 cover_image: ../../images/cover-image.png
 tags: ["Projects", "Open Source"]
 published: true

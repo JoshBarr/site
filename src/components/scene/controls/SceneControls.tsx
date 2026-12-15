@@ -28,24 +28,12 @@ import { toggleMapView, useMapView } from "../mapView";
 import { TimeTravel } from "../time/TimeTravel";
 import { useVisibleHeight } from "../useVisibleHeight";
 import { F_NUMBERS, getFNumber, setFNumber } from "../lens";
-import {
-  Credit,
-  LicenceLink,
-  LIVE_CREDITS,
-  MAP_CREDITS,
-  Sources,
-} from "../credits";
 import { Icon, IconName } from "./icons";
 import styles from "./SceneControls.module.css";
 
-// The scene's controls, bottom right: the map view, clouds and wind switches; a
-// button each for places, following transport, the camera and Info (where the
-// data's from), opening its panel in one popover that moves and resizes from
-// one to the next; and last, one for the time-travel drawer, which they ride up
-// on. While replaying or following, a pill saying when or what, with the way
-// back.
-
-type PanelId = "places" | "transport" | "camera" | "info";
+// The map, clouds and wind switches, a shared popover for places, transport
+// and the camera, and the time-travel drawer that lifts the toolbar with it.
+type PanelId = "places" | "transport" | "camera";
 
 const panels = Popover.createHandle<PanelId>();
 
@@ -340,36 +328,6 @@ const CameraPanel: React.FC = () => {
   );
 };
 
-const CreditList: React.FC<{ title: string; credits: Credit[] }> = ({
-  title,
-  credits,
-}) => (
-  <>
-    <h3 className={styles.Section}>{title}</h3>
-    {credits.map((credit) => (
-      <p key={credit.what} className={styles.Credit}>
-        <span className={styles.CreditWhat}>{credit.what}</span> from{" "}
-        <Sources credit={credit} linkClass={styles.Link} />
-        {credit.licence && (
-          <>
-            , <LicenceLink licence={credit.licence} linkClass={styles.Link} />
-          </>
-        )}
-        .
-      </p>
-    ))}
-  </>
-);
-
-/** Where the scene's data comes from, with the attribution each asks for. */
-const InfoPanel: React.FC = () => (
-  <div className={cx(styles.Panel, styles.InfoPanel)}>
-    <Header title="Data" />
-    <CreditList title="Map" credits={MAP_CREDITS} />
-    <CreditList title="Live" credits={LIVE_CREDITS} />
-  </div>
-);
-
 const replayed = new Intl.DateTimeFormat("en-NZ", {
   timeZone: "Pacific/Auckland",
   weekday: "short",
@@ -560,7 +518,6 @@ export const SceneControls: React.FC<{
                 icon="commute"
               />
               <PanelButton panel="camera" label="Camera" icon="camera" />
-              <PanelButton panel="info" label="About the data" icon="info" />
               <Tip
                 label="Time travel"
                 trigger={
@@ -611,7 +568,6 @@ export const SceneControls: React.FC<{
                   )}
                   {payload === "transport" && <TransportPanel />}
                   {payload === "camera" && <CameraPanel />}
-                  {payload === "info" && <InfoPanel />}
                 </Popover.Viewport>
               </Popover.Popup>
             </Popover.Positioner>

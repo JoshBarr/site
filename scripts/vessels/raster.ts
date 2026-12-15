@@ -1,3 +1,13 @@
+import sharp from "sharp";
+import { createHash } from "node:crypto";
+import {
+  FERRY_PAINT,
+  lightInk,
+  darkInk,
+  panelWidth,
+  panelHeight,
+  panels,
+} from "../../src/components/scene/vessels/ferryPaint";
 import type { BufferGeometry } from "three/webgpu";
 import type { Point } from "../../src/components/scene/vessels/models";
 import {
@@ -6,22 +16,44 @@ import {
   type FrameSize,
 } from "../../src/components/scene/vessels/shipBake";
 
+export function loadPaint() {
+  return sharp("public" + FERRY_PAINT)
+    .extractChannel(0)
+    .raw()
+    .toBuffer();
+}
+
+export function shipSource(geometry: BufferGeometry, paint: Uint8Array) {
+  const { position, color, glow, uv } = geometry.attributes;
+
+  const hash = createHash("sha256")
+    .update(position.array)
+    .update(color.array)
+    .update(glow.array);
+
+  if (uv) hash.update(uv.array).update(paint);
+
+  return hash.digest("hex");
+}
+
 // Orthographic, two samples along each axis. Vertices in ModelBuilder are
-// unindexed and flat shaded, so only depth varies across each triangle.
+// unindexed and flat shaded, with a paint mask on the ferries.
 export function bakeView(
   geometry: BufferGeometry,
   direction: Point,
-  size: FrameSize
+  size: FrameSize,
+  paint: Uint8Array
 ) {
   if (!geometry.boundingSphere) geometry.computeBoundingSphere();
   const { center, radius } = geometry.boundingSphere!;
   const span = 2.06 * radius;
   const basis = viewAxes(direction).elements;
-  const { position, normal, color, glow } = geometry.attributes;
+  const { position, normal, color, glow, uv } = geometry.attributes;
   const side = size * 2;
   const depths = new Float32Array(side * side).fill(-Infinity);
   const hits = new Int32Array(side * side).fill(-1);
   const p = new Float32Array(9);
+  const tones = uv ? new Float32Array(side * side) : null;
 
   for (let i = 0; i < position.count; i += 3) {
     for (let k = 0; k < 3; k++) {
@@ -37,6 +69,9 @@ export function bakeView(
     const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 
     if (area <= 1e-8) continue;
+
+    const base = color.getY(i);
+    const painted = uv && (uv.getX(i) || uv.getX(i + 1) || uv.getX(i + 2));
 
     const maxX = Math.max(ax, bx, cx),
       maxY = Math.max(ay, by, cy);
@@ -56,6 +91,30 @@ export function bakeView(
         if (depth <= depths[at]) continue;
         depths[at] = depth;
         hits[at] = i;
+
+        if (!tones) continue;
+        let tone = base;
+
+        if (painted) {
+          const a = 1 - b - c;
+          const u = a * uv.getX(i) + b * uv.getX(i + 1) + c * uv.getX(i + 2);
+          const v = a * uv.getY(i) + b * uv.getY(i + 1) + c * uv.getY(i + 2);
+
+          const row = Math.min(
+            panelHeight * panels - 1,
+            Math.floor((1 - v) * panelHeight * panels)
+          );
+
+          const mask =
+            paint[
+              row * panelWidth +
+                Math.min(panelWidth - 1, Math.floor(u * panelWidth))
+            ] / 255;
+
+          tone += ((base < 0.5 ? lightInk : darkInk) - base) * mask;
+        }
+
+        tones[at] = tone;
       }
     }
   }
@@ -79,7 +138,7 @@ export function bakeView(
         const i = hits[at];
 
         if (i < 0) continue;
-        grey += color.getY(i);
+        grey += tones ? tones[at] : color.getY(i);
         lit += glow.getX(i);
         nx += normal.getX(i);
         ny += normal.getY(i);

@@ -5,7 +5,7 @@ import { server } from "../msw";
 // Aircraft from adsb.lol (readsb's JSON), and their routes from adsb.im.
 
 const AIRSPACE = "https://api.adsb.lol/v2/point/-41.327/174.805/25";
-const ROUTESET = "https://adsb.im/api/0/routeset";
+const ROUTESET = "http://adsb.im/api/0/routeset";
 
 /** What adsb.lol says is around Wellington at NOW. */
 export const airspace = <Report>(ac: Report[], now = NOW) => ({

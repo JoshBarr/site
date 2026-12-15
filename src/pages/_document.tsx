@@ -5,7 +5,7 @@ export default class CustomDocument extends Document {
     const pageProps = this.props?.__NEXT_DATA__?.props?.pageProps;
 
     return (
-      <Html>
+      <Html lang="en-NZ">
         <Head />
         <body
           className={`theme-body theme--${pageProps.isDark ? "hero" : "light"}`}

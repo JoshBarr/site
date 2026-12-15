@@ -3,6 +3,8 @@ import {
   DataArrayTexture,
   DataTexture,
   type Node,
+  type StorageBufferAttribute,
+  type StorageInstancedBufferAttribute,
   DoubleSide,
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -40,6 +42,8 @@ import {
   sin,
   smoothstep,
   step,
+  storage,
+  uint,
   sqrt,
   texture,
   time,
@@ -52,6 +56,7 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
+import { SPLIT } from "../vsm/pages";
 import fits from "./cardFits.json";
 import { CSM, sunDirection } from "../environment";
 import { SWAY_RANGE } from "../landmarks/cascades";
@@ -240,9 +245,35 @@ export function createOctMaterial(
   manifest: TreesManifest,
   atlas: AtlasNode,
   { single, copies, hex, triangle, fit }: ReturnType<typeof octOption>,
-  pool?: TreePool
+  pool?: TreePool,
+  shadow?: {
+    trees: StorageInstancedBufferAttribute;
+    ids: StorageBufferAttribute;
+  }
 ) {
-  const tree = attribute("tree", "vec4");
+  const id = shadow
+    ? storage(shadow.ids, "uint", shadow.ids.count)
+        .toReadOnly()
+        .element(instanceIndex)
+    : instanceIndex;
+
+  // The camera reads normalised uint16x4. The indirect shadow draw
+  // accesses those same eight bytes by the compacted instance ID.
+  const packed = shadow
+    ? storage(shadow.trees, "uvec2", shadow.trees.count)
+        .toReadOnly()
+        .element(id)
+    : null;
+
+  const tree = packed
+    ? vec4(
+        float(packed.x.bitAnd(uint(65535))),
+        float(packed.x.shiftRight(uint(16))),
+        float(packed.y.bitAnd(uint(65535))),
+        float(packed.y.shiftRight(uint(16)))
+      ).div(65535)
+    : attribute("tree", "vec4");
+
   // Coordinates on the original card, which spans ±1 on each axis.
   const original = attribute("corner", "vec2");
   let tile: any;
@@ -253,9 +284,9 @@ export function createOctMaterial(
     // Every tile in one buffer, drawn as one (Trees.tsx): the tile from the
     // slot of it this tree's in, its place in the tile from where the
     // tile starts. One copy a tree.
-    const slot = pool.table.element(instanceIndex.shiftRight(pool.slotShift));
+    const slot = pool.table.element(id.shiftRight(pool.slotShift));
     tile = vec4(slot.x, slot.y, pool.size, slot.z);
-    which = float(instanceIndex).sub(slot.w);
+    which = float(id).sub(slot.w);
     copy = float(0);
   } else {
     tile = uniform(new Vector4()).onObjectUpdate(
@@ -268,7 +299,7 @@ export function createOctMaterial(
   }
 
   const rank = which.add(0.5).div(tile.w);
-  const decoded = decodeTree(manifest, tile, tree, rank, false);
+  const decoded = decodeTree(manifest, tile, tree, rank, false, !!shadow);
   const { slim, random, radius, height, turn } = decoded;
   const shape = treeShape(slim, decoded.kind, bakedKinds(manifest.encoding));
 
@@ -556,7 +587,22 @@ export function createOctMaterial(
   // keeps the gaps between branches and needs just one atlas read.
   const sunFrame = floor(gridFor(toModel(sunDirection)).add(0.5));
   const shadowCard = card(frameAxes(sunFrame), original);
-  material.castShadowPositionNode = centre.add(toWorld(shadowCard));
+  const shadowWorld = centre.add(toWorld(shadowCard));
+
+  if (shadow) {
+    const motion = float(1).sub(
+      smoothstep(treeNearDistance.mul(0.75), treeNearDistance, decoded.distance)
+    );
+
+    const offset = treeWind
+      .mul(gust.mul(0.006).mul(motion))
+      .mul(original.y.add(1).mul(0.075))
+      .mul(tall);
+
+    material.castShadowPositionNode = shadowWorld.add(
+      vec3(offset.x, 0, offset.y)
+    );
+  } else material.castShadowPositionNode = shadowWorld;
 
   const shadowUV: any = varying(
     vec4(block.add(sunFrame), original.mul(0.5).add(0.5))
@@ -674,18 +720,23 @@ export function createLeafyMaterial(manifest: TreesManifest) {
   );
 
   // Only nearby crowns need a changing shadow in the cached cascades.
-  const reachShadow = min(treeNearDistance, SWAY_RANGE);
+  const reachShadow = CSM
+    ? min(treeNearDistance, SWAY_RANGE)
+    : treeNearDistance;
 
   const motion = float(1).sub(
     smoothstep(reachShadow.mul(0.75), reachShadow, decoded.distance)
   );
 
-  const cast = CSM
-    ? leaned(
-        treeWind.mul(float(0.012).add(gust.mul(0.006).mul(motion))).mul(reach),
-        tremble.mul(motion)
-      )
-    : leaned(treeWind.mul(0.012).mul(reach), float(0));
+  const cast =
+    SPLIT || CSM
+      ? leaned(
+          treeWind
+            .mul(float(0.012).add(gust.mul(0.006).mul(motion)))
+            .mul(reach),
+          tremble.mul(motion)
+        )
+      : leaned(treeWind.mul(0.012).mul(reach), float(0));
 
   // Cast leaves slightly further down the sun's rays. A crown of cards
   // is full of holes, and the shadow map's texels are a spray's size, so

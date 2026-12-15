@@ -1,7 +1,8 @@
 import { useEffect, useMemo } from "react";
-import { useFrame, useThree } from "@react-three/fiber";
-import { Matrix4, Vector3, MeshStandardMaterial } from "three/webgpu";
+import { useFrame, useLoader, useThree } from "@react-three/fiber";
+import { Matrix4, Vector3, TextureLoader } from "three/webgpu";
 import { frameSize, views } from "./shipBake";
+import { FERRY_PAINT } from "./ferryPaint";
 import { shipMaterial } from "./shipMaterial";
 import { fleet } from "./harbourShips";
 import { createShipCards } from "./shipCards";
@@ -15,6 +16,19 @@ import {
 import type { PreviewModel } from "../models/ModelBrowser";
 
 const identity = new Matrix4();
+
+function FerryFinish({ wire, close }: { wire: boolean; close: boolean }) {
+  const map = useLoader(TextureLoader, FERRY_PAINT);
+
+  const material = useMemo(
+    () => shipMaterial(undefined, map, close),
+    [map, close]
+  );
+
+  useEffect(() => () => material.dispose(), [material]);
+
+  return <primitive object={material} attach="material" wireframe={wire} />;
+}
 
 function FarShip({
   spec,
@@ -79,20 +93,25 @@ export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
 
       geometry.setDrawRange(0, count);
 
-      const material =
-        level === "Close"
-          ? shipMaterial()
-          : new MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
+      const close = level === "Close";
+
+      const material = geometry.attributes.uv
+        ? null
+        : shipMaterial(undefined, undefined, close);
 
       return {
         triangles: count / 3,
         dispose: () => {
           geometry.dispose();
-          material.dispose();
+          material?.dispose();
         },
         draw: (wire) => (
           <mesh castShadow receiveShadow geometry={geometry}>
-            <primitive object={material} attach="material" wireframe={wire} />
+            {material ? (
+              <primitive object={material} attach="material" wireframe={wire} />
+            ) : (
+              <FerryFinish wire={wire} close={close} />
+            )}
           </mesh>
         ),
       };

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import Image from "next/image";
 import { useSpring, animated } from "@react-spring/web";
 
@@ -82,6 +83,32 @@ const ScrollToTop = () => {
   );
 };
 
+const Navigation = () => {
+  const pathname = usePathname();
+
+  return (
+    <nav
+      aria-label="Main"
+      className="header__nav grid-span-5 align-right grid-span-4@medium grid-span-6@large"
+    >
+      {[
+        { label: "About", href: "/about" },
+        { label: "Blog", href: "/blog" },
+        { label: "Sources", href: "/credits" },
+      ].map(({ label, href }) => (
+        <Link
+          key={href}
+          className="theme-link-selectable theme-link-secondary"
+          href={href}
+          aria-current={pathname === href ? "page" : undefined}
+        >
+          {label}
+        </Link>
+      ))}
+    </nav>
+  );
+};
+
 const Header = ({ siteTitle, floating }: HeaderProps) => (
   <>
     <div
@@ -97,6 +124,7 @@ const Header = ({ siteTitle, floating }: HeaderProps) => (
         >
           <Link
             href="/"
+            aria-label={siteTitle}
             className="header__link theme-link-secondary"
             style={{
               textDecoration: `none`,
@@ -105,7 +133,7 @@ const Header = ({ siteTitle, floating }: HeaderProps) => (
             <Image
               className="logo"
               src={"/images/logo-white.svg"}
-              alt={"Josh Barr"}
+              alt=""
               width={"142"}
               height={"107"}
               priority
@@ -113,21 +141,7 @@ const Header = ({ siteTitle, floating }: HeaderProps) => (
             <span className="logo__wordmark">{siteTitle}</span>
           </Link>
         </h2>
-        <nav className="header__nav grid-span-5 align-right grid-span-4@medium grid-span-6@large">
-          {/* <Link className="theme-link" to="/services">Services</Link> */}
-          <Link
-            className="theme-link-selectable theme-link-secondary"
-            href="/about"
-          >
-            About
-          </Link>
-          <Link
-            className="theme-link-selectable theme-link-secondary"
-            href="/blog"
-          >
-            Blog
-          </Link>
-        </nav>
+        <Navigation />
       </div>
     </div>
     <ScrollToTop />

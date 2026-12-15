@@ -6,14 +6,19 @@ import {
   layerBytes,
   frameSize,
 } from "../../src/components/scene/vessels/shipBake";
-import { createHash } from "node:crypto";
+import {
+  ferryNames,
+  panels,
+  panelHeight,
+  panelWidth,
+} from "../../src/components/scene/vessels/ferryPaint";
 import { readFileSync } from "node:fs";
 import { Vector3 } from "three/webgpu";
 import {
   designs,
   designForCard,
 } from "../../src/components/scene/vessels/shipDesigns";
-import { bakeView } from "../../scripts/vessels/raster";
+import { bakeView, loadPaint, shipSource } from "../../scripts/vessels/raster";
 import type { Point } from "../../src/components/scene/vessels/models";
 import { describe, expect, it } from "vitest";
 import {
@@ -22,6 +27,8 @@ import {
 } from "../../src/components/scene/vessels/harbourShips";
 import { hullFor } from "../../src/components/scene/vessels/hulls";
 import { createShipModel } from "../../src/components/scene/vessels/models";
+
+const paint = await loadPaint();
 
 describe("Wellington ships", () => {
   it.each(fleet)(
@@ -150,6 +157,38 @@ describe("Wellington ships", () => {
   });
 });
 
+describe("Cook Strait liveries", () => {
+  it.each(ferryNames)(
+    "paints both sides of %s on the low and full meshes",
+    (name) => {
+      expect(paint.length).toBe(panelWidth * panelHeight * panels);
+      const spec = { ...harbourShip(name)!, mmsi: 512000001, antenna: null };
+      const blank = new Uint8Array(paint.length);
+
+      for (const low of [false, true]) {
+        const { geometry } = createShipModel(spec, low);
+        const { uv } = geometry.attributes;
+        expect(uv.array.every((n) => n >= 0 && n <= 1)).toBe(true);
+
+        for (const x of [-1, 1]) {
+          const side: Point = [x, 0, 0];
+          const { pixels } = bakeView(geometry, side, FRAME, paint);
+          const bare = bakeView(geometry, side, FRAME, blank).pixels;
+          let ink = 0;
+
+          for (let p = 0; p < FRAME * FRAME * 4; p += 4) {
+            if (Math.abs(pixels[p] - bare[p]) > 20) ink++;
+          }
+
+          expect(ink).toBeGreaterThan(45);
+        }
+
+        geometry.dispose();
+      }
+    }
+  );
+});
+
 describe("ship impostors", () => {
   it.each(fleet)("bakes $name from the bow, side and overhead", (ship) => {
     const spec = { ...ship, antenna: null, mmsi: 512000001 };
@@ -162,7 +201,7 @@ describe("ship impostors", () => {
     ];
 
     for (const direction of angles) {
-      const { pixels, span } = bakeView(geometry, direction, FRAME);
+      const { pixels, span } = bakeView(geometry, direction, FRAME, paint);
 
       expect(span).toBeGreaterThanOrEqual(ship.length);
       expect(pixels.byteLength).toBe(layerBytes(FRAME));
@@ -199,13 +238,7 @@ describe("impostor resolution", () => {
   it.each(designs)("matches the pre-baked views of $id", async (spec) => {
     expect(designForCard(spec)).toBe(spec);
     const { geometry, lights } = createShipModel(spec);
-    const { position, color, glow } = geometry.attributes;
-
-    const source = createHash("sha256")
-      .update(position.array)
-      .update(color.array)
-      .update(glow.array)
-      .digest("hex");
+    const source = shipSource(geometry, paint);
 
     for (const size of [64, 128, 256] as const) {
       const bytes = readFileSync(`public/ships/${spec.id}-${size}.bin`);
@@ -228,7 +261,14 @@ describe("impostor resolution", () => {
 
       const index = indices[weights.indexOf(Math.max(...weights))];
       const pixels = await pack.image(index);
-      const reference = bakeView(geometry, views[size].directions[index], size);
+
+      const reference = bakeView(
+        geometry,
+        views[size].directions[index],
+        size,
+        paint
+      );
+
       expect(Buffer.from(pixels).equals(Buffer.from(reference.pixels))).toBe(
         true
       );

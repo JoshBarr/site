@@ -22,6 +22,9 @@ import {
   uniform,
   vec4,
 } from "three/tsl";
+import { canMultiDraw } from "./multiDraw";
+import { FULL } from "./vsm/pages";
+import { atlas, VIRTUAL } from "./vsm/receiver";
 import { createCloudShadowMap } from "./clouds/shadow";
 
 // Scene-wide lighting state, shared by materials that shade themselves
@@ -176,7 +179,8 @@ export const KEPT_MIRROR_LAYER = 5;
 export const MID_SHADOW_LAYER = 6;
 
 // Keep the earlier renderers available for side-by-side measurements.
-export function shadowMode(options: URLSearchParams) {
+export function shadowMode(options: URLSearchParams, virtual: boolean) {
+  if (virtual) return "virtual";
   const mode = options.get("csm");
 
   if (mode === "off") return "classic";
@@ -187,7 +191,7 @@ export function shadowMode(options: URLSearchParams) {
 }
 
 const shadowOptions = new URLSearchParams(globalThis.location?.search);
-const mode = shadowMode(shadowOptions);
+const mode = shadowMode(shadowOptions, VIRTUAL);
 export const SPLIT_CASTERS = mode === "split";
 export const CSM = SPLIT_CASTERS || mode === "cached";
 export const LIVE_SHADOWS = CSM || mode === "live";
@@ -344,7 +348,9 @@ const HANDOVER = 0.08;
  * the mid map's coarse edges; branched, a surface looks up only the one
  * (both in the band).
  */
-const localShadow = Fn(() => {
+const localShadow = Fn((builder) => {
+  if (FULL && atlas && canMultiDraw(builder.renderer)) return atlas.sample;
+
   const projected = nearShadowClip.mul(vec4(positionWorld, 1)).xy;
   const across = CSM ? projected.toVar() : projected;
   const edge = max(abs(across.x), abs(across.y));
@@ -354,6 +360,10 @@ const localShadow = Fn(() => {
   If(near.greaterThan(0), () => {
     lit.assign(nearFactor);
   });
+
+  // In the prototype only non-building casters remain in the near map.
+  // Fall back to the usual handover if the renderer cannot pool buildings.
+  if (atlas && canMultiDraw(builder.renderer)) return lit.mul(atlas.sample);
 
   If(near.lessThan(1), () => {
     lit.assign(mix(midFactor, lit, near));

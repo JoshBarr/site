@@ -8,6 +8,7 @@ import {
   midShadowCasters,
   midShadowLight,
   nearShadowLight,
+  sunDirection,
   NEAR_SHADOW_LAYER,
   REFLECTION_LAYER,
 } from "../environment";
@@ -22,6 +23,10 @@ import { MIRROR_WIDE } from "../ocean/keptMirror";
 import { useRenderer } from "../renderer";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
+import { wantLastDepth } from "../lastDepth";
+import { precompiling } from "../pipelines";
+import { VIRTUAL } from "../vsm/receiver";
+import { createCache } from "../vsm/cache";
 import { TileIndex } from "../terrain/manifest";
 import { createLightsMaterial, PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
@@ -282,6 +287,34 @@ function BuildingTiles({
   /** The pooled tiles shown this frame, and how far each is: nearest first. */
   const pooled = useRef<(TileDraw & { range: PoolRange; far: number })[]>([]);
 
+  const virtual = useRef<ReturnType<typeof createCache> | null>(null);
+  useEffect(() => {
+    if (!VIRTUAL || !pool) return;
+    const release = wantLastDepth();
+    const cache = createCache(renderer, pool);
+    virtual.current = cache;
+
+    return () => {
+      virtual.current = null;
+      cache.dispose();
+      release();
+    };
+  }, [renderer, pool]);
+
+  // The scene pipeline at priority 1 has finished uploading geometry and depth.
+  useFrame(
+    ({ scene }) => {
+      if (virtual.current && !precompiling())
+        virtual.current.update(
+          pooled.current,
+          sunDirection.value,
+          camera.position,
+          scene
+        );
+    },
+    VIRTUAL ? 2 : 0
+  );
+
   /** What's cast into the mid shadow map, summed up, last frame. */
   const midSum = useRef(0);
 
@@ -312,9 +345,10 @@ function BuildingTiles({
     order.length = 0;
 
     // Each shadow map takes the tiles in its square, in view or beside it.
-    const midOn = !switchedOff("midshadow");
+    const midOn = !virtual.current && !switchedOff("midshadow");
 
-    const drawNear = !coverage || nearShadowLight.shadow.needsUpdate;
+    const drawNear =
+      !virtual.current && (!coverage || nearShadowLight.shadow.needsUpdate);
 
     const drawMid = midOn && (!coverage || midShadowLight.shadow.needsUpdate);
     coverage?.begin();

@@ -391,6 +391,12 @@ export class ShipBuilder extends ModelBuilder {
     super.tube(rings, x);
   }
 
+  // Project only onto side faces, leaving the decks and transom bare.
+  readonly livery: {
+    sides: [number, number][];
+    project: (z: number, y: number, starboard: boolean) => [number, number];
+  }[] = [];
+
   readonly topsides: [number, number][] = [];
   private readonly finishes: [number, number, number][] = [];
 
@@ -409,6 +415,24 @@ export class ShipBuilder extends ModelBuilder {
 
   override build(skin: "smooth" | "welded" | "riveted" = "smooth") {
     const geometry = super.build();
+
+    if (this.livery.length) {
+      const { position, normal } = geometry.attributes;
+      const uv = new BufferAttribute(new Float32Array(this.size * 2), 2);
+
+      for (const { sides, project } of this.livery) {
+        for (const [first, end] of sides) {
+          for (let i = first; i < end; i++) {
+            const nx = normal.getX(i);
+
+            if (Math.abs(nx) < 0.75) continue;
+            uv.setXY(i, ...project(position.getZ(i), position.getY(i), nx > 0));
+          }
+        }
+      }
+
+      geometry.setAttribute("uv", uv);
+    }
 
     if (this.low) return geometry;
     const data = new Float32Array(this.size * 3);
