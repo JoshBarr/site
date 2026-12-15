@@ -16,13 +16,15 @@ it doesn't, and the footprint is no more slender than real towers are (or,
 if it is, its tagged levels or a flat roof back the height up). Otherwise it
 gets a guess for its size, or from its levels.
 
-Run scripts/build_assets.sh trees first for canopy heights and LINZ matches.
+The trees step runs this after fetching canopy heights and LINZ matches.
 
 Output: .cache/buildings/footprints.json
   {"buildings": [[OSM id or negative LINZ id, height m, [e, n, e, n, ...]], ...]}
   rings in NZTM, outer only, not closed
 
 Usage:
+  .venv-terrain/bin/python -I scripts/buildings/fetch_outlines.py
+  .venv-terrain/bin/python -I scripts/trees/build_trees.py fetch
   .venv-terrain/bin/python -I scripts/buildings/build_footprints.py
 """
 

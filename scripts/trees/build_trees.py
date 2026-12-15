@@ -16,7 +16,8 @@ traffic build's written it), and the railway's bridges
 (public/rail/network.json, the same).
 Then each crown is a local maximum of the smoothed canopy, its radius from
 the watershed around it. Patchy stands get additional crowns where the
-surface remains high between peaks.
+surface remains high between peaks. Near homes, use 1m returns corroborated
+by green patches in the aerial photography to recover smaller trees and hedges.
 
 Each tree's ground is the published terrain's under it, from the finest
 level there, so trunks stand on the 8m terrain as well as the 2m.
@@ -38,6 +39,8 @@ its landcover step again after this.
 Usage:
   .venv-terrain/bin/python -I scripts/buildings/fetch_outlines.py
   .venv-terrain/bin/python -I scripts/trees/build_trees.py fetch
+  .venv-terrain/bin/python -I scripts/buildings/build_footprints.py
+  .venv-terrain/bin/python -I scripts/buildings/fetch_roof_lidar.py
   .venv-terrain/bin/python -I scripts/trees/build_trees.py
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py landcover
   .venv-terrain/bin/python -I scripts/trees/build_trees.py scrub
@@ -82,6 +85,10 @@ _spec = importlib.util.spec_from_file_location(
 )
 terrain = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(terrain)
+
+_spec = importlib.util.spec_from_file_location("gardens", Path(__file__).with_name("gardens.py"))
+gardens = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gardens)
 
 CRS_NZTM = rasterio.crs.CRS.from_epsg(2193)
 DSM_SOURCE = "https://nz-elevation.s3.ap-southeast-2.amazonaws.com/new-zealand/new-zealand/dsm_1m/2193"
@@ -494,7 +501,42 @@ def peaks(smooth, vegetation):
     return ndimage.label(found, structure=np.ones((3, 3)))
 
 
-def crowns(chm, buildings):
+def forest_window(forest, grid, window):
+    """Sample the terrain's mapped forest polygons at canopy sample centres.
+    Keep the finer classification so tracks and holes survive averaging.
+    """
+    w, _, _, n = terrain.LANDCOVER_BOUNDS
+    step = terrain.LANDCOVER_RES / terrain.LANDCOVER_SUPERSAMPLE
+    rows, cols = window
+    u = grid.c + (np.arange(cols.start, cols.stop) + 0.5) * grid.a
+    v = grid.f + (np.arange(rows.start, rows.stop) + 0.5) * grid.e
+    x = np.floor((u - w) / step).astype(int)
+    y = np.floor((n - v) / step).astype(int)
+    h, width = forest.shape
+    valid = ((y >= 0) & (y < h))[:, None] & ((x >= 0) & (x < width))
+    return valid & forest[np.ix_(y.clip(0, h - 1), x.clip(0, width - 1))]
+
+
+def crown_cover(shape, row, col, radii):
+    """Union of crown discs at sample centres. Radii use grid units."""
+    # Mark the two ends of each horizontal chord, then sweep each row.
+    rows, cols = shape
+    edges = np.zeros((rows, cols + 1), dtype=np.int32)
+    centre = np.rint(row).astype(int)
+    limit = int(np.ceil(radii.max(initial=0)))
+    for j in range(-limit, limit + 1):
+        y = centre + j
+        remaining = radii ** 2 - (y - row) ** 2
+        inside = (y >= 0) & (y < rows) & (remaining >= 0)
+        reach = np.sqrt(remaining[inside])
+        left = np.ceil(col[inside] - reach).astype(int).clip(0, cols)
+        right = (np.floor(col[inside] + reach).astype(int) + 1).clip(0, cols)
+        np.add.at(edges, (y[inside], left), 1)
+        np.add.at(edges, (y[inside], right), -1)
+    return np.cumsum(edges[:, :cols], axis=1, dtype=np.int32) > 0
+
+
+def crowns(chm, buildings, forest=None):
     """
     Trees in a window: (row, col, height, radius) arrays, rows and cols as
     fractional samples (crown centroids).
@@ -503,6 +545,8 @@ def crowns(chm, buildings):
     grown = ndimage.binary_dilation(buildings > 0, iterations=BUILDING_DILATE)
     vegetation = (chm > 0) & ~grown & (smooth >= MIN_HEIGHT)
 
+    if forest is None:
+        forest = np.zeros_like(vegetation)
     markers, count = peaks(smooth, vegetation)
     if not count:
         return None
@@ -525,8 +569,6 @@ def crowns(chm, buildings):
     radius = np.minimum(radius, np.minimum(height * MAX_SPREAD + 1, MAX_RADIUS))
     row, col = centre[keep].T
     height, radius = height[keep], radius[keep]
-    if not len(row):
-        return None
 
     # A watershed can contain a whole stand of scrub with only one local
     # maximum. Measure closure around its crowns, then sample the remaining
@@ -543,33 +585,37 @@ def crowns(chm, buildings):
         r[outside], c[outside] = peaks_at[index[keep][outside]].T
         row[outside], col[outside] = r[outside], c[outside]
     dense = np.clip((closure[r, c] - 0.4) / 0.5, 0, 1)
-    radius = np.minimum(radius * (1 + 0.26 * dense), MAX_RADIUS)
+    radius = np.minimum(radius * (1 + 0.46 * dense), MAX_RADIUS)
 
-    # Distance to the union of the crown discs. Round their radii down to
-    # whole 2 m cells and batch the discs by size, avoiding per-tree masks.
-    cover = np.zeros_like(vegetation)
-    cells = np.floor(radius / 2).astype(int)
-    for width in np.unique(cells):
-        at = cells == width
-        centres = np.zeros_like(vegetation)
-        centres[r[at], c[at]] = True
-        y, x = np.ogrid[-width:width + 1, -width:width + 1]
-        cover |= ndimage.maximum_filter(centres, footprint=x*x + y*y <= width*width)
-    gap = ndimage.distance_transform_edt(~cover) * 2
+    # Use the actual crown outlines to find uncovered LiDAR samples.
+    # Mapped woodland also qualifies at a broken margin, but even there a
+    # candidate needs a high, textured return clear of buildings.
+    cover = crown_cover(chm.shape, row, col, radius / 2)
+    gap = ndimage.distance_transform_edt(~cover) * 2 if cover.any() else np.full(chm.shape, 8.0)
     texture = ndimage.uniform_filter(np.abs(ndimage.laplace(chm)), size=5)
-    possible = vegetation & (closure >= 0.6) & (texture >= MIN_ROUGHNESS) & (gap >= 4)
-    # Prefer a local high point in each gap, even across a long level stand.
-    score = np.where(possible, np.minimum(gap, 7) + np.minimum(smooth, 22) * 0.32, 0)
-    high = possible & (score == ndimage.maximum_filter(score, size=7))
+    stand = (closure >= 0.6) | (forest & (closure >= 0.32))
+    possible = (
+        vegetation & stand & (chm >= MIN_HEIGHT)
+        & (texture >= MIN_ROUGHNESS) & (gap >= 2.8)
+    )
+    score = np.where(possible, np.minimum(gap, 8) + np.minimum(smooth, 22) * 0.28, 0)
+    # Low bush has smaller crowns, so it needs closer peaks to join up.
+    neighbourhood = np.where(smooth < 9, ndimage.maximum_filter(score, size=3),
+                             ndimage.maximum_filter(score, size=5))
+    high = possible & (score == neighbourhood)
     extra, count = ndimage.label(high)
     if count:
-        points = ndimage.maximum_position(score, extra, np.arange(1, count + 1))
-        y, x = np.array(points).T
+        # Pick one peak per plateau without sorting every pixel in the tile.
+        y, x = np.nonzero(high)
+        _, first = np.unique(extra[y, x], return_index=True)
+        y, x = y[first], x[first]
         h = smooth[y, x]
-        reach = np.minimum(np.clip(gap[y, x] + 1, 4, 7), h * MAX_SPREAD + 1)
+        reach = np.minimum(np.clip(gap[y, x] + 2, 4, 7), h * 0.75 + 1.5)
+        # Keep crowns inside the stand at the edges of clearings.
+        reach *= np.clip(closure[y, x] + 0.3, 0.65, 1)
         row, col = np.r_[row, y], np.r_[col, x]
         height, radius = np.r_[height, h], np.r_[radius, reach]
-    return row, col, height, radius
+    return (row, col, height, radius) if len(row) else None
 
 
 # The terrain build only fetched building ways; multipolygon buildings (the
@@ -820,6 +866,27 @@ def terrain_ground(east, north):
     return ground
 
 
+def add_gardens(found, samples, chm, built, r0, c0, res):
+    """Map the 1m garden pixels onto the coarser, padded canopy window."""
+    if samples is None:
+        return found
+    heights, green, allowed = samples
+    offset = (np.arange(len(heights)) + 0.5) / res
+    at = np.ix_(np.rint(r0 + offset).astype(int), np.rint(c0 + offset).astype(int))
+    # Preserve infrastructure, landmark and wire clearances from the main pass.
+    available = allowed & (built[at] == 0) & (chm[at] > 0)
+    if found is not None:
+        row, col, _, radius = found
+        available &= ~crown_cover(
+            heights.shape, (row - r0) * res - 0.5, (col - c0) * res - 0.5, radius
+        )
+    y, x, h, r = gardens.garden_peaks(heights, green, available)
+    if not len(y):
+        return found
+    extra = (r0 + offset[y], c0 + offset[x], h, r)
+    return extra if found is None else tuple(np.r_[a, b] for a, b in zip(found, extra))
+
+
 def build():
     fetch()
     grid, (rows, cols), _ = tree_grid()
@@ -832,6 +899,8 @@ def build():
     towers, corridors = power_grid()
     sites = landmark_sites() + towers
     print(f"  clearing {len(sites)} landmarks and towers, and under {len(corridors)} spans")
+    yards = gardens.Gardens(terrain.road_lines(), RAIL_JSON)
+    forest = terrain.landcover_classes() == terrain.FOREST
     canopy = np.zeros((rows, cols), dtype=np.uint8)
     res = grid.a
     # Sample centres: column c is at west + (c + 0.5) * res.
@@ -864,7 +933,9 @@ def build():
         )
         canopy[rs, cs] = (chm[local] >= MIN_HEIGHT) & (tile_built[local] == 0)
 
-        found = crowns(chm, tile_built)
+        found = crowns(chm, tile_built, forest_window(forest, grid, window))
+        samples = yards.samples(tx, ty, west, north, int(size))
+        found = add_gardens(found, samples, chm, tile_built, r - window[0].start, c - window[1].start, res)
         if found is None:
             continue
         rws, col, height, radius = found
@@ -912,7 +983,7 @@ def build():
     print(f"  row {row}: {total_trees} trees, {total_bytes / 1e6:.1f}MB")
 
     manifest = {
-        "attribution": "LINZ LiDAR 1m DSM and DEM (CC BY 4.0)",
+        "attribution": "LINZ LiDAR 1m DSM and DEM and 2025 aerial photography (CC BY 4.0), OpenStreetMap (ODbL)",
         "origin": list(terrain.ORIGIN),
         "rootSize": terrain.ROOT_SIZE,
         "level": TILE_LEVEL,

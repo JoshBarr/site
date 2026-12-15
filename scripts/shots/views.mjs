@@ -88,6 +88,14 @@ const FENCES_SEAVIEW = "cam=1760225,5433575,50,1760375,5433750,2";
 
 /** [name, shot id (or a cam=…), time, weather, wind if not WIND]. */
 const LIST = [
+  [
+    "forest-town-belt",
+    "cam=1749720,5426740,137,1750070,5426760,127",
+    NOON,
+    FINE,
+  ],
+  ["gardens-karori", "cam=1745200,5428140,208,1745160,5428190,179", NOON, FINE],
+  ["gardens-aotea", "cam=1755350,5445305,75,1755380,5445370,42", NOON, FINE],
   ["aotea-bush", "cam=1755804,5445669,85,1755427,5445914,14", NOON, FINE],
   ["aotea-scrub", "cam=1755670,5445460,95,1755569,5445569,48", NOON, FINE],
   ["hutt-valley", "cam=1759250,5436550,175,1758950,5437120,22", NOON, FINE],

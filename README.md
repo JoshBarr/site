@@ -6,6 +6,12 @@
 
 `npm run build:assets` rebuilds everything the Wellington scene is generated from (terrain tiles, trees, land cover, buildings, airport, bus routes, landmarks, port, roads, rail), in dependency order. Pass step names to rebuild only those, e.g. `npm run build:assets -- buses trains`; [scripts/build_assets.sh](scripts/build_assets.sh) lists them. The Python steps set up `.venv-terrain` on first run, and downloads are cached in `.cache/`.
 
+## Trees and gardens
+
+Run `npm run build:assets -- trees landcover` after building the terrain. The tree build prepares building footprints and 1 m heights and reuses the LINZ aerial photos cached for roof tones. It also refreshes the road exclusions in the tree manifest.
+
+Across the region the builder measures gaps between crowns against the 2 m LiDAR canopy. Mapped woodland admits patchier stands along its edges. Near house-sized buildings, 1 m heights and green pixels in the aerial photos pick up smaller trees and hedges. These are estimates. Shadows, changes between surveys and gaps in the imagery can hide planting. The photos are only used offline.
+
 ## Local streets
 
 The scene streams detailed street surfaces and simulated cars for nearby suburbs. Beyond about 2 km the terrain supplies the streets. Use `/scene?off=streets` to compare with the baked streets alone. Highway traffic is independent.

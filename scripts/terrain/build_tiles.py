@@ -853,11 +853,8 @@ def build_roads():
         print(f"  level {level}: {len(entry['tiles'])} tiles, {total / 1e6:.1f}MB")
 
 
-def build_landcover():
-    """
-    Fractions of forest, scrub and urban cover (R, G, B) over the level 5
-    region. Row 0 is the northern edge. Untagged and grassy land is black.
-    """
+def landcover_classes():
+    """Mapped cover before averaging and the addition of LiDAR canopy."""
     w, s, e, n = LANDCOVER_BOUNDS
     sub = LANDCOVER_RES / LANDCOVER_SUPERSAMPLE
     cols = round((e - w) / sub)
@@ -889,6 +886,16 @@ def build_landcover():
             )
             classes[count % 2 == 1] = cls
 
+    return classes
+
+
+def build_landcover():
+    """
+    Fractions of forest, scrub and urban cover (R, G, B) over the level 5
+    region. Row 0 is the northern edge. Untagged and grassy land is black.
+    """
+    classes = landcover_classes()
+    rows, cols = classes.shape
     k = LANDCOVER_SUPERSAMPLE
     out_rows, out_cols = rows // k, cols // k
     blocks = classes[: out_rows * k, : out_cols * k].reshape(out_rows, k, out_cols, k)

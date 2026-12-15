@@ -53,6 +53,72 @@ class SceneAssets(unittest.TestCase):
         self.assertGreater(len(row), 40)
         self.assertIsNone(trees.crowns(canopy, np.ones_like(mask)))
 
+    def test_crown_cover_preserves_fractional_edges(self):
+        discs = np.array([[-0.25, 3, 2.4], [2, 4.1, 3], [8.4, 10, 3.5], [2, -4, 1]])
+        y, x = np.ogrid[:8, :9]
+        expected = np.logical_or.reduce([
+            (y - r)**2 + (x - c)**2 <= radius**2 for r, c, radius in discs
+        ])
+        np.testing.assert_array_equal(trees.crown_cover(expected.shape, *discs.T), expected)
+
+    def test_forest_edges_still_need_canopy(self):
+        canopy = np.zeros((50, 50))
+        canopy[20:23, 3:-3] = np.random.default_rng(0).uniform(4, 7, (3, 44))
+        empty = np.zeros_like(canopy)
+        mapped = np.ones_like(canopy, dtype=bool)
+        ordinary = trees.crowns(canopy, empty)
+        row, col, _, _ = trees.crowns(canopy, empty, mapped)
+        self.assertGreater(len(row), len(ordinary[0]))
+        self.assertTrue(np.all(canopy[row.round().astype(int), col.round().astype(int)] > 0))
+        self.assertIsNone(trees.crowns(empty, empty, mapped))
+        self.assertIsNone(trees.crowns(canopy, mapped, mapped))
+
+    def test_forest_window_preserves_holes_and_clips_edges(self):
+        terrain = trees.terrain
+        west, _, _, north = terrain.LANDCOVER_BOUNDS
+        step = terrain.LANDCOVER_RES / terrain.LANDCOVER_SUPERSAMPLE
+        grid = Affine(step, 0, west - step, 0, -step, north + step)
+        forest = np.ones((3, 3), dtype=bool)
+        forest[1, 1] = False
+        window = (slice(0, 5), slice(0, 5))
+        np.testing.assert_array_equal(trees.forest_window(forest, grid, window), np.pad(forest, 1))
+
+    def test_garden_photos_follow_pixel_centres_and_survey_priority(self):
+        yards = trees.gardens.Gardens.__new__(trees.gardens.Gardens)
+        tile = box(0, 0, 4, 4)
+        yards.bounds = trees.gardens.STRtree([tile, tile])
+        sheets = [
+            (np.array([[False, True], [True, False]]), (1, 3, 1, -1)),
+            (np.ones((2, 2), dtype=bool), (0, 4, 2, -2)),
+        ]
+        yards.photo = lambda i: sheets[i]
+        expected = np.ones((4, 4), dtype=bool)
+        expected[1, 1] = expected[2, 2] = False
+        np.testing.assert_array_equal(yards.greenery(tile, 0, 4, 4), expected)
+
+    def test_garden_heights_need_greenery_and_clear_ground(self):
+        # Six patches, only one is both raised, green and unoccupied.
+        height = np.zeros((36, 36), dtype=np.float32)
+        rgb = np.zeros((3, 36, 36), dtype=np.uint8)
+        allowed = np.ones_like(height, dtype=bool)
+        for x, y in [(5, 5), (17, 5), (29, 5), (5, 25), (17, 25), (29, 25)]:
+            patch = np.s_[y-1:y+2, x-1:x+2]
+            height[patch] = 2
+            rgb[:, patch[0], patch[1]] = np.array([50, 85, 45])[:, None, None]
+        height[:10, 12:22] = 0.25  # lawn
+        rgb[:, :10, 24:] = 100  # grey
+        allowed[20:, :10] = False  # street
+        coarse = np.ones((22, 22))
+        built = np.zeros_like(coarse)
+        built[12:18, 8:14] = 1  # roof
+        found = tuple(np.array([v]) for v in (14.75, 16.75, 7, 4))
+        samples = (height, trees.gardens.green_pixels(rgb), allowed)
+        row, col, h, _ = trees.add_gardens(found, samples, coarse, built, 2, 2, 2)
+        np.testing.assert_array_equal(h, [7, 2])
+        self.assertEqual((row[1], col[1]), (4.75, 4.75))
+        coarse[:] = 0  # tower and wire clearances survive the garden pass
+        self.assertIsNone(trees.add_gardens(None, samples, coarse, built, 2, 2, 2))
+
     def test_tall_crowns_follow_land_cover(self):
         cover = np.array([[species.NATIVE, species.DECIDUOUS, species.NEEDLES]])
         x = np.arange(3)

@@ -62,7 +62,7 @@ export const credits: { title: string; entries: Credit[] }[] = [
         licence: CC_BY,
       },
       {
-        what: "Roof tones from 2025 aerial photography",
+        what: "Garden vegetation and roof tones from 2025 aerial photography",
         who: [
           {
             name:

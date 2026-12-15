@@ -559,7 +559,7 @@ def build(council=False, dry=False):
             start = end
 
     manifest["attribution"] = (
-        "LINZ LiDAR 1m DSM and DEM (CC BY 4.0); kinds from the Land Cover Database (LCDB v3), "
+        "LINZ LiDAR 1m DSM and DEM and 2025 aerial photography (CC BY 4.0); kinds from the Land Cover Database (LCDB v3), "
         "Manaaki Whenua and the Ministry for the Environment, via Greater Wellington (CC BY), "
         "and OpenStreetMap (ODbL)"
     )

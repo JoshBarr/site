@@ -21,7 +21,8 @@
 #              leaves out the council's models of them: when a bridge
 #              changes, run trees, landcover and buildings again
 #   trees      public/trees: lidar-found trees, and scrub.png, the scrub
-#              cover the scene scatters shrubs by (needs terrain's caches;
+#              cover the scene scatters shrubs by (uses terrain's caches,
+#              footprints, 1m roof lidar and LINZ aerial photos for gardens;
 #              clears the highways' lanes and the railway's bridges, so
 #              reads roads.json and the trains step's network.json); then
 #              each tree's kind, from the land cover (LCDB) and
@@ -156,6 +157,13 @@ wants terrain && run terrain "$PY" -I scripts/terrain/build_tiles.py
 wants traffic && run traffic node scripts/traffic/build_roads.mjs
 wants traffic && run decks "$PY" -I scripts/traffic/build_decks.py
 wants trains && run trains node scripts/trains/build_rail.mjs
+wants trees && run canopy "$PY" -I scripts/trees/build_trees.py fetch
+if wants trees || wants footprints; then
+  run footprints "$PY" -I scripts/buildings/build_footprints.py
+fi
+if wants trees || wants roofs; then
+  run roof-lidar "$PY" -I scripts/buildings/fetch_roof_lidar.py
+fi
 wants trees && run trees "$PY" -I scripts/trees/build_trees.py
 wants trees && run scrub "$PY" -I scripts/trees/build_trees.py scrub
 wants trees && run species-fetch "$PY" -I scripts/trees/build_species.py fetch
@@ -170,8 +178,6 @@ wants landcover && run landcover "$PY" -I scripts/terrain/build_tiles.py landcov
 wants farland && run farland "$PY" -I scripts/farland/build_farland.py
 wants wind-stations && run wind-stations "$PY" -I scripts/wind/build_stations.py
 wants wind && run wind "$PY" -I scripts/wind/build_wind.py
-wants footprints && run footprints "$PY" -I scripts/buildings/build_footprints.py
-wants roofs && run roofs "$PY" -I scripts/buildings/fetch_roof_lidar.py
 wants roofs && run roofs node scripts/buildings/fit_roofs.mjs
 wants cablecar && run cablecar node scripts/trains/build_cablecar.mjs
 wants rooftones && run rooftones env ROOF_DUMP=.cache/buildings/roofs_dump.bin node scripts/buildings/build_tiles.mjs
