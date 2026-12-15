@@ -23,13 +23,14 @@ import {
 } from "./manifest";
 import { shaderHash } from "../shaderHash";
 import { leafyModels } from "./leafy";
+import { MODEL_RANGES } from "./lod";
 import { SPECIES, type TreeModel, VARIANTS } from "./species";
 import { bakedKinds, speciesOf } from "./speciesOf";
 
 // The trees close to the camera as models
 // (leafy.ts), copied out of the loaded tiles whenever the camera has moved
 // far enough or tiles have come or gone: an instanced mesh for each kind,
-// shape and level of detail, each tree in the one it belongs to.
+// shape and level of detail. Neighbouring levels share a transition band.
 
 /** Trunks start this far underground (octMaterial.ts's), m. */
 const SINK = 1.5;
@@ -38,15 +39,6 @@ const SINK = 1.5;
 const SLACK = 40;
 
 const DRAWN = ["close", "mid", "far"] as const;
-
-/** Detail changes at 60 m and 120 m by default. ?treeclose= sets the first. */
-const CLOSE = Number(
-  (typeof location !== "undefined" &&
-    new URLSearchParams(location.search).get("treeclose")) ||
-    60
-);
-
-const MID = CLOSE * 2;
 
 /**
  * Each model's trees drawn nearest first, so the ones behind fail the depth
@@ -119,13 +111,25 @@ class Bucket {
   private model: TreeModel;
   private castsShadows = false;
 
-  constructor(model: TreeModel, material: Material, aspect: number) {
+  private readonly min2: number;
+  private readonly max2: number;
+
+  constructor(
+    model: TreeModel,
+    material: Material,
+    aspect: number,
+    detail: number
+  ) {
+    const [start, end] = MODEL_RANGES[detail];
+    this.min2 = start ** 2;
+    this.max2 = end ** 2;
     this.model = model;
     this.mesh = new Mesh(this.allocate(32), material);
     this.mesh.matrixAutoUpdate = false;
     // Placed in the shader: the model's bounds aren't the trees'.
     this.mesh.frustumCulled = false;
     this.mesh.userData.aspect = aspect;
+    this.mesh.userData.detail = detail;
     this.mesh.visible = false;
   }
 
@@ -197,7 +201,8 @@ class Bucket {
    * no `view`. Nothing's sent to the GPU while the same trees are in view.
    */
   show(view: Frustum | null, shade: Vector3, camera: Vector3, limit2: number) {
-    const { count, bounds, drawn } = this;
+    const { count, bounds, drawn, min2 } = this;
+    const max2 = Math.min(this.max2, limit2);
 
     if (seen.length < count) seen = new Uint32Array(this.capacity);
 
@@ -208,14 +213,14 @@ class Bucket {
     for (let n = 0; n < count; n++) {
       const i = this.order[n];
       const at = i * 5;
-      // The gather includes a margin for motion. Don't transform all the
-      // vertices of trees the shader would collapse to a point. Leave the
-      // exact swap to the shader (packed coordinates round differently).
+      // Recheck the current distance every frame, including between gathers.
       const dx = bounds[at] - camera.x;
       const dy = bounds[at + 1] - bounds[at + 4] * 0.5 - camera.y;
       const dz = bounds[at + 2] - camera.z;
 
-      if (dx * dx + dy * dy + dz * dz > limit2) continue;
+      const distance2 = dx * dx + dy * dy + dz * dz;
+
+      if ((min2 > 0 && distance2 <= min2) || distance2 >= max2) continue;
 
       if (view) {
         const reach = Math.min(bounds[at + 4] * shade.y, SHADOW_REACH) / 2;
@@ -362,8 +367,8 @@ export class NearSpecies {
       for (let variant = 0; variant < VARIANTS; variant++) {
         const models = leafyModels(kind, variant, DRAWN);
 
-        for (const model of models) {
-          const bucket = new Bucket(model, material, aspect);
+        for (const [detail, model] of models.entries()) {
+          const bucket = new Bucket(model, material, aspect, detail);
 
           this.buckets.push(bucket);
           this.group.add(bucket.mesh);
@@ -487,26 +492,36 @@ export class NearSpecies {
           baked ? kindOf(data[i + 2], encoding) : null
         );
 
-        const detail = far < CLOSE * CLOSE ? 0 : far < MID * MID ? 1 : 2;
-
         const { aspect, girth } = SPECIES[kind];
+        const distance = Math.sqrt(far);
 
-        this.buckets[(kind * VARIANTS + variant) * DRAWN.length + detail].push(
-          data,
-          i,
-          tile,
-          key,
-          far,
-          dx + camera.x,
-          dy + camera.y + height / 2,
-          dz + camera.z,
-          // Its trunk's foot to its furthest leaf, from its middle, and
-          // what a frame's turn moves it by.
-          Math.hypot(height / 2 + SINK, (radius * girth) / aspect) +
-            SWAY +
-            Math.sqrt(far) * TURN,
-          height
-        );
+        // Until the next gather the eye can move half the slack. Keep
+        // every model it could need on the CPU. show() narrows this to
+        // the current overlap before uploading instances.
+        for (let detail = 0; detail < DRAWN.length; detail++) {
+          const [start, end] = MODEL_RANGES[detail];
+
+          if (distance + SLACK / 2 < start || distance - SLACK / 2 >= end)
+            continue;
+          this.buckets[
+            (kind * VARIANTS + variant) * DRAWN.length + detail
+          ].push(
+            data,
+            i,
+            tile,
+            key,
+            far,
+            dx + camera.x,
+            dy + camera.y + height / 2,
+            dz + camera.z,
+            // Its trunk's foot to its furthest leaf, from its middle, and
+            // what a frame's turn moves it by.
+            Math.hypot(height / 2 + SINK, (radius * girth) / aspect) +
+              SWAY +
+              distance * TURN,
+            height
+          );
+        }
       }
     }
 

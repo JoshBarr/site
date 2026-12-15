@@ -31,6 +31,7 @@ import {
   hash,
   instanceIndex,
   int,
+  interleavedGradientNoise,
   length,
   log2,
   max,
@@ -38,6 +39,7 @@ import {
   mix,
   normalize,
   pow,
+  screenCoordinate,
   select,
   sin,
   smoothstep,
@@ -78,6 +80,7 @@ import {
   ROWS,
 } from "./impostor";
 import type { TreesManifest } from "./manifest";
+import { CLOSE_TO_MID, MID_TO_FAR } from "./lod";
 import { decodeTree, treeNearDistance, treeViewer, treeWind } from "./material";
 import {
   BROAD_UNDER,
@@ -573,11 +576,21 @@ export function createOctMaterial(
 
   material.colorNode = vec3(mixed.r.div(solid).mul(ALBEDO_SCALE).mul(own.w));
 
+  // Both representations use the same screen-space threshold. Each
+  // pixel belongs to one of them, preserving opaque depth and leaf cuts.
+  // World shadow pages keep one full silhouette regardless of the eye.
+  const noise = interleavedGradientNoise(screenCoordinate.xy);
+  const cardPixel = noise.lessThan(varying(decoded.cardShare));
+
+  if (!shadow) material.maskNode = cardPixel;
+
   // The far triangle extends past the edges. Clip to the
   // original domain before sampling clamped UVs at the coarse mips.
-  if (pool && triangle) {
+  if (!shadow && pool && triangle) {
     const at = varying(original);
-    material.maskNode = max(abs(at.x), abs(at.y)).lessThanEqual(1);
+    material.maskNode = cardPixel.and(
+      max(abs(at.x), abs(at.y)).lessThanEqual(1)
+    );
   }
 
   material.opacityNode = cover;
@@ -610,7 +623,8 @@ export function createOctMaterial(
 
   // One mip down smooths individual leaves without filling in the crown.
   const silhouette = read(shadowUV.xy, shadowUV.zw, float(1), float(1 / FRAME));
-  material.maskShadowNode = silhouette.a.greaterThan(CUT[0]);
+  const shadowPixel = silhouette.a.greaterThan(CUT[0]);
+  material.maskShadowNode = shadow ? shadowPixel : shadowPixel.and(cardPixel);
   // The card faces the sun, and three draws shadows from back faces.
   material.shadowSide = DoubleSide;
 
@@ -714,6 +728,28 @@ export function createLeafyMaterial(manifest: TreesManifest) {
 
   const material = new MeshLambertNodeMaterial();
 
+  // Detail runs continuously from 0 to 2. A bucket with index i owns
+  // thresholds in [detail - i, detail - i + 1), except the low thresholds
+  // already taken by the impostor. This also covers a shortened mobile
+  // range where the card can appear before the last model.
+  const bucket = uniform(0).onObjectUpdate(
+    ({ object }) => object?.userData.detail ?? 0
+  );
+
+  const detail = smoothstep(...CLOSE_TO_MID, decoded.distance).add(
+    smoothstep(...MID_TO_FAR, decoded.distance)
+  );
+
+  const lower = detail.sub(bucket);
+  const interval = varying(vec2(max(lower, decoded.cardShare), lower.add(1)));
+  const noise = interleavedGradientNoise(screenCoordinate.xy);
+
+  const modelPixel = noise
+    .greaterThanEqual(interval.x)
+    .and(noise.lessThan(interval.y));
+
+  material.maskNode = modelPixel;
+
   material.positionNode = leaned(
     treeWind.mul(float(0.012).add(gust.mul(0.006))).mul(reach),
     tremble
@@ -795,7 +831,7 @@ export function createLeafyMaterial(manifest: TreesManifest) {
 
   material.opacityNode = picture.g;
   material.alphaTestNode = cut;
-  material.maskShadowNode = picture.g.greaterThan(cut);
+  material.maskShadowNode = picture.g.greaterThan(cut).and(modelPixel);
   material.side = DoubleSide;
 
   return material;

@@ -10,7 +10,7 @@ import { NearSpecies } from "../../src/components/scene/trees/nearSpecies";
 import { shaderHash } from "../../src/components/scene/shaderHash";
 import type { TreesManifest } from "../../src/components/scene/trees/manifest";
 
-it("keeps the gather margin on the CPU until the camera approaches", () => {
+function treeScene() {
   const manifest: TreesManifest = {
     attribution: "",
     origin: [0, 0],
@@ -48,6 +48,12 @@ it("keeps the gather margin on the CPU until the camera approaches", () => {
     models.update([tile], data, () => 0, new Vector3(x, 0, 0), distance, view);
 
   const visible = () => models.group.children.filter((o) => o.visible);
+
+  return { models, data, update, visible, view, intersects };
+}
+
+it("keeps the gather margin on the CPU until the camera approaches", () => {
+  const { models, data, update, visible, view, intersects } = treeScene();
   update(0);
   expect(visible()).toHaveLength(0);
 
@@ -83,5 +89,39 @@ it("keeps the gather margin on the CPU until the camera approaches", () => {
 
   update(0, 150);
   expect(visible()).toHaveLength(1);
+  models.dispose();
+});
+
+it("crosses each model overlap in both directions between gathers", () => {
+  const { models, data, update, visible } = treeScene();
+
+  const levels = (distance: number, near = 200) => {
+    update(108 - distance, near);
+
+    return visible().map((mesh) => mesh.userData.detail);
+  };
+
+  // The tree moves through the entire first overlap within one gather.
+  expect(levels(47)).toEqual([0]);
+  expect(levels(54)).toEqual([0, 1]);
+  expect(levels(60)).toEqual([1]);
+  expect(levels(55)).toEqual([0, 1]);
+  expect(levels(48)).toEqual([0]);
+  expect(data).toHaveBeenCalledTimes(1);
+
+  expect(levels(119)).toEqual([1, 2]);
+  expect(levels(120)).toEqual([2]);
+  expect(levels(108)).toEqual([1]);
+  expect(data).toHaveBeenCalledTimes(2);
+  // A forced gather at the same position must preserve both models.
+  expect(levels(114)).toEqual([1, 2]);
+  models.invalidate();
+  expect(levels(114)).toEqual([1, 2]);
+
+  // Both mobile and desktop keep the last model until the card takes over.
+  expect(levels(190)).toEqual([2]);
+  expect(levels(202)).toEqual([]);
+  expect(levels(95, 100)).toEqual([1]);
+  expect(levels(102, 100)).toEqual([]);
   models.dispose();
 });

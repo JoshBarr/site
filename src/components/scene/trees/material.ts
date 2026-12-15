@@ -26,7 +26,7 @@ export const treeViewer = uniform(new Vector3());
 export const treeFullDistance = uniform(3500);
 export const treeMaxDistance = uniform(20_000);
 
-/** Closer than this, trees are drawn as 3D models. */
+/** The 3D models finish fading into the impostors at this distance. */
 export const treeNearDistance = uniform(200);
 
 /** Wind, m/s, x east and z south. */
@@ -96,14 +96,20 @@ export function decodeTree(
     smoothstep(treeMaxDistance, treeMaxDistance.mul(0.8), distance)
   );
 
-  const inside = distance.lessThan(treeNearDistance);
-  // Each tree is drawn by one of the two levels.
-  const ours = select(inside, float(near ? 1 : 0), float(near ? 0 : 1));
+  // Keep both representations at their true size during the handover.
+  // Fully hidden cards collapse before rasterisation. The CPU culls
+  // the models beyond the far end of the overlap.
+  const cardShare = smoothstep(
+    treeNearDistance.mul(0.84),
+    max(treeNearDistance, 0.001),
+    distance
+  );
+
   // Where every tree's drawn, none of them shrink: the edge they shrink
   // under is past the last of them by the time the thinning's a little way
   // off, so a tile's last trees don't stand small until they're models.
   const edge = drawn.mul(clamp(density, 1, 1.25));
-  const kept = smoothstep(edge, edge.mul(0.8), rank).mul(ours);
+  const kept = smoothstep(edge, edge.mul(0.8), rank);
 
   // Enlarge the remaining trees slightly as the forest thins.
   const fill = clamp(pow(max(drawn, 1e-3), -0.2), 1, FILL_MAX).mul(kept);
@@ -111,8 +117,9 @@ export function decodeTree(
   // The world shadow cache gives a resident tree one silhouette
   // regardless of the current camera representation or thinning rank.
   if (!fixed) {
-    radius = radius.mul(fill);
-    height = height.mul(fill);
+    const size = near ? fill : select(cardShare.greaterThan(0), fill, float(0));
+    radius = radius.mul(size);
+    height = height.mul(size);
   }
 
   // Fallback species selection uses the crown proportions.
@@ -123,6 +130,7 @@ export function decodeTree(
   return {
     base,
     distance,
+    cardShare,
     height,
     radius,
     kind,
