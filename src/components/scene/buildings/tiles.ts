@@ -139,9 +139,8 @@ interface Resident extends TileObjects {
 /**
  * Streams building tiles into meshes under one group. Callers say which
  * tiles they want each frame; the cache fetches the most important ones and
- * drops the least recently used past a triangle budget. Tiles coarser than
- * the finest are few and hold the distant city's lights; they're never
- * dropped, so a view panned back to is never dark.
+ * drops the least recently used past a triangle budget. Keep the preloaded
+ * tiles for the distant city's lights when the camera pans back.
  */
 export class BuildingCache {
   readonly group = new Group();
@@ -485,9 +484,7 @@ export class BuildingCache {
 
     const idle = [...this.resident].filter(
       ([, entry]) =>
-        entry.lastUsed < this.frame &&
-        entry.level >= this.index.maxLevel &&
-        entry.level > this.preloadLevel
+        entry.lastUsed < this.frame && entry.level > this.preloadLevel
     );
 
     idle.sort(([, a], [, b]) => a.lastUsed - b.lastUsed);

@@ -1,3 +1,5 @@
+import { SPECIES } from "./species";
+
 // What the trees' models are covered in close up (species.ts): for each kind
 // a spray of its leaves, drawn here in code, that the crown's cards show,
 // and its bark, that wraps its stems. A layer a picture: the kinds' sprays
@@ -12,7 +14,7 @@
 export const FOLIAGE_SIZE = 256;
 
 /** Kinds of tree (species.ts SPECIES). */
-const KINDS = 6;
+const KINDS = SPECIES.length;
 
 export const FOLIAGE_LAYERS = KINDS * 2;
 
@@ -24,7 +26,9 @@ export const barkLayer = (kind: number) => KINDS + kind;
 export const SHADE_SCALE = 2;
 
 /** How long a spray's card is to how wide, by kind: its picture's stretched to it. */
-export const SPRAY_ASPECT = [1.15, 1.1, 1.1, 1.2, 2.5, 2.6];
+export const SPRAY_ASPECT = [
+  1.15, 1.1, 1.1, 1.2, 2.5, 2.6, 1.1, 1.2, 1.45, 1.1,
+];
 
 const SIZE = FOLIAGE_SIZE;
 
@@ -419,7 +423,29 @@ function ripple(x: number, y: number, px: number, py: number, seed: number) {
   return low + (high - low) * v;
 }
 
-const SPRAYS: Draw[] = [mahoe, pine, pohutukawa, kanuka, fern, norfolk];
+const poplar: Draw = (picture, random) =>
+  branchlet(picture, random, {
+    twigs: 6,
+    each: 6,
+    paired: false,
+    long: 0.13,
+    wide: 0.09,
+    splay: [0.6, 1.25],
+    leaf: { point: 0.7, teeth: 0.07 },
+  });
+
+const SPRAYS: Draw[] = [
+  mahoe,
+  pine,
+  pohutukawa,
+  kanuka,
+  fern,
+  norfolk,
+  pine,
+  kanuka,
+  kanuka,
+  poplar,
+];
 
 /**
  * A bark's shade at (u, v), both 0..1 and the picture repeating: `noise`
@@ -460,6 +486,10 @@ const BARKS: Bark[] = [
     0.95 +
     0.25 * Math.sin(v * Math.PI * 2 * 10 + noise(3, 3, 0) * 2) +
     0.25 * noise(24, 10, 1),
+  (_u, _v, noise) => 0.7 + Math.min(0.8, 2 * Math.abs(noise(12, 3, 1))),
+  (_u, _v, noise) => 1 + 0.45 * noise(16, 2, 1) + 0.3 * noise(24, 5, 2),
+  (_u, _v, noise) => 1 + 0.4 * noise(9, 6, 0) + 0.25 * noise(21, 7, 1),
+  (_u, _v, noise) => 1 + 0.3 * noise(20, 2, 2) + 0.2 * noise(8, 4, 0),
 ];
 
 /** Mip levels of each layer the bake reads from (the scene's are the GPU's). */

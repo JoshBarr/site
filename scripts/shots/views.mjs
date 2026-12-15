@@ -88,6 +88,14 @@ const FENCES_SEAVIEW = "cam=1760225,5433575,50,1760375,5433750,2";
 
 /** [name, shot id (or a cam=…), time, weather, wind if not WIND]. */
 const LIST = [
+  ["aotea-bush", "cam=1755804,5445669,85,1755427,5445914,14", NOON, FINE],
+  ["aotea-scrub", "cam=1755670,5445460,95,1755569,5445569,48", NOON, FINE],
+  ["hutt-valley", "cam=1759250,5436550,175,1758950,5437120,22", NOON, FINE],
+  ["aotea-rail", "cam=1755395,5446050,38,1755580,5446250,4", NOON, FINE],
+  ["porirua-wires", "cam=1754720,5444730,6.8,1754723,5444790,5", NOON, FINE],
+  ["porirua-lamps", "cam=1755460,5445605,35,1755448,5445640,22", NIGHT, FINE],
+  ["hutt-lamps", "cam=1759051,5437152,143,1759028,5437170,135", DUSK, FINE],
+  ["porirua-west", "cam=1755804,5445669,85,1755440,5445515,22", NOON, FINE],
   // The portal from a driver's height catches fences and terrain in the bore.
   [
     "road-terrace-south",

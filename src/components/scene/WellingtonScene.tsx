@@ -99,6 +99,7 @@ import { CableCar } from "./cablecar/CableCar";
 import { Buses } from "./buses/Buses";
 import { Traffic } from "./traffic/Traffic";
 import { vehicleSky } from "./traffic/vehicleSky";
+import { StreetLights } from "./traffic/StreetLights";
 import { Signs } from "./traffic/signs/Signs";
 import { underground } from "./tunnels/bores";
 import { TerrainHorizon, TerrainHorizonContext } from "./terrain/horizon";
@@ -2044,6 +2045,7 @@ export const LAYERS = [
   "cablecar",
   "traffic",
   "signs",
+  "streetlights",
   "tunnels",
   "buses",
   "flights",
@@ -2296,6 +2298,7 @@ export function Scene({
       {shown("traffic") && (
         <Traffic cache={cache} index={index} lights={lights} time={time} />
       )}
+      {shown("streetlights") && <StreetLights lights={lights} />}
       {shown("signs") && <Signs index={index} lights={lights} />}
       {shown("tunnels") && <Tunnels index={index} />}
       {shown("buses") && (

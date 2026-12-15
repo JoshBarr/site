@@ -4,6 +4,10 @@ import {
   FERN,
   KANUKA,
   MAHOE,
+  MACROCARPA,
+  RADIATA,
+  RIMU,
+  POPLAR,
   NORFOLK,
   PINE,
   POHUTUKAWA,
@@ -20,8 +24,11 @@ import {
 // branches left off, twice over, further away; and drawn into the
 // impostors' atlas (impostor.ts), for every tree past those.
 
-const FOLIAGE = [0.085, 0.045, 0.06, 0.07, 0.075, 0.042];
-const BARK = [0.1, 0.045, 0.055, 0.085, 0.035, 0.06];
+const FOLIAGE = [
+  0.085, 0.045, 0.06, 0.07, 0.075, 0.042, 0.047, 0.041, 0.057, 0.091,
+];
+
+const BARK = [0.1, 0.045, 0.055, 0.085, 0.035, 0.06, 0.05, 0.049, 0.06, 0.09];
 
 type Point = [number, number, number];
 
@@ -840,6 +847,99 @@ const PLANS: ((grower: Grower, seed: number) => Plan)[] = [
   kanuka,
   fern,
   norfolk,
+  // Radiata in a stand loses its lower whorls. Leave a long clear bole
+  // and carry the needle clusters on a few heavy, irregular forks.
+  (grower, seed) =>
+    broadleaf(
+      grower,
+      {
+        middle: 0.76,
+        across: SPECIES[RADIATA].aspect,
+        deep: 0.23,
+        low: -0.85,
+        ends: 52,
+        inner: 0.16,
+        lumps: 0.32,
+        fork: grower.between(0.42, 0.54),
+        apart: 0,
+        limbs: 5,
+        trunk: 0.016,
+        sprays: 11,
+        length: 0.087,
+        lift: 0.55,
+        group: 4,
+      },
+      seed
+    ),
+  // Macrocarpa: stout, low forks and a wide, almost level upper canopy.
+  (grower, seed) =>
+    broadleaf(
+      grower,
+      {
+        middle: 0.64,
+        across: SPECIES[MACROCARPA].aspect,
+        deep: 0.32,
+        low: -0.66,
+        ends: 60,
+        inner: 0.16,
+        lumps: 0.21,
+        fork: grower.between(0.1, 0.19),
+        apart: 0,
+        limbs: 5,
+        trunk: 0.033,
+        sprays: 12,
+        length: 0.135,
+        lift: 0.35,
+        group: 4,
+      },
+      seed
+    ),
+  // An emergent podocarp, with hanging sprays under a high broken crown.
+  (grower, seed) =>
+    broadleaf(
+      grower,
+      {
+        middle: 0.75,
+        across: SPECIES[RIMU].aspect,
+        deep: 0.24,
+        low: -0.6,
+        ends: 48,
+        inner: 0.18,
+        lumps: 0.34,
+        fork: grower.between(0.46, 0.54),
+        apart: 0,
+        limbs: 4,
+        trunk: 0.017,
+        sprays: 13,
+        length: 0.11,
+        lift: -0.55,
+        group: 4,
+      },
+      seed
+    ),
+  // Poplar: a long, narrow crown with strongly ascending shoots.
+  (grower, seed) =>
+    broadleaf(
+      grower,
+      {
+        middle: 0.55,
+        across: SPECIES[POPLAR].aspect,
+        deep: 0.44,
+        low: -0.94,
+        ends: 56,
+        inner: 0.12,
+        lumps: 0.12,
+        fork: 0.1,
+        apart: 0,
+        limbs: 5,
+        trunk: 0.024,
+        sprays: 10,
+        length: 0.091,
+        lift: 1.2,
+        group: 4,
+      },
+      seed
+    ),
 ];
 
 /**

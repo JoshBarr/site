@@ -1,5 +1,5 @@
 """
-Heights for the OpenStreetMap building footprints over the terrain's level 5
+Heights for the OpenStreetMap and LINZ building footprints over the terrain's level 5
 region, for build_tiles.mjs to extrude where the council's 3D models stop
 (Porirua, the Hutt, Wainuiomata).
 
@@ -16,10 +16,10 @@ it doesn't, and the footprint is no more slender than real towers are (or,
 if it is, its tagged levels or a flat roof back the height up). Otherwise it
 gets a guess for its size, or from its levels.
 
-Run the trees build first: its canopy height tiles are reused.
+Run scripts/build_assets.sh trees first for canopy heights and LINZ matches.
 
 Output: .cache/buildings/footprints.json
-  {"buildings": [[osm id, height m, [e, n, e, n, ...]], ...]}
+  {"buildings": [[OSM id or negative LINZ id, height m, [e, n, e, n, ...]], ...]}
   rings in NZTM, outer only, not closed
 
 Usage:
@@ -53,7 +53,7 @@ PERCENTILE = 0.75
 # Lower than this, there's no building there in the lidar (demolished, or
 # not built yet), metres.
 MIN_HEIGHT = 2.0
-# Footprints covering fewer samples (4m² each) than this are left out.
+# Fewer samples (4m² each) need a LINZ match and an estimated height.
 MIN_SAMPLES = 2
 # The ring of samples just outside a footprint, this many wide (2m each).
 RING = 2
@@ -155,6 +155,14 @@ def main():
         if tile in land:
             by_tile[tile].append((osm_id, e, n, levels))
 
+    matches = terrain.outline_matches()
+    confirmed = set(matches["confirmed"])
+    for ident, ring in matches["extra"]:
+        e, n = np.array(ring).T
+        tile = (int((e.mean() - rw) // size), int((rn - n.mean()) // size))
+        if tile in land:
+            by_tile[tile].append((ident, e, n, None))
+
     grid, _, _ = trees.tree_grid()
     out = []
     guessed = 0
@@ -180,16 +188,21 @@ def main():
         ring_ids, grounds, _ = percentiles(around, around > 0, chm, RING_PERCENTILE)
         ground_of = dict(zip(ring_ids.tolist(), grounds.tolist()))
         for k, count, height, low in zip(ids, counts, heights, lows):
-            if count < MIN_SAMPLES:
-                continue
             osm_id, e, n, levels = buildings[k - 1]
+            mapped = osm_id < 0 or osm_id in confirmed
+            if count < MIN_SAMPLES and not mapped:
+                continue
             area = 0.5 * abs(np.dot(e, np.roll(n, 1)) - np.dot(n, np.roll(e, 1)))
             # A footprint ringed by others has no ground of its own to check.
             ground = ground_of.get(int(k), 0.0)
             height = float(height)
             seen = believed(height, float(low), int(count), ground, area, levels)
-            if seen < MIN_HEIGHT:
-                continue
+            if seen < MIN_HEIGHT or count < MIN_SAMPLES:
+                # The outline survey can postdate LiDAR. Only restore a
+                # missing roof where the direct LINZ layer supports it.
+                if not mapped:
+                    continue
+                seen = guess_height(area, levels)
             guessed += seen != height
             ring = np.round(np.column_stack([e, n]).ravel(), 2).tolist()
             out.append([osm_id, round(seen, 1), ring])
@@ -198,7 +211,7 @@ def main():
     with open(OUT, "w") as f:
         json.dump(
             {
-                "attribution": "OpenStreetMap contributors (ODbL), from LINZ NZ Building Outlines; heights from LINZ LiDAR (CC BY 4.0)",
+                "attribution": "OpenStreetMap contributors (ODbL), LINZ NZ Building Outlines and LiDAR (CC BY 4.0)",
                 "buildings": out,
             },
             f,

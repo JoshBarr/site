@@ -29,7 +29,7 @@ Height encoding: q = round((h + OFFSET) * SCALE) as uint16, R = q >> 8,
 G = q & 255. B = relief << 1 | building. Relief is 7 bits, 64 on level
 ground, higher on ridges and spurs, lower in gullies and valleys, from the
 height's difference to its surroundings at a few scales; computed over the
-whole level, so it's seamless. Building is 1 where an OpenStreetMap footprint
+whole level, so it's seamless. Building is 1 where an OpenStreetMap or LINZ footprint
 covers the sample (levels BUILDINGS_MIN_LEVEL and up).
 
 Streets (levels ROADS_MIN_LEVEL and up): the image is twice as tall, and the
@@ -42,6 +42,7 @@ x = E - E0, z = -(N - N0), y = height. Tile x increases east, tile y increases
 south (row 0 is the northern edge of the root).
 
 Usage:
+  .venv-terrain/bin/python -I scripts/buildings/fetch_outlines.py
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py [levels...]
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py fetch <levels...>
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py landcover
@@ -680,6 +681,16 @@ def osm_shapes():
 BUILDINGS_MIN_LEVEL = 5
 
 
+def outline_matches():
+    """The scene-wide LINZ additions from buildings/fetch_outlines.py."""
+    return json.loads((CACHE_DIR.parent / "buildings" / "outline_matches.json").read_text())
+
+
+def land_shapes():
+    """Keep the same building masks for terrain, land cover and vegetation."""
+    return osm_shapes() + [(BUILDING, [ring]) for _, ring in outline_matches()["extra"]]
+
+
 def buildings(level):
     """1 where a building footprint covers a level's sample, else 0."""
     transform, shape = level_grid(level)
@@ -687,7 +698,7 @@ def buildings(level):
         return np.zeros(shape, dtype=np.uint8)
     footprints = [
         ({"type": "Polygon", "coordinates": rings}, 1)
-        for cls, rings in osm_shapes()
+        for cls, rings in land_shapes()
         if cls == BUILDING
     ]
     return rasterize(footprints, out_shape=shape, transform=transform, dtype=np.uint8)
@@ -854,7 +865,7 @@ def build_landcover():
     grid = from_origin(w, n, sub, sub)
     classes = np.zeros((rows, cols), dtype=np.uint8)
 
-    shapes = osm_shapes()
+    shapes = land_shapes()
     print(f"  {len(shapes)} areas")
     for cls in PAINT_ORDER:
         simple = [
@@ -891,7 +902,7 @@ def build_landcover():
         print("  with lidar canopy")
     Image.fromarray(rgb, "RGB").save(OUT_DIR / "landcover.png", optimize=True)
     print(f"  landcover.png {out_cols}x{out_rows} {(OUT_DIR / 'landcover.png').stat().st_size / 1e6:.1f}MB")
-    return {"bounds": list(LANDCOVER_BOUNDS), "size": [out_cols, out_rows]}
+    return {"bounds": list(map(int, LANDCOVER_BOUNDS)), "size": [out_cols, out_rows]}
 
 
 def update_manifest(**entries):

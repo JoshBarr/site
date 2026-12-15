@@ -59,17 +59,16 @@ export const BUILDINGS_DESKTOP: BuildingsQuality = {
   // took the finest level from 6.0M triangles to 10.8M: ~3.1M now.
   maxTriangles: 4_500_000,
   reflections: true,
-  // ~4 MB.
-  preloadLevel: 6,
+  // Stream the intermediate house blocks on demand.
+  preloadLevel: 5,
 };
 
-// Houses are only in the finest level, so mobile keeps it, just closer in.
+// Mobile keeps the detailed houses closer in.
 export const BUILDINGS_MOBILE: BuildingsQuality = {
   lodFactor: 1.2,
   // As the desktop's, ×1.8 for the eaves.
   maxTriangles: 1_800_000,
   reflections: false,
-  // ~1.3 MB.
   preloadLevel: 5,
 };
 

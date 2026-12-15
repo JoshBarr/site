@@ -15,7 +15,12 @@ export const BALLAST_TOE = -0.4;
 export const BALLAST_TOP = RAIL_TOP - 0.2;
 
 export interface NetworkFile {
-  flags: { tunnel: number; bridge: number; model: number };
+  flags: {
+    tunnel: number;
+    bridge: number;
+    model: number;
+    electrified?: number;
+  };
   nodes: number[];
   ways: number[][];
   platforms: { ground: number; ring: [number, number][] }[];

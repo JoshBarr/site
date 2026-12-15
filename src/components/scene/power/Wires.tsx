@@ -14,6 +14,7 @@ import {
   attribute,
   mix,
   positionGeometry,
+  smoothstep,
   transformNormalToView,
   uniform,
   varying,
@@ -60,7 +61,7 @@ const COLOUR = "#474c4f";
 const SQUARE_MARGIN = 50;
 const REACH_SPARE = 1.25;
 
-function createWireMaterial() {
+function createWireMaterial(railway: boolean) {
   const material = new MeshStandardNodeMaterial({
     roughness: 0.5,
     metalness: 0,
@@ -87,6 +88,17 @@ function createWireMaterial() {
 
   material.positionNode = ribbon.position;
   material.normalNode = transformNormalToView(ribbon.normal);
+
+  if (railway) {
+    material.colorNode = mix(
+      uniform(new Color("#363636")),
+      uniform(new Color("#979797")),
+      smoothstep(0.04, 0.16, hang.y)
+    );
+    material.opacityNode = ribbon.coverage.pow(FADE).mul(ribbon.edge);
+
+    return material;
+  }
 
   // How hard its line's working at either end, and whether it's the HVDC
   // link's: for when the grid's lit.
@@ -137,7 +149,9 @@ function instanced(strip: BufferGeometry) {
 export function Wires({
   wires,
   carrying,
+  railway = false,
 }: {
+  railway?: boolean;
   wires: Float32Array;
   carrying?: { levels: Float32Array; link: Uint8Array };
 }) {
@@ -186,7 +200,7 @@ export function Wires({
       carries.set([1, 1, link?.[which] ?? 0], i * 3);
     });
 
-    const strip = createRibbonGeometry(SEGMENTS);
+    const strip = createRibbonGeometry(railway ? 1 : SEGMENTS);
     const geometry = sorted ? instanced(strip) : strip;
 
     geometry.setAttribute("start", new InstancedBufferAttribute(from, 3));
@@ -194,7 +208,7 @@ export function Wires({
     geometry.setAttribute("hang", new InstancedBufferAttribute(hang, 2));
     geometry.setAttribute("carries", new InstancedBufferAttribute(carries, 3));
 
-    const object = new Mesh(geometry, createWireMaterial());
+    const object = new Mesh(geometry, createWireMaterial(railway));
 
     // Wires are placed in the shader; the geometry's bounds mean nothing.
     object.frustumCulled = false;
@@ -229,7 +243,7 @@ export function Wires({
         })),
       },
     };
-  }, [wires, link, renderer]);
+  }, [wires, link, renderer, railway]);
 
   useEffect(() => {
     const carries = mesh.geometry.getAttribute("carries");
@@ -274,7 +288,14 @@ export function Wires({
     squares.list.begin();
 
     for (const { cell, gauge } of squares.cells) {
-      if (cellSeen(cell, SQUARE_MARGIN, eye, gauge * shows)) {
+      if (
+        cellSeen(
+          cell,
+          SQUARE_MARGIN,
+          eye,
+          railway ? Math.min(2200, gauge * shows) : gauge * shows
+        )
+      ) {
         squares.list.append(0, squares.indices, cell.first, cell.count);
       }
     }
@@ -282,5 +303,10 @@ export function Wires({
     mesh.visible = squares.list.end() > 0;
   }, VIEW_PRIORITY);
 
-  return <primitive object={mesh} name="power lines" />;
+  return (
+    <primitive
+      object={mesh}
+      name={railway ? "railway overhead" : "power lines"}
+    />
+  );
 }

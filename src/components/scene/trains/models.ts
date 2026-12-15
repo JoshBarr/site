@@ -11,6 +11,9 @@ export interface CarSize {
   tint: number;
 }
 
+// Raised collector above the Matangi roof, shared with the contact wire.
+export const PANTOGRAPH_RISE = 1.3;
+
 const GLASS = 0x1c2124;
 const UNDERFRAME = 0x2e2e2e;
 const BOGIE = 0x3a3a3a;
@@ -226,7 +229,7 @@ export function createMatangiGeometry(car: CarSize, pantograph: boolean) {
     b.use(0x5a5a5a).box([-0.5, H - 0.02, z - 0.7], [0.5, H + 0.15, z + 0.7]);
     b.sides = 6;
     const knee: Vec = [0, H + 0.75, z - 1.2];
-    const head: Vec = [0, H + 1.3, z - 0.1];
+    const head: Vec = [0, H + PANTOGRAPH_RISE, z - 0.1];
     b.cylinder([0, H + 0.15, z + 0.5], knee, 0.04);
     b.cylinder(knee, head, 0.035);
     b.cylinder([-0.85, head[1], head[2]], [0.85, head[1], head[2]], 0.04);

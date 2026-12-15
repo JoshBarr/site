@@ -10,10 +10,9 @@ hash and all), so a tree nothing else speaks for is the kind it was. Over it:
 
   - Land cover (LCDB v3, 2008 classes, from Greater Wellington's map
     server): planted pine forest is pines; native forest has no pines
-    (its tall, narrow trees are emergent natives, drawn as māhoe), and
+    (its tall, narrow trees are emergent natives, drawn as rimu), and
     tree ferns among its small trees; mānuka/kānuka and scrub land, its
-    small trees kānuka. (Its deciduous hardwoods, willows and poplars by
-    the Hutt river, come to some 400 trees: not worth a model.)
+    small trees kānuka. Narrow deciduous hardwoods use the poplar model.
   - OpenStreetMap woods tagged needle-leaved are pines, broad-leaved have
     none.
   - OpenStreetMap's single trees with a species (pōhutukawa, Norfolk Island
@@ -54,8 +53,8 @@ CACHE_DIR = ROOT_DIR / ".cache" / "trees" / "species"
 SPECIES_TS = ROOT_DIR / "src" / "components" / "scene" / "trees" / "species.ts"
 
 # Kinds, as species.ts numbers them.
-MAHOE, PINE, POHUTUKAWA, KANUKA, FERN, NORFOLK = range(6)
-KIND_NAMES = ["māhoe", "pine", "pōhutukawa", "kānuka", "tree fern", "Norfolk Island pine"]
+MAHOE, PINE, POHUTUKAWA, KANUKA, FERN, NORFOLK, RADIATA, MACROCARPA, RIMU, POPLAR = range(10)
+KIND_NAMES = ["māhoe", "pine", "pōhutukawa", "kānuka", "tree fern", "Norfolk Island pine", "mature radiata", "macrocarpa", "rimu", "poplar"]
 
 # The ground word: the kind in its top bits, the ground in the rest.
 KIND_BITS = 4
@@ -71,6 +70,7 @@ BROAD_UNDER = 0.9
 COVER_RES = 4.0
 LCDB_URL = "https://mapping.gw.govt.nz/arcgis/rest/services/GW/The_Region_P/MapServer/43"
 COVER_CLASSES = {
+    "Deciduous Hardwoods": 5,
     "Exotic Forest": 1,
     "Forest - Harvested": 1,
     "Indigenous Forest": 2,
@@ -80,7 +80,7 @@ COVER_CLASSES = {
     "Matagouri or Grey Scrub": 4,
     "Mixed Exotic Shrubland": 4,
 }
-PLANTED, NATIVE, KANUKA_LAND, SCRUB_LAND = 1, 2, 3, 4
+PLANTED, NATIVE, KANUKA_LAND, SCRUB_LAND, DECIDUOUS = 1, 2, 3, 4, 5
 # OSM woods: their own codes, over the land cover's.
 NEEDLES, BROADLEAF = 6, 7
 
@@ -109,8 +109,10 @@ GENERA = {
     "metrosideros": POHUTUKAWA,
     "araucaria": NORFOLK,
     "pinus": PINE,
-    "cupressus": PINE,
-    "hesperocyparis": PINE,
+    "cupressus": MACROCARPA,
+    "dacrydium": RIMU,
+    "populus": POPLAR,
+    "hesperocyparis": MACROCARPA,
     "kunzea": KANUKA,
     "leptospermum": KANUKA,
     "cyathea": FERN,
@@ -122,7 +124,9 @@ COMMON = {
     "pōhutukawa": POHUTUKAWA,
     "norfolk": NORFOLK,
     "pine": PINE,
-    "macrocarpa": PINE,
+    "macrocarpa": MACROCARPA,
+    "rimu": RIMU,
+    "poplar": POPLAR,
     "kanuka": KANUKA,
     "kānuka": KANUKA,
     "manuka": KANUKA,
@@ -439,6 +443,14 @@ def decide(east, north, height, radius, xq, zq, cover, cover_transform):
     kanuka = (land == KANUKA_LAND) & (height <= KANUKA_HEIGHT)
     kanuka |= (land == SCRUB_LAND) & (height <= SCRUB_KANUKA_HEIGHT) & (chance < SCRUB_KANUKA_SHARE)
     kind = np.where(kanuka, KANUKA, kind)
+    # LiDAR measures form, not taxonomy. Keep broad old conifers distinct
+    # from narrow planted pines. Matching named trees overrides these guesses.
+    mature = (height >= 18) & ~native & (land != DECIDUOUS)
+    kind = np.where(mature & (slim >= 1.25) & (chance < 0.72), RADIATA, kind)
+    kind = np.where(mature & (slim < 1.25), MACROCARPA, kind)
+    kind = np.where(native & (height >= 16), RIMU, kind)
+    column = ((land == DECIDUOUS) & (slim > 1.25)) | ((land == 0) & (slim > 2.6) & (chance > 0.8))
+    kind = np.where(column & (height >= 10), POPLAR, kind)
     return kind.astype(np.uint16), land
 
 
@@ -517,7 +529,7 @@ def build(council=False, dry=False):
         print(f"  {name}: {n} ({n / len(kind_all):.1%})")
 
     land_all = np.concatenate(lands)
-    for code, name in [(PLANTED, "planted"), (NATIVE, "native"), (KANUKA_LAND, "kānuka land"), (SCRUB_LAND, "scrub"), (NEEDLES, "osm needles"), (BROADLEAF, "osm broadleaf"), (0, "other")]:
+    for code, name in [(PLANTED, "planted"), (NATIVE, "native"), (KANUKA_LAND, "kānuka land"), (SCRUB_LAND, "scrub"), (DECIDUOUS, "deciduous"), (NEEDLES, "osm needles"), (BROADLEAF, "osm broadleaf"), (0, "other")]:
         print(f"  on {name}: {(land_all == code).sum()} trees")
     if dry:
         return

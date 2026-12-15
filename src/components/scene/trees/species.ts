@@ -38,6 +38,10 @@ export const POHUTUKAWA = 2;
 export const KANUKA = 3;
 export const FERN = 4;
 export const NORFOLK = 5;
+export const RADIATA = 6;
+export const MACROCARPA = 7;
+export const RIMU = 8;
+export const POPLAR = 9;
 
 /** In the order the build numbers them (build_species.py). */
 export const SPECIES: Species[] = [
@@ -47,6 +51,10 @@ export const SPECIES: Species[] = [
   { name: "kānuka", aspect: 0.32, girth: 0.36 },
   { name: "tree fern", aspect: 0.42, girth: 0.5 },
   { name: "Norfolk Island pine", aspect: 0.2, girth: 0.24 },
+  { name: "mature radiata", aspect: 0.24, girth: 0.28 },
+  { name: "macrocarpa", aspect: 0.49, girth: 0.56 },
+  { name: "rimu", aspect: 0.29, girth: 0.34 },
+  { name: "poplar", aspect: 0.16, girth: 0.19 },
 ];
 
 /** Distinct shapes per species. */

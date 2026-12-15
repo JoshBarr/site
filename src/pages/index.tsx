@@ -38,7 +38,7 @@ const IndexPage: React.FC = () => {
     <Layout theme="theme--hero" footer={false} floatingHeader>
       <SEO
         title="Te Whanganui-a-Tara / Wellington"
-        description="Explore Wellington in 3D with live weather and transport data. Follow a ferry across the harbour, watch the clouds roll in or rewind the last 30 days."
+        description="Explore my hometown in 3D, with realtime weather, traffic, flights, and public transport."
         path="/"
       />
 

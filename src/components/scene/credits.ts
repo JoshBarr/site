@@ -32,7 +32,7 @@ export const credits: { title: string; entries: Credit[] }[] = [
     title: "Natural environment",
     entries: [
       {
-        what: "Terrain, tree canopy, building heights and roof shapes",
+        what: "Terrain, tree canopy, building outlines, heights and roof shapes",
         who: [
           {
             name: "Toitū Te Whenua Land Information New Zealand",
@@ -42,7 +42,7 @@ export const credits: { title: string; entries: Credit[] }[] = [
         licence: CC_BY,
       },
       {
-        what: "Streets, railways, building outlines, fences and named trees",
+        what: "Streets, street lamps, electrified railways, building outlines, fences and named trees",
         who: [
           {
             name: "© OpenStreetMap contributors",

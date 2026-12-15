@@ -9,7 +9,7 @@
 // run build_tiles.py first. Downloads are cached in .cache/buildings.
 //
 // Past the city (Porirua, the Hutt, Wainuiomata) there are no models; there,
-// OpenStreetMap footprints (LINZ's building outlines) are extruded to
+// OpenStreetMap and LINZ building outlines are extruded to
 // heights from the lidar (build_footprints.py, which writes
 // .cache/buildings/footprints.json), with the roof the 1m lidar shows where
 // fit_roofs.mjs could read one (.cache/buildings/roofs.json: single-pitch,
@@ -319,12 +319,12 @@ const SERVICES = [
  * Detail per level. `error` is the roof simplifier's tolerance in metres;
  * buildings with less roof than `minArea` m² are left out (the terrain
  * already shades footprints), as are roof islands under `islandArea`.
- * Suburban buildings need `suburbMinArea`: only the big ones (hospital,
- * malls, terminal) are drawn from afar.
+ * Suburban buildings need `suburbMinArea`: keep house-sized blocks at level 6
+ * and large buildings (hospitals, malls, terminals) at level 5.
  */
 const LODS = [
-  { level: 5, error: 4, minArea: 400, suburbMinArea: Infinity, islandArea: 60 },
-  { level: 6, error: 2, minArea: 120, suburbMinArea: 1500, islandArea: 15 },
+  { level: 5, error: 4, minArea: 400, suburbMinArea: 1000, islandArea: 60 },
+  { level: 6, error: 2, minArea: 120, suburbMinArea: 110, islandArea: 15 },
   { level: 7, error: 0.75, minArea: 0, suburbMinArea: 0, islandArea: 1.5 },
 ];
 
@@ -825,6 +825,80 @@ function prepareBuilding({ id, soup }) {
     centre: [ce / total, cn / total],
     sourceTriangles: index.length / 3,
   };
+}
+
+/**
+ * Distant houses have a flat roof and four walls aligned with the roof.
+ * Keep the regular simplifier for irregular plans, decks and
+ * large buildings so their courtyards and underpasses stay open.
+ */
+function distantHouse(b, bottom) {
+  const { positions: p, roof } = b;
+
+  // Try the roof edges and keep the tightest enclosing rectangle.
+  if (roof.length > 150) return null;
+
+  let best = Infinity,
+    corners;
+
+  for (let i = 0; i < roof.length; i++) {
+    const a = 3 * roof[i];
+    const c = 3 * roof[i % 3 === 2 ? i - 2 : i + 1];
+
+    const dx = p[c] - p[a],
+      dy = p[c + 1] - p[a + 1];
+
+    const length = Math.hypot(dx, dy);
+
+    if (length < 1) continue;
+    const ux = dx / length;
+    const uy = dy / length;
+
+    let left = Infinity,
+      right = -Infinity,
+      low = Infinity,
+      high = -Infinity;
+
+    for (const v of roof) {
+      const x = p[3 * v],
+        y = p[3 * v + 1];
+
+      const u = x * ux + y * uy,
+        w = y * ux - x * uy;
+
+      left = Math.min(left, u);
+      right = Math.max(right, u);
+      low = Math.min(low, w);
+      high = Math.max(high, w);
+    }
+
+    const area = (right - left) * (high - low);
+
+    if (area >= best) continue;
+    best = area;
+    corners = [
+      [left, low],
+      [right, low],
+      [right, high],
+      [left, high],
+    ].map(([u, w]) => [u * ux - w * uy, u * uy + w * ux]);
+  }
+
+  if (!corners || best > 1.45 * b.area) return null;
+  const top = b.base + (b.top - b.base) * 0.9;
+
+  const positions = [top, bottom].flatMap((h) =>
+    corners.flatMap(([x, y]) => [x, y, h])
+  );
+
+  const triangles = [0, 1, 2, 0, 2, 3];
+
+  for (let a = 0; a < 4; a++) {
+    const c = (a + 1) % 4;
+    triangles.push(a, c + 4, c, a, a + 4, c + 4);
+  }
+
+  return { positions, triangles, eaveTriangles: 0 };
 }
 
 /**
@@ -2371,7 +2445,7 @@ async function main() {
   for (const b of buildings) {
     let span = false;
 
-    // Footprints are OpenStreetMap's own buildings: none is a bridge.
+    // Footprints are mapped buildings. Skip the council bridge checks.
     const street = b.footprint ? 0 : overStreets(b, streets);
 
     const overStreet = street >= STREET_ROOF && street >= STREET_SHARE * b.area;
@@ -2535,13 +2609,18 @@ async function main() {
         WALL_SINK -
         shift;
 
-      const mesh = lodMesh(
-        b,
-        lod,
-        bottom,
-        b.deckAt,
-        lod.level === finest && b.top - b.base < EAVE_MAX_HEIGHT
-      );
+      const house =
+        lod.level === 6 && b.suburban && b.area < 600 && !b.deckAt && !b.bridge;
+
+      const mesh =
+        (house ? distantHouse(b, bottom) : null) ??
+        lodMesh(
+          b,
+          lod,
+          bottom,
+          b.deckAt,
+          lod.level === finest && b.top - b.base < EAVE_MAX_HEIGHT
+        );
 
       if (!mesh) {
         light();
@@ -2601,7 +2680,7 @@ async function main() {
     JSON.stringify({
       attribution:
         "3D buildings © Wellington City Council and AAM Ltd, CC BY 4.0; " +
-        "footprints © OpenStreetMap contributors, heights and roofs from LINZ LiDAR",
+        "footprints © OpenStreetMap contributors and Toitū Te Whenua LINZ, NZ Building Outlines and LiDAR (CC BY 4.0)",
       origin,
       rootSize,
       encoding: ENCODING,

@@ -11,6 +11,8 @@ import { Crossings } from "./Crossings";
 import { createTrackChunks } from "./geometry";
 import { loadRailNetwork, loadStations, RailNetwork } from "./network";
 import { createTrackMaterial } from "./trackMaterial";
+import { Wires } from "../power/Wires";
+import { overhead } from "./overhead";
 import { Trains } from "./Trains";
 
 /**
@@ -124,6 +126,11 @@ export function Railway({
     [network]
   );
 
+  const wires = useMemo(
+    () => network && !switchedOff("overhead") && overhead(network),
+    [network]
+  );
+
   const bores = useMemo(() => network && railBores(network), [network]);
 
   const watch = useMemo(
@@ -136,6 +143,7 @@ export function Railway({
   return (
     <>
       <Tracks network={network} />
+      {wires && <Wires wires={wires} railway />}
       {!switchedOff("tunnels") && <Bores bores={bores} name="rail tunnels" />}
       <Trains
         index={index}

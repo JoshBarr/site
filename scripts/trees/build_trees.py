@@ -6,23 +6,24 @@ Source: LINZ national 1m DSM (the surface, canopy and roofs included), less
 the national 1m DEM: a canopy height model at 2m. Over the terrain's
 high-detail core that's its level 7 mosaic and a cached DSM on the same grid;
 elsewhere both are fetched a tile at a time, in parallel, and their
-difference cached. Building footprints from OpenStreetMap (the terrain
-build's cache) are cut out, and the scene's own towers, turbines,
-lighthouses and Queens Wharf's cranes, with the blades the lidar caught
+difference cached. Building footprints from OpenStreetMap and LINZ are cut
+out, and the scene's own towers, turbines, lighthouses and Queens Wharf's
+cranes, with the blades the lidar caught
 mid-turn, and Transpower's pylons, substations and the conductors between
 them, and the highways' lanes, where the lidar finds only gantries and
 bridges, and wider over their decks (public/roads/roads.json, if the
 traffic build's written it), and the railway's bridges
 (public/rail/network.json, the same).
 Then each crown is a local maximum of the smoothed canopy, its radius from
-the watershed around it.
+the watershed around it. Patchy stands get additional crowns where the
+surface remains high between peaks.
 
 Each tree's ground is the published terrain's under it, from the finest
 level there, so trunks stand on the 8m terrain as well as the 2m.
 
 Output (public/trees/):
   manifest.json        world frame, encoding, per-tile counts
-  {x}/{y}.bin          one TILE_LEVEL tile's trees, in random order, so a
+  {band}/{x}/{y}.bin   one tile band of trees, in random order, so a
                        prefix is an even thinning of the whole tile
   scrub.png            share of each land cover texel under scrub (1 to
                        3m), from the `scrub` step, for the scene's shrubs
@@ -35,6 +36,7 @@ Run the terrain build first (its mosaics and OSM caches are reused), then
 its landcover step again after this.
 
 Usage:
+  .venv-terrain/bin/python -I scripts/buildings/fetch_outlines.py
   .venv-terrain/bin/python -I scripts/trees/build_trees.py fetch
   .venv-terrain/bin/python -I scripts/trees/build_trees.py
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py landcover
@@ -521,7 +523,53 @@ def crowns(chm, buildings):
     keep = (area >= MIN_CROWN) & (rough >= MIN_ROUGHNESS)
     radius = np.sqrt(area * 4 / np.pi)
     radius = np.minimum(radius, np.minimum(height * MAX_SPREAD + 1, MAX_RADIUS))
-    return centre[keep, 0], centre[keep, 1], height[keep], radius[keep]
+    row, col = centre[keep].T
+    height, radius = height[keep], radius[keep]
+    if not len(row):
+        return None
+
+    # A watershed can contain a whole stand of scrub with only one local
+    # maximum. Measure closure around its crowns, then sample the remaining
+    # holes directly from the canopy. Leave isolated garden trees alone.
+    closure = ndimage.uniform_filter(vegetation.astype(np.float32), size=7)
+    r, c = np.rint(row).astype(int), np.rint(col).astype(int)
+    # A basin can wrap around a roof or cross a clearing. If its centroid
+    # lands there, put the trunk back at the basin's own canopy peak.
+    outside = ~vegetation[r, c]
+    if outside.any():
+        y, x = np.nonzero(markers)
+        peaks_at = np.empty((count + 1, 2), dtype=int)
+        peaks_at[markers[y, x]] = np.column_stack([y, x])
+        r[outside], c[outside] = peaks_at[index[keep][outside]].T
+        row[outside], col[outside] = r[outside], c[outside]
+    dense = np.clip((closure[r, c] - 0.4) / 0.5, 0, 1)
+    radius = np.minimum(radius * (1 + 0.26 * dense), MAX_RADIUS)
+
+    # Distance to the union of the crown discs. Round their radii down to
+    # whole 2 m cells and batch the discs by size, avoiding per-tree masks.
+    cover = np.zeros_like(vegetation)
+    cells = np.floor(radius / 2).astype(int)
+    for width in np.unique(cells):
+        at = cells == width
+        centres = np.zeros_like(vegetation)
+        centres[r[at], c[at]] = True
+        y, x = np.ogrid[-width:width + 1, -width:width + 1]
+        cover |= ndimage.maximum_filter(centres, footprint=x*x + y*y <= width*width)
+    gap = ndimage.distance_transform_edt(~cover) * 2
+    texture = ndimage.uniform_filter(np.abs(ndimage.laplace(chm)), size=5)
+    possible = vegetation & (closure >= 0.6) & (texture >= MIN_ROUGHNESS) & (gap >= 4)
+    # Prefer a local high point in each gap, even across a long level stand.
+    score = np.where(possible, np.minimum(gap, 7) + np.minimum(smooth, 22) * 0.32, 0)
+    high = possible & (score == ndimage.maximum_filter(score, size=7))
+    extra, count = ndimage.label(high)
+    if count:
+        points = ndimage.maximum_position(score, extra, np.arange(1, count + 1))
+        y, x = np.array(points).T
+        h = smooth[y, x]
+        reach = np.minimum(np.clip(gap[y, x] + 1, 4, 7), h * MAX_SPREAD + 1)
+        row, col = np.r_[row, y], np.r_[col, x]
+        height, radius = np.r_[height, h], np.r_[radius, reach]
+    return row, col, height, radius
 
 
 # The terrain build only fetched building ways; multipolygon buildings (the
@@ -550,7 +598,7 @@ def building_relations():
 
 def footprints(grid, shape):
     """
-    1 where an OpenStreetMap building covers a grid sample. Multipolygon
+    1 where an OSM or LINZ building covers a grid sample. Multipolygon
     rings combine even-odd: they come in no particular order, so the first
     isn't necessarily the outer one (the terrain's mask fills a stadium's
     pitch and leaves its stands).
@@ -558,7 +606,7 @@ def footprints(grid, shape):
     mask = np.zeros(shape, dtype=np.uint8)
     simple = [
         ({"type": "Polygon", "coordinates": rings}, 1)
-        for cls, rings in terrain.osm_shapes()
+        for cls, rings in terrain.land_shapes()
         if cls == terrain.BUILDING and len(rings) == 1
     ]
     rasterize(simple, out=mask, transform=grid)

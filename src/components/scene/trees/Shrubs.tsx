@@ -65,10 +65,10 @@ const CELLS = 21;
 const SPACING = CHUNK / CELLS;
 
 /** A candidate's chance of a shrub, per share of scrub cover. */
-const DENSITY = 1.4;
+const DENSITY = 1.65;
 
 /** Town's scrub is partly parked cars and fences: thinned by its share. */
-const URBAN_THINNING = 0.65;
+const URBAN_THINNING = 0.55;
 
 /** Shrubs keep this clear of the kerb, m, and off any building. */
 const KERB_CLEARANCE = 1.2;
@@ -274,13 +274,20 @@ function scatter(cover: Cover, cache: TileCache, cx: number, cz: number) {
 
       if (scrub <= 0) continue;
       const urban = coverAt(cover, cover.urban, x, z);
-      const chance = scrub * DENSITY * (1 - URBAN_THINNING * urban);
+      // Neighbouring cells share a patch of scrub. World coordinates keep
+      // the clusters independent of chunk boundaries.
+      const patch = hash2(Math.floor(gx / 3), Math.floor(gz / 3), 8);
+
+      const chance =
+        scrub * DENSITY * (1 - URBAN_THINNING * urban) * (0.6 + 0.8 * patch);
 
       if (hash2(gx, gz, 3) >= chance) continue;
       const ground = cache.heightAt(x, z);
 
       if (ground === undefined || ground < 0.5) continue;
-      const radius = (0.7 + hash2(gx, gz, 4) * 1.1) * (0.75 + 0.5 * scrub);
+
+      const radius =
+        (0.95 + hash2(gx, gz, 4) * 1.25) * (0.84 + 0.52 * scrub + 0.18 * patch);
 
       if (clearings.size && inClearing(x, z, radius)) continue;
 
@@ -299,7 +306,7 @@ function scatter(cover: Cover, cache: TileCache, cx: number, cz: number) {
         if (surface.building > MAX_BUILDING) continue;
       }
 
-      const height = Math.min(radius * (0.8 + hash2(gx, gz, 5) * 0.7), 2.9);
+      const height = Math.min(radius * (0.92 + hash2(gx, gz, 5) * 0.64), 2.9);
       const y = ground * scale;
       minY = Math.min(minY, y);
       maxY = Math.max(maxY, y + height);
@@ -330,8 +337,10 @@ const projScreen = new Matrix4();
 const cameraPosition = new Vector3();
 
 function setBox(cx: number, cz: number, minY: number, maxY: number) {
-  box.min.set(cx * CHUNK - 2, minY - 2, cz * CHUNK - 2);
-  box.max.set((cx + 1) * CHUNK + 2, maxY + 4, (cz + 1) * CHUNK + 2);
+  // The widest shrubs, with lobe jitter and the distant size boost.
+  const margin = 7;
+  box.min.set(cx * CHUNK - margin, minY - 2, cz * CHUNK - margin);
+  box.max.set((cx + 1) * CHUNK + margin, maxY + 4, (cz + 1) * CHUNK + margin);
 
   return box;
 }

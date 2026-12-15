@@ -123,3 +123,50 @@ it("keeps daytime detail through dusk and backfills the skipped light tiles once
   );
   cache.dispose();
 });
+
+it("evicts idle intermediate houses before preloaded city tiles or visible detail", async () => {
+  const index = new BuildingIndex({
+    origin: [0, 0],
+    rootSize: 2048,
+    attribution: "",
+    encoding: { rel: { min: 0, range: 1 }, ground: { min: 0, range: 1 } },
+    levels: [5, 6, 7].map((level) => ({
+      level,
+      error: 0,
+      tiles: [[0, 0, 0, 0, 1, 1, 0, 0, 1, 10]],
+    })),
+  });
+
+  const [city] = index.roots;
+  const [houses] = city.children;
+  const [detail] = houses.children;
+
+  vi.spyOn(decode, "fetchTile").mockResolvedValue({ data: null, lights: null });
+
+  const cache = new BuildingCache(
+    index,
+    new MeshBasicNodeMaterial(),
+    new SpriteNodeMaterial(),
+    { maxTriangles: 20, maxInFlight: 3, preloadLevel: 5 }
+  );
+
+  cache.request(houses, 1);
+  cache.request(detail, 2);
+  cache.update(true);
+
+  await vi.waitFor(() => {
+    for (const tile of [city, houses, detail])
+      expect(cache.ready(tile)).toBe(true);
+  });
+
+  cache.use(houses);
+  cache.use(detail);
+  cache.update(true);
+  expect(cache.ready(houses)).toBe(true);
+  cache.use(detail);
+  cache.update(true);
+  expect(cache.ready(city)).toBe(true);
+  expect(cache.ready(houses)).toBe(false);
+  expect(cache.ready(detail)).toBe(true);
+  cache.dispose();
+});

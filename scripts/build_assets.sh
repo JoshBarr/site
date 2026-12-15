@@ -7,9 +7,14 @@
 #
 # Steps:
 #   terrain    public/terrain: height tiles, water, shore (LINZ DEM + OSM)
+#              Terrain, landcover, trees and footprints each first match
+#              LINZ NZ Building Outlines against OSM (cached in .cache/buildings).
 #   streets    public/roads/streets from the terrain step’s cached OSM roads,
 #              building decks, rail network and cached lidar. Refreshes road clearance in
 #              the terrain and tree manifests. Run after those builds.
+#   lamps      public/roads/lamps.bin: mapped street lamps with infill on
+#              built-up streets (requires streets and footprints, ogr2ogr
+#              and .cache/traffic/new-zealand.osm.pbf as in controls.mjs)
 #   traffic    public/roads/roads.json (OSM + NZTA), its bridge decks then
 #              lifted to the lidar's heights. The trees step clears the
 #              canopy the lidar made of the decks, and the buildings step
@@ -40,7 +45,7 @@
 #              the wind at sea (Hilltop, Open-Meteo); tune_wind.py fits the
 #              field to it
 #   wind       public/wind/field.png: how the land turns and slows the wind
-#   footprints .cache/buildings/footprints.json: OSM footprints with lidar
+#   footprints .cache/buildings/footprints.json: OSM and LINZ footprints with lidar
 #              heights, for past the city (needs the trees' caches)
 #   roofs      .cache/buildings/roofs.json: each footprint's roof (flat,
 #              single-pitch, gabled or hipped) fitted to the 1m lidar, which
@@ -106,7 +111,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic streets trees impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
+ALL=(terrain traffic streets lamps trees impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -140,10 +145,13 @@ run() {
   echo "=== $step done in $((SECONDS - start))s"
 }
 
-if wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants power || wants sheep; then
+if wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants power || wants sheep; then
   python_env
 fi
 
+if wants terrain || wants landcover || wants trees || wants footprints; then
+  run outlines "$PY" -I scripts/buildings/fetch_outlines.py
+fi
 wants terrain && run terrain "$PY" -I scripts/terrain/build_tiles.py
 wants traffic && run traffic node scripts/traffic/build_roads.mjs
 wants traffic && run decks "$PY" -I scripts/traffic/build_decks.py
@@ -153,6 +161,7 @@ wants trees && run scrub "$PY" -I scripts/trees/build_trees.py scrub
 wants trees && run species-fetch "$PY" -I scripts/trees/build_species.py fetch
 wants trees && run species "$PY" -I scripts/trees/build_species.py
 wants impostors && run impostors npx jiti scripts/trees/bake_atlas.ts
+wants impostors && run cards npx jiti scripts/trees/fitCards.ts
 wants aircraft && run aircraft npx jiti scripts/flights/liveries.ts
 wants ships && run liveries npx jiti scripts/vessels/liveries.ts
 wants ships && run ships npx jiti scripts/vessels/bake.ts
@@ -173,6 +182,7 @@ wants streets && run road-audit node scripts/traffic/check_roads.mjs
 if wants trees || wants streets; then
   run clearance node scripts/traffic/clearance.mjs --write
 fi
+wants lamps && run lamps "$PY" -I scripts/traffic/build_lamps.py
 wants heroes && run heroes node scripts/buildings/build_heroes.mjs
 wants venues && run venues node scripts/events/build_venues.mjs
 wants airport && run airport node scripts/airport/build_airfield.mjs

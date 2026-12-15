@@ -1,0 +1,190 @@
+import { useEffect, useMemo, useState } from "react";
+import { useFrame } from "@react-three/fiber";
+import {
+  AdditiveBlending,
+  Group,
+  InstancedBufferAttribute,
+  InstancedMesh,
+  Matrix4,
+  Sprite,
+  SpriteNodeMaterial,
+  Vector3,
+} from "three/webgpu";
+import {
+  cameraPosition,
+  instancedBufferAttribute,
+  max,
+  smoothstep,
+  uniform,
+  vec3,
+} from "three/tsl";
+import { hazeTransmittance } from "../haze";
+import { lampGlow } from "../lamps";
+import { pixelAngle } from "../landmarks/common";
+import { ModelBuilder } from "../models/builder";
+import { createModelMaterial } from "../models/lod";
+import { VERTICAL_SCALE } from "../terrain/scale";
+
+const ROOT = process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads";
+const CELL = 640;
+const REACH = 1200;
+const ARM = 1.85;
+const HEIGHT = 8;
+
+function pole(straight: boolean) {
+  const b = new ModelBuilder();
+  b.sides = 6;
+  b.use(0x808181).cylinder([0, -1, 0], [0, 0.52, 0], 0.135);
+  b.use(0xababaa).cylinder(
+    [0, 0.5, 0],
+    [0, straight ? HEIGHT : 7.25, 0],
+    0.082
+  );
+
+  if (!straight) {
+    b.cylinder([0, 7.2, 0], [0.28, 7.8, 0], 0.074);
+    b.cylinder([0.28, 7.8, 0], [0.7, HEIGHT, 0], 0.065);
+    b.cylinder([0.7, HEIGHT, 0], [ARM, HEIGHT, 0], 0.055);
+  }
+
+  const x = straight ? 0 : ARM;
+  const half = straight ? 0.2 : 0.4;
+  b.use(0x636565).box(
+    [x - half, HEIGHT - 0.07, -0.17],
+    [x + half, HEIGHT + 0.09, 0.17]
+  );
+  b.use(0xcacaca, 0xfff4df).box(
+    [x - half + 0.04, HEIGHT - 0.15, -0.14],
+    [x + half - 0.04, HEIGHT - 0.065, 0.14]
+  );
+
+  return b.build();
+}
+
+// scripts/traffic/build_lamps.py packs mapped and inferred lamps together.
+// Keep a fixed instance buffer per neighbourhood. Camera moves only change
+// which cells draw, never the matrices or the positions of the night lights.
+export function readLamps(data: ArrayBuffer) {
+  const stride = 12;
+
+  if (data.byteLength % stride) throw new Error("Incomplete lamp record");
+  const view = new DataView(data);
+  const cells = new Map<string, { straight: boolean; poses: Matrix4[] }>();
+  const heads = new Float32Array((data.byteLength / stride) * 3);
+  const scale = new Vector3(1, 1, 1);
+
+  for (let i = 0; i < data.byteLength; i += stride) {
+    const x = view.getInt32(i, true) / 10;
+    const z = view.getInt32(i + 4, true) / 10;
+    const y = (view.getInt16(i + 8, true) / 10) * VERTICAL_SCALE;
+    const yaw = (view.getUint8(i + 10) * Math.PI) / 128;
+    const flags = view.getUint8(i + 11);
+    const straight = !!(flags & 64);
+    const height = flags & 63;
+
+    const key =
+      Math.floor(x / CELL) + "/" + Math.floor(z / CELL) + "/" + straight;
+
+    let cell = cells.get(key);
+
+    if (!cell) cells.set(key, (cell = { straight, poses: [] }));
+    scale.y = height / HEIGHT;
+    cell.poses.push(
+      new Matrix4().makeRotationY(-yaw).scale(scale).setPosition(x, y, z)
+    );
+    const arm = straight ? 0 : ARM;
+    heads.set(
+      [x + Math.cos(yaw) * arm, y + height - 0.16, z + Math.sin(yaw) * arm],
+      (i / stride) * 3
+    );
+  }
+
+  return { cells, heads };
+}
+
+function createLamps(data: ArrayBuffer) {
+  const { cells, heads } = readLamps(data);
+  const { material, lit } = createModelMaterial();
+  const group = new Group();
+  const models = [pole(false), pole(true)];
+
+  const meshes = Array.from(cells.values(), ({ straight, poses }) => {
+    const mesh = new InstancedMesh(models[+straight], material, poses.length);
+    poses.forEach((pose, i) => mesh.setMatrixAt(i, pose));
+    mesh.computeBoundingSphere();
+    mesh.receiveShadow = true;
+    group.add(mesh);
+
+    return mesh;
+  });
+
+  const points = instancedBufferAttribute<"vec3">(
+    new InstancedBufferAttribute(heads, 3),
+    "vec3"
+  );
+
+  const night = uniform(0);
+
+  const glow = new SpriteNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+  });
+
+  glow.fog = false;
+  glow.positionNode = points;
+  const distance = cameraPosition.sub(points).length();
+  glow.scaleNode = max(1.35, distance.mul(pixelAngle).mul(4));
+  glow.colorNode = vec3(1, 0.95, 0.85)
+    .mul(lampGlow(0.24))
+    .mul(night)
+    .mul(smoothstep(550, 3500, distance).oneMinus())
+    .mul(hazeTransmittance(cameraPosition, points));
+  const sprite = new Sprite(glow);
+  sprite.count = heads.length / 3;
+  sprite.frustumCulled = false;
+  sprite.renderOrder = 10;
+  group.add(sprite);
+
+  return {
+    group,
+    update(eye: Vector3, lights: number) {
+      lit.value = night.value = lights;
+      sprite.visible = lights > 0;
+
+      for (const mesh of meshes) {
+        mesh.visible = mesh.boundingSphere!.distanceToPoint(eye) < REACH;
+      }
+    },
+    dispose() {
+      meshes.forEach((m) => m.dispose());
+      models.forEach((g) => g.dispose());
+      material.dispose();
+      glow.dispose();
+    },
+  };
+}
+
+export function StreetLights({ lights }: { lights: number }) {
+  const [data, setData] = useState<ArrayBuffer | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(ROOT + "/lamps.bin", { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error("Street lamps " + response.status);
+
+        return response.arrayBuffer();
+      })
+      .then(setData)
+      .catch((e) => {
+        if (!controller.signal.aborted) console.error(e);
+      });
+
+    return () => controller.abort();
+  }, []);
+  const lamps = useMemo(() => data && createLamps(data), [data]);
+  useEffect(() => () => lamps?.dispose(), [lamps]);
+  useFrame(({ camera }) => lamps?.update(camera.position, lights));
+
+  return lamps && <primitive object={lamps.group} name="street lights" />;
+}
