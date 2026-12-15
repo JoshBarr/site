@@ -11,7 +11,6 @@ import {
   Vector3,
 } from "three/webgpu";
 import { NEAR_SHADOW_LAYER } from "../environment";
-import type { TileCache } from "../terrain/TileCache";
 import { VERTICAL_SCALE } from "../terrain/scale";
 
 import { controlGeometry, controlMaterial } from "./controls";
@@ -555,7 +554,6 @@ interface Tile {
   signs?: Mesh;
   shadow?: Mesh;
   drivers?: Track[];
-  restore?: () => void;
 }
 
 interface Manifest {
@@ -582,10 +580,7 @@ export class StreetTiles {
   private tiles: Tile[] = [];
   private manifest?: AbortController;
 
-  constructor(
-    private material: Material,
-    private cache?: TileCache | null
-  ) {}
+  constructor(private material: Material) {}
 
   load() {
     const controller = new AbortController();
@@ -628,10 +623,6 @@ export class StreetTiles {
       tile.nearCount = nearCount;
       tile.farStart = farStart;
       this.surface.add(geometry);
-      tile.restore = this.cache?.addRoadbed({
-        box: tile.box,
-        roads: data.roads,
-      });
       tile.drivers = drivers;
       tile.mesh = new Mesh(geometry, this.material);
       tile.mesh.receiveShadow = true;
@@ -670,8 +661,6 @@ export class StreetTiles {
 
   private drop(tile: Tile) {
     tile.pending?.abort();
-    tile.restore?.();
-    tile.restore = undefined;
 
     if (tile.mesh) {
       if (tile.shadow) {

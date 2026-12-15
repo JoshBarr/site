@@ -29,55 +29,43 @@ export function overlaps(index: TileIndex, tile: TileInfo, bed: Roadbed) {
   );
 }
 
-// Each lowered sample has a nonzero original height. Save it only on
-// the first cut, then read back the final minimum across all the strips.
-// Shared scratch for the synchronous fitting of one street tile at a time.
-class CutBuffer {
-  private original = new Uint16Array(0);
-  private offsets = new Uint32Array(0);
-  private count = 0;
+// A 16 m sample's filter footprint can cut a 40 m notch in a coastal
+// cliff. Keep the survey on distant 8 and 16 m grids where a finer tile
+// takes over before the 2 km street mesh arrives. A 4 m tile can still
+// carry a visible mesh on mobile. Outside finer coverage keep the full
+// grade, including the two samples needed by the cubic filter at its edge.
+// Global sample coordinates give identical results on both tile aprons.
+export function preserveSurvey(
+  index: TileIndex,
+  tile: TileInfo,
+  sample: number
+) {
+  const { tileCells, apron } = index.manifest;
+  const { level } = tile;
 
-  begin(samples: number) {
-    if (samples > this.original.length) {
-      this.original = new Uint16Array(samples);
-      this.offsets = new Uint32Array(samples);
-    }
+  if (index.tileSize(level) / tileCells <= 4) return false;
+  const x = tile.x * tileCells + (sample % index.samples) - apron;
+  const y = tile.y * tileCells + Math.floor(sample / index.samples) - apron;
+  const span = tileCells / 2;
+  const left = Math.floor((x - 2) / span);
+  const top = Math.floor((y - 2) / span);
+  const right = Math.floor((x + 2) / span);
+  const bottom = Math.floor((y + 2) / span);
 
-    this.count = 0;
-  }
+  for (let j = top; j <= bottom; j++)
+    for (let i = left; i <= right; i++)
+      if (!index.get(level + 1, i, j)) return false;
 
-  record(at: number, previous: number) {
-    if (this.original[at >> 1]) return;
-    this.original[at >> 1] = previous;
-    this.offsets[this.count++] = at;
-  }
-
-  finish(data: Uint8Array) {
-    if (!this.count) return;
-    const cuts = new Uint32Array(this.count * 2);
-
-    for (let i = 0; i < this.count; i++) {
-      const at = this.offsets[i];
-      cuts[i * 2] = at;
-      cuts[i * 2 + 1] =
-        (this.original[at >> 1] << 16) | (data[at] << 8) | data[at + 1];
-      this.original[at >> 1] = 0;
-    }
-
-    return cuts;
-  }
+  return true;
 }
 
-const scratch = new CutBuffer();
-
 // Cut only. Never bring the valley floor up to a bridge. Taking the
-// minimum makes overlapping strips independent of their arrival order.
+// minimum lets us process overlapping strips in any order.
 export function cutRoadbed(
   index: TileIndex,
   tile: TileInfo,
   data: Uint8Array,
-  bed: Roadbed,
-  changes?: CutBuffer
+  bed: Roadbed
 ) {
   const { tileCells, apron, encoding } = index.manifest;
   const step = index.tileSize(tile.level) / tileCells;
@@ -192,64 +180,10 @@ export function cutRoadbed(
           const previous = (data[at] << 8) | data[at + 1];
 
           if (value < previous) {
-            changes?.record(at, previous);
             data[at] = value >> 8;
             data[at + 1] = value & 255;
           }
         }
     }
-  }
-}
-
-// Each street tile records its cuts against the bare terrain.
-function restore(data: Uint8Array, cuts: Uint32Array) {
-  for (let i = 0; i < cuts.length; i += 2) {
-    const at = cuts[i];
-    data[at] = cuts[i + 1] >>> 24;
-    data[at + 1] = cuts[i + 1] >>> 16;
-  }
-}
-
-function applyCuts(data: Uint8Array, cuts: Uint32Array) {
-  for (let i = 0; i < cuts.length; i += 2) {
-    const at = cuts[i];
-    const value = cuts[i + 1] & 65535;
-
-    if (value < ((data[at] << 8) | data[at + 1])) {
-      data[at] = value >> 8;
-      data[at + 1] = value;
-    }
-  }
-}
-
-/** Sparse changes for one terrain layer. Removing a street tile only
- * replays the recorded samples, without rasterising neighbouring roads. */
-export class RoadCuts {
-  private readonly layers = new Map<Roadbed, Uint32Array>();
-
-  add(index: TileIndex, tile: TileInfo, data: Uint8Array, bed: Roadbed) {
-    for (const cuts of this.layers.values()) restore(data, cuts);
-    scratch.begin(data.length / 2);
-    cutRoadbed(index, tile, data, bed, scratch);
-    const changes = scratch.finish(data);
-
-    for (const cuts of this.layers.values()) applyCuts(data, cuts);
-
-    if (!changes) return false;
-    this.layers.set(bed, changes);
-
-    return true;
-  }
-
-  remove(data: Uint8Array, bed: Roadbed) {
-    const removed = this.layers.get(bed);
-
-    if (!removed) return false;
-    this.layers.delete(bed);
-    restore(data, removed);
-
-    for (const cuts of this.layers.values()) applyCuts(data, cuts);
-
-    return true;
   }
 }

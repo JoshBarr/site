@@ -1,6 +1,7 @@
 // Check the terrain as it would be after all nearby streets have arrived.
 // Group probes by terrain layer so the full network needs only one decoded
 // height tile in memory at a time.
+import { readFile } from "node:fs/promises";
 import { createJiti } from "jiti";
 import sharp from "sharp";
 
@@ -21,7 +22,31 @@ const { cutRoadbed, overlaps } = load(
 const { STREET_TOP } = load("../../src/components/scene/traffic/pavement.ts");
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 
-export async function probeTerrain(manifest, beds, issues) {
+export async function readBeds(root) {
+  const read = async (file) => JSON.parse(await readFile(file, "utf8"));
+  const { tiles, size, source, bridges } = await read(root + "/manifest.json");
+  const beds = [];
+
+  for (const [x, z] of tiles) {
+    const { roads } = await read(root + "/" + x + "_" + z + ".json");
+    beds.push({
+      roads,
+      box: {
+        min: { x: x * size - 16, z: z * size - 16 },
+        max: { x: (x + 1) * size + 16, z: (z + 1) * size + 16 },
+      },
+    });
+  }
+
+  return { beds, source, bridges };
+}
+
+export async function probeTerrain(
+  manifest,
+  beds,
+  issues,
+  root = "public/terrain"
+) {
   const index = new TileIndex(manifest);
   const { tileCells, apron, encoding, rootSize } = manifest;
   const groups = new Map();
@@ -86,7 +111,7 @@ export async function probeTerrain(manifest, beds, issues) {
     const [west, north] = index.tileOrigin(level, tx, tz);
 
     const { data, info } = await sharp(
-      "public/terrain/" + level + "/" + tx + "/" + tz + ".webp"
+      root + "/" + level + "/" + tx + "/" + tz + ".webp"
     )
       .raw()
       .toBuffer({ resolveWithObject: true });
@@ -98,10 +123,12 @@ export async function probeTerrain(manifest, beds, issues) {
       heights[k + 1] = data[j + 1];
     }
 
-    clearUnderpasses(index, tile, heights);
+    if (!manifest.roadbedsBaked) {
+      clearUnderpasses(index, tile, heights);
 
-    for (const bed of beds)
-      if (overlaps(index, tile, bed)) cutRoadbed(index, tile, heights, bed);
+      for (const bed of beds)
+        if (overlaps(index, tile, bed)) cutRoadbed(index, tile, heights, bed);
+    }
 
     for (let k = 0; k < group.length; k += 5) {
       const id = group[k],

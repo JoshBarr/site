@@ -1,6 +1,6 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { createJiti } from "jiti";
-import { probeTerrain } from "./probes.mjs";
+import { probeTerrain, readBeds } from "./probes.mjs";
 import {
   lowerRoutes,
   checkOverpasses,
@@ -13,21 +13,8 @@ const { STREET_TOP } = load("../../src/components/scene/traffic/pavement.ts");
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 const read = async (file) => JSON.parse(await readFile(file, "utf8"));
 const root = process.argv[2] ?? "public/roads/streets";
-const { tiles, size, source, bridges } = await read(root + "/manifest.json");
-const parts = [];
-const beds = [];
-
-for (const [x, z] of tiles) {
-  const { roads } = await read(root + "/" + x + "_" + z + ".json");
-  parts.push(...roads);
-  beds.push({
-    roads,
-    box: {
-      min: { x: x * size - 16, z: z * size - 16 },
-      max: { x: (x + 1) * size + 16, z: (z + 1) * size + 16 },
-    },
-  });
-}
+const { beds, source, bridges } = await readBeds(root);
+const parts = beds.flatMap(({ roads }) => roads);
 
 const measurements = [];
 const review = (entry) => measurements.push(entry);

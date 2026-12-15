@@ -27,7 +27,10 @@
   "keywords": [],
   "license": "MIT",
   "scripts": {
+    "predev": "node scripts/traffic/bake_terrain.mjs --if-needed",
     "dev": "next dev --turbopack",
+    "prebuild": "npm run bake:terrain",
+    "bake:terrain": "node scripts/traffic/bake_terrain.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "oxlint",

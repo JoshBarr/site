@@ -8,9 +8,8 @@ import {
 } from "three/webgpu";
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
-import { clearUnderpasses, TileIndex, TileInfo, tileKey } from "./manifest";
+import { TileIndex, TileInfo, tileKey } from "./manifest";
 import { sampleHeight } from "./sampleHeight";
-import { RoadCuts, overlaps, type Roadbed } from "./roadbed";
 
 interface Pending {
   tile: TileInfo;
@@ -420,47 +419,6 @@ export class TileCache {
     worker.postMessage({ id, url, buffer }, buffer ? [buffer] : []);
   }
 
-  private beds = new Set<Roadbed>();
-  private cuts = new Map<number, RoadCuts>();
-
-  private fit(tile: TileInfo, slot: number, data: Uint8Array, bed: Roadbed) {
-    const cuts = this.cuts.get(slot) ?? new RoadCuts();
-
-    if (!cuts.add(this.index, tile, data, bed)) return false;
-    this.cuts.set(slot, cuts);
-
-    return true;
-  }
-
-  addRoadbed(bed: Roadbed) {
-    const refresh = (remove: boolean) => {
-      const bytes = this.index.samples ** 2 * 2;
-
-      for (let slot = 0; slot < this.slots; slot++) {
-        const tile = this.tileBySlot[slot];
-
-        if (!tile || !overlaps(this.index, tile, bed)) continue;
-        const data = this.heights.subarray(slot * bytes, (slot + 1) * bytes);
-
-        const changed = remove
-          ? this.cuts.get(slot)?.remove(data, bed)
-          : this.fit(tile, slot, data, bed);
-
-        if (!changed) continue;
-        this.texture.addLayerUpdate(slot);
-        this.texture.needsUpdate = true;
-        this.version++;
-      }
-    };
-
-    this.beds.add(bed);
-    refresh(false);
-
-    return () => {
-      if (this.beds.delete(bed)) refresh(true);
-    };
-  }
-
   private store(
     key: number,
     tile: TileInfo,
@@ -482,11 +440,6 @@ export class TileCache {
     // Count as used now so it survives until the next selection pass.
     this.lastUsed[slot] = tile.level <= PINNED_LEVEL ? 0x7fffffff : this.frame;
 
-    clearUnderpasses(this.index, tile, heights);
-    this.cuts.delete(slot);
-
-    for (const bed of this.beds)
-      if (overlaps(this.index, tile, bed)) this.fit(tile, slot, heights, bed);
     this.heights.set(heights, slot * heights.length);
     this.texture.addLayerUpdate(slot);
     this.texture.needsUpdate = true;

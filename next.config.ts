@@ -37,7 +37,7 @@ const config: NextConfig = {
   async headers() {
     return [
       {
-        source: "/:layer(terrain|trees|buildings)/:z/:x/:tile",
+        source: "/:layer(terrain|terrain-baked|trees|buildings)/:z/:x/:tile",
         headers: [{ key: "Cache-Control", value: TILE_CACHE }],
       },
     ];

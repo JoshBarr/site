@@ -138,7 +138,12 @@ function serve(aircraft: Aircraft[], trains: Train[]) {
       HttpResponse.json(null, { status: 404 })
     ),
     http.get(`${ORIGIN}/*`, async ({ request }) => {
-      const path = decodeURIComponent(new URL(request.url).pathname);
+      // The terrain worker is stubbed. Use the survey grid and its
+      // unchanged surface maps so tests can run before the terrain bake.
+      const path = decodeURIComponent(new URL(request.url).pathname).replace(
+        /^\/terrain-baked\//,
+        "/terrain/"
+      );
 
       try {
         return new HttpResponse(await readFile(`public${path}`));

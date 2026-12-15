@@ -621,7 +621,7 @@ function Vehicles({
   }, [traffic]);
 
   const fleet = useMemo(() => createFleet(limit + 1500), [limit]);
-  const streets = useStreets(cache);
+  const streets = useStreets();
 
   const override = useMemo(overrideFromUrl, []);
   // The time of day, to the quarter hour: how busy it should be.
@@ -755,7 +755,7 @@ function Vehicles({
   );
 }
 
-function useStreets(cache: TileCache | null) {
+function useStreets() {
   const material = useMemo(() => {
     const m = new MeshStandardNodeMaterial({
       roughness: 0.94,
@@ -776,8 +776,8 @@ function useStreets(cache: TileCache | null) {
   }, []);
 
   const streets = useMemo(
-    () => (switchedOff("streets") ? null : new StreetTiles(material, cache)),
-    [material, cache]
+    () => (switchedOff("streets") ? null : new StreetTiles(material)),
+    [material]
   );
 
   useEffect(() => {

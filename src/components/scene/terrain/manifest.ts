@@ -1,7 +1,8 @@
 // Mirrors the manifest written by scripts/terrain/build_tiles.py.
 
 // Tiles can be served from elsewhere (e.g. Vercel Blob) without code changes.
-export const TERRAIN_URL = process.env.NEXT_PUBLIC_TERRAIN_URL ?? "/terrain";
+export const TERRAIN_URL =
+  process.env.NEXT_PUBLIC_TERRAIN_URL ?? "/terrain-baked";
 
 export interface TerrainManifest {
   crs: string;

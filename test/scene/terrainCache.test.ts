@@ -2,7 +2,12 @@ import { Box3, PerspectiveCamera, Vector3 } from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
 import { arrivals } from "../../src/components/scene/arrivals";
 import { TileIndex } from "../../src/components/scene/terrain/manifest";
-import { cutRoadbed } from "../../src/components/scene/terrain/roadbed";
+import {
+  cutRoadbed,
+  overlaps,
+  preserveSurvey,
+  type Roadbed,
+} from "../../src/components/scene/terrain/roadbed";
 import { selectNodes } from "../../src/components/scene/terrain/quadtree";
 import { TileCache } from "../../src/components/scene/terrain/TileCache";
 
@@ -66,37 +71,6 @@ it("returns a terrain buffer to the worker only after copying all three layers",
   try {
     const [a, b, c] = index.tilesAt(2);
 
-    const bed = (h: number) => ({
-      box: new Box3(new Vector3(-16, 0, -16), new Vector3(0, 100, -8)),
-      roads: [
-        {
-          rows: [
-            -160,
-            -160,
-            0,
-            -20,
-            h,
-            h,
-            h,
-            0,
-            1,
-            0,
-            -160,
-            0,
-            -20,
-            h,
-            h,
-            h,
-            160,
-            1,
-          ],
-        },
-      ],
-    });
-
-    // Register the first road before the terrain arrives, the second
-    // after the worker buffer has already been transferred back.
-    const restore = cache.addRoadbed(bed(1000));
     cache.request(a, 0);
     cache.request(b, 1);
     cache.update();
@@ -112,33 +86,9 @@ it("returns a terrain buffer to the worker only after copying all three layers",
     expect(received[2]).toBe(45);
     arrivals.settle(null);
 
+    // All three baked heights survive the shared buffer's reuse.
     const bytes = cache.texture.image.data!;
-    expect(bytes[0] * 256 + bytes[1]).toBe(10);
-    const remove = cache.addRoadbed(bed(500));
-    expect(bytes[0] * 256 + bytes[1]).toBe(5);
-    restore();
-    expect(bytes[0] * 256 + bytes[1]).toBe(5);
-    remove();
-    expect(cache.texture.image.data?.[0]).toBe(10);
-
-    // A single bed can lower the same sample twice. The second bed
-    // only becomes visible when the deeper one leaves first.
-    const deep = bed(600);
-    deep.roads.push(...bed(300).roads);
-    const undo = cache.addRoadbed(deep);
-    const shallow = bed(800);
-    const reveal = cache.addRoadbed(shallow);
-    expect(bytes[0] * 256 + bytes[1]).toBe(3);
-    undo();
-    expect(bytes[0] * 256 + bytes[1]).toBe(8);
-    const expected = new Uint8Array(18).fill(10);
-    cutRoadbed(index, a, expected, shallow);
-    expect(bytes.slice(0, 18)).toEqual(expected);
-    reveal();
-    expect(bytes[0] * 256 + bytes[1]).toBe(2570);
-    const version = cache.version;
-    cache.addRoadbed(bed(1000000))();
-    expect(cache.version).toBe(version);
+    expect([bytes[0], bytes[18], bytes[36]]).toEqual([10, 20, 30]);
     expect(cache.ground.image.data?.[0]).toBe(11);
     expect(cache.roads.image.data?.[0]).toBe(12);
     expect(cache.roads.image.data?.[18]).toBe(32);
@@ -189,4 +139,126 @@ it("requests missing ancestors only while they can improve the selected patches"
   use.mockImplementation((tile) => (tile.level === 2 ? 1 : undefined));
   expect(draw()).toEqual([]);
   cache.dispose();
+});
+
+it("keeps the distant survey only where finer terrain covers the filter footprint", () => {
+  const index = new TileIndex({
+    crs: "",
+    origin: [0, 0],
+    rootSize: 4096,
+    tileCells: 256,
+    apron: 1,
+    encoding: { offset: 0, scale: 1 },
+    levels: [
+      {
+        level: 1,
+        resolution: 8,
+        range: [0, 2, 0, 1],
+        tiles: [
+          [0, 0, 0, 1],
+          [1, 0, 0, 1],
+        ],
+      },
+      {
+        level: 2,
+        resolution: 4,
+        range: [1, 3, 0, 1],
+        tiles: [
+          [1, 0, 0, 1],
+          [2, 0, 0, 1],
+        ],
+      },
+      {
+        level: 3,
+        resolution: 2,
+        range: [2, 4, 0, 1],
+        tiles: [
+          [2, 0, 0, 1],
+          [3, 0, 0, 1],
+        ],
+      },
+    ],
+  });
+
+  const [west, east] = index.tilesAt(1);
+  const row = 32 * index.samples;
+  // x = 128 starts the finer coverage. Keep grading along its edge.
+  expect(preserveSurvey(index, west, row + 129)).toBe(false);
+  expect(preserveSurvey(index, west, row + 131)).toBe(true);
+
+  // Both sides must make the same decision across all three shared columns.
+  for (let k = 0; k < 3; k++) {
+    expect(preserveSurvey(index, west, row + 256 + k)).toBe(true);
+    expect(preserveSurvey(index, east, row + k)).toBe(true);
+  }
+
+  // A visible street can use the 4 m grid even with 2 m data available.
+  expect(preserveSurvey(index, index.tilesAt(2)[0], row + 50)).toBe(false);
+});
+
+it("bakes overlapping streets to the lower grade on both tile aprons", () => {
+  const index = new TileIndex({
+    crs: "",
+    origin: [0, 0],
+    rootSize: 32,
+    tileCells: 4,
+    apron: 1,
+    encoding: { offset: 0, scale: 1 },
+    levels: [
+      {
+        level: 1,
+        resolution: 4,
+        range: [0, 2, 0, 1],
+        tiles: [
+          [0, 0, 0, 30],
+          [1, 0, 0, 30],
+        ],
+      },
+    ],
+  });
+
+  const bed = (h: number): Roadbed => ({
+    box: new Box3(new Vector3(-8, 0, -9), new Vector3(8, 30, -7)),
+    roads: [
+      {
+        rows: [
+          -80,
+          -80,
+          0,
+          -10,
+          h,
+          h,
+          h,
+          0,
+          1,
+          80,
+          -80,
+          0,
+          -10,
+          h,
+          h,
+          h,
+          160,
+          1,
+        ],
+      },
+    ],
+  });
+
+  const low = bed(500),
+    high = bed(1000);
+
+  for (const tile of index.tilesAt(1)) {
+    const heights = new Uint8Array(index.samples ** 2 * 2).fill(255);
+
+    for (const road of tile.x ? [low, high] : [high, low]) {
+      expect(overlaps(index, tile, road)).toBe(true);
+      cutRoadbed(index, tile, heights, road);
+    }
+
+    const at = (3 * index.samples + (tile.x ? 0 : 4)) * 2;
+    expect(heights.slice(at, at + 6)).toEqual(
+      new Uint8Array([0, 5, 0, 5, 0, 5])
+    );
+  }
 });
