@@ -27,7 +27,7 @@ import {
 import { REFLECTION_LAYER } from "../environment";
 import { hazeTransmittance } from "../haze";
 import { devicePixelAngle, pixelAngle } from "../landmarks/common";
-import { DrawList, RangePool } from "../multiDraw";
+import { InstanceRuns, RangePool } from "../multiDraw";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import {
@@ -124,7 +124,7 @@ interface LightChunk {
   sent: boolean;
   slots: RangePool;
   buffer: InstancedInterleavedBuffer;
-  views: { sprite: Sprite; list: DrawList }[];
+  views: { sprite: Sprite; list: InstanceRuns }[];
 }
 
 export interface LightRange {
@@ -162,7 +162,7 @@ export class PooledLights {
       sprite.layers.set(layer);
       sprite.visible = false;
       this.object.add(sprite);
-      const list = new DrawList(this.maxTiles);
+      const list = new InstanceRuns(this.maxTiles);
       list.attach(sprite.geometry);
 
       return { sprite, list };
@@ -219,8 +219,8 @@ export class PooledLights {
   }
 
   draw({ chunk: { views }, first, count }: LightRange, seen: boolean) {
-    if (seen) views[0].list.push(0, 6, first, count);
-    views[1]?.list.push(0, 6, first, count);
+    if (seen) views[0].list.append(0, 6, first, count);
+    views[1]?.list.append(0, 6, first, count);
   }
 
   end() {

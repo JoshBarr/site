@@ -7,7 +7,7 @@ import {
 } from "three/webgpu";
 import { VIEW_PRIORITY } from "../frameOrder";
 import { castsNearShadow } from "../landmarks/nearShadow";
-import { canMultiDraw, DrawList, joinGeometries } from "../multiDraw";
+import { canMultiDraw, InstanceRuns, joinGeometries } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
@@ -91,7 +91,10 @@ export function Pylons({
     const kinds = new Map<TowerKind, number[]>();
 
     towers.forEach(({ kind }, i) => {
-      kinds.set(kind, [...(kinds.get(kind) ?? []), i]);
+      const members = kinds.get(kind);
+
+      if (members) members.push(i);
+      else kinds.set(kind, [i]);
     });
 
     const mesh = (geometry: BufferGeometry, name: string) => {
@@ -162,7 +165,7 @@ export function Pylons({
     });
 
     const stands = stand(geometry, towers, places, link);
-    const list = new DrawList(draws.length);
+    const list = new InstanceRuns(draws.length);
 
     list.attach(geometry);
     const pooled = mesh(geometry, "towers");
@@ -203,7 +206,7 @@ export function Pylons({
 
     for (const { cell, start, count } of squares.draws) {
       if (cellSeen(cell, SHADOW_REACH)) {
-        squares.list.push(start, count, cell.first, cell.count);
+        squares.list.append(start, count, cell.first, cell.count);
       }
     }
 

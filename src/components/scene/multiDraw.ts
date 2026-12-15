@@ -153,6 +153,9 @@ export class DrawList {
   private readonly distances: number[] = [];
   private readonly size: number;
   private count = 0;
+  /** Length known to be queued or on the GPU. A skipped shadow pass
+   * may still have an earlier update range pending (see send). */
+  private retained = 0;
 
   constructor(capacity: number, indexed = true) {
     this.capacity = capacity;
@@ -196,15 +199,22 @@ export class DrawList {
 
     const { args, size } = this;
     const at = this.count * size;
-    args[at] = count;
-    args[at + 1] = instanceCount;
-    args[at + 2] = first;
 
-    if (size === 5) {
-      args[at + 3] = baseVertex;
-      args[at + 4] = firstInstance;
-    } else {
-      args[at + 3] = firstInstance;
+    if (
+      this.count >= this.retained ||
+      args[at] !== count ||
+      args[at + 1] !== instanceCount ||
+      args[at + 2] !== first ||
+      (size === 5 && args[at + 3] !== baseVertex >>> 0) ||
+      args[at + size - 1] !== firstInstance
+    ) {
+      this.retained = Math.min(this.retained, this.count);
+      args[at] = count;
+      args[at + 1] = instanceCount;
+      args[at + 2] = first;
+
+      if (size === 5) args[at + 3] = baseVertex;
+      args[at + size - 1] = firstInstance;
     }
 
     this.offsets.push(at * 4);
@@ -227,9 +237,61 @@ export class DrawList {
       );
     }
 
-    send(this.attribute, this.count);
+    send(this.attribute, this.count, this.retained);
+    this.retained = this.count;
 
     return this.count;
+  }
+}
+
+/**
+ * Adjacent instance ranges of the same model can be one indexed draw.
+ * Keep the run open until a gap or model change so DrawList compares
+ * the final commands against the previous frame. No sorting or reordering.
+ */
+export class InstanceRuns extends DrawList {
+  private first = 0;
+  private indices = 0;
+  private start = 0;
+  private instances = 0;
+
+  begin() {
+    super.begin();
+    this.instances = 0;
+  }
+
+  append(first: number, indices: number, start: number, instances: number) {
+    if (!instances) return;
+
+    if (
+      this.instances &&
+      this.first === first &&
+      this.indices === indices &&
+      this.start + this.instances === start
+    ) {
+      this.instances += instances;
+
+      return;
+    }
+
+    this.flush();
+    this.first = first;
+    this.indices = indices;
+    this.start = start;
+    this.instances = instances;
+  }
+
+  private flush() {
+    if (!this.instances) return;
+    // Each caller reserves one command per input range.
+    this.push(this.first, this.indices, this.start, this.instances);
+    this.instances = 0;
+  }
+
+  end() {
+    this.flush();
+
+    return super.end();
   }
 }
 

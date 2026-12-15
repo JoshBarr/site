@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { BufferGeometry, InstancedBufferGeometry } from "three/webgpu";
-import { DrawList, RangePool } from "../../src/components/scene/multiDraw";
+import {
+  DrawList,
+  InstanceRuns,
+  RangePool,
+} from "../../src/components/scene/multiDraw";
 
 describe("RangePool", () => {
   it("gives out runs first fit, end to end", () => {
@@ -125,3 +129,69 @@ describe("DrawList", () => {
     expect(list.attribute.updateRanges).toEqual([{ start: 0, count: 8 }]);
   });
 });
+
+it("joins consecutive instance ranges only across matching geometry", () => {
+  const runs = new InstanceRuns(6);
+  const geometry = new InstancedBufferGeometry();
+  runs.attach(geometry);
+
+  const frame = () => {
+    runs.begin();
+    runs.append(0, 6, 4, 2);
+    runs.append(0, 6, 6, 3);
+    runs.append(0, 6, 10, 1);
+    runs.append(6, 6, 11, 3);
+    runs.append(6, 12, 14, 1);
+    runs.append(6, 12, 15, 2);
+
+    return runs.end();
+  };
+
+  expect(frame()).toBe(4);
+  expect(geometry.indirectOffset).toEqual([0, 20, 40, 60]);
+  expect([...runs.attribute.array.subarray(0, 20)]).toEqual([
+    6, 5, 0, 0, 4, 6, 1, 0, 0, 10, 6, 3, 6, 0, 11, 12, 3, 6, 0, 14,
+  ]);
+  const version = runs.attribute.version;
+  frame();
+  expect(runs.attribute.version).toBe(version);
+});
+
+it.each([true, false])(
+  "keeps pending changes through skipped passes and resends a regrown tail (indexed %s)",
+  (indexed) => {
+    const list = new DrawList(3, indexed);
+    const stride = list.attribute.itemSize;
+
+    const draw = (...starts: number[]) => {
+      list.begin();
+
+      for (const first of starts) list.push(first, 3, 0, 1);
+      list.end();
+    };
+
+    draw(0, 3, 6);
+    list.attribute.clearUpdateRanges();
+    const version = list.attribute.version;
+    draw(0, 3, 6);
+    expect(list.attribute.version).toBe(version);
+    draw(0, 9, 6);
+    expect(list.attribute.updateRanges).toEqual([
+      { start: stride, count: stride * 2 },
+    ]);
+    draw(0, 9, 12);
+    expect(list.attribute.updateRanges).toEqual([
+      { start: stride, count: stride * 2 },
+    ]);
+    draw(0);
+    draw(0, 9);
+    expect(list.attribute.updateRanges).toEqual([
+      { start: stride, count: stride },
+    ]);
+    list.attribute.clearUpdateRanges();
+    draw(0, 9, 12);
+    expect(list.attribute.updateRanges).toEqual([
+      { start: stride * 2, count: stride },
+    ]);
+  }
+);

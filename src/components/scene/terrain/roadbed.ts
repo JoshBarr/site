@@ -29,6 +29,47 @@ export function overlaps(index: TileIndex, tile: TileInfo, bed: Roadbed) {
   );
 }
 
+// Each lowered sample has a nonzero original height. Save it only on
+// the first cut, then read back the final minimum across all the strips.
+// Shared scratch for the synchronous fitting of one street tile at a time.
+class CutBuffer {
+  private original = new Uint16Array(0);
+  private offsets = new Uint32Array(0);
+  private count = 0;
+
+  begin(samples: number) {
+    if (samples > this.original.length) {
+      this.original = new Uint16Array(samples);
+      this.offsets = new Uint32Array(samples);
+    }
+
+    this.count = 0;
+  }
+
+  record(at: number, previous: number) {
+    if (this.original[at >> 1]) return;
+    this.original[at >> 1] = previous;
+    this.offsets[this.count++] = at;
+  }
+
+  finish(data: Uint8Array) {
+    if (!this.count) return;
+    const cuts = new Uint32Array(this.count * 2);
+
+    for (let i = 0; i < this.count; i++) {
+      const at = this.offsets[i];
+      cuts[i * 2] = at;
+      cuts[i * 2 + 1] =
+        (this.original[at >> 1] << 16) | (data[at] << 8) | data[at + 1];
+      this.original[at >> 1] = 0;
+    }
+
+    return cuts;
+  }
+}
+
+const scratch = new CutBuffer();
+
 // Cut only. Never bring the valley floor up to a bridge. Taking the
 // minimum makes overlapping strips independent of their arrival order.
 export function cutRoadbed(
@@ -36,7 +77,7 @@ export function cutRoadbed(
   tile: TileInfo,
   data: Uint8Array,
   bed: Roadbed,
-  changes?: number[]
+  changes?: CutBuffer
 ) {
   const { tileCells, apron, encoding } = index.manifest;
   const step = index.tileSize(tile.level) / tileCells;
@@ -46,6 +87,9 @@ export function cutRoadbed(
     z0 = north - apron * step;
 
   const last = index.samples - 1;
+  const margin = step * filterRadius;
+  const x1 = x0 + last * step + margin;
+  const z1 = z0 + last * step + margin;
 
   for (const { rows: r } of bed.roads) {
     for (let i = 9; i < r.length; i += 9) {
@@ -55,23 +99,29 @@ export function cutRoadbed(
       const dx = r[i] / 10 - x,
         dz = r[i + 1] / 10 - z;
 
-      const length = Math.hypot(dx, dz);
+      // Most strips of a 1 km street tile miss a given height layer,
+      // especially at the shared edges. The sum of the absolute kerb
+      // offsets bounds the width at each end without a square root.
+      const reach =
+        Math.max(
+          Math.abs(r[i - 7]) + Math.abs(r[i - 6]),
+          Math.abs(r[i + 2]) + Math.abs(r[i + 3])
+        ) /
+          10 +
+        1e-6;
 
-      if (!length) continue;
+      if (
+        x + Math.max(0, dx) + reach < x0 - margin ||
+        x + Math.min(0, dx) - reach > x1 ||
+        z + Math.max(0, dz) + reach < z0 - margin ||
+        z + Math.min(0, dz) - reach > z1
+      )
+        continue;
 
       const w0 = Math.hypot(r[i - 7], r[i - 6]) / 10,
         w1 = Math.hypot(r[i + 2], r[i + 3]) / 10;
 
-      const margin = step * filterRadius;
       const radius = Math.max(w0, w1) + margin;
-
-      // On a hairpin the bisected kerb can project beyond the end
-      // of both centreline segments. Include its full footprint.
-      const before =
-        margin + Math.abs(dx * r[i - 7] + dz * r[i - 6]) / (10 * length);
-
-      const after =
-        margin + Math.abs(dx * r[i + 2] + dz * r[i + 3]) / (10 * length);
 
       const l = Math.max(
         0,
@@ -96,6 +146,18 @@ export function cutRoadbed(
       );
 
       if (top > bottom) continue;
+
+      const length = Math.hypot(dx, dz);
+
+      if (!length) continue;
+
+      // On a hairpin the bisected kerb can project beyond the end
+      // of both centreline segments. Include its full footprint.
+      const before =
+        margin + Math.abs(dx * r[i - 7] + dz * r[i - 6]) / (10 * length);
+
+      const after =
+        margin + Math.abs(dx * r[i + 2] + dz * r[i + 3]) / (10 * length);
 
       for (let j = top; j <= bottom; j++)
         for (let k = l; k <= h; k++) {
@@ -130,9 +192,7 @@ export function cutRoadbed(
           const previous = (data[at] << 8) | data[at + 1];
 
           if (value < previous) {
-            // The byte offset can exceed 16 bits. Pack the old and new
-            // heights together in a separate word for streaming eviction.
-            changes?.push(at, (previous << 16) | value);
+            changes?.record(at, previous);
             data[at] = value >> 8;
             data[at + 1] = value & 255;
           }
@@ -141,10 +201,9 @@ export function cutRoadbed(
   }
 }
 
-// Each street tile records its cuts against the bare terrain. A sample
-// can be lowered more than once by the same road, so undo in reverse.
+// Each street tile records its cuts against the bare terrain.
 function restore(data: Uint8Array, cuts: Uint32Array) {
-  for (let i = cuts.length - 2; i >= 0; i -= 2) {
+  for (let i = 0; i < cuts.length; i += 2) {
     const at = cuts[i];
     data[at] = cuts[i + 1] >>> 24;
     data[at + 1] = cuts[i + 1] >>> 16;
@@ -170,13 +229,14 @@ export class RoadCuts {
 
   add(index: TileIndex, tile: TileInfo, data: Uint8Array, bed: Roadbed) {
     for (const cuts of this.layers.values()) restore(data, cuts);
-    const changes: number[] = [];
-    cutRoadbed(index, tile, data, bed, changes);
+    scratch.begin(data.length / 2);
+    cutRoadbed(index, tile, data, bed, scratch);
+    const changes = scratch.finish(data);
 
     for (const cuts of this.layers.values()) applyCuts(data, cuts);
 
-    if (!changes.length) return false;
-    this.layers.set(bed, new Uint32Array(changes));
+    if (!changes) return false;
+    this.layers.set(bed, changes);
 
     return true;
   }

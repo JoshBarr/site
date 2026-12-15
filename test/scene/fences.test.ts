@@ -16,6 +16,7 @@ import {
 } from "../../src/components/scene/fences/file";
 import {
   createChunkGeometry,
+  fenceBounds,
   MAX_REACH,
 } from "../../src/components/scene/fences/geometry";
 
@@ -155,6 +156,18 @@ describe("the chunks' geometry", () => {
     height,
     points: new Float32Array([0, 10, 0, 4, 10, 0, 8, 12, 0]),
   });
+
+  it.each(Object.values(KIND))(
+    "bounds every vertex before building kind %i",
+    (kind) => {
+      const chunk = { cx: 0, cz: 0, lines: [line(kind, 1.8)] };
+      const { box, reach } = fenceBounds(chunk, 1.15);
+      const geometry = createChunkGeometry(chunk, 1.15)!;
+      geometry.computeBoundingBox();
+      expect(box.containsBox(geometry.boundingBox!)).toBe(true);
+      expect(reach).toBe(geometry.getAttribute("reach").getX(0));
+    }
+  );
 
   it("stands every vertex on its ground, lifted up to the fence's height", () => {
     const geometry = createChunkGeometry(

@@ -31,7 +31,7 @@ import {
   loadFencesManifest,
   loadFenceTile,
 } from "./file";
-import { createChunkGeometry, MAX_REACH } from "./geometry";
+import { createChunkGeometry, fenceBounds, MAX_REACH } from "./geometry";
 
 // The fences, walls, hedges, retaining walls and guard rails OpenStreetMap
 // has (public/details/fences.bin; scripts/details/build_fences.mjs), drawn
@@ -54,7 +54,16 @@ export const FENCES_MOBILE: FencesQuality = { range: 0.6, shadowRange: 0 };
 /** Sinking starts this share of the way through a kind's range. */
 const SINK_FROM = 0.75;
 
-/** Chunks are let go past this many times the farthest range. */
+type Tile = FencesManifest["tiles"][number];
+
+interface LoadedChunk extends ReturnType<typeof fenceBounds> {
+  chunk: FenceChunk;
+  distance: number;
+  /** Undefined until built, null when there was nothing to draw. */
+  piece?: PoolPiece | null;
+}
+
+/** Chunks are let go past this many times their own reach. */
 const KEEP = 1.5;
 
 /**
@@ -156,7 +165,7 @@ export function Fences({
       "fences"
     );
 
-    const tiles = new Map<string, FencesManifest["tiles"][number]>(
+    const tiles = new Map<string, Tile>(
       manifest.tiles.map((tile) => [`${tile[0]},${tile[1]}`, tile])
     );
 
@@ -164,15 +173,12 @@ export function Fences({
       material,
       pool,
       tiles,
-      /** Tiles asked for, loaded or not. */
-      requested: new Set<string>(),
+      /** Empty while loading. Keep the decoded lines only near the viewer. */
+      loaded: new Map<Tile, LoadedChunk[]>(),
       inFlight: { count: 0 },
-      /** Chunks of the tiles loaded, by cell. */
-      chunks: new Map<string, FenceChunk>(),
-      size: manifest.chunk,
+      wanted: new Array<LoadedChunk>(),
+      built: new Set<LoadedChunk>(),
       tileSize: manifest.tile,
-      /** Built chunks: their piece, or null for one with nothing to draw. */
-      built: new Map<string, PoolPiece | null>(),
       live: { value: true },
     };
   }, [manifest, renderer, shadows]);
@@ -186,7 +192,7 @@ export function Fences({
   /** Fetches the tiles within `range` of (x, z) not yet asked for. */
   const request = (x: number, z: number, range: number) => {
     if (!layer) return;
-    const { tiles, requested, inFlight, chunks, tileSize, live } = layer;
+    const { tiles, loaded, inFlight, tileSize, live } = layer;
 
     for (
       let tx = Math.floor((x - range) / tileSize);
@@ -201,17 +207,22 @@ export function Fences({
         const key = `${tx},${tz}`;
         const tile = tiles.get(key);
 
-        if (!tile || requested.has(key)) continue;
-        requested.add(key);
+        if (!tile || loaded.has(tile)) continue;
+        const chunks: LoadedChunk[] = [];
+        loaded.set(tile, chunks);
         inFlight.count++;
 
         loadFenceTile(tile, index.manifest.encoding)
           .then(
             (file) => {
-              if (!live.value) return;
+              if (!live.value || loaded.get(tile) !== chunks) return;
 
               for (const chunk of file.chunks) {
-                chunks.set(`${chunk.cx},${chunk.cz}`, chunk);
+                chunks.push({
+                  chunk,
+                  ...fenceBounds(chunk, VERTICAL_SCALE),
+                  distance: Infinity,
+                });
               }
             },
             (e) => console.error(e)
@@ -232,7 +243,7 @@ export function Fences({
 
   useFrame(() => {
     if (!layer) return;
-    const { pool, chunks, size, built } = layer;
+    const { pool, loaded, tileSize, wanted, built } = layer;
     const range = MAX_REACH * quality.range;
 
     camera.getWorldPosition(cameraPosition);
@@ -244,37 +255,42 @@ export function Fences({
     // there; from high up, none.
     if (cameraPosition.y < range * 2) request(x, z, range * 1.25);
 
-    // Build what's come into range, nearest first, a few a frame.
-    const wanted: [number, string][] = [];
+    // Release distant tiles and pooled ranges before allocating new ones.
+    // A wider margin for decoded lines avoids re-fetching at tile edges.
+    wanted.length = 0;
 
-    for (
-      let cx = Math.floor((x - range) / size);
-      cx <= Math.floor((x + range) / size);
-      cx++
-    ) {
-      for (
-        let cz = Math.floor((z - range) / size);
-        cz <= Math.floor((z + range) / size);
-        cz++
-      ) {
-        const key = `${cx},${cz}`;
+    for (const [tile, chunks] of loaded) {
+      const dx = Math.abs(x - (tile[0] + 0.5) * tileSize);
+      const dz = Math.abs(z - (tile[1] + 0.5) * tileSize);
+      const evict = Math.max(dx, dz) > tileSize / 2 + range * 2;
 
-        if (built.has(key) || !chunks.has(key)) continue;
-        const dx = Math.max(cx * size - x, 0, x - (cx + 1) * size);
-        const dz = Math.max(cz * size - z, 0, z - (cz + 1) * size);
-        const flat = Math.hypot(dx, dz);
+      if (evict) loaded.delete(tile);
 
-        if (flat < range) wanted.push([flat, key]);
+      for (const entry of chunks) {
+        const reach = entry.reach * quality.range;
+        const distance = entry.box.distanceToPoint(cameraPosition);
+
+        if (entry.piece && (evict || distance > reach * KEEP)) {
+          pool.remove(entry.piece);
+          built.delete(entry);
+          entry.piece = undefined;
+        }
+
+        if (!evict && entry.piece === undefined && distance < reach * 1.1) {
+          entry.distance = distance;
+          wanted.push(entry);
+        }
       }
     }
 
-    wanted.sort((a, b) => a[0] - b[0]);
-
+    wanted.sort((a, b) => a.distance - b.distance);
     const started = performance.now();
 
-    for (const [, key] of wanted) {
-      const geometry = createChunkGeometry(chunks.get(key)!, VERTICAL_SCALE);
-      built.set(key, geometry ? pool.add(geometry) : null);
+    for (const entry of wanted) {
+      const geometry = createChunkGeometry(entry.chunk, VERTICAL_SCALE);
+      entry.piece = geometry ? pool.add(geometry) : null;
+
+      if (entry.piece) built.add(entry);
 
       if (performance.now() - started > BUILD_BUDGET) break;
     }
@@ -284,17 +300,13 @@ export function Fences({
     if (shadows) nearShadowFrustum(shadowFrustum);
     pool.begin();
 
-    for (const [key, piece] of built) {
+    for (const { piece, reach } of built) {
       if (!piece) continue;
       const distance = piece.box.distanceToPoint(cameraPosition);
 
-      if (distance > range * KEEP) {
-        pool.remove(piece);
-        built.delete(key);
-        continue;
-      }
+      if (distance >= reach * quality.range) continue;
 
-      if (distance < range && frustum.intersectsBox(piece.box)) {
+      if (frustum.intersectsBox(piece.box)) {
         pool.draw(piece, 0);
       }
 

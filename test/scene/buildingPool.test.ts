@@ -284,12 +284,12 @@ describe("pooled window lights", () => {
     expect(main.sprite.layers.mask).toBe(1);
     expect(mirror.sprite.layers.mask).toBe(1 << REFLECTION_LAYER);
     expect(main.sprite.geometry.indirectOffset).toEqual([0]);
-    expect(mirror.sprite.geometry.indirectOffset).toEqual([0, 20]);
+    expect(mirror.sprite.geometry.indirectOffset).toEqual([0]);
     expect(main.list.attribute.array.slice(0, 5)).toEqual(
       new Uint32Array([6, 2, 0, 0, 1])
     );
     expect(mirror.list.attribute.array.slice(0, 5)).toEqual(
-      new Uint32Array([6, 1, 0, 0, 0])
+      new Uint32Array([6, 3, 0, 0, 0])
     );
 
     pool.begin();

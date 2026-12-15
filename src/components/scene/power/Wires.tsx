@@ -20,7 +20,7 @@ import {
 } from "three/tsl";
 import { VIEW_PRIORITY } from "../frameOrder";
 import { devicePixelAngle } from "../landmarks/common";
-import { canMultiDraw, DrawList } from "../multiDraw";
+import { canMultiDraw, InstanceRuns } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
@@ -207,7 +207,7 @@ export function Wires({
       return { mesh: object, order, squares: null };
     }
 
-    const list = new DrawList(sorted.cells.length);
+    const list = new InstanceRuns(sorted.cells.length);
 
     list.attach(geometry);
     precompileHidden(object);
@@ -275,7 +275,7 @@ export function Wires({
 
     for (const { cell, gauge } of squares.cells) {
       if (cellSeen(cell, SQUARE_MARGIN, eye, gauge * shows)) {
-        squares.list.push(0, squares.indices, cell.first, cell.count);
+        squares.list.append(0, squares.indices, cell.first, cell.count);
       }
     }
 

@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry } from "three/webgpu";
+import { Box3, BufferAttribute, BufferGeometry, Vector3 } from "three/webgpu";
 import { type FenceChunk, type FenceLine, KIND, type Kind } from "./file";
 
 // A chunk's fences as one geometry, built as it comes near (./Fences.tsx):
@@ -114,6 +114,32 @@ const STYLES: Record<Kind, Style> = {
 export const MAX_REACH = Math.max(
   ...Object.values(STYLES).map(({ reach }) => reach)
 );
+
+/** Conservative bounds before building any vertices. The shader measures
+ * distance from the scaled ground, before applying lift. */
+export function fenceBounds(chunk: FenceChunk, verticalScale: number) {
+  const box = new Box3();
+  const point = new Vector3();
+  let reach = 0;
+
+  for (const { kind, points } of chunk.lines) {
+    const style = STYLES[kind];
+
+    if (!style || points.length < 6) continue;
+    reach = Math.max(reach, style.reach);
+
+    for (let i = 0; i < points.length; i += 3) {
+      box.expandByPoint(
+        point.set(points[i], points[i + 1] * verticalScale, points[i + 2])
+      );
+    }
+  }
+
+  // The widest slab is a 90 cm hedge. Include room for float rounding.
+  box.expandByScalar(0.5);
+
+  return { box, reach };
+}
 
 /** Everything stands this far into the ground, so slopes show no gap, m. */
 const SINK = 0.3;
