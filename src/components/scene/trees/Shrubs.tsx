@@ -171,7 +171,9 @@ interface Chunk {
 const surface = { building: 0, kerb: 0 };
 
 /** Ground kept clear of shrubs (a pool, say): world x, z and radius, m. */
-const clearings = new Set<readonly [number, number, number]>();
+type Clearing = readonly [number, number, number];
+
+const clearings = new Set<Clearing>();
 
 /** Set when a clearing's made or let go, for the chunks there to rebuild. */
 let clearingsChanged = false;
@@ -210,9 +212,14 @@ function hasTrack(x: number, z: number) {
 }
 
 /** Whether a shrub of `radius` at (x, z) would stand in a clearing. */
-function inClearing(x: number, z: number, radius: number) {
-  for (const [cx, cz, r] of clearings) {
-    if (Math.hypot(x - cx, z - cz) < r + radius) return true;
+function inClearing(
+  x: number,
+  z: number,
+  radius: number,
+  areas: Iterable<Clearing> = clearings
+) {
+  for (const [cx, cz, r] of areas) {
+    if ((x - cx) ** 2 + (z - cz) ** 2 < (r + radius) ** 2) return true;
   }
 
   return false;
@@ -223,9 +230,20 @@ function inClearing(x: number, z: number, radius: number) {
 function scatter(page: Uint8Array, cache: TileCache, cx: number, cz: number) {
   const scale = VERTICAL_SCALE;
 
-  const track = hasTrack((cx + 0.5) * CHUNK, (cz + 0.5) * CHUNK)
-    ? railway
-    : null;
+  const centreX = (cx + 0.5) * CHUNK,
+    centreZ = (cz + 0.5) * CHUNK;
+
+  const track = hasTrack(centreX, centreZ) ? railway : null;
+  // A chunk's half-diagonal plus the widest possible crown (3.1 × 0.89 m).
+  const reach = CHUNK * Math.SQRT1_2 + 3;
+  const nearby: Clearing[] = [];
+
+  for (const area of clearings) {
+    const [x, z, r] = area;
+
+    if ((centreX - x) ** 2 + (centreZ - z) ** 2 < (reach + r) ** 2)
+      nearby.push(area);
+  }
 
   const found: (Shrub & { rank: number })[] = [];
   let minY = Infinity;
@@ -248,7 +266,7 @@ function scatter(page: Uint8Array, cache: TileCache, cx: number, cz: number) {
 
       const radius = height * (0.53 + hash2(gx, gz, 4) * 0.36);
 
-      if (clearings.size && inClearing(x, z, radius)) continue;
+      if (nearby.length && inClearing(x, z, radius, nearby)) continue;
 
       if (
         track
@@ -357,7 +375,7 @@ function ShrubChunks({
     [draws, chunks]
   );
 
-  const recheck = useMemo(() => ({ next: 0 }), []);
+  const recheck = useMemo(() => ({ cursor: chunks.values() }), [chunks]);
 
   useFrame(() => {
     // A clearing made: the chunks under it scatter again. (One let go
@@ -438,7 +456,8 @@ function ShrubChunks({
           pixelAngle.value,
           shadows &&
             distance < quality.shadowDistance &&
-            shadowFrustum.intersectsBox(box)
+            shadowFrustum.intersectsBox(box),
+          distance
         );
       }
     }
@@ -460,10 +479,18 @@ function ShrubChunks({
       built++;
     }
 
-    const all = spent() ? [] : [...chunks.values()];
+    // Resume the live iterator instead of copying every loaded chunk.
+    for (let n = 0; n < Math.min(RECHECK, chunks.size) && !spent(); n++) {
+      let next = recheck.cursor.next();
 
-    for (let n = 0; n < Math.min(RECHECK, all.length) && !spent(); n++) {
-      const chunk = all[(recheck.next + n) % all.length];
+      if (next.done) {
+        recheck.cursor = chunks.values();
+        next = recheck.cursor.next();
+
+        if (next.done) break;
+      }
+
+      const chunk = next.value;
       const x = (chunk.cx + 0.5) * CHUNK;
       const z = (chunk.cz + 0.5) * CHUNK;
 
@@ -472,8 +499,6 @@ function ShrubChunks({
         built++;
       }
     }
-
-    recheck.next += RECHECK;
 
     // Let go of chunks well out of reach.
     for (const chunk of chunks.values()) {

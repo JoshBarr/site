@@ -9,6 +9,7 @@ import {
   BufferAttribute,
   BufferGeometry,
   DoubleSide,
+  Frustum,
   Matrix4,
   Mesh,
   MeshStandardMaterial,
@@ -34,27 +35,70 @@ import { withHikitia } from "../../src/components/scene/vessels/harbourShips";
 import { hullFor } from "../../src/components/scene/vessels/hulls";
 
 describe("the inner waterfront", () => {
-  const parts = createWaterfront(new MeshStandardMaterial());
-  const meshes = parts.map(({ mesh }) => mesh);
+  const waterfront = createWaterfront(new MeshStandardMaterial());
+  const meshes = [waterfront.mesh];
 
-  it("keeps the main structures in the first instances of each batch", () => {
+  it("keeps the main structures in the first instances of each section", () => {
+    const { mesh, sections } = waterfront;
     const matrix = new Matrix4();
+    const lamps = mesh.geometry.getAttribute("lamp");
+    expect(lamps.count).toBe(mesh.count);
+    expect(mesh.instanceColor?.count).toBe(mesh.count);
+    let minVolume = Infinity;
 
-    for (const { mesh, near, far } of parts) {
-      expect(mesh.count).toBe(near);
-      expect(far).toBeGreaterThan(0);
-      expect(far).toBeLessThan(near);
-      expect(mesh.geometry.getAttribute("lamp").count).toBe(near);
-      expect(mesh.instanceColor?.count).toBe(near);
-      let minVolume = Infinity;
+    for (const { levels, start, count } of sections) {
+      let limit = Infinity,
+        i = start;
 
-      for (let i = 0; i < near; i++) {
-        mesh.getMatrixAt(i, matrix);
-        minVolume = Math.min(matrix.determinant(), minVolume);
+      for (const level of levels) {
+        expect(level.limit).toBeLessThan(limit);
+        limit = level.limit;
+
+        for (let j = 0; j < level.count; j++, i++) {
+          mesh.getMatrixAt(i, matrix);
+          minVolume = Math.min(matrix.determinant(), minVolume);
+
+          if (lamps.getX(i)) expect(limit).toBeGreaterThanOrEqual(0.65);
+        }
       }
 
-      expect(minVolume).toBeGreaterThan(0);
+      expect(i).toBe(start + count);
     }
+
+    expect(minVolume).toBeGreaterThan(0);
+  });
+
+  it("culls and restores whole sections without uploading a steady view again", () => {
+    const { mesh, update } = createWaterfront(new MeshStandardMaterial());
+    const full = mesh.count;
+
+    const attributes = [
+      mesh.instanceMatrix,
+      mesh.instanceColor!,
+      mesh.geometry.getAttribute("lamp"),
+    ];
+
+    const before = attributes.map((a) => a.array.slice());
+    const view = new Frustum();
+
+    for (const plane of view.planes) plane.constant = 1e5;
+    const eye = new Vector3(350, 8, 530);
+    update(eye, 0.001, view);
+    expect(mesh.count).toBeGreaterThan(0);
+    expect(mesh.count).toBeLessThan(full);
+    const version = mesh.instanceMatrix.version;
+    update(eye, 0.001, view);
+    expect(mesh.instanceMatrix.version).toBe(version);
+    view.planes[0].constant = -1e5;
+    update(new Vector3(0, 500, 0), 0.001, view);
+    expect(mesh.visible).toBe(false);
+    view.planes[0].constant = 1e5;
+    update(eye, 0.00001, view);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.count).toBe(full);
+
+    for (const [i, attribute] of attributes.entries())
+      expect(attribute.array.every((v, k) => v === before[i][k])).toBe(true);
   });
 
   it("leaves a water passage beneath the two paths over Whairepo", () => {

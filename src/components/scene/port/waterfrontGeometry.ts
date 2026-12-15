@@ -1,5 +1,7 @@
 import {
+  Box3,
   BoxGeometry,
+  type Frustum,
   Color,
   InstancedBufferAttribute,
   InstancedMesh,
@@ -7,6 +9,7 @@ import {
   Vector3,
   type Material,
 } from "three/webgpu";
+import { send } from "../upload";
 import { ModelBuilder, type Vec } from "../models/builder";
 import {
   DIVING_INLET,
@@ -46,11 +49,15 @@ function span([x, y]: Plan, [u, v]: Plan) {
   return { length, at };
 }
 
-// A single instanced box per member. Keep small fittings last so the
-// distant view can stop at the main structure without another draw.
+interface Member {
+  matrix: Matrix4;
+  colour: number;
+  glow: number;
+  limit: number;
+}
+
 class Wharf {
-  private structure: { matrix: Matrix4; colour: number; glow: number }[] = [];
-  private fittings: typeof this.structure = [];
+  readonly members: Member[] = [];
 
   beam(
     a: Point,
@@ -72,10 +79,18 @@ class Wharf {
       -(a[1] + b[1]) / 2
     );
 
-    const list =
-      Math.min(width, depth) < 0.25 || glow ? this.fittings : this.structure;
+    // Metres per screen pixel at which a member ceases to read.
+    // Keep continuous runs and lamp heads longer than individual rungs.
+    const size = Math.max(width, depth);
+    let limit = 3;
 
-    list.push({ matrix, colour, glow });
+    if (glow) limit = 0.65;
+    else if (size < 0.08) limit = 0.12;
+    else if (size < 0.15) limit = 0.25;
+    else if (Math.min(width, depth) < 0.25) limit = 0.65;
+    else if (size < 0.55 && axis.lengthSq() < 100) limit = 1;
+
+    this.members.push({ matrix, colour, glow, limit });
   }
 
   post([e, n, y]: Point, top: number, width: number, colour: number, glow = 0) {
@@ -216,27 +231,27 @@ class Wharf {
       if (rails) this.rail(at(0, edge, start), at(length, edge, end));
     }
   }
+}
 
-  build(material: Material) {
-    const boxes = [...this.structure, ...this.fittings];
-    const geometry = new BoxGeometry();
-    geometry.setAttribute(
-      "lamp",
-      new InstancedBufferAttribute(
-        Float32Array.from(boxes, (b) => b.glow),
-        1
-      )
-    );
-    const mesh = new InstancedMesh(geometry, material, boxes.length);
-    const paint = new Color();
-    boxes.forEach(({ matrix, colour }, i) => {
-      mesh.setMatrixAt(i, matrix);
-      mesh.setColorAt(i, paint.setHex(colour));
-    });
-    mesh.computeBoundingSphere();
+function boxInstances(boxes: Member[], material: Material) {
+  const geometry = new BoxGeometry();
 
-    return { mesh, near: boxes.length, far: this.structure.length };
-  }
+  const lamp = new InstancedBufferAttribute(
+    Float32Array.from(boxes, (b) => b.glow),
+    1
+  );
+
+  geometry.setAttribute("lamp", lamp);
+  const mesh = new InstancedMesh(geometry, material, boxes.length);
+  const paint = new Color();
+  boxes.forEach(({ matrix, colour }, i) => {
+    mesh.setMatrixAt(i, matrix);
+    mesh.setColorAt(i, paint.setHex(colour));
+  });
+  mesh.computeBoundingSphere();
+  mesh.computeBoundingBox();
+
+  return { mesh, lamp };
 }
 
 function station(w: Wharf) {
@@ -824,7 +839,7 @@ export function createTePapaStairs(material: Material) {
     }
   }
 
-  const { mesh } = w.build(material);
+  const { mesh } = boxInstances(w.members, material);
   mesh.position.y = deck;
 
   return {
@@ -1191,11 +1206,115 @@ function clyde(w: Wharf) {
   w.walkway([852, -526], [846, -514], 3.05, 1.3, 2.1);
 }
 
-export function createWaterfront(material: Material) {
-  return [station, queens, lagoon, taranaki, waitangi, clyde].map((draw) => {
-    const wharf = new Wharf();
+// The long wharves can stretch hundreds of metres out of shot. Group by
+// midpoint for locality but cull against the full extents of every beam.
+export function createWaterfront(material: Material, origin = new Vector3()) {
+  const wharf = new Wharf();
+
+  for (const draw of [station, queens, lagoon, taranaki, waitangi, clyde])
     draw(wharf);
 
-    return wharf.build(material);
+  const groups = new Map<string, Member[]>();
+
+  for (const member of wharf.members) {
+    const m = member.matrix.elements;
+    const key = Math.floor(m[12] / 64) + "," + Math.floor(m[14] / 64);
+    let group = groups.get(key);
+
+    if (!group) {
+      group = [];
+      groups.set(key, group);
+    }
+
+    group.push(member);
+  }
+
+  const unit = new Box3(
+    new Vector3(-0.5, -0.5, -0.5),
+    new Vector3(0.5, 0.5, 0.5)
+  );
+
+  const box = new Box3();
+  const sorted: Member[] = [];
+
+  const sections = Array.from(groups.values(), (members) => {
+    const bounds = new Box3();
+    const start = sorted.length;
+    const levels: { limit: number; count: number }[] = [];
+    members.sort((a, b) => b.limit - a.limit);
+
+    for (const member of members) {
+      sorted.push(member);
+      bounds.union(box.copy(unit).applyMatrix4(member.matrix));
+      const limit = member.limit;
+
+      if (levels.at(-1)?.limit !== limit) levels.push({ limit, count: 0 });
+      levels.at(-1)!.count++;
+    }
+
+    bounds.translate(origin);
+
+    return { bounds, start, levels, count: members.length };
   });
+
+  // Static source arrays, one compact instanced draw on WebGPU and WebGL.
+  // Only repack from the first changed section. A stationary view uploads
+  // nothing, and shortening just the last section costs no upload either.
+  const { mesh, lamp } = boxInstances(sorted, material);
+
+  const buffers = [mesh.instanceMatrix, mesh.instanceColor!, lamp].map(
+    (attribute) => ({
+      attribute,
+      source: attribute.array.slice(),
+    })
+  );
+
+  function update(eye: Vector3, angle: number, view: Frustum) {
+    let total = 0,
+      retained = 0;
+
+    let changed = false;
+
+    for (const section of sections) {
+      const { bounds, levels, start } = section;
+      const distance = bounds.distanceToPoint(eye);
+      const metres = distance * angle;
+      let count = 0;
+
+      // Keep nearby casters off the edge of the screen.
+      if (metres < 3 && (distance < 45 || view.intersectsBox(bounds))) {
+        for (const level of levels) {
+          if (metres >= level.limit) break;
+          count += level.count;
+        }
+      }
+
+      // The common prefix of the first changed section is still in place.
+      const skip = changed ? 0 : Math.min(count, section.count);
+      retained += skip;
+
+      if (count !== section.count) changed = true;
+
+      if (count > skip) {
+        for (const { attribute, source } of buffers) {
+          const size = attribute.itemSize;
+          attribute.array.set(
+            source.subarray((start + skip) * size, (start + count) * size),
+            (total + skip) * size
+          );
+        }
+      }
+
+      section.count = count;
+      total += count;
+    }
+
+    mesh.count = total;
+    mesh.visible = total > 0;
+
+    if (changed)
+      for (const { attribute } of buffers) send(attribute, total, retained);
+  }
+
+  return { mesh, update, sections };
 }

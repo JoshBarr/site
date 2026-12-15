@@ -2,11 +2,13 @@ import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
   DoubleSide,
+  Frustum,
   Mesh,
   MeshStandardNodeMaterial,
   Vector3,
 } from "three/webgpu";
 import { attribute } from "three/tsl";
+import { viewFrustum } from "../geometryPool";
 import { seaLevel } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { obstructionLights, pixelAngle } from "../landmarks/common";
@@ -21,15 +23,16 @@ import {
 } from "./waterfrontGeometry";
 
 export function Waterfront({ index }: { index: TileIndex }) {
-  const { parts, material, canopy, deck, stairs, x, z } = useMemo(() => {
+  const { wharves, material, canopy, deck, stairs, x, z } = useMemo(() => {
     const [x, z] = nztmToWorld(index.manifest, ...WATERFRONT_ORIGIN);
     const material = new MeshStandardNodeMaterial({ roughness: 0.86 });
     material.emissiveNode = attribute<"float">("lamp", "float").mul(
       obstructionLights
     );
-    const parts = createWaterfront(material);
+    const origin = new Vector3(x, 0, z);
 
-    for (const { mesh } of parts) castsNearShadow(mesh);
+    const wharves = createWaterfront(material, origin);
+    castsNearShadow(wharves.mesh);
 
     const canopy = new Mesh(
       createCanopy(),
@@ -45,16 +48,16 @@ export function Waterfront({ index }: { index: TileIndex }) {
 
     for (const mesh of [canopy, deck, stairs.mesh]) castsNearShadow(mesh);
 
-    return { parts, material, canopy, deck, stairs, x, z };
+    canopy.geometry.computeBoundingBox();
+    deck.geometry.computeBoundingBox();
+
+    return { wharves, material, canopy, deck, stairs, x, z };
   }, [index]);
 
   useEffect(
     () => () => {
-      for (const { mesh } of parts) {
-        mesh.dispose();
-        mesh.geometry.dispose();
-      }
-
+      wharves.mesh.dispose();
+      wharves.mesh.geometry.dispose();
       canopy.geometry.dispose();
       deck.geometry.dispose();
       stairs.mesh.dispose();
@@ -62,7 +65,7 @@ export function Waterfront({ index }: { index: TileIndex }) {
       canopy.material.dispose();
       material.dispose();
     },
-    [parts, material, canopy, deck, stairs]
+    [wharves, material, canopy, deck, stairs]
   );
 
   // Parked vehicles and fittings on the working piers read as low scrub.
@@ -105,23 +108,21 @@ export function Waterfront({ index }: { index: TileIndex }) {
   }, [x, z]);
 
   const eye = useMemo(() => new Vector3(), []);
+  const view = useMemo(() => new Frustum(), []);
   useFrame(({ camera }) => {
+    viewFrustum(camera, view);
     eye.copy(camera.position);
     eye.x -= x;
     eye.z -= z;
-    canopy.visible = eye.distanceTo(canopy.position) * pixelAngle.value < 4;
-    deck.visible = eye.distanceTo(deck.position) * pixelAngle.value < 3;
+    canopy.visible =
+      canopy.geometry.boundingBox!.distanceToPoint(eye) * pixelAngle.value < 4;
+    deck.visible =
+      deck.geometry.boundingBox!.distanceToPoint(eye) * pixelAngle.value < 3;
     stairs.mesh.visible =
-      eye.distanceTo(stairs.mesh.position) * pixelAngle.value < 0.65;
+      stairs.mesh.boundingBox!.distanceToPoint(eye) * pixelAngle.value < 0.65;
     stairs.setTide(seaLevel.value);
 
-    for (const { mesh, near, far } of parts) {
-      const metres =
-        mesh.boundingSphere!.distanceToPoint(eye) * pixelAngle.value;
-
-      mesh.visible = metres < 3;
-      mesh.count = metres < 0.65 ? near : far;
-    }
+    wharves.update(camera.position, pixelAngle.value, view);
   });
 
   return (
@@ -129,9 +130,7 @@ export function Waterfront({ index }: { index: TileIndex }) {
       <primitive object={canopy} />
       <primitive object={deck} />
       <primitive object={stairs.mesh} />
-      {parts.map(({ mesh }) => (
-        <primitive key={mesh.uuid} object={mesh} />
-      ))}
+      <primitive object={wharves.mesh} />
     </group>
   );
 }

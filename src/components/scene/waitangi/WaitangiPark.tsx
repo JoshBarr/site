@@ -1,12 +1,15 @@
 import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
+  type Box3,
+  Frustum,
   DoubleSide,
   Group,
   type Vector3,
   Mesh,
   MeshStandardNodeMaterial,
 } from "three/webgpu";
+import { viewFrustum } from "../geometryPool";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { pixelAngle } from "../landmarks/common";
 import { WATERFRONT_ORIGIN } from "../port/wharfPlan";
@@ -18,7 +21,7 @@ import type { VegetationLayer } from "../vegetation/layer";
 import { wetlandGrass } from "../vegetation/wetlandGrass";
 import { planting } from "./gardens";
 import { createRecreation } from "./recreation";
-import { parkPaving } from "./surface";
+import { parkBounds, parkPaving } from "./surface";
 import type { Ground } from "./plan";
 
 function build(
@@ -72,6 +75,8 @@ export function WaitangiPark({
 }) {
   const park = useMemo<{
     group: Group;
+    bounds: Box3;
+    view: Frustum;
     x: number;
     z: number;
     model: ReturnType<typeof build> | null;
@@ -81,7 +86,9 @@ export function WaitangiPark({
     group.name = "Waitangi Park";
     group.position.set(x, 0, z);
 
-    return { group, x, z, model: null };
+    const bounds = parkBounds(group.position);
+
+    return { group, bounds, view: new Frustum(), x, z, model: null };
   }, [index]);
 
   useEffect(() => {
@@ -125,7 +132,9 @@ export function WaitangiPark({
     const eye = camera.position;
     const distance = Math.hypot(eye.x - x - 444, eye.y, eye.z - z - 635);
     const metres = Math.max(0, distance - 165) * pixelAngle.value;
-    group.visible = metres < 1.6;
+    const inView = viewFrustum(camera, park.view).intersectsBox(park.bounds);
+    group.visible =
+      metres < 1.6 && (inView || (park.model !== null && distance < 200));
 
     if (!group.visible) return;
 
@@ -165,7 +174,15 @@ export function WaitangiPark({
       group.add(recreation);
     }
 
-    park.model.recreation.visible = metres < 0.95;
+    const { paving, recreation } = park.model;
+
+    if (paving) paving.visible = inView;
+    const pixel = park.bounds.distanceToPoint(eye) * pixelAngle.value;
+    recreation.visible = pixel < 0.55;
+    recreation.geometry.setDrawRange(
+      0,
+      pixel < 0.2 ? Infinity : recreation.geometry.equipment
+    );
   });
 
   return <primitive object={park.group} />;

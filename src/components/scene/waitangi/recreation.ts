@@ -29,23 +29,35 @@ function boards(
     return [a, ground(a, b) + 0.19, b];
   };
 
+  const bottom = ([x, y, z]: Vec): Vec => [x, y - 0.16, z];
   const count = Math.ceil(length / 0.42);
 
   for (let i = 0; i < count; i++) {
     const a = (i * length) / count,
       b = ((i + 1) * length) / count - 0.025;
 
-    model
-      .use(i % 4 ? timber : 0x777777)
-      .slab(
-        [
-          at(a, -width / 2),
-          at(a, width / 2),
-          at(b, width / 2),
-          at(b, -width / 2),
-        ],
-        [0, -0.16, 0]
-      );
+    const left = at(a, -width / 2),
+      right = at(a, width / 2);
+
+    const endLeft = at(b, -width / 2),
+      endRight = at(b, width / 2);
+
+    const inside: Vec = [
+      (left[0] + endRight[0]) / 2,
+      (left[1] + endRight[1]) / 2 - 0.08,
+      (left[2] + endRight[2]) / 2,
+    ];
+
+    // Only the top, outside edges and ends of the run are exposed.
+    model.use(i % 4 ? timber : 0x777777);
+    model.quad(inside, left, right, endRight, endLeft);
+    model.quad(inside, left, endLeft, bottom(endLeft), bottom(left));
+    model.quad(inside, right, endRight, bottom(endRight), bottom(right));
+
+    if (i === 0) model.quad(inside, left, right, bottom(right), bottom(left));
+
+    if (i === count - 1)
+      model.quad(inside, endLeft, endRight, bottom(endRight), bottom(endLeft));
   }
 }
 
@@ -117,19 +129,11 @@ function streamEdge(model: ModelBuilder, ground: Ground) {
 export function createRecreation(ground: Ground) {
   const model = new ModelBuilder();
   model.sides = 6;
-  streamEdge(model, ground);
 
   const post = (x: number, z: number, h: number, r: number) => {
     const y = ground(x, z);
     model.cylinder([x, y - 0.3, z], [x, y + h, z], r);
   };
-
-  for (const [a, b] of fingers) boards(model, ground, a, b, 2.3);
-  boards(model, ground, [356, 664], [393, 681], 3.8);
-  boards(model, ground, [480, 718], [491, 724], 1.7);
-  boards(model, ground, [491, 724], [500, 725], 1.7);
-  boards(model, ground, [500, 725], [510, 721], 1.7);
-  boards(model, ground, [510, 721], [521, 711], 1.7);
 
   // Half court on the street edge, in the frame of the painted key.
   const court = (s: number, d: number, h: number): Vec => [
@@ -323,5 +327,17 @@ export function createRecreation(ground: Ground) {
         );
   }
 
-  return model.build();
+  // The surface already carries the boardwalks and stepping stones.
+  // Put their close-up relief last, in the same draw as the equipment.
+  const equipment = model.size;
+  streamEdge(model, ground);
+
+  for (const [a, b] of fingers) boards(model, ground, a, b, 2.3);
+  boards(model, ground, [356, 664], [393, 681], 3.8);
+  boards(model, ground, [480, 718], [491, 724], 1.7);
+  boards(model, ground, [491, 724], [500, 725], 1.7);
+  boards(model, ground, [500, 725], [510, 721], 1.7);
+  boards(model, ground, [510, 721], [521, 711], 1.7);
+
+  return Object.assign(model.build(), { equipment });
 }

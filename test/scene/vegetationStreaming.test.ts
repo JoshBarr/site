@@ -49,7 +49,7 @@ it("switches shrubs to cards at the same site and keeps a shared shadow prefix",
   const rest = { ...plant, x: 520 };
 
   const draw = () => {
-    pool.draw([rest], 1, eye, 0.001, false);
+    pool.draw([rest], 1, eye, 0.001, false, 450);
     pool.draw([plant, distant], 2, eye, 0.001, true);
     pool.end();
   };
@@ -84,7 +84,7 @@ it("switches shrubs to cards at the same site and keeps a shared shadow prefix",
   expect(view.geometry.getAttribute("shape").getZ(0)).toBeCloseTo(
     -Math.sin(plant.turn)
   );
-  pool.draw(Array(600).fill(distant), 600, eye, 0.001, true);
+  pool.draw(Array(600).fill(distant), 600, eye, 0.001, true, 80);
   pool.end();
   const resized = pool.object.children[0].children[1];
 

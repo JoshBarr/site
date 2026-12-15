@@ -7,6 +7,8 @@ import { createModel } from "../vegetation/layer";
 import { shrubs } from "../vegetation/shrubs";
 import type { Species } from "../vegetation/planting";
 
+const meshReach = Math.max(...shrubs.map((s) => s.meshDistance));
+
 export interface Shrub {
   x: number;
   y: number;
@@ -185,8 +187,18 @@ export class PooledShrubs {
     count: number,
     eye: Vector3,
     pixelAngle: number,
-    cast: boolean
+    cast: boolean,
+    chunkDistance = 0
   ) {
+    if (chunkDistance >= meshReach) {
+      for (let i = 0; i < count; i++) {
+        const p = plants[i];
+        this.pools[p.kind].add(p, false, cast);
+      }
+
+      return;
+    }
+
     for (let i = 0; i < count; i++) {
       const p = plants[i];
       const species = shrubs[p.kind];

@@ -394,6 +394,12 @@ function waterfrontParking(index: TileIndex, cache: TileCache | null) {
 
     if (!cars) {
       // Wait for the same two fine terrain tiles used by the paving.
+      if (
+        cache.levelAt(east + 440, south + 640) < index.maxLevel ||
+        cache.levelAt(east + 554, south + 640) < index.maxLevel
+      )
+        return count;
+
       let ready = true;
 
       const placed = parkedCars((x, z) => {
