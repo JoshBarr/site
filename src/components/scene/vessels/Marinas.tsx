@@ -7,7 +7,11 @@ import { VERTICAL_SCALE } from "../terrain/scale";
 import { seaLevel } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { BREAKWATERS, PONTOONS } from "./marinaOutlines";
-import { createSolidsGeometry, type Solid } from "./marinaGeometry";
+import {
+  createSolidsGeometry,
+  PONTOON_FREEBOARD,
+  type Solid,
+} from "./marinaGeometry";
 
 // The marinas' pontoons and breakwaters (scripts/vessels/marinas.mjs): the
 // walkways and fingers the moored boats (Moored.tsx) lie alongside, which
@@ -15,8 +19,7 @@ import { createSolidsGeometry, type Solid } from "./marinaGeometry";
 // Clyde Quay's thin concrete walls and the rock mounds at Seaview, Evans Bay
 // and Mana. Heights are guesses, from photos.
 
-/** A pontoon's deck above the water, and its float below it, m. */
-const FREEBOARD = 0.5;
+/** A pontoon's float below the water, m. */
 const DRAUGHT = 0.6;
 
 /** A concrete breakwater's top above mean sea level, m, and its foot. */
@@ -57,7 +60,7 @@ export function Marinas({ index }: { index: TileIndex }) {
       createSolidsGeometry(
         PONTOONS.map((outline) => ({
           outline,
-          top: FREEBOARD,
+          top: PONTOON_FREEBOARD,
           bottom: -DRAUGHT,
           batter: 0,
           tone: PONTOON_TONE,

@@ -48,7 +48,6 @@ import {
 import { TileIndex } from "../terrain/manifest";
 import { surroundings } from "../traffic/skyline";
 import { VERTICAL_SCALE } from "../terrain/scale";
-import { windVector } from "../weather";
 import {
   groundOf,
   bandEnd,
@@ -64,7 +63,6 @@ import {
   treeMaxDistance,
   treeNearDistance,
   treeViewer,
-  treeWind,
 } from "./material";
 
 export interface TreesQuality {
@@ -132,18 +130,11 @@ interface Resident {
 export function Trees({
   terrain,
   quality,
-  wind,
 }: {
   terrain: TileIndex;
   quality: TreesQuality;
-  wind: { speed: number; direction: number };
 }) {
   const [index, setIndex] = useState<TreeIndex | null>(null);
-
-  useEffect(() => {
-    const [x, z] = windVector(wind.speed, wind.direction);
-    treeWind.value.set(x, z);
-  }, [wind]);
 
   useEffect(() => {
     track(loadTreeIndex()).then(

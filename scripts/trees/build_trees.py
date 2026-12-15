@@ -46,6 +46,7 @@ Usage:
   .venv-terrain/bin/python -I scripts/trees/build_trees.py scrub
   .venv-terrain/bin/python -I scripts/trees/build_species.py fetch
   .venv-terrain/bin/python -I scripts/trees/build_species.py
+  node scripts/traffic/clearance.mjs --write
 
 The tiles this writes carry no kinds (the scene then guesses each tree's
 from its proportions); build_species.py decides them and stores them in
@@ -887,6 +888,39 @@ def add_gardens(found, samples, chm, built, r0, c0, res):
     return extra if found is None else tuple(np.r_[a, b] for a, b in zip(found, extra))
 
 
+# Small trees missing from the canopy survey along Waitangi Stream and
+# the edge of the field. Metres east and south of NZTM (1749000, 5428000)
+# as in waitangi/plan.ts, followed by estimated height and crown radius.
+WAITANGI = np.array([
+    (390, 560, 3, 1.5), (394, 562, 3, 1.4), (397, 558, 3.75, 1.9),
+    (403, 556, 3, 1.6), (408, 555, 3.75, 1.9), (413, 555, 4.25, 2.1),
+    (417, 554, 4.25, 2.1), (410, 560, 3.75, 1.9), (406, 562, 4, 2),
+    (391, 566, 2.75, 1.4), (392, 570, 3.75, 1.9), (393, 576, 4.5, 2.3),
+    (395, 580, 3.25, 1.6), (397, 583, 3.25, 1.6), (401, 573, 3.5, 1.7),
+    (408, 608, 3.75, 1.9), (403, 613, 3, 1.5), (404, 621, 4.25, 2.1),
+    (399, 627, 3.5, 1.8), (400, 647, 4, 2),
+    (340, 538, 3.5, 1.8), (342, 566, 4.5, 2.3), (344, 588, 3.75, 1.8),
+    (336, 519, 3, 1.5), (337, 510, 3.75, 1.8),
+])
+
+
+def add_waitangi(west, north, size, east, south, height, radius):
+    """Include the park planting before sampling ground and ordering the bands."""
+    x, z, h, r = WAITANGI.T
+    e, n = 1749000 + x, 5428000 - z
+    inside = (e >= west) & (e < west + size) & (n <= north) & (n > north - size)
+    if not inside.any():
+        return east, south, height, radius
+
+    # Defer to surveyed crowns if a newer scan picks up these trees.
+    keep = []
+    for i in np.flatnonzero(inside):
+        distance = np.hypot(east - e[i], south - n[i])
+        if not np.any(distance <= np.maximum(radius, r[i])):
+            keep.append(i)
+    return np.r_[east, e[keep]], np.r_[south, n[keep]], np.r_[height, h[keep]], np.r_[radius, r[keep]]
+
+
 def build():
     fetch()
     grid, (rows, cols), _ = tree_grid()
@@ -945,6 +979,7 @@ def build():
         if not inside.any():
             continue
         east, south, height, radius = east[inside], south[inside], height[inside], radius[inside]
+        east, south, height, radius = add_waitangi(west, north, size, east, south, height, radius)
         ground = terrain_ground(east, south)
 
         # Weighted random order (Efraimidis-Spirakis), by crown area: any

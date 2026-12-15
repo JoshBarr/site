@@ -9,6 +9,7 @@ import {
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
 import { TileIndex, TileInfo, tileKey } from "./manifest";
+import { clearWharves } from "./wharves";
 import { sampleHeight } from "./sampleHeight";
 
 interface Pending {
@@ -440,6 +441,7 @@ export class TileCache {
     // Count as used now so it survives until the next selection pass.
     this.lastUsed[slot] = tile.level <= PINNED_LEVEL ? 0x7fffffff : this.frame;
 
+    clearWharves(this.index, tile, heights);
     this.heights.set(heights, slot * heights.length);
     this.texture.addLayerUpdate(slot);
     this.texture.needsUpdate = true;

@@ -7,6 +7,7 @@ import {
 } from "../port/ContainerCranes";
 import { ContainerYard } from "../port/ContainerYard";
 import { HeritageCranes } from "../port/HeritageCranes";
+import { Waterfront } from "../port/Waterfront";
 import {
   CENTREPORT_CRANE,
   CranePose,
@@ -273,6 +274,7 @@ export function Landmarks({
       <ContainerCranes spec={CENTREPORT_CRANE} cranes={placed.cranes} />
       <ContainerYard index={index} yard={YARD} wharfBearing={WHARF_BEARING} />
       <HeritageCranes luffing={placed.luffing} tripod={placed.tripod} />
+      <Waterfront index={index} />
       <Lighthouses lighthouses={placed.lighthouses} />
       {playground && <Playground index={index} />}
       {fountain && <Fountain index={index} wind={wind} lights={lights} />}

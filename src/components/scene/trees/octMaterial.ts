@@ -69,15 +69,12 @@ import {
   SHADE_SCALE,
 } from "./foliage";
 import {
-  ALBEDO_SCALE,
   ATLAS_HEIGHT,
-  CUT,
   ATLAS_WIDTH,
-  COLUMNS,
-  FRAME,
+  type AtlasLayout,
+  TREE_ATLAS,
   FRAMES,
   LEVELS,
-  ROWS,
 } from "./impostor";
 import type { TreesManifest } from "./manifest";
 import { CLOSE_TO_MID, MID_TO_FAR } from "./lod";
@@ -326,9 +323,6 @@ export function createOctMaterial(
 
   const layer = shape.z.mul(VARIANTS).add(variant);
 
-  const row = floor(layer.div(COLUMNS));
-  const block = vec2(layer.sub(row.mul(COLUMNS)), row).mul(FRAMES);
-
   // The model's a unit tall: stretched to the tree's height, and across to
   // its crown's width.
   const girth = shape.y;
@@ -336,6 +330,123 @@ export function createOctMaterial(
   const tall: any = max(height, 1e-3);
 
   const centre = decoded.base.add(vec3(scatter.x, tall.mul(0.5), scatter.y));
+
+  const { material, offset, corner, shadowOffset, shadowPixel } = octCard({
+    atlas,
+    original,
+    eye: treeViewer.sub(centre),
+    distance: decoded.distance,
+    c,
+    s,
+    across,
+    tall,
+    girth,
+    grey: mix(TONE[0], TONE[1], random(6)),
+    single,
+    fit,
+    layer,
+  });
+
+  // Out into the world: stretched, turned, leaning in the wind at the top.
+  const gust = sin(time.mul(mix(1.1, 1.7, random(4))).add(random(5).mul(6.28)));
+
+  // The quad interpolates 0 to 1 across its height. Continue that line
+  // through intermediate vertices and down to the triangle's tip.
+  const sway =
+    fit || (pool && (hex || triangle))
+      ? corner.y.add(1).mul(0.5)
+      : max(corner.y, 0);
+
+  const lean = treeWind
+    .mul(float(0.012).add(gust.mul(0.006)))
+    .mul(sway.mul(tall).mul(0.15));
+
+  const world = centre.add(offset.add(vec3(lean.x, 0, lean.y)));
+
+  // The card's drawn a crown's radius nearer the eye than it stands, along
+  // the eye's own rays: a card through a tree's middle would otherwise dip
+  // into the hill behind it.
+  material.positionNode = world.add(
+    normalize(treeViewer.sub(world)).mul(radius)
+  );
+
+  // Both representations use the same screen-space threshold. Each
+  // pixel belongs to one of them, preserving opaque depth and leaf cuts.
+  // World shadow pages keep one full silhouette regardless of the eye.
+  const noise = interleavedGradientNoise(screenCoordinate.xy);
+  const cardPixel = noise.lessThan(varying(decoded.cardShare));
+
+  if (!shadow) material.maskNode = cardPixel;
+
+  // The far triangle extends past the edges. Clip to the
+  // original domain before sampling clamped UVs at the coarse mips.
+  if (!shadow && pool && triangle) {
+    const at = varying(original);
+    material.maskNode = cardPixel.and(
+      max(abs(at.x), abs(at.y)).lessThanEqual(1)
+    );
+  }
+
+  const shadowWorld = centre.add(shadowOffset);
+
+  if (shadow) {
+    const motion = float(1).sub(
+      smoothstep(treeNearDistance.mul(0.75), treeNearDistance, decoded.distance)
+    );
+
+    const offset = treeWind
+      .mul(gust.mul(0.006).mul(motion))
+      .mul(original.y.add(1).mul(0.075))
+      .mul(tall);
+
+    material.castShadowPositionNode = shadowWorld.add(
+      vec3(offset.x, 0, offset.y)
+    );
+  } else material.castShadowPositionNode = shadowWorld;
+
+  material.maskShadowNode = shadow ? shadowPixel : shadowPixel.and(cardPixel);
+  // The card faces the sun, and three draws shadows from back faces.
+  material.shadowSide = DoubleSide;
+
+  return material;
+}
+
+/** Project and shade one plant in its own axes. The caller places the
+ * resulting card and can add motion or a transition to nearby geometry. */
+export function octCard({
+  atlas,
+  original,
+  eye,
+  distance,
+  c,
+  s,
+  across,
+  tall,
+  girth,
+  grey,
+  single = false,
+  fit = null,
+  layer = float(0),
+  layout = TREE_ATLAS,
+}: {
+  atlas: AtlasNode;
+  original: Node<"vec2">;
+  eye: Node<"vec3">;
+  distance: Node<"float">;
+  c: Node<"float">;
+  s: Node<"float">;
+  across: Node<"float">;
+  tall: Node<"float">;
+  girth: Node<"float">;
+  grey: Node<"float">;
+  layer?: Node<"float">;
+  single?: boolean;
+  fit?: ReturnType<typeof octOption>["fit"];
+  layout?: AtlasLayout;
+}) {
+  const { frameSize, columns, rows, levels, albedoScale, cut } = layout;
+  const row = floor(layer.div(columns));
+  const block = vec2(layer.sub(row.mul(columns)), row).mul(FRAMES);
 
   // Undo the tree's rotation and stretch for both the eye and the sun.
   const toModel = (direction: any) =>
@@ -345,7 +456,7 @@ export function createOctMaterial(
       direction.z.mul(c).sub(direction.x.mul(s)).div(across)
     );
 
-  const view = normalize(toModel(treeViewer.sub(centre)));
+  const view = normalize(toModel(eye));
 
   /** Across and up a picture taken from a direction, and half its height. */
   const axes = (toward: any) => {
@@ -416,16 +527,16 @@ export function createOctMaterial(
 
   // The mip level the frames are read at: a frame's texels to the pixels
   // the card covers.
-  const pixel = max(decoded.distance.mul(pixelAngle), 1e-4);
+  const pixel = max(distance.mul(pixelAngle), 1e-4);
 
   const covers = sqrt(facing.half.mul(tall).mul(girth.mul(across)))
     .mul(2)
     .div(pixel);
 
   const lod: any = clamp(
-    log2(float(FRAME).div(max(covers, 1))).add(LOD_BIAS),
+    log2(float(frameSize).div(max(covers, 1))).add(LOD_BIAS),
     0,
-    LEVELS - 1
+    levels - 1
   );
 
   // The fit changes only the camera footprint. UVs still refer to the
@@ -478,20 +589,6 @@ export function createOctMaterial(
     };
   });
 
-  // Out into the world: stretched, turned, leaning in the wind at the top.
-  const gust = sin(time.mul(mix(1.1, 1.7, random(4))).add(random(5).mul(6.28)));
-
-  // The quad interpolates 0 to 1 across its height. Continue that line
-  // through intermediate vertices and down to the triangle's tip.
-  const sway =
-    fit || (pool && (hex || triangle))
-      ? corner.y.add(1).mul(0.5)
-      : max(corner.y, 0);
-
-  const lean = treeWind
-    .mul(float(0.012).add(gust.mul(0.006)))
-    .mul(sway.mul(tall).mul(0.15));
-
   const toWorld = (point: any) =>
     vec3(
       point.x.mul(across).mul(c).sub(point.z.mul(across).mul(s)),
@@ -499,16 +596,7 @@ export function createOctMaterial(
       point.x.mul(across).mul(s).add(point.z.mul(across).mul(c))
     );
 
-  const world = centre.add(toWorld(place).add(vec3(lean.x, 0, lean.y)));
-
   const material = new MeshLambertNodeMaterial();
-
-  // The card's drawn a crown's radius nearer the eye than it stands, along
-  // the eye's own rays: a card through a tree's middle would otherwise dip
-  // into the hill behind it.
-  material.positionNode = world.add(
-    normalize(treeViewer.sub(world)).mul(radius)
-  );
 
   // Handed to the pixels four at a time: there are only so many varyings.
   const [first, second, third] = [0, 1, 2].map(
@@ -532,14 +620,14 @@ export function createOctMaterial(
 
   // A frame's read no nearer its edge than half a texel, or its neighbour
   // in the atlas would show.
-  const inset = pow(float(2), level).mul(0.5 / FRAME);
+  const inset = pow(float(2), level).mul(0.5 / frameSize);
 
   const read = (origin: any, at: any, mip = level, margin = inset): any =>
     atlas
       .sample(
         origin
           .add(clamp(at, margin, float(1).sub(margin)))
-          .div(vec2(COLUMNS * FRAMES, ROWS * FRAMES))
+          .div(vec2(columns * FRAMES, rows * FRAMES))
       )
       .level(mip);
 
@@ -559,7 +647,6 @@ export function createOctMaterial(
 
   // The turn (its cosine and sine), the stretch across to up, and the
   // tree's own shade of grey.
-  const grey = mix(TONE[0], TONE[1], random(6));
   const own: any = varying(vec4(c, s, across.div(tall), grey));
 
   // The model's normal out into the world: against the stretch, and turned.
@@ -574,61 +661,37 @@ export function createOctMaterial(
 
   material.normalNode = transformNormalToView(outward);
 
-  material.colorNode = vec3(mixed.r.div(solid).mul(ALBEDO_SCALE).mul(own.w));
-
-  // Both representations use the same screen-space threshold. Each
-  // pixel belongs to one of them, preserving opaque depth and leaf cuts.
-  // World shadow pages keep one full silhouette regardless of the eye.
-  const noise = interleavedGradientNoise(screenCoordinate.xy);
-  const cardPixel = noise.lessThan(varying(decoded.cardShare));
-
-  if (!shadow) material.maskNode = cardPixel;
-
-  // The far triangle extends past the edges. Clip to the
-  // original domain before sampling clamped UVs at the coarse mips.
-  if (!shadow && pool && triangle) {
-    const at = varying(original);
-    material.maskNode = cardPixel.and(
-      max(abs(at.x), abs(at.y)).lessThanEqual(1)
-    );
-  }
+  material.colorNode = vec3(mixed.r.div(solid).mul(albedoScale).mul(own.w));
 
   material.opacityNode = cover;
-  material.alphaTestNode = mix(CUT[0], CUT[1], level.div(LEVELS - 1));
+  material.alphaTestNode = mix(cut[0], cut[1], level.div(levels - 1));
 
   // Cast the silhouette the sun sees. A single frame on its own plane
   // keeps the gaps between branches and needs just one atlas read.
   const sunFrame = floor(gridFor(toModel(sunDirection)).add(0.5));
   const shadowCard = card(frameAxes(sunFrame), original);
-  const shadowWorld = centre.add(toWorld(shadowCard));
-
-  if (shadow) {
-    const motion = float(1).sub(
-      smoothstep(treeNearDistance.mul(0.75), treeNearDistance, decoded.distance)
-    );
-
-    const offset = treeWind
-      .mul(gust.mul(0.006).mul(motion))
-      .mul(original.y.add(1).mul(0.075))
-      .mul(tall);
-
-    material.castShadowPositionNode = shadowWorld.add(
-      vec3(offset.x, 0, offset.y)
-    );
-  } else material.castShadowPositionNode = shadowWorld;
 
   const shadowUV: any = varying(
     vec4(block.add(sunFrame), original.mul(0.5).add(0.5))
   );
 
   // One mip down smooths individual leaves without filling in the crown.
-  const silhouette = read(shadowUV.xy, shadowUV.zw, float(1), float(1 / FRAME));
-  const shadowPixel = silhouette.a.greaterThan(CUT[0]);
-  material.maskShadowNode = shadow ? shadowPixel : shadowPixel.and(cardPixel);
-  // The card faces the sun, and three draws shadows from back faces.
-  material.shadowSide = DoubleSide;
+  const silhouette = read(
+    shadowUV.xy,
+    shadowUV.zw,
+    float(1),
+    float(1 / frameSize)
+  );
 
-  return material;
+  const shadowPixel = silhouette.a.greaterThan(cut[0]);
+
+  return {
+    material,
+    offset: toWorld(place),
+    corner,
+    shadowOffset: toWorld(shadowCard),
+    shadowPixel,
+  };
 }
 
 /** The leaves' sprays and the barks (foliage.ts), a layer each. */

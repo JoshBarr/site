@@ -40,7 +40,7 @@ import {
   outsideClearing,
 } from "./haze";
 import { hazeGlowAtNight } from "./skyglow";
-import { Conditions, lowCloudBase, useConditions } from "./weather";
+import { Conditions, lowCloudBase, useConditions, windVector } from "./weather";
 import { loadManifest, nztmToWorld, TileIndex } from "./terrain/manifest";
 import { addLoadingSource, track } from "./loading";
 import { usePacing } from "./pacing";
@@ -78,6 +78,10 @@ import { CLOUDS_DESKTOP, CLOUDS_MOBILE } from "./clouds/cloudNode";
 import { Events } from "./events/Events";
 import { FarLand, useFarLand } from "./farland/FarLand";
 import { Landmarks } from "./landmarks/Landmarks";
+import { VegetationLayer } from "./vegetation/layer";
+import { treeWind } from "./trees/material";
+import { pixelAngle } from "./landmarks/common";
+import { WaitangiPark } from "./waitangi/WaitangiPark";
 import { toggleGrid, towersAt } from "./power/energise";
 import { Power } from "./power/Power";
 import {
@@ -2032,6 +2036,7 @@ export const LAYERS = [
   "buildings",
   "trees",
   "shrubs",
+  "vegetation",
   "fences",
   "landmarks",
   "events",
@@ -2197,6 +2202,16 @@ export function Scene({
 
   const farLand = useFarLand(index, !switchedOff("farland"));
   const shown = useLayers();
+  const plants = useMemo(() => new VegetationLayer(), []);
+  const vegetation = shown("vegetation") ? plants : null;
+
+  // Both tree crowns and low vegetation use this wind, even if one
+  // layer has been switched off for inspection.
+  const { speed, direction } = conditions.wind;
+  useEffect(() => {
+    const [x, z] = windVector(speed, direction);
+    treeWind.value.set(x, z);
+  }, [speed, direction]);
   const watching = useSyncExternalStore(subscribeActive, getActive, getActive);
 
   // Looking down on the map, through where the clouds would be.
@@ -2217,6 +2232,8 @@ export function Scene({
   );
 
   useFrame(({ camera, clock }) => {
+    vegetation?.update(camera, pixelAngle.value);
+
     if (cache)
       horizon?.update(
         camera.position,
@@ -2259,6 +2276,9 @@ export function Scene({
       {shown("landmarks") && (
         <Landmarks index={index} wind={conditions.wind} lights={lights} />
       )}
+      {shown("landmarks") && cache && (
+        <WaitangiPark index={index} cache={cache} vegetation={vegetation} />
+      )}
       {shown("power") && <Power index={index} />}
       {shown("events") && <Events index={index} />}
       {shown("buildings") && (
@@ -2274,9 +2294,9 @@ export function Scene({
         <Trees
           terrain={index}
           quality={mobile ? TREES_MOBILE : TREES_DESKTOP}
-          wind={conditions.wind}
         />
       )}
+      {vegetation && <primitive object={vegetation.group} />}
       {shown("shrubs") && cache && (
         <Shrubs
           terrain={index}

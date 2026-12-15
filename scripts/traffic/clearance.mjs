@@ -18,6 +18,10 @@ const { TreeIndex, bandEnd, groundOf } = load(
   "../../src/components/scene/trees/manifest.ts"
 );
 
+const { WATERFRONT_ORIGIN, WAITANGI_CROSSINGS } = load(
+  "../../src/components/scene/port/wharfPlan.ts"
+);
+
 const root = "public/roads/streets";
 const file = "public/trees/manifest.json";
 const read = async (path) => JSON.parse(await readFile(path, "utf8"));
@@ -78,6 +82,36 @@ function insert(span) {
 // can still straddle both carriageways from a narrow median.
 const terrain = new TileIndex(await read("public/terrain/manifest.json"));
 const rail = new RailNetwork(await read("public/rail/network.json"), terrain);
+
+// The LiDAR also has returns on the Taranaki jump platform footbridge,
+// the ferry vehicle deck and the canopy over the Queens Wharf promenade.
+// Centre lines in NZTM and half widths in metres (waterfrontGeometry.ts).
+for (const [e, n, y, dx, dz, half] of [
+  ...WAITANGI_CROSSINGS.map(({ from, to, width, height }) => [
+    WATERFRONT_ORIGIN[0] + from[0],
+    WATERFRONT_ORIGIN[1] + from[1],
+    height,
+    to[0] - from[0],
+    from[1] - to[1],
+    width / 2,
+  ]),
+  // The climbing net in the children’s garden also reads as a tree.
+  [1749547, 5427327, 3.4, 6, 0, 3.6],
+  [1749082, 5427559.5, 3.65, 16, -1.5, 1.7],
+  [1749249, 5428632, 2.76, 37.5, 217, 21],
+  [1748926, 5428091, 4, 33, -3.4, 10.5],
+]) {
+  insert({
+    x: e - terrain.manifest.origin[0],
+    z: terrain.manifest.origin[1] - n,
+    y,
+    dx,
+    dz,
+    dy: 0,
+    half,
+    deck: true,
+  });
+}
 
 for (const { flags, points } of rail.ways) {
   if (flags & rail.flags.tunnel) continue;

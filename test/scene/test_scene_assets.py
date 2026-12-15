@@ -41,6 +41,18 @@ class SceneAssets(unittest.TestCase):
         self.assertEqual(outlines.merge(units, terrace), {"extra": [], "confirmed": [1, 2, 3]})
         self.assertEqual(outlines.merge(units[:2], terrace)["confirmed"], [])
 
+    def test_waitangi_planting_defers_to_surveyed_crowns(self):
+        empty = (np.array([]),) * 4
+        bounds = trees.tile_bounds(33, 32)
+        park = trees.add_waitangi(*bounds, *empty)
+        self.assertEqual(len(park[0]), 25)
+        self.assertEqual(len(trees.add_waitangi(*trees.tile_bounds(34, 32), *empty)[0]), 0)
+        surveyed = tuple(np.array([v]) for v in (1749391, 5427440, 6, 2))
+        east, north, height, _ = trees.add_waitangi(*bounds, *surveyed)
+        self.assertEqual(len(east), 25)
+        self.assertEqual(height[0], 6)
+        self.assertFalse(np.any((east == 1749390) & (north == 5427440)))
+
     def test_crown_infill_respects_clearings(self):
         rng = np.random.default_rng(34)
         canopy = rng.uniform(4, 7, size=(50, 50))

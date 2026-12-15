@@ -60,6 +60,7 @@ import { useVessels } from "./useVessels";
 import { sceneNow, useSeek } from "../clock";
 import { useShore } from "./shore";
 import { hullFor } from "./hulls";
+import { withHikitia } from "./harbourShips";
 import {
   createShipModel,
   Point,
@@ -597,7 +598,7 @@ export function Vessels({
   const ships = useMemo(() => {
     if (!shore) return [];
 
-    return vessels
+    return withHikitia(vessels)
       .flatMap((vessel) => {
         const at = nztmToWorld(index.manifest, ...vessel.position);
 

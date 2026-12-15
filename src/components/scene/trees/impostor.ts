@@ -23,18 +23,39 @@ export const FRAMES = 8;
 export const FRAME = 128;
 
 /** Kinds across the atlas; the rest go below. */
-export const COLUMNS = 4;
+const COLUMNS = 4;
 
 /** The trees' places in the atlas. */
 export const TREE_LAYERS = SPECIES.length * VARIANTS;
 
-export const ROWS = Math.ceil(TREE_LAYERS / COLUMNS);
+const ROWS = Math.ceil(TREE_LAYERS / COLUMNS);
 
 /** Mip levels kept: the last has frames 4 texels across. */
 export const LEVELS = 6;
 
 /** Albedo is stored as a share of this. */
-export const ALBEDO_SCALE = 0.12;
+const ALBEDO_SCALE = 0.12;
+
+/** Cover a texel needs to be drawn at a level, as octMaterial.ts cuts it. */
+export const CUT = [0.5, 0.3];
+
+export interface AtlasLayout {
+  frameSize: number;
+  columns: number;
+  rows: number;
+  levels: number;
+  albedoScale: number;
+  cut: number[];
+}
+
+export const TREE_ATLAS: AtlasLayout = {
+  frameSize: FRAME,
+  columns: COLUMNS,
+  rows: ROWS,
+  levels: LEVELS,
+  albedoScale: ALBEDO_SCALE,
+  cut: CUT,
+};
 
 /** Samples along each side of a texel, for its edge. */
 const SAMPLES = 2;
@@ -78,10 +99,10 @@ export function frameAxes([x, y, z]: Vector, girth: number) {
 }
 
 /** Where the kind and shape numbered `layer` starts in the atlas, in frames. */
-export function atlasCorner(layer: number) {
+export function atlasCorner(layer: number, columns = COLUMNS) {
   return [
-    (layer % COLUMNS) * FRAMES,
-    Math.floor(layer / COLUMNS) * FRAMES,
+    (layer % columns) * FRAMES,
+    Math.floor(layer / columns) * FRAMES,
   ] as const;
 }
 
@@ -92,40 +113,7 @@ export function atlasCorner(layer: number) {
  */
 export function bakeAtlas() {
   const base = new Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
-  const side = FRAME * SAMPLES;
-  const depth = new Float32Array(side * side);
-  // Albedo, normal x and z a sample.
-  const seen = new Float32Array(side * side * 3);
-
-  /** A model's frames into the atlas at its layer's place. */
-  const bake = (model: TreeModel, girth: number, layer: number) => {
-    const [left, top] = atlasCorner(layer);
-    const count = model.at.length / 3;
-    const placed = new Float32Array(count * 3);
-
-    for (let j = 0; j < FRAMES; j++) {
-      for (let i = 0; i < FRAMES; i++) {
-        const toward = frameDirection(i, j);
-        const { right, up, half } = frameAxes(toward, girth);
-
-        for (let v = 0; v < count; v++) {
-          const x = model.at[v * 3];
-          // From the tree's middle, half way up it.
-          const y = model.at[v * 3 + 1] - 0.5;
-          const z = model.at[v * 3 + 2];
-          const across = x * right[0] + y * right[1] + z * right[2];
-          const upward = x * up[0] + y * up[1] + z * up[2];
-          placed[v * 3] = (across / girth) * 0.5 * side + side / 2;
-          placed[v * 3 + 1] = (upward / half) * 0.5 * side + side / 2;
-          placed[v * 3 + 2] = x * toward[0] + y * toward[1] + z * toward[2];
-        }
-
-        depth.fill(-Infinity);
-        draw(model, placed, depth, seen, side);
-        resolve(depth, seen, side, base, (left + i) * FRAME, (top + j) * FRAME);
-      }
-    }
-  };
+  const bake = frameBaker(base, TREE_ATLAS);
 
   for (let kind = 0; kind < SPECIES.length; kind++) {
     for (let variant = 0; variant < VARIANTS; variant++) {
@@ -152,8 +140,55 @@ export function bakeAtlas() {
   return levels;
 }
 
-/** Cover a texel needs to be drawn at a level, as octMaterial.ts cuts it. */
-export const CUT = [0.5, 0.3];
+/** Reuse the same projection and multisampling for smaller plant atlases. */
+export function frameBaker(
+  base: Uint8Array,
+  { frameSize: frame, columns, albedoScale }: AtlasLayout
+) {
+  const side = frame * SAMPLES;
+  const depth = new Float32Array(side * side);
+  // Albedo, normal x and z a sample.
+  const seen = new Float32Array(side * side * 3);
+
+  /** A model's frames into the atlas at its layer's place. */
+  return (model: TreeModel, girth: number, layer: number) => {
+    const [left, top] = atlasCorner(layer, columns);
+    const count = model.at.length / 3;
+    const placed = new Float32Array(count * 3);
+
+    for (let j = 0; j < FRAMES; j++) {
+      for (let i = 0; i < FRAMES; i++) {
+        const toward = frameDirection(i, j);
+        const { right, up, half } = frameAxes(toward, girth);
+
+        for (let v = 0; v < count; v++) {
+          const x = model.at[v * 3];
+          // From the tree's middle, half way up it.
+          const y = model.at[v * 3 + 1] - 0.5;
+          const z = model.at[v * 3 + 2];
+          const across = x * right[0] + y * right[1] + z * right[2];
+          const upward = x * up[0] + y * up[1] + z * up[2];
+          placed[v * 3] = (across / girth) * 0.5 * side + side / 2;
+          placed[v * 3 + 1] = (upward / half) * 0.5 * side + side / 2;
+          placed[v * 3 + 2] = x * toward[0] + y * toward[1] + z * toward[2];
+        }
+
+        depth.fill(-Infinity);
+        draw(model, placed, depth, seen, side);
+        resolve(
+          depth,
+          seen,
+          side,
+          base,
+          (left + i) * frame,
+          (top + j) * frame,
+          columns * FRAMES * frame,
+          albedoScale
+        );
+      }
+    }
+  };
+}
 
 /**
  * The model's triangles into a frame's samples, the nearest kept: the stems
@@ -179,9 +214,9 @@ function draw(
     // Edge on, or a stem's far side, which is never seen.
     if (f < solid ? area <= 1e-9 : Math.abs(area) <= 1e-9) continue;
 
-    const [au, av] = [skin[a * 3], skin[a * 3 + 1]];
-    const [bu, bv] = [skin[b * 3], skin[b * 3 + 1]];
-    const [cu, cv] = [skin[c * 3], skin[c * 3 + 1]];
+    const [au, av] = [skin[a * 3] ?? 0, skin[a * 3 + 1] ?? 0];
+    const [bu, bv] = [skin[b * 3] ?? 0, skin[b * 3 + 1] ?? 0];
+    const [cu, cv] = [skin[c * 3] ?? 0, skin[c * 3 + 1] ?? 0];
     const layer = skin[a * 3 + 2];
 
     // The picture's read at the mip level whose texels are the samples' size.
@@ -216,12 +251,16 @@ function draw(
 
         if (near <= depth[at]) continue;
 
-        const [shade, cover] = readFoliage(
-          layer,
-          wa * au + wb * bu + wc * cu,
-          wa * av + wb * bv + wc * cv,
-          level
-        );
+        // Plain double-sided blades have no bark or leaf texture.
+        const [shade, cover] =
+          skin.length === 0
+            ? [1, 1]
+            : readFoliage(
+                layer,
+                wa * au + wb * bu + wc * cu,
+                wa * av + wb * bv + wc * cv,
+                level
+              );
 
         if (cover < LEAF_CUT) continue;
 
@@ -246,12 +285,15 @@ function resolve(
   side: number,
   atlas: Uint8Array,
   left: number,
-  top: number
+  top: number,
+  width: number,
+  albedoScale: number
 ) {
+  const frame = side / SAMPLES;
   const each = 1 / (SAMPLES * SAMPLES);
 
-  for (let y = 0; y < FRAME; y++) {
-    for (let x = 0; x < FRAME; x++) {
+  for (let y = 0; y < frame; y++) {
+    for (let x = 0; x < frame; x++) {
       let cover = 0;
       let albedo = 0;
       let nx = 0;
@@ -270,8 +312,8 @@ function resolve(
         }
       }
 
-      const to = ((top + y) * ATLAS_WIDTH + left + x) * 4;
-      atlas[to] = Math.min((albedo / ALBEDO_SCALE) * 255 + 0.5, 255);
+      const to = ((top + y) * width + left + x) * 4;
+      atlas[to] = Math.min((albedo / albedoScale) * 255 + 0.5, 255);
       atlas[to + 1] = nx * 255 + 0.5;
       atlas[to + 2] = nz * 255 + 0.5;
       atlas[to + 3] = cover * 255 + 0.5;

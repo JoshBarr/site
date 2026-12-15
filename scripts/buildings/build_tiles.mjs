@@ -225,7 +225,7 @@ const SPAN_HALF = { path: 2, service: 2.5, street: 4, rail: 3 };
  * A model with this share of its roof on OpenStreetMap's bridges, and
  * `SPAN_ROOF` m² of it, `SPAN_ABOVE` m or more over the ground, is the
  * bridge's own: the Kelburn viaduct, the Aotea Quay overbridge, the
- * footbridge over the lagoon. It's all deck: its walls are cut wherever
+ * pedestrian bridges. It's all deck: its walls are cut wherever
  * its roof is `SPAN_CLEARANCE` m or more above the ground under it, whatever
  * that is (a gully, a stream, the sea), and stand where the ground comes up
  * to it, as abutments. The share's low because the ways are counted
@@ -2412,6 +2412,16 @@ async function main() {
   const beside = buildings.filter((b) => !onTrack(b, track));
   console.log(`${buildings.length - beside.length} on the cable car's track`);
   buildings = beside;
+
+  // WCC captured the jump platform as a solid column and Whairepo's
+  // footbridge as a single slab. waterfrontGeometry.ts replaces both.
+  // Filter after computing the datum and matching footprints, as above.
+  buildings = buildings.filter(
+    ({ centre: [e, n], footprint }) =>
+      footprint ||
+      (Math.hypot(e - 1749085, n - 5427560) > 3 &&
+        Math.hypot(e - 1749030, n - 5427732) > 10)
+  );
 
   // And the highways' own, the same way.
   const highways = await loadHighways();

@@ -1,3 +1,4 @@
+import type { Vessel } from "../../../lib/vessels";
 import type { Kind, Lights, ShipSpec } from "./models";
 import type { Vec } from "../models/builder";
 import {
@@ -49,7 +50,7 @@ const key = (name: string) =>
     .normalize("NFD")
     .toUpperCase()
     .replace(/[^A-Z]/g, "")
-    .replace(/^(MV|MD|MT|TUG)/, "");
+    .replace(/^(MV|MD|MT|TUG|SS(?=HIKIT))/, "");
 
 const ships = new Map(fleet.map((s) => [key(s.name), s]));
 
@@ -57,6 +58,34 @@ export function harbourShip(name: string | null) {
   const id = key(name ?? "");
 
   return ships.get(id === "HIKITEA" ? "HIKITIA" : id);
+}
+
+// Taranaki Street Wharf, from the 2025 Wellington orthophoto. The crane
+// points out of the berth. Zero is a scene-only id, never a live MMSI.
+const berthedHikitia: Vessel = {
+  mmsi: 0,
+  name: "Hikitia",
+  position: [1749086.5, 5427596],
+  heading: 354.5,
+  speed: 0,
+  type: 0,
+  dimension: null,
+  course: null,
+  time: 0,
+  trail: [],
+};
+
+/** Use the home berth between reports, leaving a live ship in its place. */
+export function withHikitia(vessels: Vessel[]) {
+  const [e, n] = berthedHikitia.position;
+
+  const occupied = vessels.some(
+    ({ name, position }) =>
+      harbourShip(name)?.name === "Hikitia" ||
+      Math.hypot(position[0] - e, position[1] - n) < 25
+  );
+
+  return occupied ? vessels : [...vessels, berthedHikitia];
 }
 
 export function straitFerry(b: ShipBuilder, s: ShipSpec, name: string): Lights {

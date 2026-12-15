@@ -1,0 +1,123 @@
+import { readFileSync } from "node:fs";
+import { MeshStandardMaterial, Raycaster, Vector3 } from "three/webgpu";
+import { describe, expect, it } from "vitest";
+import {
+  WAITANGI_CROSSINGS,
+  WATERFRONT_ORIGIN,
+} from "../../src/components/scene/port/wharfPlan";
+import { createWaterfront } from "../../src/components/scene/port/waterfrontGeometry";
+import {
+  TreeIndex,
+  clearRoads,
+  bandEnd,
+} from "../../src/components/scene/trees/manifest";
+import { planting } from "../../src/components/scene/waitangi/gardens";
+import { parkSurface } from "../../src/components/scene/waitangi/surface";
+import { createRecreation } from "../../src/components/scene/waitangi/recreation";
+
+describe("Waitangi Park", () => {
+  it("keeps the grove in the tree bands and clears both bridges and the play net", () => {
+    const index = new TreeIndex(
+      JSON.parse(readFileSync("public/trees/manifest.json", "utf8"))
+    );
+
+    const { origin, bands, roadExclusions } = index.manifest;
+
+    const x0 = WATERFRONT_ORIGIN[0] - origin[0],
+      z0 = origin[1] - WATERFRONT_ORIGIN[1];
+
+    let grove = 0;
+
+    for (const tile of index.tiles) {
+      const { minX, minZ, size, key } = tile;
+
+      if (
+        minX > x0 + 560 ||
+        minX + size < x0 + 330 ||
+        minZ > z0 + 690 ||
+        minZ + size < z0 + 520
+      )
+        continue;
+      let start = 0;
+
+      for (const [i, band] of bands.entries()) {
+        const end = bandEnd(tile.count, band);
+
+        if (start === end) continue;
+        const data = readFileSync(`public/trees/${i}/${key}.bin`);
+
+        const trees = clearRoads(
+          new Uint16Array(
+            data.buffer.slice(data.byteOffset, data.byteOffset + data.length)
+          ),
+          start,
+          roadExclusions?.[key]
+        );
+
+        for (let j = 0; j < trees.length; j += 4) {
+          const x = minX + (trees[j] * size) / 65535 - x0,
+            z = minZ + (trees[j + 1] * size) / 65535 - z0;
+
+          if (x < 330 || x > 560 || z < 520 || z > 690) continue;
+
+          // The planted grove beside the seaward end of the wetland.
+          if (x > 389 && x < 418 && z > 553 && z < 584) grove++;
+          expect(Math.hypot(x - 550, z - 673)).toBeGreaterThan(3.7);
+
+          for (const { from, to, width } of WAITANGI_CROSSINGS) {
+            const t = (x - from[0]) / (to[0] - from[0]);
+
+            if (t >= 0 && t <= 1)
+              expect(
+                Math.abs(z + from[1] + t * (to[1] - from[1]))
+              ).toBeGreaterThan(width / 2);
+          }
+        }
+
+        start = end;
+      }
+    }
+
+    expect(grove).toBe(15);
+  });
+  it("keeps walkable decks across the stream with space underneath", () => {
+    const meshes = createWaterfront(new MeshStandardMaterial()).map(
+      (p) => p.mesh
+    );
+
+    for (const { from, to, height, width } of WAITANGI_CROSSINGS) {
+      const x = (from[0] + to[0]) / 2,
+        z = -(from[1] + to[1]) / 2;
+
+      const down = new Raycaster(new Vector3(x, 10, z), new Vector3(0, -1, 0));
+      expect(down.intersectObjects(meshes)[0].point.y).toBeCloseTo(height, 1);
+
+      const through = new Raycaster(
+        new Vector3(x, 2, z - width / 2),
+        new Vector3(0, 0, 1),
+        0,
+        width
+      );
+
+      expect(through.intersectObjects(meshes)).toHaveLength(0);
+    }
+  });
+  it("fits the relief grid and keeps the centre of the field clear", () => {
+    const ground = (x: number, z: number) => 2 + x / 500 + z / 900;
+    const surface = parkSurface(ground);
+    const p = surface.getAttribute("position");
+
+    for (let i = 0; i < p.count; i += 53) {
+      expect(p.getY(i)).toBeCloseTo(ground(p.getX(i), p.getZ(i)) + 0.065);
+    }
+
+    const tufts = planting();
+    expect(tufts).toHaveLength(4298);
+    expect(
+      tufts.filter(([x, z]) => x > 410 && x < 516 && z > 615 && z < 653)
+    ).toHaveLength(0);
+    const equipment = createRecreation(ground);
+    equipment.computeBoundingSphere();
+    expect(equipment.boundingSphere!.radius).toBeLessThan(175);
+  });
+});
