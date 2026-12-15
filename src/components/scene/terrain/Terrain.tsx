@@ -49,6 +49,7 @@ import {
   vec4,
 } from "three/tsl";
 import { TERRAIN_URL, TileIndex, nztmToWorld } from "./manifest";
+import { outsidePortals } from "../tunnels/portals";
 import { VERTICAL_SCALE } from "./scale";
 import { decodeHeight, TileCache } from "./TileCache";
 import {
@@ -491,6 +492,7 @@ function createMaterial(
   // carries this position, so cover and quake markers can share it.
   const world = positionWorld.xz;
 
+  if (!switchedOff("tunnels")) material.maskNode = outsidePortals();
   material.emissiveNode = quakeGlow(world);
 
   // The footprints painted on the ground stand in for the buildings the

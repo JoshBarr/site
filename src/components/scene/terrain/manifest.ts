@@ -5,6 +5,8 @@ export const TERRAIN_URL = process.env.NEXT_PUBLIC_TERRAIN_URL ?? "/terrain";
 
 export interface TerrainManifest {
   crs: string;
+  /** Ramp underpasses in the street bake. World x, z, unscaled level and half-width. */
+  roadCuts?: [number, number, number, number][];
   origin: [number, number];
   rootSize: number;
   tileCells: number;
@@ -147,4 +149,63 @@ export async function loadManifest(): Promise<TileIndex> {
   }
 
   return new TileIndex(await response.json());
+}
+
+// The survey occasionally leaves a bridge in the bare-earth raster.
+// Clear its footprint below the lower road before the CPU and GPU share
+// these height samples. Include the apron so adjacent tiles agree.
+export function clearUnderpasses(
+  index: TileIndex,
+  tile: TileInfo,
+  heights: Uint8Array
+) {
+  const { roadCuts, apron, tileCells, encoding } = index.manifest;
+
+  if (!roadCuts?.length) return;
+
+  const size = index.tileSize(tile.level),
+    step = size / tileCells;
+
+  if (step > 4) return;
+  const [west, north] = index.tileOrigin(tile.level, tile.x, tile.y);
+
+  for (const [x, z, height, half] of roadCuts) {
+    const reach = half + step + 1;
+
+    if (
+      x + reach < west - step ||
+      x - reach > west + size + step ||
+      z + reach < north - step ||
+      z - reach > north + size + step
+    )
+      continue;
+
+    const u = (x - west) / step + apron,
+      v = (z - north) / step + apron;
+
+    const radius = reach / step;
+
+    const limit = Math.round(
+      (height + encoding.offset - 0.15) * encoding.scale
+    );
+
+    for (
+      let i = Math.max(0, Math.ceil(v - radius));
+      i <= Math.min(index.samples - 1, v + radius);
+      i++
+    ) {
+      for (
+        let j = Math.max(0, Math.ceil(u - radius));
+        j <= Math.min(index.samples - 1, u + radius);
+        j++
+      ) {
+        if ((i - v) ** 2 + (j - u) ** 2 > radius * radius) continue;
+        const k = 2 * (i * index.samples + j);
+
+        if (((heights[k] << 8) | heights[k + 1]) <= limit) continue;
+        heights[k] = limit >> 8;
+        heights[k + 1] = limit & 255;
+      }
+    }
+  }
 }

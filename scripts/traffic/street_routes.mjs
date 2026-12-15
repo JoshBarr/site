@@ -17,16 +17,26 @@ export function network(ways) {
     return nodes.get(key);
   }
 
-  function link(from, to, way, allowed) {
+  function link(from, to, way, allowed, forward) {
     const d = distance(from.p, to.p);
 
     const x = (to.p[0] - from.p[0]) / d,
       z = (to.p[1] - from.p[1]) / d;
 
-    from.arms.push({ x, z, width: way.width });
+    from.arms.push({ x, z, width: way.width, lanes: way.lanes });
 
     if (!allowed) return;
-    const edge = { from, to, way, x, z, d };
+
+    const edge = {
+      from,
+      to,
+      way,
+      x,
+      z,
+      d,
+      direction: forward !== !!way.reversed ? "forward" : "backward",
+    };
+
     from.outgoing.push(edge);
     to.incoming.push(edge);
     edges.push(edge);
@@ -37,8 +47,8 @@ export function network(ways) {
       const a = node(way.path[i - 1]),
         b = node(way.path[i]);
 
-      link(a, b, way, true);
-      link(b, a, way, !way.one);
+      link(a, b, way, true, true);
+      link(b, a, way, !way.one, false);
     }
   }
 
@@ -98,7 +108,13 @@ export function network(ways) {
 }
 
 function lane(edge, p) {
-  const offset = edge.way.one ? 0 : 1.5;
+  const n = edge.way.lanes || 1;
+
+  const offset = edge.way.one
+    ? n % 2 === 0
+      ? edge.way.width / (2 * n)
+      : 0
+    : Math.min(1.5, edge.way.width / 4);
 
   return [p[0] + offset * edge.z, p[1] - offset * edge.x];
 }
@@ -108,6 +124,9 @@ function lane(edge, p) {
 // to 1.6 m/s² and braking to 2.5 m/s².
 function drive(chain) {
   const path = [];
+  const controls = [];
+
+  let way = chain[0].way;
 
   function add(p, v) {
     const last = path.at(-1);
@@ -119,15 +138,18 @@ function drive(chain) {
       return;
     }
 
-    path.push({ p, d, v });
+    path.push({ p, d, v, way });
   }
 
   const speed = (e) => (e.way.ring ? 5 : e.way.width >= 9 ? 11 : 7);
   add(lane(chain[0], chain[0].from.p), speed(chain[0]));
 
   for (const [i, a] of chain.entries()) {
+    way = a.way;
     const b = chain[i + 1];
     const end = lane(a, a.to.p);
+
+    if (a.control) controls.push({ control: a.control, near: path.length });
 
     if (!b) {
       add(end, speed(a));
@@ -161,6 +183,71 @@ function drive(chain) {
     }
   }
 
+  // Put a knot a half-car back from each line on the rounded lane.
+  // Work backwards so inserting it doesn't change earlier knot indices.
+  for (const { control, near } of controls.reverse()) {
+    const { x, z, dx, dz, kind } = control;
+    const stop = [x - dx * 3, z - dz * 3];
+
+    let best = 9,
+      knot;
+
+    for (
+      let i = Math.max(1, near - 12);
+      i < Math.min(near + 5, path.length);
+      i++
+    ) {
+      const a = path[i - 1].p,
+        b = path[i].p;
+
+      const u = b[0] - a[0],
+        v = b[1] - a[1];
+
+      if (u * dx + v * dz <= 0) continue;
+
+      const t = Math.max(
+        0,
+        Math.min(
+          1,
+          ((stop[0] - a[0]) * u + (stop[1] - a[1]) * v) / (u * u + v * v)
+        )
+      );
+
+      const p = [a[0] + t * u, a[1] + t * v];
+      const error = distance(p, stop);
+
+      if (error < best) {
+        best = error;
+        knot = { i, p };
+      }
+    }
+
+    if (!knot) continue;
+    const { i, p } = knot;
+    let j = i;
+
+    if (distance(p, path[i - 1].p) < 0.3) j--;
+    else if (distance(p, path[i].p) >= 0.3) {
+      path[i].d = distance(path[i].p, p);
+      path.splice(i, 0, {
+        p,
+        way: path[i].way,
+        v: path[i].v,
+        d: distance(p, path[i - 1].p),
+      });
+    }
+
+    path[j].control = control;
+
+    if (kind === "give_way") path[j].v = Math.min(path[j].v, 1.8);
+
+    if (kind === "stop") path[j].v = 0.15;
+  }
+
+  return path;
+}
+
+function limitSpeeds(path) {
   for (let i = path.length - 2; i >= 0; i--) {
     const next = path[i + 1];
     path[i].v = Math.min(path[i].v, Math.sqrt(next.v ** 2 + 5 * next.d));
@@ -172,8 +259,44 @@ function drive(chain) {
 
     b.v = Math.min(b.v, Math.sqrt(a.v ** 2 + 3.2 * b.d));
   }
+}
 
-  return path;
+// Test arrival on green at normal speed. Each newly required stop changes
+// the braking profile and therefore the arrival time at subsequent lights.
+// Speeds only decrease, so at most one pass per signal plus the final pass.
+function schedule(path, start) {
+  for (;;) {
+    limitSpeeds(path);
+    let time = start;
+    let braking = false;
+
+    for (const [i, b] of path.entries()) {
+      const a = path[i - 1] ?? b;
+      time += (2 * b.d) / (a.v + b.v);
+
+      if (!b.control) continue;
+      b.wait = b.control.kind === "stop" ? 1.25 : 0;
+
+      if (b.control.kind === "traffic_signals") {
+        const light = (time + b.control.phase) % 30;
+
+        // Leave time for the front bumper to reach the line.
+        if (light >= 10) {
+          if (b.v > 0.15) {
+            b.v = 0.15;
+            braking = true;
+            break;
+          }
+
+          b.wait = 30 - light + 0.4;
+        }
+      }
+
+      time += b.wait;
+    }
+
+    if (!braking) return;
+  }
 }
 
 // Drop redundant samples on straight, steady stretches. Check every
@@ -206,7 +329,7 @@ function simplify(points) {
   return kept;
 }
 
-export async function journeys(edges, height, emit) {
+export async function journeys(edges, height, emit, overlap) {
   let seed = 45,
     vehicles = 0;
 
@@ -227,17 +350,34 @@ export async function journeys(edges, height, emit) {
       length += e.d;
       density +=
         e.d /
-        (e.way.width >= 10 ? 105 : e.way.width >= 9 ? 220 : 680) /
+        (e.way.ramp
+          ? 130
+          : e.way.width >= 10
+            ? 105
+            : e.way.width >= 9
+              ? 220
+              : 680) /
         (e.way.one ? 1 : 2);
     }
 
-    const count = Math.floor(density + random());
+    const crossing = chain.some((e) => e.way.bridge || e.way.ramp);
+    const count = Math.max(crossing ? 1 : 0, Math.floor(density + random()));
 
-    if (length < 80 || !count) continue;
-    vehicles += count;
+    if (length < (crossing ? 30 : 80) || !count) continue;
     const path = drive(chain);
+    const phase = random();
+    const signalled = path.some((b) => b.control?.kind === "traffic_signals");
+    // Signal routes repeat at the same point in the 30 s cycle. Keep
+    // the driving duration separate from the gap between departures.
+    const start = signalled ? phase * 30 : 0;
+    schedule(path, start);
     let seconds = 0;
     const samples = [];
+
+    let firstClear = -1,
+      lastClear = -1;
+
+    const gates = [];
 
     for (const [i, b] of path.entries()) {
       const a = path[i - 1] ?? b;
@@ -250,7 +390,17 @@ export async function journeys(edges, height, emit) {
 
         const v = Math.sqrt(a.v ** 2 + (b.v ** 2 - a.v ** 2) * t);
         const ms = Math.round(1000 * (seconds + (2 * b.d * t) / (a.v + v)));
-        const y = await height(x, z);
+        const y = await height(x, z, b.way);
+
+        if (
+          !b.way.ramp ||
+          !overlap ||
+          !overlap(x, z, y, b.p[0] - a.p[0], b.p[1] - a.p[1])
+        ) {
+          if (firstClear === -1 && i > 0) firstClear = samples.length;
+          lastClear = samples.length;
+        }
+
         samples.push([
           Math.round(x * 10),
           Math.round(z * 10),
@@ -261,12 +411,36 @@ export async function journeys(edges, height, emit) {
       }
 
       seconds += (2 * b.d) / (a.v + b.v);
+
+      if (b.wait) {
+        seconds += b.wait;
+        const [x, z, y] = samples.at(-1);
+        samples.push([x, z, y, Math.round(seconds * 1000), 1]);
+      }
+
+      if (b.control?.kind === "traffic_signals")
+        gates.push(Math.round(seconds * 1000), b.control.phase);
     }
 
-    emit(simplify(samples), {
-      count,
-      phase: random(),
-      period: samples.at(-1)[3],
+    const period = samples.at(-1)[3];
+    // Preserve the original departure clock and the phases of any
+    // signals. Trim only the approach shared with motorway traffic.
+    const startAt = firstClear > 1 ? firstClear : 0;
+
+    const endAt =
+      lastClear >= samples.length - 2 ? samples.length - 1 : lastClear;
+
+    if (endAt <= startAt) continue;
+    const departures = signalled ? Math.ceil(period / 30000) : count;
+    vehicles += departures;
+    emit(simplify(samples.slice(startAt, endAt + 1)), {
+      begin: startAt ? samples[startAt][3] : undefined,
+      finish: endAt < samples.length - 1 ? samples[endAt][3] : undefined,
+      count: departures,
+      phase,
+      period,
+      gates: signalled ? gates : undefined,
+      interval: signalled ? 30000 : undefined,
     });
   }
 

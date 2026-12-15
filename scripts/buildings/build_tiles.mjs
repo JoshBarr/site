@@ -1988,6 +1988,15 @@ function onHighway(b, highways) {
 
 /** Whether `b` is a highway's own structure, or a gantry over one. */
 function highwayStructure(b, highways) {
+  // WCC models Pukeahu's park deck as a building. Extruding its perimeter
+  // down to ground seals the Arras Tunnel portals. The terrain and tunnel
+  // meshes already supply the surface and lining here.
+  if (
+    b.id === 7143431 &&
+    Math.hypot(b.centre[0] - 1748802, b.centre[1] - 5426599) < 5
+  )
+    return true;
+
   const { on, over } = onHighway(b, highways);
 
   return (

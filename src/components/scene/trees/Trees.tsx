@@ -1,3 +1,4 @@
+import { useTerrainHorizon } from "../terrain/horizon";
 import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
@@ -39,10 +40,13 @@ import {
   type TreePool,
 } from "./octMaterial";
 import { TileIndex } from "../terrain/manifest";
+import { surroundings } from "../traffic/skyline";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { windVector } from "../weather";
 import {
+  groundOf,
   bandEnd,
+  clearRoads,
   loadTreeIndex,
   TREE_BYTES,
   TreeIndex,
@@ -309,6 +313,44 @@ function TreeTiles({
     [index]
   );
 
+  useEffect(() => {
+    const { encoding } = index.manifest;
+    surroundings.trees = (probe) => {
+      for (const tile of index.tiles) {
+        if (
+          tile.minX > probe.x + 140 ||
+          tile.minX + tile.size < probe.x - 140 ||
+          tile.minZ > probe.z + 140 ||
+          tile.minZ + tile.size < probe.z - 140
+        )
+          continue;
+        const data = state.resident.get(tile.key)?.data;
+
+        if (!data) continue;
+        const unit = tile.size / 65535;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const x = tile.minX + data[i] * unit,
+            z = tile.minZ + data[i + 1] * unit;
+
+          if ((x - probe.x) ** 2 + (z - probe.z) ** 2 > 140 ** 2) continue;
+          const height = (data[i + 3] >> 8) * encoding.heightStep;
+          const radius = (data[i + 3] & 255) * encoding.radiusStep;
+          probe.tree(
+            x,
+            groundOf(data[i + 2], encoding) * VERTICAL_SCALE + height,
+            z,
+            radius
+          );
+        }
+      }
+    };
+
+    return () => {
+      delete surroundings.trees;
+    };
+  }, [state, index]);
+
   useEffect(
     () =>
       addLoadingSource(
@@ -335,9 +377,12 @@ function TreeTiles({
 
   // Reuse the draw lists only after all requests and evictions settle.
   // The shadow camera can move independently of the viewer.
+  const horizon = useTerrainHorizon();
+
   const last = useMemo(
     () => ({
       settled: false,
+      horizonVersion: -1,
       focal: 0,
       projection: new Matrix4(),
       eye: new Vector3(),
@@ -381,6 +426,7 @@ function TreeTiles({
 
     if (
       last.settled &&
+      last.horizonVersion === (horizon?.version ?? 0) &&
       last.focal === focal &&
       last.full === treeFullDistance.value &&
       last.most === treeMaxDistance.value &&
@@ -434,10 +480,15 @@ function TreeTiles({
         const dx = tile.minX + tile.size / 2 - cameraPosition.x;
         const dz = tile.minZ + tile.size / 2 - cameraPosition.z;
 
+        const casts = quality.shadows && shadowFrustum.intersectsBox(box);
+
+        if (!casts && horizon?.hidesBox(box, cameraPosition)) continue;
+        const drawn = Math.min(count, loaded);
+
         draws.draw(
           entry,
-          Math.min(count, loaded),
-          quality.shadows && shadowFrustum.intersectsBox(box),
+          drawn,
+          casts,
           testCards ? (tile.maxHeight * focal) / Math.max(distance, 1) : 0,
           dx * dx + dz * dz
         );
@@ -482,6 +533,7 @@ function TreeTiles({
       !inFlight.size && !wanted.length && loadedTrees <= limits.cap;
 
     if (last.settled) {
+      last.horizonVersion = horizon?.version ?? 0;
       last.focal = focal;
       last.projection.copy(projScreen);
       last.shadow.copy(shadowFrustum);
@@ -563,7 +615,13 @@ function TreeTiles({
           (resident.get(tile.key)?.data.byteLength ?? 0) + added.byteLength,
         apply: () => {
           try {
-            place(added);
+            place(
+              clearRoads(
+                added,
+                start,
+                index.manifest.roadExclusions?.[tile.key]
+              )
+            );
           } catch (e) {
             fail(String(e));
           } finally {

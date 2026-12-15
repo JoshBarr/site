@@ -1,3 +1,4 @@
+import { useTerrainHorizon } from "../terrain/horizon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Box3, Frustum, Vector3 } from "three/webgpu";
@@ -27,6 +28,7 @@ import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
 import { createBuildingMaterial, windowLights, windowsLit } from "./material";
 import { clearModelled, setModelled } from "./modelled";
 import { PooledBuildings, PoolRange, TileDraw } from "./pool";
+import { surroundings } from "../traffic/skyline";
 import { BuildingCache, selectTiles, tileBounds, TileObjects } from "./tiles";
 import { MidCoverage } from "./midCoverage";
 
@@ -218,14 +220,51 @@ function BuildingTiles({
   );
 
   const alwaysMirrored = useMemo(() => switchedOff("mirrornight"), []);
+  const horizon = useTerrainHorizon();
   const selected = useRef<BuildingTile[]>([]);
   const visible = useRef(new Set<TileObjects>());
+
+  useEffect(() => {
+    surroundings.buildings = (probe) => {
+      for (const tile of selected.current) {
+        if (
+          tile.minX > probe.x + 260 ||
+          tile.maxX < probe.x - 260 ||
+          tile.minZ > probe.z + 260 ||
+          tile.maxZ < probe.z - 260
+        )
+          continue;
+        const entry = cache.use(tile);
+        const range = entry?.range;
+
+        if (range && pool) {
+          const { positions, indexArray } = pool.shadowBuffers(range);
+          probe.buildings(
+            positions.subarray(
+              range.vertex * 3,
+              (range.vertex + range.vertices) * 3
+            ),
+            indexArray.subarray(range.index, range.index + range.indices)
+          );
+        } else if (entry?.mesh?.geometry.index) {
+          const g = entry.mesh.geometry;
+          probe.buildings(
+            g.attributes.position.array,
+            entry.mesh.geometry.index.array
+          );
+        }
+      }
+    };
+
+    return () => {
+      delete surroundings.buildings;
+    };
+  }, [cache, pool]);
 
   // The sea's kept mirror (../ocean/keptMirror.ts) is wider than the view,
   // and the tiles past the view's sides are drawn into it alone.
   const wide = quality.reflections ? MIRROR_WIDE : 1;
   const beside = useRef(new Set<BuildingTile>());
-  const mirrorOnly = useRef(new Set<TileObjects>());
 
   /** The pooled tiles shown this frame, and how far each is: nearest first. */
   const pooled = useRef<(TileDraw & { range: PoolRange; far: number })[]>([]);
@@ -256,7 +295,6 @@ function BuildingTiles({
     const order = pooled.current;
     lightPool?.begin();
 
-    mirrorOnly.current.clear();
     order.length = 0;
 
     // Each shadow map takes the tiles in its square, in view or beside it.
@@ -301,14 +339,28 @@ function BuildingTiles({
       if (!objects) continue;
 
       const only = beside.current.has(tile);
+      const seen = !only && !horizon?.hidesBox(bounds, eye);
 
-      if (lit && objects.lightRange) lightPool?.draw(objects.lightRange, !only);
+      if (lit && objects.lightRange) lightPool?.draw(objects.lightRange, seen);
 
       // Only standalone meshes and sprites need a group per tile.
       if (objects.mesh || (lit && objects.lights)) {
         next.add(objects);
 
-        if (only) mirrorOnly.current.add(objects);
+        const { mesh, lights } = objects;
+
+        if (seen) {
+          mesh?.layers.enable(0);
+          lights?.layers.enable(0);
+        } else {
+          mesh?.layers.disable(0);
+          lights?.layers.disable(0);
+        }
+
+        if (wide > 1) {
+          if (only) mesh?.layers.disable(NEAR_SHADOW_LAYER);
+          else mesh?.layers.enable(NEAR_SHADOW_LAYER);
+        }
       }
 
       // Its place stands for it: a tile's the only one at its level there.
@@ -322,7 +374,7 @@ function BuildingTiles({
         const dz = (tile.minZ + tile.maxZ) / 2 - camera.position.z;
         order.push({
           range: objects.range,
-          seen: !only,
+          seen,
           mirrored: false,
           near: drawNear && !only && nearFrustum.intersectsBox(bounds),
           mid: drawMid && mid,
@@ -357,19 +409,6 @@ function BuildingTiles({
       else mesh?.layers.disable(REFLECTION_LAYER);
 
       if (lights) lights.visible = lit;
-
-      if (wide > 1) {
-        // Past the view's sides: in the mirror, and nowhere else.
-        const seen = !mirrorOnly.current.has(objects);
-
-        for (const layer of [0, NEAR_SHADOW_LAYER]) {
-          if (seen) mesh?.layers.enable(layer);
-          else mesh?.layers.disable(layer);
-        }
-
-        if (seen) lights?.layers.enable(0);
-        else lights?.layers.disable(0);
-      }
     }
 
     if (pool) {

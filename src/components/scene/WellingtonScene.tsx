@@ -98,9 +98,11 @@ import { Sheep } from "./sheep/Sheep";
 import { CableCar } from "./cablecar/CableCar";
 import { Buses } from "./buses/Buses";
 import { Traffic } from "./traffic/Traffic";
+import { vehicleSky } from "./traffic/vehicleSky";
 import { Signs } from "./traffic/signs/Signs";
 import { underground } from "./tunnels/bores";
-import { seeThrough } from "./tunnels/reveal";
+import { TerrainHorizon, TerrainHorizonContext } from "./terrain/horizon";
+import { cutRadius, seeThrough } from "./tunnels/reveal";
 import { Tunnels } from "./tunnels/Tunnels";
 import { AirfieldLights } from "./airport/AirfieldLights";
 import { Sky } from "./sky/Sky";
@@ -2154,6 +2156,7 @@ export function Scene({
       light.moon ? light.intensity : 0,
       conditions.cloudCover
     );
+    vehicleSky.update(sky, sun, lights, conditions.cloudCover);
   }, [sky, sun, lights, light, conditions.cloudCover]);
 
   useEffect(() => {
@@ -2197,8 +2200,32 @@ export function Scene({
   // Looking down on the map, through where the clouds would be.
   const map = useMapView();
 
+  // One set of bearings for all camera draws. Require samples at most
+  // 8 m apart and leave the view open while looking through cut terrain.
+  const horizon = useMemo(
+    () =>
+      cache && !switchedOff("horizon")
+        ? new TerrainHorizon(
+            Math.ceil(
+              Math.log2(index.tileSize(0) / index.manifest.tileCells / 8)
+            )
+          )
+        : null,
+    [index, cache]
+  );
+
+  useFrame(({ camera, clock }) => {
+    if (cache)
+      horizon?.update(
+        camera.position,
+        cache,
+        clock.elapsedTime,
+        !cutRadius.value
+      );
+  });
+
   return (
-    <>
+    <TerrainHorizonContext.Provider value={horizon}>
       <primitive object={environment.skyDome} intensity={skylight} />
       <Atmosphere rootSize={index.manifest.rootSize} conditions={conditions} />
       <Sun index={index} light={light} />
@@ -2266,7 +2293,7 @@ export function Scene({
       {shown("railway") && <Railway index={index} lights={lights} />}
       {shown("cablecar") && <CableCar index={index} lights={lights} />}
       {shown("traffic") && (
-        <Traffic index={index} lights={lights} time={time} />
+        <Traffic cache={cache} index={index} lights={lights} time={time} />
       )}
       {shown("signs") && <Signs index={index} lights={lights} />}
       {shown("tunnels") && <Tunnels index={index} />}
@@ -2320,7 +2347,7 @@ export function Scene({
         sea={sea}
         deck={deck}
       />
-    </>
+    </TerrainHorizonContext.Provider>
   );
 }
 

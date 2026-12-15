@@ -1,6 +1,16 @@
 // node scripts/traffic/build_streets.mjs from the repo root, after the
-// terrain build. © OpenStreetMap contributors, ODbL, same extract as terrain.
+// terrain, highway and building builds. © OpenStreetMap contributors, ODbL, same extract as terrain.
+import {
+  highwayOverlap,
+  subdivide,
+  profileDecks,
+  deckLevel,
+} from "./street_decks.mjs";
+import { lowerRoutes, placePiers, constrainCrossings } from "./overpasses.mjs";
+import { normal, solveGrades, stripHeight } from "./grade.mjs";
+import { controlsFor, lanesFor } from "./junctions.mjs";
 import { network, journeys } from "./street_routes.mjs";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createGroundSampler, toNztm } from "../lib/geo.mjs";
 
@@ -8,10 +18,10 @@ const { elements } = JSON.parse(
   await readFile(".cache/terrain/osm_roads.json", "utf8")
 );
 
-const {
-  groundHeight,
-  manifest: { origin },
-} = await createGroundSampler("public/terrain");
+const { groundHeight, manifest: terrain } =
+  await createGroundSampler("public/terrain");
+
+const { origin } = terrain;
 
 const widths = {
   primary: 11,
@@ -29,27 +39,71 @@ const ways = [];
 const size = 1024;
 const tiles = new Map();
 
-for (const { tags: t, geometry } of elements) {
+// The highway simulation already owns the four Mungavin ramps.
+const highwayFile = JSON.parse(
+  await readFile("public/roads/roads.json", "utf8")
+);
+
+const existing = Object.entries(highwayFile.carriageways)
+  .filter(([name]) => name.startsWith("MUNGAVIN_"))
+  .map(([, r]) => r.points);
+
+function alreadyBuilt(path) {
+  const p = path[Math.floor(path.length / 2)];
+
+  return existing.some((points) => {
+    for (let i = 0; i < points.length; i += 3)
+      if (
+        Math.hypot(
+          p[0] + origin[0] - points[i],
+          origin[1] - p[1] - points[i + 1]
+        ) < 5
+      )
+        return true;
+
+    return false;
+  });
+}
+
+for (const { id, tags: t, geometry } of elements) {
   const ring = t.junction === "roundabout";
-  const width = ring && widths[t.highway] ? 5 : widths[t.highway];
+  const ramp = t.highway.endsWith("_link");
+  const bridge = !!t.bridge && t.bridge !== "no";
+  const one = ring || ["yes", "1", "-1"].includes(t.oneway);
+  const n = Math.min(6, Number(t.lanes) || (one ? 1 : 2));
+  const widthTag = parseFloat(t.width);
+  let width = widths[t.highway];
+
+  if (ramp || (width && (bridge || t.lanes || t.width))) {
+    if (widthTag >= 3 && widthTag <= 24) width = widthTag;
+    else if (ramp || one || n >= 3) width = 3.3 * n + (ramp ? 1.1 : 0.6);
+  }
+
+  if (ring && width) width = 5;
 
   if (
     !width ||
     t.area === "yes" ||
     t.access === "private" ||
     t.tunnel === "yes" ||
-    t.bridge === "yes" ||
     t.ref?.startsWith("SH") ||
     t.name === "Mungavin Interchange"
   )
     continue;
-  const one = ring || ["yes", "1", "-1"].includes(t.oneway);
   let path = [];
 
   function flush() {
-    if (path.length > 1)
+    if (path.length > 1 && !(ramp && alreadyBuilt(path)))
       ways.push({
+        id,
+        bridge,
+        ramp,
         name: t.name,
+        reversed: t.oneway === "-1",
+        lanes:
+          (bridge || ramp) && !ring && t.lane_markings !== "no"
+            ? n
+            : lanesFor(t, one, width),
         ring,
         width,
         one,
@@ -72,17 +126,25 @@ function distance(a, b) {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
 }
 
+// Canonical order also fixes the order of route choices and seeded departures.
+ways.sort((a, b) => a.id - b.id);
+
 const { nodes, edges } = network(ways);
 
 function tileAt(x, z) {
   const key = Math.floor(x / size) + "_" + Math.floor(z / size);
 
-  if (!tiles.has(key)) tiles.set(key, { roads: [], tracks: [], corners: [] });
+  if (!tiles.has(key))
+    tiles.set(key, { roads: [], tracks: [], corners: [], controls: [] });
 
   return tiles.get(key);
 }
 
-async function height(x, z) {
+async function height(x, z, way) {
+  if (way?.sections) return stripHeight(way, x, z);
+  const deck = deckLevel(way, x, z);
+
+  if (deck !== undefined) return deck;
   const y = await groundHeight(origin[0] + x, origin[1] - z);
 
   if (!Number.isFinite(y)) throw new Error("Missing terrain");
@@ -90,69 +152,50 @@ async function height(x, z) {
   return y;
 }
 
-// Round the inside corners of intersecting strips. A quadratic fillet
-// joins the kerbs at tangents, with each vertex draped over the DEM.
-for (const { p, arms, radius } of nodes.values()) {
-  if (!radius) continue;
-  arms.sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x));
-
-  for (const [i, a] of arms.entries()) {
-    const b = arms[(i + 1) % arms.length];
-    const cross = a.x * b.z - b.x * a.z;
-    const dot = a.x * b.x + a.z * b.z;
-
-    if (cross < 0.48) continue;
-
-    const u = (b.width + a.width * dot) / (2 * cross),
-      v = (a.width + b.width * dot) / (2 * cross);
-
-    if (Math.min(u, v) < 0 || Math.max(u, v) > 10) continue;
-
-    const x = p[0] + a.x * u - (a.z * a.width) / 2,
-      z = p[1] + a.z * u + (a.x * a.width) / 2;
-
-    const corner = [];
-
-    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
-      const east = x + 2.5 * (a.x * (1 - t) ** 2 + b.x * t * t);
-      const south = z + 2.5 * (a.z * (1 - t) ** 2 + b.z * t * t);
-      corner.push(
-        Math.round(east * 10),
-        Math.round(south * 10),
-        Math.round((await height(east, south)) * 100)
-      );
-    }
-
-    tileAt(...p).corners.push([
-      Math.round(p[0] * 10),
-      Math.round(p[1] * 10),
-      Math.round((await height(...p)) * 100),
-      ...corner,
-    ]);
-  }
-}
+const near = await lowerRoutes(terrain, highwayFile);
+const { cuts } = await profileDecks(ways, nodes, height, near);
+const overlap = await highwayOverlap(highwayFile, terrain, height, cuts);
 
 let segments = 0,
   total = 0,
   refined = 0;
 
-for (const { width, one, path } of ways) {
-  const points = [path[0]];
+for (const way of ways) {
+  const { width, lanes, path } = way;
+  const points = way.profile?.map((a) => a.p) ?? subdivide(path);
 
-  for (let i = 1; i < path.length; i++) {
-    const a = path[i - 1],
-      b = path[i],
-      length = distance(a, b);
+  const length = path
+    .slice(1)
+    .reduce((sum, p, i) => sum + distance(p, path[i]), 0);
 
-    total += length;
-    const steps = Math.ceil(length / 5);
+  total += length;
+  way.lengthDm = Math.round(length * 10);
 
-    for (let j = 1; j <= steps; j++)
-      points.push(
-        j === steps ? b : a.map((v, k) => v + ((b[k] - v) * j) / steps)
-      );
+  // Adjacent ways with different lane counts share a cross section at
+  // their seam. Taper the wider strip into it over the last 25 metres.
+  function join(p) {
+    const arms = nodes.get(String(p)).arms;
+
+    if (arms.length !== 2) return { width, lanes };
+
+    return {
+      width: Math.min(...arms.map((a) => a.width)),
+      lanes: Math.min(...arms.map((a) => a.lanes || lanes)),
+    };
   }
 
+  const start = join(path[0]),
+    end = join(path.at(-1));
+
+  const taper = Math.min(25, length / 2);
+
+  const blend = (s, field, full) =>
+    full -
+    (full - start[field]) * Math.max(0, 1 - s / taper) -
+    (full - end[field]) * Math.max(0, 1 - (length - s) / taper);
+
+  const divides = lanes > 0 && (start.lanes !== lanes || end.lanes !== lanes);
+  const under = way.profile?.some((a) => a.cut);
   // Each cross-section carries the centre and two independently sampled
   // kerb heights. Store decimetres horizontally and centimetres vertically.
   const sections = [];
@@ -162,23 +205,34 @@ for (const { width, one, path } of ways) {
   async function sample(x, z, dx, dz, s) {
     const levels = [];
 
-    for (const side of [-1, 0, 1])
-      levels.push(await height(x + side * dx, z + side * dz));
+    const deck = deckLevel(way, x, z);
 
-    return { x, z, dx, dz, s, levels };
+    const cut =
+      under && way.profile.some((a) => a.cut && distance([x, z], a.p) < 3);
+
+    for (const side of [-1, 0, 1]) {
+      const ground = await height(x + side * dx, z + side * dz);
+      levels.push(
+        deck === undefined ? ground : cut ? deck : Math.max(deck, ground)
+      );
+    }
+
+    return { x, z, dx, dz, s, levels, raised: deck !== undefined };
   }
 
   for (const [i, p] of points.entries()) {
     const a = points[Math.max(i - 1, 0)],
       b = points[Math.min(i + 1, points.length - 1)];
 
-    const r = width / 2 / (distance(a, b) || 1);
-
     if (i) along += distance(a, p);
-    const radius = nodes.get(String(p))?.radius;
+    const w = blend(along, "width", width);
+    const node = nodes.get(String(p));
+    const radius = node?.radius;
 
     if (radius) gaps.push([along, radius]);
-    const row = await sample(...p, (b[1] - a[1]) * r, (a[0] - b[0]) * r, along);
+    const [dx, dz] = normal(node, a, b, w / 2);
+    const row = await sample(...p, dx, dz, along);
+    row.node = node;
     const prev = sections.at(-1);
 
     // Subdivide only where a chord cuts through a crest or floats over
@@ -205,7 +259,117 @@ for (const { width, one, path } of ways) {
     sections.push(row);
   }
 
+  way.sections = sections;
+  way.gaps = gaps;
+
+  if (divides)
+    for (const row of sections)
+      row.count = Math.round(blend(row.s, "lanes", lanes) * 100) / 100;
+}
+
+constrainCrossings(ways, near);
+
+solveGrades(ways);
+
+// Preserve graph identity through rounding. Two roads crossing at the
+// same pixel need not be joined. Only record vertices shared by strips.
+let serial = 0;
+
+for (const node of nodes.values()) {
+  if (node.arms.length > 2) node.join = ++serial;
+}
+
+for (const { sections } of ways) {
+  for (const { node } of [sections[0], sections.at(-1)]) {
+    if (node.arms.length === 2) node.join ??= ++serial;
+  }
+}
+
+const mapped = new Map();
+
+for (const [lon, lat, kind, direction] of JSON.parse(
+  await readFile("scripts/traffic/controls.json", "utf8")
+)) {
+  const [e, n] = toNztm(lat, lon);
+  mapped.set(String([e - origin[0], origin[1] - n]), { kind, direction });
+}
+
+const controls = controlsFor(nodes, mapped);
+
+for (const { kind, x, z, dx, dz, width, one, phase, way } of controls) {
+  const half = width / 2;
+  const side = one ? 0 : half / 2;
+
+  const east = x + dz * side,
+    south = z - dx * side;
+
+  tileAt(east, south).controls.push([
+    Math.round(east * 10),
+    Math.round(south * 10),
+    Math.round(100 * (await height(east, south, way))),
+    Math.round(Math.atan2(dx, dz) * 10000),
+    one ? width : half,
+    kind === "give_way" ? 0 : kind === "stop" ? 1 : 2,
+    phase,
+  ]);
+}
+
+for (const kind of ["give_way", "stop", "traffic_signals"])
+  console.log(kind, controls.filter((c) => c.kind === kind).length);
+
+// Round the inside corners of intersecting strips. A quadratic fillet
+// joins the kerbs at tangents, on the fitted junction plane.
+for (const { p, arms, radius, station } of nodes.values()) {
+  if (!radius) continue;
+  const [u0, v0] = station.plane;
+  const level = (x, z) => station.h + (x - p[0]) * u0 + (z - p[1]) * v0;
+
+  arms.sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x));
+
+  for (const [i, a] of arms.entries()) {
+    const b = arms[(i + 1) % arms.length];
+    const cross = a.x * b.z - b.x * a.z;
+    const dot = a.x * b.x + a.z * b.z;
+
+    if (cross < 0.48) continue;
+
+    const u = (b.width + a.width * dot) / (2 * cross),
+      v = (a.width + b.width * dot) / (2 * cross);
+
+    if (Math.min(u, v) < 0 || Math.max(u, v) > 10) continue;
+
+    const x = p[0] + a.x * u - (a.z * a.width) / 2,
+      z = p[1] + a.z * u + (a.x * a.width) / 2;
+
+    const corner = [];
+
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+      const east = x + 2.5 * (a.x * (1 - t) ** 2 + b.x * t * t);
+      const south = z + 2.5 * (a.z * (1 - t) ** 2 + b.z * t * t);
+      corner.push(
+        Math.round(east * 10),
+        Math.round(south * 10),
+        Math.round(level(east, south) * 100)
+      );
+    }
+
+    tileAt(...p).corners.push([
+      Math.round(p[0] * 10),
+      Math.round(p[1] * 10),
+      Math.round(station.h * 100),
+      ...corner,
+    ]);
+  }
+}
+
+placePiers(ways, near);
+
+for (const way of ways) {
+  const { id, lanes, sections, bridge, ramp, gaps } = way;
   let last, part;
+
+  const deck =
+    bridge || (ramp && way.profile?.some((a) => a.floor > a.ground + 1));
 
   for (let i = 1; i < sections.length; i++) {
     const a = sections[i - 1],
@@ -214,14 +378,45 @@ for (const { width, one, path } of ways) {
     const tile = tileAt(a.x, a.z);
 
     if (tile !== last) {
-      part = { paint: width >= 9 && !one, rows: [] };
+      part = {
+        id,
+        deck: deck || undefined,
+        bridge: bridge || undefined,
+        ramp: ramp || undefined,
+        counts: a.count !== undefined ? [] : undefined,
+        paint: lanes > 0,
+        lanes,
+        rows: [],
+      };
       tile.roads.push(part);
       last = tile;
     }
 
     for (const row of part.rows.length ? [b] : [a, b]) {
       const { x, z, dx, dz, levels, s } = row;
-      const gap = gaps.some(([at, r]) => Math.abs(at - s) < r);
+
+      const gap =
+        gaps.some(([at, r]) => Math.abs(at - s) < r) ||
+        (ramp && overlap(x, z, levels[1], -dz, dx));
+
+      const k = part.rows.length / 9;
+
+      if (row.pier !== undefined && (k > 0 || row === sections[0]))
+        (part.piers ??= []).push(k, row.pier);
+
+      if (row.node?.join) (part.joins ??= []).push(k, row.node.join);
+
+      if (!deck) {
+        const drop = Math.max(
+          levels[0] - row.ground[0],
+          levels[2] - row.ground[2]
+        );
+
+        if (drop > 0.25)
+          (part.fill ??= []).push(k, Math.ceil((drop + 0.35) * 10));
+      }
+
+      part.counts?.push(row.count);
       part.rows.push(
         ...[x, z, dx, dz].map((v) => Math.round(v * 10)),
         ...levels.map((v) => Math.round(v * 100)),
@@ -236,22 +431,27 @@ for (const { width, one, path } of ways) {
 
 console.log(refined, "extra cross-sections");
 
-await journeys(edges, height, (samples, info) => {
-  let last, track;
+await journeys(
+  edges,
+  height,
+  (samples, info) => {
+    let last, track;
 
-  for (let i = 1; i < samples.length; i++) {
-    const a = samples[i - 1];
-    const tile = tileAt(a[0] / 10, a[1] / 10);
+    for (let i = 1; i < samples.length; i++) {
+      const a = samples[i - 1];
+      const tile = tileAt(a[0] / 10, a[1] / 10);
 
-    if (tile !== last) {
-      track = { ...info, points: [...a] };
-      tile.tracks.push(track);
-      last = tile;
+      if (tile !== last) {
+        track = { ...info, points: [...a] };
+        tile.tracks.push(track);
+        last = tile;
+      }
+
+      track.points.push(...samples[i]);
     }
-
-    track.points.push(...samples[i]);
-  }
-});
+  },
+  overlap
+);
 
 const out = "public/roads/streets";
 
@@ -263,7 +463,9 @@ for (const [key, parts] of tiles) {
   let min = Infinity,
     max = -Infinity;
 
-  for (const { rows } of parts.roads) {
+  for (const { rows, piers = [] } of parts.roads) {
+    for (let k = 1; k < piers.length; k += 2) min = Math.min(min, piers[k]);
+
     for (let i = 4; i < rows.length; i += 9) {
       min = Math.min(min, rows[i], rows[i + 1], rows[i + 2]);
       max = Math.max(max, rows[i], rows[i + 1], rows[i + 2]);
@@ -275,6 +477,11 @@ for (const [key, parts] of tiles) {
       min = Math.min(min, points[i]);
       max = Math.max(max, points[i]);
     }
+  }
+
+  for (const c of parts.controls) {
+    min = Math.min(min, c[2]);
+    max = Math.max(max, c[2] + 500);
   }
 
   for (const corner of parts.corners) {
@@ -292,9 +499,20 @@ for (const [key, parts] of tiles) {
   await writeFile(out + "/" + key + ".json", JSON.stringify(parts));
 }
 
+// Independent of tile ownership and subdivisions. Detect lost ways
+// and missing ends, including a whole tile disappearing from the index.
+const source = createHash("sha256")
+  .update(JSON.stringify(ways.map((w) => [w.id, w.lengthDm])))
+  .digest("hex");
+
 await writeFile(
   out + "/manifest.json",
-  JSON.stringify({ size, tiles: manifest })
+  JSON.stringify({
+    size,
+    source,
+    bridges: ways.flatMap((w) => (w.bridge ? [w.id] : [])),
+    tiles: manifest,
+  })
 );
 
 console.log(
@@ -307,3 +525,7 @@ console.log(
   tiles.size,
   "tiles"
 );
+
+terrain.roadCuts = cuts;
+
+await writeFile("public/terrain/manifest.json", JSON.stringify(terrain));

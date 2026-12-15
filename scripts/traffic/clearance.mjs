@@ -1,0 +1,201 @@
+// Keep the original LiDAR tiles intact. The tree manifest lists the indices
+// whose trunks or crowns intersect a bridge, ramp, track or highway.
+import { readFile, writeFile } from "node:fs/promises";
+import { createJiti } from "jiti";
+import { isDeepStrictEqual } from "node:util";
+
+const load = createJiti(import.meta.url);
+const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
+
+const { RailNetwork, RAIL_TOP } = load(
+  "../../src/components/scene/trains/network.ts"
+);
+
+const { Roads } = load("../../src/components/scene/traffic/roads.ts");
+const { TileIndex } = load("../../src/components/scene/terrain/manifest.ts");
+
+const { TreeIndex, bandEnd, groundOf } = load(
+  "../../src/components/scene/trees/manifest.ts"
+);
+
+const root = "public/roads/streets";
+const file = "public/trees/manifest.json";
+const read = async (path) => JSON.parse(await readFile(path, "utf8"));
+const manifest = await read(file);
+const index = new TreeIndex(manifest);
+const { encoding, bands } = manifest;
+const bins = new Map();
+const cell = (x) => Math.floor(x / 32);
+const key = (x, z) => x + 65536 * z;
+
+for (const [tx, tz] of (await read(root + "/manifest.json")).tiles) {
+  const { roads } = await read(`${root}/${tx}_${tz}.json`);
+
+  for (const { rows: r, bridge, ramp, deck } of roads) {
+    if (!bridge && !ramp) continue;
+
+    for (let j = 9; j < r.length; j += 9) {
+      const i = j - 9;
+
+      const x = r[i] / 10,
+        z = r[i + 1] / 10,
+        y = (r[i + 5] / 100) * VERTICAL_SCALE;
+
+      const dx = r[j] / 10 - x,
+        dz = r[j + 1] / 10 - z,
+        dy = (r[j + 5] / 100) * VERTICAL_SCALE - y;
+
+      const half = Math.hypot(r[i + 2], r[i + 3]) / 10;
+      // A lidar return on a raised deck can be classified as a
+      // shorter tree growing directly underneath it.
+      insert({ x, y, z, dx, dy, dz, half, deck });
+    }
+  }
+}
+
+function insert(span) {
+  const { x, z, dx, dz, half } = span;
+  const pad = half + 3;
+
+  for (
+    let a = cell(Math.min(x, x + dx) - pad);
+    a <= cell(Math.max(x, x + dx) + pad);
+    a++
+  )
+    for (
+      let b = cell(Math.min(z, z + dz) - pad);
+      b <= cell(Math.max(z, z + dz) + pad);
+      b++
+    ) {
+      const k = key(a, b);
+
+      if (!bins.has(k)) bins.set(k, []);
+      bins.get(k).push(span);
+    }
+}
+
+// The tree bake already excludes trunks on the highway. A tall canopy
+// can still straddle both carriageways from a narrow median.
+const terrain = new TileIndex(await read("public/terrain/manifest.json"));
+const rail = new RailNetwork(await read("public/rail/network.json"), terrain);
+
+for (const { flags, points } of rail.ways) {
+  if (flags & rail.flags.tunnel) continue;
+
+  for (let i = 1; i < points.length; i++) {
+    const [x, y, z] = rail.point(points[i - 1]);
+    const [X, Y, Z] = rail.point(points[i]);
+    insert({ x, y: y + RAIL_TOP, z, dx: X - x, dy: Y - y, dz: Z - z, half: 2 });
+  }
+}
+
+const highways = new Roads(await read("public/roads/roads.json"), terrain);
+
+for (const r of highways.carriageways) {
+  for (let i = 1; i < r.count; i++) {
+    if (r.flags[i - 1] & highways.flags.tunnel) continue;
+
+    const x = r.x[i - 1],
+      y = r.y[i - 1],
+      z = r.z[i - 1];
+
+    const half = (r.total[i - 1] * r.laneWidth[i - 1]) / 2;
+    insert({ x, y, z, dx: r.x[i] - x, dy: r.y[i] - y, dz: r.z[i] - z, half });
+  }
+}
+
+function clips(x, z, ground, top, radius) {
+  const spans = bins.get(key(cell(x), cell(z)));
+
+  if (!spans) return false;
+
+  for (const s of spans) {
+    const u = x - s.x,
+      v = z - s.z;
+
+    const t = Math.max(
+      0,
+      Math.min(1, (u * s.dx + v * s.dz) / (s.dx ** 2 + s.dz ** 2))
+    );
+
+    const y = s.y + s.dy * t;
+
+    // Compare with an unexaggerated deck-to-ground distance since
+    // tree heights themselves don't include the terrain scale.
+    const underside = s.deck
+      ? ground + (y - ground) / VERTICAL_SCALE - 1.5
+      : y - 0.5;
+
+    if (top < underside || ground > y + 4.5) continue;
+    const reach = s.half + Math.min(radius * 0.6, 2.5);
+
+    if ((u - s.dx * t) ** 2 + (v - s.dz * t) ** 2 < reach ** 2) return true;
+  }
+
+  return false;
+}
+
+const excluded = {};
+let total = 0;
+
+for (const tile of index.tiles) {
+  const { minX, minZ, size, count } = tile;
+  let nearby = false;
+
+  for (let x = cell(minX); x <= cell(minX + size) && !nearby; x++)
+    for (let z = cell(minZ); z <= cell(minZ + size); z++)
+      if (bins.has(key(x, z))) {
+        nearby = true;
+        break;
+      }
+
+  if (!nearby) continue;
+  let start = 0;
+
+  for (const [i, band] of bands.entries()) {
+    const end = bandEnd(count, band);
+
+    if (end === start) continue;
+    const bytes = await readFile(`public/trees/${i}/${tile.key}.bin`);
+
+    if (bytes.length !== 8 * (end - start))
+      throw new Error("Bad tree count for " + tile.key);
+
+    for (let j = 0; j < bytes.length; j += 8) {
+      const x = minX + (bytes.readUInt16LE(j) * size) / 65535;
+      const z = minZ + (bytes.readUInt16LE(j + 2) * size) / 65535;
+      const y = groundOf(bytes.readUInt16LE(j + 4), encoding) * VERTICAL_SCALE;
+
+      if (
+        clips(
+          x,
+          z,
+          y,
+          y + bytes[j + 7] * encoding.heightStep,
+          bytes[j + 6] * encoding.radiusStep
+        )
+      ) {
+        (excluded[tile.key] ??= []).push(start + j / 8);
+        total++;
+      }
+    }
+
+    start = end;
+  }
+}
+
+console.log(
+  total,
+  "tree exclusions across",
+  Object.keys(excluded).length,
+  "tiles"
+);
+
+if (process.argv.includes("--write")) {
+  manifest.roadExclusions = excluded;
+  await writeFile(file, JSON.stringify(manifest));
+} else if (!isDeepStrictEqual(manifest.roadExclusions, excluded)) {
+  throw new Error(
+    "Tree clearance changed. Run node scripts/traffic/clearance.mjs --write"
+  );
+}

@@ -15,6 +15,14 @@ const TOWN_LANE = 3.2;
 /** The road's surface, above the smoothed ground it's laid on, m. */
 const ROAD_TOP = 0.25;
 
+// Shared by the highway mesh and the offline street clearance checks.
+export const HIGHWAY_DECK = 1.4;
+export const HIGHWAY_SKIRT = 1.2;
+
+/** A lane change this near an OSM join or exit belongs to the junction. */
+export const AT_JUNCTION = 40;
+const TAPER = 45;
+
 interface CarriagewayFile {
   road: string;
   points: number[];
@@ -79,6 +87,10 @@ export class Carriageway {
   /** Speed limit, m/s. */
   readonly limit: Float32Array;
   readonly laneWidth: Float32Array;
+  /** Physical cross section. A lane can be part-way through a taper. */
+  readonly pavedLanes: Float32Array;
+  private readonly kerb: Float32Array;
+  private readonly leftTaper: Uint8Array;
   /** The most lanes it has anywhere. */
   readonly maxLanes: number;
   /** Where other roads meet it: how far along, and joins/leaves bits. */
@@ -167,6 +179,102 @@ export class Carriageway {
     this.junctions = file.junctions.map(([s, kind]) => ({ s, kind }));
     this.links = file.links.map(([a, b, k]) => [a, b, roads.links[k]]);
     this.legs = file.legs.map(([a, b, k]) => [a, b, roads.legs[k]]);
+    this.pavedLanes = new Float32Array(this.lanes);
+    this.leftTaper = new Uint8Array(count);
+    this.kerb = Float32Array.from(
+      this.total,
+      (n, i) => (-n * this.laneWidth[i]) / 2
+    );
+    this.transitions(roads);
+  }
+
+  private transitions({ flags, junction }: RoadsFile) {
+    const shared = (i: number) => !!(this.flags[i] & flags.twoWay);
+    const tunnel = (i: number) => !!(this.flags[i] & flags.tunnel);
+
+    for (let i = 1; i < this.count - 1; i++) {
+      const delta = this.lanes[i] - this.lanes[i - 1];
+      const split = shared(i - 1) !== shared(i);
+
+      if (tunnel(i - 1) !== tunnel(i)) {
+        // The bare DEM often drops abruptly at the mouth of a cutting.
+        // Ease the exposed approach down from the surveyed bore floor.
+        const step = tunnel(i) ? -1 : 1;
+
+        for (let k = i + step; k >= 0 && k < this.count; k += step) {
+          const d = Math.abs(this.s[k] - this.s[i]);
+
+          if (d > TAPER || tunnel(k)) break;
+          this.y[k] = Math.max(this.y[k], this.y[i] - d * 0.095);
+        }
+      }
+
+      if (!delta && !split) continue;
+      const kind = delta < 0 ? junction.leaves : junction.joins;
+
+      const left = this.junctions.some(
+        (j) => Math.abs(j.s - this.s[i]) < AT_JUNCTION && (j.kind & kind) !== 0
+      );
+
+      this.leftTaper[i] = Number(left);
+
+      if (split) {
+        // OSM collapses two centrelines into one node. Both halves
+        // must use the shared tangent and the same dividing line there.
+        const step = shared(i) ? -1 : 1;
+
+        const a = step > 0 ? i - 1 : i,
+          b = a + 1;
+
+        const d = this.s[b] - this.s[a] || 1;
+        this.rightX[i] = (this.z[a] - this.z[b]) / d;
+        this.rightZ[i] = (this.x[b] - this.x[a]) / d;
+
+        const offset =
+          (-(this.total[a] - this.lanes[a]) * this.laneWidth[a]) / 2;
+
+        for (
+          let k = step > 0 ? i : i - 1;
+          k >= 0 && k < this.count && !shared(k);
+          k += step
+        ) {
+          const t = Math.abs(this.s[k] - this.s[i]) / TAPER;
+
+          if (t >= 1) break;
+          this.kerb[k] += offset * (1 - t) * (1 - t);
+        }
+      }
+
+      if (!delta || split || shared(i)) continue;
+      // On the wider side of a lane change shrink the outside lane
+      // towards the join. Count from the right on left exits and entries.
+      const step = delta > 0 ? 1 : -1;
+      const wide = delta > 0 ? i : i - 1;
+
+      for (
+        let k = wide;
+        k >= 0 &&
+        k < this.count &&
+        this.lanes[k] === this.lanes[wide] &&
+        !shared(k);
+        k += step
+      ) {
+        const t = Math.abs(this.s[k] - this.s[i]) / TAPER;
+
+        if (t >= 1) break;
+        const lanes = this.lanes[k] - Math.abs(delta) * (1 - t);
+
+        if (lanes >= this.pavedLanes[k]) continue;
+        this.pavedLanes[k] = lanes;
+        this.kerb[k] = (-lanes * this.laneWidth[k]) / 2;
+        this.leftTaper[k] = Number(left);
+      }
+    }
+  }
+
+  /** A lane joining or leaving at the kerb renumbers continuing lanes. */
+  joinsLeft(i: number) {
+    return !!this.leftTaper[i];
   }
 
   /**
@@ -225,12 +333,15 @@ export class Carriageway {
 
   /** Across from the road's line to the kerb edge of this way's lanes, m. */
   kerbAt(i: number) {
-    return (-this.total[i] * this.laneWidth[i]) / 2;
+    return this.kerb[i];
   }
 
   /** Across from the road's line to the middle of `lane` (0 at the kerb). */
   laneCentre(i: number, lane: number) {
-    return this.kerbAt(i) + (lane + 0.5) * this.laneWidth[i];
+    const shift = this.joinsLeft(i) ? this.lanes[i] - this.pavedLanes[i] : 0;
+    const at = Math.max(0, Math.min(lane - shift, this.pavedLanes[i] - 1));
+
+    return this.kerbAt(i) + (at + 0.5) * this.laneWidth[i];
   }
 }
 
@@ -345,7 +456,7 @@ export class Roads {
 
       if (Math.abs(y - surface) > ON_SURFACE) continue;
       const kerb = c.kerbAt(i);
-      const width = c.lanes[i] * c.laneWidth[i];
+      const width = c.pavedLanes[i] * c.laneWidth[i];
 
       if (lateral < kerb - 1 || lateral > kerb + width + 1) continue;
       const off = Math.abs(lateral - kerb - width / 2);

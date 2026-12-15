@@ -2,13 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   AdditiveBlending,
-  BufferGeometry,
   Color,
   DoubleSide,
   Frustum,
   InstancedBufferAttribute,
   Matrix4,
-  Mesh,
   MeshStandardNodeMaterial,
   Sphere,
   Sprite,
@@ -24,44 +22,42 @@ import {
   float,
   instancedBufferAttribute,
   max,
-  min,
   mix,
-  positionGeometry,
-  pow,
   select,
   sin,
   smoothstep,
   sqrt,
   vec3,
 } from "three/tsl";
+import type { TileCache } from "../terrain/TileCache";
 import { TileIndex } from "../terrain/manifest";
 import { pixelAngle } from "../landmarks/common";
 import { hazeTransmittance } from "../haze";
 import { nearShadowFrustum } from "../landmarks/nearShadow";
-import { LIVE_SHADOWS, NEAR_SHADOW_LAYER } from "../environment";
-import { liveRegion, requestLiveShadow } from "../landmarks/liveShadow";
-import { liveInstances } from "../models/moving";
+import { NEAR_SHADOW_LAYER } from "../environment";
+import { vehicleSky } from "./vehicleSky";
+import { vehicleLod } from "./vehicleLod";
 import { send } from "../upload";
 import { GeometryPool, PoolPiece, viewFrustum } from "../geometryPool";
 import { canMultiDraw } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { distantDim, lampGlow, rowShare } from "../lamps";
-import {
-  ASPHALT,
-  BODY,
-  BOX,
-  createCarGeometry,
-  createRoadChunks,
-  createTruckGeometry,
-  GLASS,
-} from "./geometry";
-import { StreetTiles, placeCars } from "./streets";
+import { ASPHALT, createRoadChunks } from "./geometry";
+import { streetBuses } from "./streetQueue";
+import { StreetTiles, StreetOdometers, placeCars } from "./streets";
 import { roadColor } from "./markings";
-import { loadRoads, Place, Roads } from "./roads";
+import { loadRoads, Place, Roads, Carriageway } from "./roads";
 import { highways } from "./shared";
-import { seenUnderground } from "../tunnels/reveal";
-import { Drawn, Pace, Traffic as TrafficSim } from "./sim";
+import {
+  DISTANT_TRAFFIC,
+  NEAR_TRAFFIC,
+  Drawn,
+  Pace,
+  placeBumpers,
+  Traffic as TrafficSim,
+} from "./sim";
 import { overrideFromUrl } from "./speeds";
+import { useTerrainHorizon } from "../terrain/horizon";
 import { markSeen, stretchBounds } from "./stretches";
 import { switchedOff } from "../stats";
 import { useHolidays } from "./useHolidays";
@@ -123,6 +119,7 @@ const NEAR_SHADOW = 1;
  * it, so the decks are drawn into the near shadow map too.
  */
 function Surfaces({ roads }: { roads: Roads }) {
+  const horizon = useTerrainHorizon();
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
 
@@ -202,11 +199,19 @@ function Surfaces({ roads }: { roads: Roads }) {
         } else if (distance < ROAD_RANGE) {
           const { ground, decks } = chunk;
 
-          if (ground && roadView.intersectsBox(ground.box)) {
+          if (
+            ground &&
+            roadView.intersectsBox(ground.box) &&
+            !horizon?.hidesBox(ground.box, eye)
+          ) {
             pool.draw(ground, SEEN);
           }
 
-          if (decks && roadView.intersectsBox(decks.box)) {
+          if (
+            decks &&
+            roadView.intersectsBox(decks.box) &&
+            !horizon?.hidesBox(decks.box, eye)
+          ) {
             pool.draw(decks, SEEN);
           }
 
@@ -237,21 +242,14 @@ function Surfaces({ roads }: { roads: Roads }) {
 const roadView = new Frustum();
 const roadShadow = new Frustum();
 
-/**
- * One kind of vehicle, drawn from per-vehicle attributes: where it is and
- * which way it faces, its size and paint, and how bright its lights are.
- */
-function createFleet(
-  geometry: BufferGeometry,
-  capacity: number,
-  hills = false
-) {
+// Local streets and highways share mesh batches and lamp draws.
+function createFleet(capacity: number) {
+  const lod = vehicleLod(capacity);
+  const models = new Uint8Array(capacity);
+  const bank = new Float32Array(capacity);
+  const travel = new Float32Array(capacity);
   const grade = new InstancedBufferAttribute(new Float32Array(capacity), 1);
-
-  const slope = hills
-    ? instancedBufferAttribute<"float">(grade, "float")
-    : float(0);
-
+  const slope = instancedBufferAttribute<"float">(grade, "float");
   const place = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
   const shape = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
   const glow = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
@@ -272,51 +270,6 @@ function createFleet(
     1,
     MAX_GROW
   );
-
-  const material = new MeshStandardNodeMaterial({
-    roughness: 0.4,
-    metalness: 0.15,
-    flatShading: true,
-    side: DoubleSide,
-  });
-
-  const local = positionGeometry.mul(vec3(size.y, size.z, size.x)).mul(grow);
-  const c = cos(heading);
-  const s = sin(heading);
-  material.positionNode = vec3(
-    local.x.mul(c).add(local.z.mul(s)),
-    local.y.add(local.z.mul(slope)),
-    local.z.mul(c).sub(local.x.mul(s))
-  ).add(centre);
-  const part = attribute<"float">("part", "float");
-
-  const isPart = (p: number) =>
-    part.greaterThan(p - 0.5).and(part.lessThan(p + 0.5));
-
-  const paint = pow(size.w, 2.2);
-  material.colorNode = select(
-    isPart(BODY),
-    vec3(paint),
-    select(
-      isPart(BOX),
-      vec3(min(paint.mul(1.1), 1)),
-      select(isPart(GLASS), vec3(0.03), vec3(0.02))
-    )
-  );
-  // With a bus followed through a tunnel, the traffic in it shows too.
-  const mesh = seenUnderground(new Mesh(geometry, material));
-  mesh.count = 0;
-  mesh.frustumCulled = false;
-
-  // Traffic has never cast into the cached map. Only send the small
-  // subset in the live square, at real size even in the light's camera.
-  const shadow = LIVE_SHADOWS ? liveInstances(geometry, 256) : null;
-
-  if (shadow) {
-    mesh.receiveShadow = true;
-    mesh.add(shadow);
-    geometry.addEventListener("dispose", () => shadow.dispose());
-  }
 
   // Lights, at the front and back: seen from ahead and behind respectively.
   const lights = (
@@ -383,7 +336,24 @@ function createFleet(
   const tails = lights(-1, TAIL, TAIL_BRIGHTNESS, lit.y);
 
   return {
-    mesh,
+    lod,
+    models,
+    bank,
+    travel,
+    opacity: new Float32Array(capacity),
+    tunnel: new Uint8Array(capacity),
+    distant: {
+      frame: 0,
+      until: -1,
+      view: new Matrix4(),
+      version: -1,
+      angle: 0,
+      count: 0,
+      lit: 0,
+      refreshed: false,
+      heads: 0,
+    },
+    odometers: new StreetOdometers(travel),
     heads,
     tails,
     place,
@@ -391,96 +361,211 @@ function createFleet(
     glow,
     capacity,
     grade,
-    hills,
-    shadow,
   };
 }
 
 type Fleet = ReturnType<typeof createFleet>;
 
-const carMatrix = new Matrix4();
-const carCentre = new Vector3();
+function uploadFleet(fleet: Fleet, n: number, distant = false) {
+  const saved = fleet.distant;
+  const start = distant ? 0 : saved.count;
+  const { lod, models, bank, place, shape, grade, glow } = fleet;
 
-function uploadFleet(fleet: Fleet, n: number) {
-  const { shadow, place, shape, grade } = fleet;
+  const probe = lod.draw(
+    n,
+    eye,
+    place,
+    shape,
+    grade,
+    models,
+    bank,
+    fleet.travel,
+    fleet.opacity,
+    fleet.tunnel,
+    frustum,
+    distant ? "distant" : "near",
+    start
+  );
 
-  if (shadow) {
-    let count = 0;
+  if (probe >= 0) probePosition.fromBufferAttribute(place, probe);
 
-    if (liveRegion.open) {
-      for (let i = 0; i < n && count < shadow.instanceMatrix.count; i++) {
-        carCentre.fromBufferAttribute(place, i);
-        const length = shape.getX(i);
+  // Body transforms and the reflection probe have consumed these arrays.
+  // Pack the remaining sprite data in place. In daylight only braking
+  // vehicles need a tail light, and most frames need no headlight draw.
+  let lit = distant ? 0 : saved.lit,
+    heads = distant ? 0 : saved.heads;
 
-        if (!liveRegion.includes(carCentre, length * 0.6)) continue;
-        const width = shape.getY(i);
-        const c = Math.cos(place.getW(i));
-        const s = Math.sin(place.getW(i));
-        carMatrix.set(
-          c * width,
-          0,
-          s * length,
-          carCentre.x,
-          0,
-          shape.getZ(i),
-          grade.getX(i) * length,
-          carCentre.y,
-          -s * width,
-          0,
-          c * length,
-          carCentre.z,
-          0,
-          0,
-          0,
-          1
-        );
-        shadow.setMatrixAt(count++, carMatrix);
-      }
+  for (let i = start; i < n; i++) {
+    if (glow.getX(i) > 0) heads = lit + 1;
+    else if (glow.getY(i) < 0.001) continue;
+
+    if (i !== lit) {
+      place.copyAt(lit, place, i);
+      shape.copyAt(lit, shape, i);
+      grade.copyAt(lit, grade, i);
+      glow.copyAt(lit, glow, i);
     }
 
-    shadow.count = count;
-    shadow.visible = count > 0;
-
-    if (count) {
-      requestLiveShadow();
-      send(shadow.instanceMatrix, count);
-    }
+    lit++;
   }
 
-  if (fleet.hills) {
-    fleet.grade.clearUpdateRanges();
-    fleet.grade.addUpdateRange(0, n);
-    fleet.grade.needsUpdate = true;
+  if (distant) {
+    saved.count = n;
+    saved.lit = lit;
+    saved.heads = heads;
+    saved.refreshed = true;
+
+    return false;
   }
 
-  fleet.mesh.count = n;
-  fleet.heads.count = fleet.tails.count = n;
-  fleet.heads.visible = fleet.tails.visible = n > 0;
+  fleet.heads.count = heads;
+  fleet.tails.count = lit;
+  fleet.heads.visible = heads > 0;
+  fleet.tails.visible = lit > 0;
 
-  for (const [attribute, size] of [
-    [fleet.place, 4],
-    [fleet.shape, 4],
-    [fleet.glow, 3],
-  ] as const) {
-    attribute.clearUpdateRanges();
-    attribute.addUpdateRange(0, n * size);
-    attribute.needsUpdate = true;
-  }
+  for (const attribute of [place, shape, grade, glow])
+    send(attribute, lit, saved.refreshed ? 0 : saved.lit);
+  saved.refreshed = false;
+
+  return probe >= 0;
+}
+
+function roadSurface(road: Carriageway, s: number, hint: number) {
+  const i = road.locate(s, hint);
+
+  const t = Math.max(
+    0,
+    Math.min(1, (s - road.s[i]) / (road.s[i + 1] - road.s[i] || 1))
+  );
+
+  return road.y[i] + (road.y[i + 1] - road.y[i]) * t;
 }
 
 const eye = new Vector3();
+const probePosition = new Vector3();
 const front: Place = { x: 0, y: 0, z: 0 };
 const back: Place = { x: 0, y: 0, z: 0 };
 const frustum = new Frustum();
 const viewProjection = new Matrix4();
 const sphere = new Sphere();
-const drawn: Drawn = { road: null!, s: 0, lateral: 0, fade: 0, hint: -1 };
+
+const drawn: Drawn = {
+  travel: 0,
+  road: null!,
+  s: 0,
+  lateral: 0,
+  rearLateral: 0,
+  fade: 0,
+  hint: -1,
+};
+
+function placeHighways(
+  fleet: Fleet,
+  traffic: TrafficSim,
+  streets: StreetTiles | null,
+  lights: number,
+  distant: boolean,
+  time: number
+) {
+  const range = VEHICLE_RANGE * VEHICLE_RANGE;
+  const saved = fleet.distant;
+  let count = distant ? 0 : saved.count;
+  const level = distant ? DISTANT_TRAFFIC : NEAR_TRAFFIC;
+
+  for (const flow of traffic.flows) {
+    for (const { first, last } of flow.visibleRanges(level)) {
+      for (let i = first; i < last; i++) {
+        const car = flow.cars[i];
+
+        if (!distant && car.distantFrame === saved.frame) continue;
+        flow.drawn(car, drawn);
+        const { road, s } = drawn;
+        const hint = placeBumpers(drawn, car.length, front, back);
+        const x = (front.x + back.x) / 2;
+        const y = (front.y + back.y) / 2;
+        const z = (front.z + back.z) / 2;
+        const dx = x - eye.x;
+        const dz = z - eye.z;
+
+        if (dx * dx + dz * dz > range) continue;
+        sphere.center.set(x, y, z);
+        sphere.radius = car.length * MAX_GROW;
+
+        if (!frustum.intersectsSphere(sphere)) continue;
+
+        if (count >= fleet.capacity) return count;
+
+        if (distant) {
+          // A driver crossing into a nearby section must appear only once.
+          car.distantFrame = saved.frame;
+          const metres = Math.sqrt(dx * dx + dz * dz) * pixelAngle.value;
+          saved.until = Math.min(
+            saved.until,
+            time + (0.3 * metres) / Math.max(1, car.v)
+          );
+        }
+
+        const n = count++;
+        fleet.models[n] = car.model;
+        fleet.travel[n] = drawn.travel;
+        fleet.bank[n] = 0;
+        const forwardX = front.x - back.x;
+        const forwardZ = front.z - back.z;
+        const run = Math.sqrt(forwardX * forwardX + forwardZ * forwardZ);
+        fleet.grade.setX(n, (front.y - back.y) / Math.max(0.1, run));
+        const p = fleet.place.array;
+        p[n * 4] = x;
+        // A chord between bumpers can run beneath a crest.
+        p[n * 4 + 1] =
+          Math.max(y, roadSurface(road, s - car.length / 2, hint)) + 0.018;
+        p[n * 4 + 2] = z;
+        p[n * 4 + 3] = Math.atan2(forwardX, forwardZ);
+        const fade = Math.min(Math.max(drawn.fade, 0), 1);
+        const opacity = fade * (2 - fade);
+        fleet.opacity[n] = opacity;
+        fleet.tunnel[n] = road.flags[hint] & traffic.roads.flags.tunnel;
+
+        if (
+          !distant &&
+          streets &&
+          opacity > 0 &&
+          dx * dx + dz * dz < 2040 ** 2
+        ) {
+          const d = run || 1;
+          streets.queue.traffic.add(
+            NaN,
+            x,
+            y,
+            z,
+            forwardX / d,
+            forwardZ / d,
+            car.length,
+            car.width
+          );
+        }
+
+        const sh = fleet.shape.array;
+        sh[n * 4] = car.length;
+        sh[n * 4 + 1] = car.width;
+        sh[n * 4 + 2] = car.height;
+        sh[n * 4 + 3] = car.tone;
+        const on = lights > car.switchOn;
+        const g = fleet.glow.array;
+        g[n * 3] = on ? opacity : 0;
+        g[n * 3 + 1] =
+          (on ? 0.45 + car.brake * 0.9 : car.brake * 0.25) * opacity;
+        g[n * 3 + 2] = car.spacing;
+      }
+    }
+  }
+
+  return count;
+}
 
 /**
- * How often cars are stepped, seen and unseen, s (see sim.ts): 20 and 4
- * times a second. ?off=trafficpace steps those seen every frame, as it
- * was; ?off=trafficcull steps those unseen as often as the rest, and
- * places every car to draw, in view or not.
+ * Nearby drivers step 20 times a second, distant and hidden ones four.
+ * ?off=trafficpace steps nearby drivers every frame. ?off=trafficcull
+ * gives every driver the nearby cadence and places the whole fleet.
  */
 function pace() {
   const seen = switchedOff("trafficpace") ? 0 : 1 / 20;
@@ -492,6 +577,7 @@ function pace() {
 
 /** Simulated traffic, at NZTA's speeds, drawn near the camera. */
 function Vehicles({
+  cache,
   roads,
   index,
   lights,
@@ -499,6 +585,7 @@ function Vehicles({
 }: {
   roads: Roads;
   index: TileIndex;
+  cache: TileCache | null;
   lights: number;
   time: Date;
 }) {
@@ -518,6 +605,8 @@ function Vehicles({
     [roads, index, limit, every]
   );
 
+  const horizon = useTerrainHorizon();
+
   const bounds = useMemo(
     () => traffic.flows.map((flow) => stretchBounds(flow.road)),
     [traffic]
@@ -531,13 +620,8 @@ function Vehicles({
     };
   }, [traffic]);
 
-  const fleets = useMemo(
-    () => [
-      createFleet(createCarGeometry(), limit),
-      createFleet(createTruckGeometry(), Math.ceil(limit * 0.2)),
-    ],
-    [limit]
-  );
+  const fleet = useMemo(() => createFleet(limit + 1500), [limit]);
+  const streets = useStreets(cache);
 
   const override = useMemo(overrideFromUrl, []);
   // The time of day, to the quarter hour: how busy it should be.
@@ -552,6 +636,7 @@ function Vehicles({
 
     if (seek !== filledFor.current) {
       filledFor.current = seek;
+      fleet.distant.until = -1;
       traffic.refill();
     }
 
@@ -561,21 +646,27 @@ function Vehicles({
       new Date(quarter * 15 * 60_000),
       holidays
     );
-  }, [traffic, speeds, ready, seek, override, quarter, holidays, knowHolidays]);
+  }, [
+    fleet,
+    traffic,
+    speeds,
+    ready,
+    seek,
+    override,
+    quarter,
+    holidays,
+    knowHolidays,
+  ]);
 
-  useEffect(
-    () => () => {
-      for (const fleet of fleets) {
-        fleet.mesh.geometry.dispose();
-        fleet.mesh.material.dispose();
-        fleet.heads.material.dispose();
-        fleet.tails.material.dispose();
-      }
-    },
-    [fleets]
-  );
+  useEffect(() => {
+    return () => {
+      fleet.lod.dispose();
+      fleet.heads.material.dispose();
+      fleet.tails.material.dispose();
+    };
+  }, [fleet]);
 
-  useFrame(({ camera }, delta) => {
+  useFrame(({ camera, clock }, delta) => {
     camera.getWorldPosition(eye);
     viewProjection.multiplyMatrices(
       camera.projectionMatrix,
@@ -583,116 +674,45 @@ function Vehicles({
     );
     frustum.setFromProjectionMatrix(viewProjection);
 
-    if (cull) markSeen(traffic, bounds, frustum, eye, VEHICLE_RANGE);
-    traffic.step(delta);
-
-    const range = VEHICLE_RANGE * VEHICLE_RANGE;
-    const counts = [0, 0];
-
-    for (const flow of traffic.flows) {
-      const { seen } = flow;
-
-      for (const car of flow.cars) {
-        // Out of view, or too far to draw, for its whole stretch.
-        if (cull && !seen[flow.section(car.s)]) continue;
-        flow.drawn(car, drawn);
-        const { road, s, lateral } = drawn;
-        const hint = road.placeAt(s, lateral, front, drawn.hint);
-        road.placeAt(s - car.length, lateral, back, hint);
-        const x = (front.x + back.x) / 2;
-        const y = (front.y + back.y) / 2;
-        const z = (front.z + back.z) / 2;
-        const dx = x - eye.x;
-        const dz = z - eye.z;
-
-        if (dx * dx + dz * dz > range) continue;
-        sphere.center.set(x, y, z);
-        sphere.radius = car.length * MAX_GROW;
-
-        if (!frustum.intersectsSphere(sphere)) continue;
-
-        const kind = car.truck ? 1 : 0;
-        const fleet: Fleet = fleets[kind];
-        const n = counts[kind];
-
-        if (n >= fleet.capacity) continue;
-        counts[kind]++;
-        const p = fleet.place.array;
-        p[n * 4] = x;
-        p[n * 4 + 1] = y;
-        p[n * 4 + 2] = z;
-        p[n * 4 + 3] = Math.atan2(front.x - back.x, front.z - back.z);
-        const fade = Math.min(Math.max(drawn.fade, 0), 1);
-        const scale = fade * (2 - fade);
-        const sh = fleet.shape.array;
-        sh[n * 4] = car.length * scale;
-        sh[n * 4 + 1] = car.width * scale;
-        sh[n * 4 + 2] = car.height * scale;
-        sh[n * 4 + 3] = car.tone;
-        const on = lights > car.switchOn;
-        const g = fleet.glow.array;
-        g[n * 3] = on ? scale : 0;
-        g[n * 3 + 1] = (on ? 0.45 + car.brake * 0.9 : car.brake * 0.25) * scale;
-        g[n * 3 + 2] = car.spacing;
-      }
+    if (cull) {
+      // At this scale a six-metre car is under nine pixels. Keep the
+      // near cadence around all intersections with local traffic.
+      const fullRate = Math.max(2100, 6 / (9 * pixelAngle.value));
+      markSeen(traffic, bounds, frustum, eye, VEHICLE_RANGE, horizon, fullRate);
     }
 
-    fleets.forEach((fleet, kind) => {
-      const n = counts[kind];
-      uploadFleet(fleet, n);
-    });
-  });
+    traffic.step(delta);
+    streets?.queue.begin(clock.elapsedTime, streetBuses, eye.x, eye.z);
 
-  return (
-    <>
-      {fleets.map((fleet, i) => (
-        <group key={i}>
-          <primitive object={fleet.mesh} name="cars" />
-          <primitive object={fleet.heads} name="headlights" />
-          <primitive object={fleet.tails} name="tail lights" />
-        </group>
-      ))}
-    </>
-  );
-}
+    const saved = fleet.distant;
+    const time = clock.elapsedTime;
 
-// All visible tiles share one fleet and one pair of lamp draws.
-function Streets({ lights }: { lights: number }) {
-  const fleet = useMemo(() => createFleet(createCarGeometry(), 1500, true), []);
+    // Only stretches beyond all local interactions qualify. The closest
+    // fast vehicle sets the refresh rate, capped at 100 ms in a queue.
+    if (
+      cull &&
+      (time >= saved.until ||
+        !saved.view.equals(viewProjection) ||
+        saved.version !== (horizon?.version ?? 0) ||
+        saved.angle !== pixelAngle.value)
+    ) {
+      saved.view.copy(viewProjection);
+      saved.version = horizon?.version ?? 0;
+      saved.angle = pixelAngle.value;
+      saved.frame++;
+      saved.until = time + 0.1;
 
-  const material = useMemo(() => {
-    const m = new MeshStandardNodeMaterial({
-      roughness: 0.94,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -4,
-    });
+      const far = placeHighways(fleet, traffic, streets, lights, true, time);
 
-    const mark = attribute<"vec4">("mark", "vec4");
-    m.colorNode = roadColor(mark, mark.w.add(1));
+      uploadFleet(fleet, far, true);
+    }
 
-    return m;
-  }, []);
+    let count = placeHighways(fleet, traffic, streets, lights, false, time);
 
-  const streets = useMemo(() => new StreetTiles(material), [material]);
-  useEffect(() => {
-    streets.load();
-
-    return () => {
-      streets.dispose();
-      material.dispose();
-      fleet.mesh.geometry.dispose();
-      fleet.mesh.material.dispose();
-      fleet.heads.material.dispose();
-      fleet.tails.material.dispose();
-    };
-  }, [streets, material, fleet]);
-  useFrame(({ camera, clock }) => {
-    camera.getWorldPosition(eye);
-    viewFrustum(camera, frustum);
-    let n = 0;
-    streets.update(eye, frustum, (drivers) => {
-      n = placeCars(
+    const highwaysCount = count;
+    fleet.odometers.begin();
+    streets?.update(eye, frustum, clock.elapsedTime, (drivers) => {
+      count = placeCars(
         drivers,
         clock.elapsedTime,
         eye,
@@ -702,21 +722,74 @@ function Streets({ lights }: { lights: number }) {
         fleet.glow.array,
         fleet.grade.array,
         lights,
-        n
+        count,
+        fleet.models,
+        fleet.bank,
+        streets.surface,
+        streets.queue,
+        fleet.odometers,
+        fleet.opacity
       );
     });
-    uploadFleet(fleet, n);
-    fleet.heads.visible = n > 0 && lights > 0;
+    fleet.tunnel.fill(0, highwaysCount, count);
+    const hasProbe = uploadFleet(fleet, count);
+
+    if (cache && hasProbe) {
+      vehicleSky.capture(
+        probePosition.x,
+        probePosition.y + 1.25,
+        probePosition.z,
+        clock.elapsedTime,
+        cache
+      );
+    }
   });
 
   return (
-    <group name="local streets">
-      <primitive object={streets.group} />
-      <primitive object={fleet.mesh} />
-      <primitive object={fleet.heads} />
-      <primitive object={fleet.tails} />
+    <group name="traffic">
+      {streets && <primitive object={streets.group} name="local streets" />}
+      <primitive object={fleet.lod.group} name="cars" />
+      <primitive object={fleet.heads} name="headlights" />
+      <primitive object={fleet.tails} name="tail lights" />
     </group>
   );
+}
+
+function useStreets(cache: TileCache | null) {
+  const material = useMemo(() => {
+    const m = new MeshStandardNodeMaterial({
+      roughness: 0.94,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -4,
+    });
+
+    const mark = attribute<"vec4">("mark", "vec4");
+    // Street structures use the same neutral concrete as the viaducts.
+    m.colorNode = select(
+      mark.w.lessThan(-1.5),
+      vec3(CONCRETE_TONE.r, CONCRETE_TONE.g, CONCRETE_TONE.b),
+      roadColor(mark, mark.w.add(1))
+    );
+
+    return m;
+  }, []);
+
+  const streets = useMemo(
+    () => (switchedOff("streets") ? null : new StreetTiles(material, cache)),
+    [material, cache]
+  );
+
+  useEffect(() => {
+    streets?.load();
+
+    return () => {
+      streets?.dispose();
+      material.dispose();
+    };
+  }, [streets, material]);
+
+  return streets;
 }
 
 /**
@@ -728,11 +801,13 @@ function Streets({ lights }: { lights: number }) {
  * forces the speeds.
  */
 export function Traffic({
+  cache,
   index,
   lights = 0,
   time,
 }: {
   index: TileIndex;
+  cache: TileCache | null;
   lights?: number;
   time: Date;
 }) {
@@ -747,8 +822,13 @@ export function Traffic({
   return (
     <>
       <Surfaces roads={roads} />
-      {!switchedOff("streets") && <Streets lights={lights} />}
-      <Vehicles roads={roads} index={index} lights={lights} time={time} />
+      <Vehicles
+        cache={cache}
+        roads={roads}
+        index={index}
+        lights={lights}
+        time={time}
+      />
     </>
   );
 }

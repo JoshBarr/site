@@ -12,6 +12,8 @@ const TUNNELS_URL = process.env.NEXT_PUBLIC_TUNNELS_URL ?? "/tunnels";
 
 export interface Bore {
   kind: "road" | "rail";
+  /** Continuation of a modelled highway with a raised asphalt surface. */
+  openRoad?: boolean;
   /** Along its floor: world x, y (the road's surface, or the track's bed), z. */
   points: Point[];
   /** Metres along it to each point, over the ground. */
@@ -88,6 +90,7 @@ export function roadBores(file: TunnelsFile, index: TileIndex): Bore[] {
 
     return bore(line, {
       kind: "road",
+      openRoad: top > 0,
       left: line.map(() => width / 2),
       right: line.map(() => width / 2),
       openLeft: line.map(() => false),

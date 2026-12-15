@@ -8,22 +8,13 @@ import {
 } from "three/webgpu";
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
-import { TileIndex, TileInfo, tileKey } from "./manifest";
+import { clearUnderpasses, TileIndex, TileInfo, tileKey } from "./manifest";
+import { sampleHeight } from "./sampleHeight";
+import { cutRoadbed, overlaps, type Roadbed } from "./roadbed";
 
 interface Pending {
   tile: TileInfo;
   priority: number;
-}
-
-/** Cubic B-spline weights for samples i-1..i+2, as the terrain shader's. */
-function bspline(f: number, out: Float64Array) {
-  const g = 1 - f;
-  const f2 = f * f;
-  const f3 = f2 * f;
-  out[0] = (g * g * g) / 6;
-  out[1] = (3 * f3 - 6 * f2 + 4) / 6;
-  out[2] = (-3 * f3 + 3 * f2 + 3 * f + 1) / 6;
-  out[3] = f3 / 6;
 }
 
 /**
@@ -39,9 +30,6 @@ export function decodeHeight(
     .add(texel.g.mul(255 / scale))
     .sub(offset);
 }
-
-const wu = new Float64Array(4);
-const wv = new Float64Array(4);
 
 /** Among what's arrived, the ground goes in first (../arrivals.ts). */
 const ARRIVAL_RANK = 0;
@@ -161,18 +149,17 @@ export class TileCache {
   }
 
   /**
-   * Terrain height (unscaled) at a world x/z from the finest loaded tile, or
+   * Terrain height (unscaled) at a world x/z from the finest loaded tile at or above minLevel, or
    * undefined if nothing covering it is loaded. For CPU queries like keeping
    * the camera above ground, so it's the same cubic B-spline the terrain is
    * drawn with: that rides up to a few metres above the samples in gullies.
    */
-  heightAt(x: number, z: number): number | undefined {
+  heightAt(x: number, z: number, minLevel = 0): number | undefined {
     const { manifest, samples } = this.index;
     const { rootSize, tileCells, apron, encoding } = manifest;
     const data = this.heights;
-    const last = samples - 1;
 
-    for (let level = this.index.maxLevel; level >= 0; level--) {
+    for (let level = this.index.maxLevel; level >= minLevel; level--) {
       const size = this.index.tileSize(level);
       const tx = Math.floor((x + rootSize / 2) / size);
       const ty = Math.floor((z + rootSize / 2) / size);
@@ -183,21 +170,7 @@ export class TileCache {
       const [ox, oz] = this.index.tileOrigin(level, tx, ty);
       const u = ((x - ox) / size) * tileCells + apron;
       const v = ((z - oz) / size) * tileCells + apron;
-      const i = Math.floor(u);
-      const j = Math.floor(v);
-      bspline(u - i, wu);
-      bspline(v - j, wv);
-      const base = slot * samples * samples;
-      let height = 0;
-
-      for (let b = 0; b < 4; b++) {
-        const row = base + Math.min(Math.max(j + b - 1, 0), last) * samples;
-
-        for (let a = 0; a < 4; a++) {
-          const at = (row + Math.min(Math.max(i + a - 1, 0), last)) * 2;
-          height += ((data[at] << 8) | data[at + 1]) * wu[a] * wv[b];
-        }
-      }
+      const height = sampleHeight(data, samples, u, v, slot);
 
       // The weights come to 1, so the encoding's undone once, on the sum.
       return height / encoding.scale - encoding.offset;
@@ -447,6 +420,45 @@ export class TileCache {
     worker.postMessage({ id, url, buffer }, buffer ? [buffer] : []);
   }
 
+  private beds = new Set<Roadbed>();
+  private original = new Map<number, Uint8Array>();
+
+  // Retain a copy only for near terrain layers intersecting active
+  // street tiles. Reuse the underlying CPU/GPU array for the fitted bed.
+  private fit(tile: TileInfo, slot: number, data: Uint8Array, bed: Roadbed) {
+    if (!this.original.has(slot)) this.original.set(slot, data.slice());
+    cutRoadbed(this.index, tile, data, bed);
+  }
+
+  addRoadbed(bed: Roadbed) {
+    const refresh = (remove: boolean) => {
+      for (const { tile, slot } of this.loaded()) {
+        if (!overlaps(this.index, tile, bed)) continue;
+        const bytes = this.index.samples ** 2 * 2;
+        const data = this.heights.subarray(slot * bytes, (slot + 1) * bytes);
+
+        if (remove) {
+          data.set(this.original.get(slot)!);
+          this.original.delete(slot);
+
+          for (const other of this.beds)
+            if (overlaps(this.index, tile, other))
+              this.fit(tile, slot, data, other);
+        } else this.fit(tile, slot, data, bed);
+        this.texture.addLayerUpdate(slot);
+        this.texture.needsUpdate = true;
+        this.version++;
+      }
+    };
+
+    this.beds.add(bed);
+    refresh(false);
+
+    return () => {
+      if (this.beds.delete(bed)) refresh(true);
+    };
+  }
+
   private store(
     key: number,
     tile: TileInfo,
@@ -468,6 +480,11 @@ export class TileCache {
     // Count as used now so it survives until the next selection pass.
     this.lastUsed[slot] = tile.level <= PINNED_LEVEL ? 0x7fffffff : this.frame;
 
+    clearUnderpasses(this.index, tile, heights);
+    this.original.delete(slot);
+
+    for (const bed of this.beds)
+      if (overlaps(this.index, tile, bed)) this.fit(tile, slot, heights, bed);
     this.heights.set(heights, slot * heights.length);
     this.texture.addLayerUpdate(slot);
     this.texture.needsUpdate = true;

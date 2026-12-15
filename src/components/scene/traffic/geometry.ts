@@ -1,5 +1,10 @@
 import { Box3, BufferAttribute, BufferGeometry, Vector3 } from "three/webgpu";
-import type { Carriageway, Roads } from "./roads";
+import {
+  HIGHWAY_DECK as DECK,
+  HIGHWAY_SKIRT as SKIRT,
+  type Carriageway,
+  type Roads,
+} from "./roads";
 
 // The highways' surfaces, low poly, in chunks: each carriageway's lanes as
 // a strip a little above the ground, with shoulders sunk into it, and decks
@@ -8,25 +13,14 @@ import type { Carriageway, Roads } from "./roads";
 // floors (see tunnels/). Lane markings are drawn by the material from
 // `mark`.
 
-/** Parts of the road and vehicles, for their `part` attribute. */
+/** Parts of the road, for their `part` attribute. */
 export const ASPHALT = 0;
 const CONCRETE = 1;
-export const BODY = 3;
-export const GLASS = 4;
-const DARK = 5;
-
-/** A truck's box, paler than its cab. */
-export const BOX = 6;
 
 /** Sealed beyond the outer lanes, m: open road and town. */
 const SHOULDER = 1.2;
 const TOWN_SHOULDER = 0.4;
 
-/** Shoulders slope down into the ground over this, m across and down. */
-const SKIRT = 1.2;
-
-/** A bridge deck's depth and parapets' height, m. */
-const DECK = 1.4;
 const PARAPET = 0.9;
 
 /**
@@ -118,7 +112,7 @@ class Builder {
 /** Across this carriageway's surface at point i: its edges, m from the line. */
 function edges(road: Carriageway, i: number, twoWay: number) {
   const kerb = road.kerbAt(i);
-  const lanes = road.lanes[i] * road.laneWidth[i];
+  const lanes = road.pavedLanes[i] * road.laneWidth[i];
   const shoulder = road.laneWidth[i] > 3.4 ? SHOULDER : TOWN_SHOULDER;
   const shared = (road.flags[i] & twoWay) !== 0;
 
@@ -164,7 +158,7 @@ function buildPiers(b: Builder, road: Carriageway, i: number) {
 
     if (clear < ABUTMENT) continue;
 
-    const width = road.lanes[i] * road.laneWidth[i];
+    const width = road.pavedLanes[i] * road.laneWidth[i];
     const middle = road.kerbAt(i) + width / 2;
     const across = (width * PIER_ACROSS) / 2;
     const along = PIER_ALONG / 2;
@@ -224,13 +218,20 @@ function buildSegment(
   const b = structure ? decks : ground;
   const ei = edges(road, i, twoWay);
   const ej = edges(road, j, twoWay);
-  const w = road.laneWidth[i];
+
+  const reverse =
+    !ei.shared &&
+    (road.pavedLanes[i] !== road.lanes[i]
+      ? road.joinsLeft(i)
+      : road.joinsLeft(j));
 
   // Across in lanes from the kerb edge, along, lanes, two-way.
   const markAt = (k: number, lateral: number, kerb: number) => [
-    (lateral - kerb) / w,
+    reverse
+      ? road.pavedLanes[k] - (lateral - kerb) / road.laneWidth[k]
+      : (lateral - kerb) / road.laneWidth[k],
     road.s[k],
-    road.lanes[i],
+    road.pavedLanes[k],
     ei.shared ? 1 : 0,
   ];
 
@@ -271,10 +272,10 @@ function buildSegment(
     const di = -sideDepth(road, i);
     const dj = -sideDepth(road, j);
 
-    for (const [a, c] of sides) {
-      strip(CONCRETE, a, 0, c, 0, a, PARAPET, c, PARAPET);
-      strip(CONCRETE, a, di, c, dj, a, 0, c, 0);
-    }
+    // The parapet and fascia share a vertical plane and finish.
+    // One quad reaches from the bottom of the deck to the top rail.
+    for (const [a, c] of sides)
+      strip(CONCRETE, a, di, c, dj, a, PARAPET, c, PARAPET);
 
     buildPiers(b, road, i);
 
@@ -381,89 +382,4 @@ export function createRoadChunks(roads: Roads): RoadChunk[] {
       return { ground: ground.geometry(), decks: decks.geometry() };
     },
   }));
-}
-
-/**
- * A unit car, flat shaded: x across, y up from the road, z along (+z
- * forward), each -0.5..0.5 (y 0..1). A body, and a glasshouse on top with
- * a raked windscreen.
- */
-export function createCarGeometry() {
-  const b = new Builder();
-
-  const box = (
-    part: number,
-    x: number,
-    y0: number,
-    y1: number,
-    back: [number, number],
-    front: [number, number],
-    top = x
-  ) => {
-    // back/front: z at the bottom and top of each end.
-    const [bb, bt] = back;
-    const [fb, ft] = front;
-    const p = (sx: number, y: number, z: number): Point => [sx, y, z];
-    // Sides.
-    b.quad(part, p(x, y0, fb), p(x, y0, bb), p(top, y1, bt), p(top, y1, ft));
-    b.quad(
-      part,
-      p(-x, y0, bb),
-      p(-x, y0, fb),
-      p(-top, y1, ft),
-      p(-top, y1, bt)
-    );
-    // Front and back.
-    b.quad(part, p(-x, y0, fb), p(x, y0, fb), p(top, y1, ft), p(-top, y1, ft));
-    b.quad(part, p(x, y0, bb), p(-x, y0, bb), p(-top, y1, bt), p(top, y1, bt));
-    // Top and bottom.
-    b.quad(
-      part === GLASS ? BODY : part,
-      p(top, y1, ft),
-      p(top, y1, bt),
-      p(-top, y1, bt),
-      p(-top, y1, ft)
-    );
-    b.quad(DARK, p(-x, y0, fb), p(-x, y0, bb), p(x, y0, bb), p(x, y0, fb));
-  };
-
-  box(DARK, 0.42, 0, 0.14, [-0.4, -0.4], [0.4, 0.4]);
-  box(BODY, 0.5, 0.14, 0.56, [-0.5, -0.5], [0.5, 0.48]);
-  box(GLASS, 0.47, 0.56, 1, [-0.4, -0.3], [0.24, 0.08], 0.42);
-
-  return b.geometry()!;
-}
-
-/** A unit truck, as the car: a cab, and a box behind it. */
-export function createTruckGeometry() {
-  const b = new Builder();
-
-  const box = (
-    part: number,
-    x: number,
-    y0: number,
-    y1: number,
-    z0: number,
-    z1: number
-  ) => {
-    const p = (sx: number, y: number, z: number): Point => [sx, y, z];
-    b.quad(part, p(x, y0, z1), p(x, y0, z0), p(x, y1, z0), p(x, y1, z1));
-    b.quad(part, p(-x, y0, z0), p(-x, y0, z1), p(-x, y1, z1), p(-x, y1, z0));
-    b.quad(part, p(-x, y0, z1), p(x, y0, z1), p(x, y1, z1), p(-x, y1, z1));
-    b.quad(part, p(x, y0, z0), p(-x, y0, z0), p(-x, y1, z0), p(x, y1, z0));
-    b.quad(
-      part === GLASS ? BODY : part,
-      p(x, y1, z1),
-      p(x, y1, z0),
-      p(-x, y1, z0),
-      p(-x, y1, z1)
-    );
-  };
-
-  box(DARK, 0.45, 0, 0.12, -0.48, 0.48);
-  box(BODY, 0.5, 0.12, 0.5, 0.33, 0.5);
-  box(GLASS, 0.49, 0.5, 0.78, 0.36, 0.5);
-  box(BOX, 0.5, 0.15, 1, -0.5, 0.31);
-
-  return b.geometry()!;
 }

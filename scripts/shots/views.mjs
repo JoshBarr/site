@@ -88,6 +88,53 @@ const FENCES_SEAVIEW = "cam=1760225,5433575,50,1760375,5433750,2";
 
 /** [name, shot id (or a cam=…), time, weather, wind if not WIND]. */
 const LIST = [
+  // The portal from a driver's height catches fences and terrain in the bore.
+  [
+    "road-terrace-south",
+    "cam=1748354,5427370,22,1748354,5427403,24",
+    MORNING,
+    FINE,
+  ],
+  [
+    "road-terrace-north",
+    "cam=1748397,5427922,58,1748363,5427855,34",
+    NOON,
+    FINE,
+  ],
+  [
+    "road-terrace-exit",
+    "cam=1748650,5428440,154,1748548,5428298,31",
+    NOON,
+    FINE,
+  ],
+  [
+    "road-porirua-ramp",
+    "cam=1754724,5444832,32,1754727,5444953,10",
+    NOON,
+    FINE,
+  ],
+  ["road-lyttelton", "cam=1754703,5444179,32,1754640,5444246,6", NOON, FINE],
+  ["road-ferry-link", "cam=1749619,5430178,40,1749532,5430222,9", NOON, FINE],
+  // Long open sightline up SH1 towards Ngauranga.
+  [
+    "road-ngauranga-rush",
+    "cam=1749984,5430800,57,1751530,5431839,4&traffic=jam",
+    "2026-11-10T04:15:00Z",
+    "cloud=0&rain=0",
+  ],
+  // Weekday evening peak, looking north from the Terrace Tunnel's
+  // south approach. Force a queue for a repeatable heavy traffic view.
+  [
+    "road-terrace-rush",
+    "cam=1748356,5427330,20,1748354,5427393,17&traffic=jam",
+    "2026-11-10T04:15:00Z",
+    "cloud=0&rain=0",
+  ],
+  ["road-tinakori", "cam=1748425,5428818,157,1748492,5428920,34", NOON, FINE],
+  ["road-murphy", "cam=1749108,5429765,161,1748987,5429532,19", NOON, FINE],
+  ["road-bolton", "cam=1748625,5428798,142,1748513,5428660,32", NOON, FINE],
+  ["road-hawkestone", "cam=1748740,5429110,149,1748633,5429224,30", NOON, FINE],
+
   ["overview-noon-clear", "overview", NOON, CLEAR],
   ["overview-noon-half", "overview", NOON, HALF],
   ["overview-noon-overcast", "overview", NOON, OVERCAST],

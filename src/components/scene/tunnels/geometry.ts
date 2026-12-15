@@ -450,7 +450,16 @@ function buildPortal(b: Builder, bore: Bore, i: number, box: Box3) {
     const u0 = end.arch[k][1] - bore.points[i][1];
     const u1 = end.arch[k + 1][1] - bore.points[i][1];
 
-    face(MOUTH, [at(l0, -0.2), at(l1, -0.2), at(l1, u1), at(l0, u0)], 1);
+    if (!bore.openRoad)
+      face(MOUTH, [at(l0, -0.2), at(l1, -0.2), at(l1, u1), at(l0, u0)], 1);
+
+    if (bore.openRoad)
+      b.quad(SOFFIT, end.inside, [
+        at(l0, u0),
+        at(l1, u1),
+        end.arch[k + 1],
+        end.arch[k],
+      ]);
     face(CONCRETE, [at(l0, u0), at(l1, u1), at(l1, top), at(l0, top)]);
   }
 
@@ -460,6 +469,14 @@ function buildPortal(b: Builder, bore: Bore, i: number, box: Box3) {
     [openRight, end.right, inner],
   ] as const) {
     if (open) continue;
+
+    if (bore.openRoad)
+      b.quad(CONCRETE, end.inside, [
+        at(edge, 0),
+        at(edge, end.spring),
+        end.at(edge, end.spring),
+        end.at(edge, 0),
+      ]);
     face(CONCRETE, [
       at(wing, -FOOTING),
       at(edge, -FOOTING),

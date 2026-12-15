@@ -3,6 +3,7 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import { WebGPURenderer, type Group } from "three/webgpu";
 import { aircraftPreviews } from "../flights/AircraftPreview";
+import { vehiclePreviews, VehicleFloor } from "../traffic/VehiclePreview";
 import { shipPreviews } from "../vessels/ShipPreview";
 import styles from "./ModelBrowser.module.css";
 
@@ -20,10 +21,11 @@ export interface PreviewModel {
   centre: number;
   planCentre?: number;
   scale: number;
-  thresholds: [number, number, number];
+  thresholds: [number, number] | [number, number, number];
   bakeInfo?: (renderedPixels: number) => { size: number; views: number };
   airborne?: boolean;
   retracts?: boolean;
+  wheels?: boolean;
   registrations?: string[];
   variants?: PreviewModel[];
   sharedWith?: string;
@@ -34,7 +36,7 @@ export interface PreviewModel {
     registration: number
   ) => {
     triangles: number;
-    draw: (wire: boolean, pixels?: number) => ReactNode;
+    draw: (wire: boolean, pixels?: number, rolling?: boolean) => ReactNode;
     dispose?: () => void;
   };
 }
@@ -56,6 +58,7 @@ function exactVariant(entry: PreviewModel, term: string) {
 const categories = [
   { name: "Aircraft", items: aircraftPreviews },
   { name: "Ships", items: shipPreviews },
+  { name: "Vehicles", items: vehiclePreviews },
 ];
 
 // The model spans one unit along its length. In actual-size mode invert
@@ -107,6 +110,7 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
     selected.variants?.map((v) => v.name) ?? selected.registrations;
 
   const [gear, setGear] = useState(false);
+  const [rolling, setRolling] = useState(false);
   const [wire, setWire] = useState(false);
   const [query, setQuery] = useState("");
 
@@ -120,7 +124,15 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
   }
 
   const [actual, setActual] = useState(false);
-  const [lengthPx, setLengthPx] = useState(item.thresholds[0]);
+  const [requestedLength, setRequestedLength] = useState(item.thresholds[0]);
+  const maxLength = Math.max(...item.thresholds) + 40;
+  const lengthPx = Math.min(requestedLength, maxLength);
+
+  const availableLevels =
+    item.thresholds.length === 2
+      ? levels.filter((mode) => mode !== "Low")
+      : levels;
+
   const [dpr, setDpr] = useState(1);
   const pixels = actual ? lengthPx : undefined;
 
@@ -198,6 +210,9 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
                   aria-pressed={entry === selected}
                   onClick={() => {
                     setSelected(entry);
+
+                    if (level === "Low" && entry.thresholds.length === 2)
+                      setLevel("Medium");
                     setPhoto(0);
                     setGear(false);
 
@@ -281,7 +296,7 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
             )}
           </div>
           <div className={styles.controls}>
-            {levels.map((mode) => (
+            {availableLevels.map((mode) => (
               <button
                 key={mode}
                 aria-pressed={level === mode}
@@ -299,9 +314,11 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
                   type="range"
                   aria-label="Projected length in CSS pixels"
                   min="8"
-                  max={item.thresholds[2] + 40}
+                  max={maxLength}
                   value={lengthPx}
-                  onChange={(e) => setLengthPx(e.currentTarget.valueAsNumber)}
+                  onChange={(e) =>
+                    setRequestedLength(e.currentTarget.valueAsNumber)
+                  }
                 />
                 <output>{lengthPx} px</output>
               </label>
@@ -365,13 +382,19 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
                 view === "top" ? -(item.planCentre ?? 0) : 0,
               ]}
             >
-              {model.draw(wire, pixels)}
+              {model.draw(wire, pixels, rolling)}
               {!item.airborne && (
                 <mesh rotation={[-Math.PI / 2, 0, 0]}>
                   <planeGeometry
                     args={[item.length * 500, item.length * 500]}
                   />
-                  <meshStandardMaterial color={dark ? "#323232" : "#8d8d8d"} />
+                  {item.wheels && !wire ? (
+                    <VehicleFloor item={item} dark={dark} />
+                  ) : (
+                    <meshStandardMaterial
+                      color={dark ? "#323232" : "#8d8d8d"}
+                    />
+                  )}
                 </mesh>
               )}
             </group>
@@ -408,6 +431,14 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
                   </option>
                 ))}
               </select>
+            )}
+            {item.wheels && level === "Close" && (
+              <button
+                aria-pressed={rolling}
+                onClick={() => setRolling(!rolling)}
+              >
+                Spin wheels
+              </button>
             )}
             {item.retracts && level !== "Far" && (
               <button aria-pressed={gear} onClick={() => setGear(!gear)}>

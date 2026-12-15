@@ -268,6 +268,10 @@ export class PooledBuildings {
     return position.byteLength + extra.byteLength + index.byteLength;
   }
 
+  shadowBuffers(range: PoolRange) {
+    return this.chunks[range.chunk];
+  }
+
   remove({ chunk, vertex, vertices, index, indices }: PoolRange) {
     this.chunks[chunk].vertices.release(vertex, vertices);
     this.chunks[chunk].indices.release(index, indices);

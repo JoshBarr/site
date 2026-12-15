@@ -9,7 +9,7 @@ import { layOutDirection, LETTER, type Slot } from "./layout";
 // lettering is the system's sans, not the signs' own face, which isn't to
 // hand.
 
-const WHITE = "#f4f6f4";
+const WHITE = "#f5f5f5";
 const BLACK = "#141414";
 
 const FACE = '"Helvetica Neue", Helvetica, Arial, sans-serif';

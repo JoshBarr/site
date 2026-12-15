@@ -25,9 +25,9 @@ const CAPITAL_PIXELS = 24;
 /** A speed limit's disc in the sheet, px. */
 const DISC_PIXELS = 96;
 
-const GALVANISED = new Color(0x8b8f92);
-const ALUMINIUM = new Color(0x6f7376);
-const HOUSED = new Color(0x0b0b0c);
+const GALVANISED = new Color(0x8f8f8f);
+const ALUMINIUM = new Color(0x737373);
+const HOUSED = new Color(0x0b0b0b);
 
 /**
  * How much of its own colour a painted face gives back at night, as
@@ -123,7 +123,7 @@ export function createSigns(placed: PlacedStructure[]) {
     .and(dot.y.greaterThan(0))
     .and(dot.y.lessThan(DOTS_HIGH));
 
-  const light = lampLight(lampMap, dot.xy.add(shift), night);
+  const light = vec3(lampLight(lampMap, dot.xy.add(shift), night).g);
 
   const tone = (c: Color) => vec3(c.r, c.g, c.b);
   const material = new MeshStandardNodeMaterial({ roughness: 0.75 });

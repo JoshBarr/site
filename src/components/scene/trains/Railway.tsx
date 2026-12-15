@@ -1,20 +1,16 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
-import {
-  DoubleSide,
-  Group,
-  Mesh,
-  MeshStandardNodeMaterial,
-  Vector3,
-} from "three/webgpu";
+import { Group, Mesh, Vector3 } from "three/webgpu";
 import { switchedOff } from "../stats";
 import { TileIndex } from "../terrain/manifest";
+import { keepShrubsOffTracks } from "../trees/Shrubs";
 import { railBores } from "../tunnels/bores";
 import { Bores } from "../tunnels/Tunnels";
 import { type Crossing, loadCrossings, Watch } from "./crossingWatch";
 import { Crossings } from "./Crossings";
 import { createTrackChunks } from "./geometry";
 import { loadRailNetwork, loadStations, RailNetwork } from "./network";
+import { createTrackMaterial } from "./trackMaterial";
 import { Trains } from "./Trains";
 
 /**
@@ -37,11 +33,7 @@ export function Tracks({ network }: { network: RailNetwork }) {
   const { group, material, chunks } = useMemo(
     () => ({
       group: new Group(),
-      material: new MeshStandardNodeMaterial({
-        vertexColors: true,
-        roughness: 0.9,
-        side: DoubleSide,
-      }),
+      material: createTrackMaterial(),
       chunks: createTrackChunks(network).map(
         (chunk): typeof chunk & { mesh: Mesh | null } => ({
           ...chunk,
@@ -126,6 +118,11 @@ export function Railway({
       loadCrossings(index).then(setCrossings, (e) => console.error(e));
     }
   }, [index]);
+
+  useEffect(
+    () => (network ? keepShrubsOffTracks(network) : undefined),
+    [network]
+  );
 
   const bores = useMemo(() => network && railBores(network), [network]);
 

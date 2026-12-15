@@ -1,3 +1,4 @@
+import { outsidePortals } from "../tunnels/portals";
 import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Frustum, MeshStandardNodeMaterial, Vector3 } from "three/webgpu";
@@ -81,6 +82,7 @@ function createMaterial() {
     vec3(0, lift.mul(float(1).sub(sunk)), 0)
   );
   material.colorNode = vec3(abs(tone));
+  material.maskNode = outsidePortals();
 
   // Chain-link: a share of its pixels, in an even scatter (interleaved
   // gradient noise), as the mesh lets through what's behind it.

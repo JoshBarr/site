@@ -1,0 +1,412 @@
+import {
+  type BufferGeometry,
+  type Frustum,
+  Group,
+  Sphere,
+  InstancedBufferAttribute,
+  InstancedMesh,
+  InstancedInterleavedBuffer,
+  InterleavedBufferAttribute,
+  Matrix3,
+  Matrix4,
+  MeshStandardNodeMaterial,
+  type Node,
+  Vector3,
+} from "three/webgpu";
+import {
+  attribute,
+  cubeTexture,
+  positionGeometry,
+  positionLocal,
+  positionViewDirection,
+  normalView,
+  reflectVector,
+  screenCoordinate,
+  smoothstep,
+  float,
+  vec3,
+  varying,
+  vec4,
+} from "three/tsl";
+import { noise } from "../dither";
+import { profiles } from "./carProfiles";
+import { farVehicleGeometry, tinyVehicleGeometry } from "./farVehicle";
+import { pixelAngle } from "../landmarks/common";
+import { LIVE_SHADOWS } from "../environment";
+import { liveRegion, requestLiveShadow } from "../landmarks/liveShadow";
+import { liveInstances } from "../models/moving";
+import { send } from "../upload";
+import { seenUnderground } from "../tunnels/reveal";
+import { vehicleGeometry } from "./vehicleGeometry";
+import { vehicles } from "./vehicles";
+import { SKY_RANGE, vehicleSky } from "./vehicleSky";
+
+const carThresholds: [number, number] = [22, 96];
+const truckThresholds: [number, number] = [28, 148];
+
+export function vehicleThresholds(model: number) {
+  return vehicles[model].tractor ? truckThresholds : carThresholds;
+}
+
+const matrix = new Matrix4();
+const bounds = new Sphere();
+
+const centre = new Vector3(),
+  right = new Vector3(),
+  forward = new Vector3(),
+  up = new Vector3();
+
+// Three applies the instance transform before positionNode. Express the
+// two columns of (rotation - identity) in the pitched, banked chassis frame.
+// At positive travel the contact patch moves towards -Z relative to the hub.
+export function wheelRotation(
+  distance: number,
+  radius: number,
+  transform: Matrix4,
+  dy: Vector3,
+  dz: Vector3
+) {
+  const a = distance / radius,
+    c = Math.cos(a) - 1,
+    s = Math.sin(a);
+
+  dy.set(0, c, s).applyMatrix3(tempBasis.setFromMatrix4(transform));
+  dz.set(0, -s, c).applyMatrix3(tempBasis);
+}
+
+const tempBasis = new Matrix3();
+
+export function vehicleMaterial(
+  paint?: Node<"float">,
+  spin?: [Node<"vec3">, Node<"vec3">],
+  sky = vehicleSky.texture
+) {
+  const material = new MeshStandardNodeMaterial();
+
+  // Keep instance batches opaque and depth-tested. A single screen-space
+  // threshold cuts the same pixels out of every layer of a fading car.
+  const instance = attribute<"vec3">("paint", "vec3");
+
+  if (!paint)
+    material.maskNode = instance.y.greaterThan(noise(screenCoordinate.xy));
+
+  // Resolve the paint mask once at each vertex. The fragment shader
+  // gets the three surface properties and final grey in one varying.
+  const panel = attribute<"vec4">("finish", "vec4");
+
+  const grey = panel.w.add(
+    attribute<"float">("glow", "float").mul(paint ?? instance.x)
+  );
+
+  const finish = varying(vec4(panel.xyz, grey));
+  const base = finish.w;
+  material.roughnessNode = finish.x;
+  material.metalnessNode = finish.y;
+
+  const grazing = float(1)
+    .sub(normalView.dot(positionViewDirection).saturate())
+    .pow(4);
+
+  // Keep reflected radiance separate from the panel's diffuse light.
+  // Glass in shade can still see bright sky. Tunnel roofs block that sky.
+  const reflected = cubeTexture(sky, reflectVector, finish.x.mul(4)).r.mul(
+    SKY_RANGE
+  );
+
+  const strength = finish.z
+    .mul(grazing.mul(0.46).add(0.54))
+    .mul(paint ? 1 : instance.z);
+
+  const ambient = float(1)
+    .sub(smoothstep(0.16, 0.88, positionGeometry.y))
+    .mul(0.225);
+
+  const body = base.mul(float(1).sub(ambient));
+  material.colorNode = vec3(body.mul(float(1).sub(strength)));
+  material.emissiveNode = vec3(
+    reflected.mul(strength).mul(paint ? 0.34 : 0.55)
+  );
+
+  if (spin) {
+    const radial = attribute<"vec2">("radial", "vec2");
+    material.positionNode = positionLocal
+      .add(spin[0].mul(radial.x))
+      .add(spin[1].mul(radial.y));
+  }
+
+  return material;
+}
+
+export function vehicleLod(capacity: number) {
+  const group = new Group();
+
+  const material = vehicleMaterial();
+
+  const close = vehicleMaterial(undefined, [
+    attribute<"vec3">("wheelY", "vec3"),
+    attribute<"vec3">("wheelZ", "vec3"),
+  ]);
+
+  const dimensions = new Vector3();
+
+  const dy = new Vector3(),
+    dz = new Vector3();
+
+  function batch(
+    geometry: BufferGeometry,
+    level: "close" | "medium" | "far",
+    maximum = capacity
+  ) {
+    const detail = level === "close";
+    const limit = Math.min(capacity, maximum);
+
+    const tones = new InstancedBufferAttribute(new Float32Array(limit * 3), 3);
+    geometry.setAttribute("paint", tones);
+
+    const spin = detail
+      ? new InstancedInterleavedBuffer(new Float32Array(limit * 6), 6)
+      : null;
+
+    if (spin) {
+      geometry.setAttribute(
+        "wheelY",
+        new InterleavedBufferAttribute(spin, 3, 0)
+      );
+      geometry.setAttribute(
+        "wheelZ",
+        new InterleavedBufferAttribute(spin, 3, 3)
+      );
+    }
+
+    const mesh = seenUnderground(
+      new InstancedMesh(geometry, detail ? close : material, limit)
+    );
+
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+    mesh.receiveShadow = LIVE_SHADOWS;
+    group.add(mesh);
+
+    const shadow =
+      LIVE_SHADOWS && level === "medium" ? liveInstances(geometry, 256) : null;
+
+    if (shadow) group.add(shadow);
+
+    return { tones, mesh, shadow, spin, retained: 0, retainedShadows: 0 };
+  }
+
+  // Reserve full capacity only for the coarsest level. Dense views
+  // can spill into the next batch without dropping any vehicles.
+  const batches = vehicles.map(({ name }, i) => [
+    batch(vehicleGeometry(i, true), "close", 192),
+    batch(vehicleGeometry(i, false), "medium", 2048),
+    batch(farVehicleGeometry(i), "far", profiles[name] ? 2048 : capacity),
+  ]);
+
+  const tiny = [
+    batch(tinyVehicleGeometry(false), "far"),
+    batch(tinyVehicleGeometry(true), "far"),
+  ];
+
+  const distant = vehicles.map(({ name }) => {
+    const profile = profiles[name];
+
+    return profile ? tiny[profile.blackRoof ? 1 : 0] : null;
+  });
+
+  const all = [...batches, tiny];
+  let refreshed = false;
+
+  function draw(
+    n: number,
+    eye: Vector3,
+    place: InstancedBufferAttribute,
+    shape: InstancedBufferAttribute,
+    grade: InstancedBufferAttribute,
+    models: Uint8Array,
+    bank: Float32Array,
+    travel: Float32Array,
+    opacity?: Float32Array,
+    tunnel?: Uint8Array,
+    view?: Frustum,
+    pass: "all" | "distant" | "near" = "all",
+    start = 0
+  ) {
+    // Distant instances occupy the front of each batch. Rebuild only the
+    // suffix while that snapshot is current, with no extra draw calls.
+    for (const levels of all)
+      for (const { mesh, shadow, retained, retainedShadows } of levels) {
+        mesh.count = pass === "near" ? retained : 0;
+
+        if (shadow) shadow.count = pass === "near" ? retainedShadows : 0;
+      }
+
+    let nearest = 300 ** 2;
+    let probe = -1;
+
+    for (let i = start; i < n; i++) {
+      const model = models[i],
+        size = vehicles[model];
+
+      const length = shape.getX(i);
+
+      const alpha = opacity?.[i] ?? 1;
+
+      if (alpha <= 0 || length < 0.01) continue;
+      const [near, medium, far] = batches[model];
+      centre.fromBufferAttribute(place, i);
+      const distance = centre.distanceToSquared(eye);
+
+      if (distance < nearest && alpha > 0.5) {
+        nearest = distance;
+        probe = i;
+      }
+
+      const metres = Math.sqrt(distance) * pixelAngle.value;
+
+      const heading = place.getW(i),
+        s = Math.sin(heading),
+        c = Math.cos(heading);
+
+      const scale =
+        (length / size.length) *
+        Math.max(1, Math.min(6, (2.5 * metres) / length));
+
+      const tone = Math.pow(shape.getW(i), 2.2);
+      const slope = grade.getX(i);
+
+      if (bank[i] === 0) {
+        // On the motorway the lateral axis is already horizontal and
+        // perpendicular to travel. Only pitch needs normalising.
+        const run = scale / Math.sqrt(1 + slope * slope);
+        const rise = slope * run;
+        matrix.set(
+          c * scale,
+          -s * rise,
+          s * run,
+          centre.x,
+          0,
+          run,
+          rise,
+          centre.y,
+          -s * scale,
+          -c * rise,
+          c * run,
+          centre.z,
+          0,
+          0,
+          0,
+          1
+        );
+      } else {
+        forward.set(s, slope, c).normalize();
+        right.set(c, bank[i], -s);
+        up.crossVectors(forward, right).normalize();
+        right.crossVectors(up, forward);
+        matrix
+          .makeBasis(right, up, forward)
+          .multiplyScalar(scale)
+          .setPosition(centre);
+        matrix.elements[15] = 1;
+      }
+
+      const { shadow } = medium;
+
+      if (
+        alpha >= 0.5 &&
+        shadow &&
+        liveRegion.open &&
+        shadow.count < shadow.instanceMatrix.count &&
+        liveRegion.includes(centre, length * 0.6)
+      )
+        shadow.setMatrixAt(shadow.count++, matrix);
+
+      const thresholds = vehicleThresholds(model);
+
+      // Highway admission allows for the maximum distant magnification
+      // and offscreen shadow casters. Only pay for a detailed body if its
+      // actual bounds can reach the frame. Its shadow was submitted above.
+      if (view && length >= metres * thresholds[0]) {
+        bounds.set(centre, length * 0.75);
+
+        if (!view.intersectsSphere(bounds)) continue;
+      }
+
+      const smallest = distant[model];
+
+      const batch =
+        length > metres * thresholds[1] && near.mesh.count < near.tones.count
+          ? near
+          : length >= metres * thresholds[0] &&
+              medium.mesh.count < medium.tones.count
+            ? medium
+            : smallest &&
+                (length < metres * 9 || far.mesh.count >= far.tones.count)
+              ? smallest
+              : far;
+
+      const { mesh, tones, spin } = batch;
+
+      if (batch === smallest)
+        matrix.scale(dimensions.set(size.width, size.height, size.length));
+
+      if (spin) {
+        wheelRotation(travel[i], size.radius, matrix, dy, dz);
+        dy.toArray(spin.array, mesh.count * 6);
+        dz.toArray(spin.array, mesh.count * 6 + 3);
+      }
+
+      tones.setXYZ(mesh.count, tone, alpha, tunnel?.[i] ? 0 : 1);
+      mesh.setMatrixAt(mesh.count++, matrix);
+    }
+
+    if (pass === "distant") {
+      for (const levels of all)
+        for (const batch of levels) {
+          batch.retained = batch.mesh.count;
+          batch.retainedShadows = batch.shadow?.count ?? 0;
+        }
+
+      refreshed = true;
+
+      return -1;
+    }
+
+    for (const levels of all)
+      for (const { mesh, tones, shadow, spin, retained } of levels) {
+        const skip = pass === "near" && !refreshed ? retained : 0;
+
+        if (spin) send(spin, mesh.count);
+        mesh.visible = mesh.count > 0;
+        send(tones, mesh.count, skip);
+        send(mesh.instanceMatrix, mesh.count, skip);
+
+        if (shadow) {
+          shadow.visible = shadow.count > 0;
+
+          if (shadow.count) {
+            requestLiveShadow();
+            send(shadow.instanceMatrix, shadow.count);
+          }
+        }
+      }
+
+    refreshed = false;
+
+    return probe;
+  }
+
+  function dispose() {
+    for (const levels of all)
+      for (const { mesh, shadow } of levels) {
+        shadow?.dispose();
+        mesh.geometry.dispose();
+        mesh.dispose();
+      }
+
+    material.dispose();
+    close.dispose();
+  }
+
+  return { group, draw, dispose };
+}

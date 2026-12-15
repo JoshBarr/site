@@ -1,6 +1,13 @@
+import { vehicles, passengerModel, freightModel } from "./vehicles";
 import type { TrafficSpeeds } from "../../../lib/traffic";
 import type { TileIndex } from "../terrain/manifest";
-import type { Carriageway, OnRoad, Roads } from "./roads";
+import {
+  AT_JUNCTION,
+  type Carriageway,
+  type OnRoad,
+  type Place,
+  type Roads,
+} from "./roads";
 import {
   BIN,
   Bins,
@@ -27,8 +34,8 @@ const BRAKING = 2;
 const EMERGENCY = 8;
 
 /**
- * Each car's stepped on its own, this often, s: where it can be seen (in
- * view and near enough to draw: `Flow.seen`), and where it can't. Between
+ * Each car steps independently, faster nearby and slower when distant
+ * or hidden (see `Flow.seen`). Between
  * steps it's drawn on at its speed and acceleration (`Flow.drawn`), and
  * where cars meet, each is taken on to the same moment, so a car comes
  * back into view where it would have been. Each has its own phase in the
@@ -43,6 +50,10 @@ const MAX_STEP = 0.3;
 
 /** Seen or not by the stretch of road, m. */
 export const SECTION = 200;
+
+// Zero skips drawing. Both visible levels interpolate every frame.
+export const NEAR_TRAFFIC = 1;
+export const DISTANT_TRAFFIC = 2;
 
 /** How often cars are stepped, s, seen and unseen: 0 for every frame. */
 export interface Pace {
@@ -69,9 +80,8 @@ const CHANGE_EVERY = 12;
  */
 const TAKES_TURN = 0.3;
 
-/** Joining and leaving: fading in or out over, s, sliding in from, m left. */
+/** Spawn and despawn in the lane, fading over this many seconds. */
 const FADE = 1.2;
-const SLIDE = 3;
 
 /**
  * A road that runs into no other (at the map's edge, or into a junction
@@ -82,9 +92,6 @@ const END_FADE = 10;
 
 /** How often joining and leaving is decided, s. */
 const CONTROL = 0.5;
-
-/** A lane count changing this near a junction is the junction's, m. */
-const AT_JUNCTION = 40;
 
 /** Junctions closer together than this count as one, m. */
 const MIN_ZONE = 120;
@@ -130,16 +137,21 @@ export interface Car {
   /** Where its front is now, m along: as of this frame's order (Flow.pos). */
   now: number;
   lane: number;
-  /** Across from the road's line, m, easing to its lane's middle. */
+  /** Front and rear offsets to the right of the road line, in metres. */
   lateral: number;
-  /** Extra across, m: in from the left joining, out to it leaving. */
-  slide: number;
+  rearLateral: number;
   length: number;
   width: number;
   height: number;
+  /** Odometer at the last step, continuous across road transfers. */
+  travel: number;
+  /** Last distant draw list containing this car, across changes of road. */
+  distantFrame: number;
+  /** Lane held alone until this car next steers, or -1 if straddling. */
+  exclusiveLane: number;
   /** Paint, 0..1. */
   tone: number;
-  truck: boolean;
+  model: number;
   /** Times the stretch's speed this driver goes. */
   keen: number;
   /** Lights come on once the scene's `lights` passes this. */
@@ -181,17 +193,82 @@ const frontAt = (leader: Leader, t: number) =>
 
 /** Where a car's drawn: on the road it's on, or the one it's running into. */
 export interface Drawn {
+  travel: number;
   road: Carriageway;
   s: number;
-  /** Across, slide and all. */
   lateral: number;
+  rearLateral: number;
   fade: number;
   /** The road's segment to search from, or -1. */
   hint: number;
 }
 
-/** A bus in the road, from the lowest lane it's in to the highest. */
+// Use the same steering model for a simulation step and for the fraction
+// of a step drawn between updates. Limit steering by forward travel too,
+// so a queued car cannot crab across the road while stopped.
+function steer(
+  car: Car,
+  target: number,
+  distance: number,
+  dt: number,
+  out: Car | Drawn
+) {
+  const front = car.lateral;
+  const gap = target - front;
+  const lag = front - car.rearLateral;
+  const reach = Math.min(distance * 0.2, LANE_CHANGE * dt);
+
+  if (reach <= 0 || (gap === 0 && lag === 0)) {
+    out.lateral = front;
+    out.rearLateral = car.rearLateral;
+
+    return;
+  }
+
+  // The rear follows the heading joining the bumpers. In road coordinates
+  // d(rear)/ds = (front - rear) / length. Integrate the front's linear
+  // ramp exactly, including any straight travel after it reaches the lane.
+  const change = Math.max(-reach, Math.min(reach, gap));
+  const run = distance / car.length;
+  const turning = (run * Math.abs(change)) / reach;
+
+  const remaining =
+    lag * Math.exp(-run) +
+    (turning > 0
+      ? change * (-Math.expm1(-turning) / turning) * Math.exp(turning - run)
+      : 0);
+
+  out.lateral = Math.abs(gap) <= reach ? target : front + change;
+  out.rearLateral =
+    Math.abs(remaining) < 0.0001 ? out.lateral : out.lateral - remaining;
+}
+
+export function placeBumpers(
+  drawn: Drawn,
+  length: number,
+  front: Place,
+  back: Place
+) {
+  const { road, s, lateral, rearLateral } = drawn;
+  const hint = road.placeAt(s, lateral, front, drawn.hint);
+  const rear = s - length;
+  road.placeAt(rear, rearLateral, back, hint);
+
+  // placeAt clamps to the first point. Extend the entry tangent until the
+  // entire vehicle has crossed the start of the carriageway.
+  if (rear < 0) {
+    const t = rear / (road.s[1] || 1);
+    back.x += (road.x[1] - road.x[0]) * t;
+    back.y += (road.y[1] - road.y[0]) * t;
+    back.z += (road.z[1] - road.z[0]) * t;
+  }
+
+  return hint;
+}
+
+/** A bus or pending merge, from its lowest lane to its highest. */
 interface Block extends Leader {
+  transfer?: boolean;
   lo: number;
   hi: number;
   /** How fast its run takes it, m/s, and how far it's been held back, m. */
@@ -250,6 +327,12 @@ const PAINT = [0.86, 0.86, 0.8, 0.66, 0.62, 0.5, 0.4, 0.22, 0.16, 0.08];
 function makeCar(town: boolean): Car {
   const truck = Math.random() < (town ? 0.03 : 0.07);
 
+  const model = truck
+    ? freightModel(Math.random())
+    : passengerModel(Math.random());
+
+  const { length, width, height } = vehicles[model];
+
   return {
     s: 0,
     v: 0,
@@ -259,14 +342,17 @@ function makeCar(town: boolean): Car {
     phase: Math.random(),
     lane: 0,
     lateral: 0,
-    slide: 0,
-    length: truck ? random(9, 16) : random(4.2, 5.1),
-    width: truck ? 2.5 : random(1.75, 1.9),
-    height: truck ? random(3.4, 4.1) : random(1.45, 1.75),
+    rearLateral: 0,
+    length,
+    width,
+    height,
+    travel: 0,
+    distantFrame: -1,
+    exclusiveLane: -1,
     tone: truck
       ? random(0.7, 0.9)
       : PAINT[Math.floor(Math.random() * PAINT.length)],
-    truck,
+    model,
     // A platoon goes at its slowest driver's pace, so most are keener.
     keen: truck ? random(0.9, 0.98) : random(0.97, 1.1),
     switchOn: random(0, 0.7),
@@ -316,8 +402,8 @@ class Flow {
   /** The sim's clock, s: now, for cars stepped before it. */
   clock = 0;
   /**
-   * By stretch of SECTION m: whether its cars can be seen, and so are
-   * stepped at the full pace. All, unless the layer drawing them says.
+   * Per SECTION metres, 0 hidden, 1 nearby or 2 distant. Both visible
+   * levels interpolate every frame. Distant drivers use the slower step.
    */
   readonly seen: Uint8Array;
   /** Per lane: how far behind the last car the next starts, m. */
@@ -327,7 +413,7 @@ class Flow {
     this.road = road;
     this.seen = new Uint8Array(
       Math.max(Math.ceil(road.length / SECTION), 1)
-    ).fill(1);
+    ).fill(NEAR_TRAFFIC);
     this.bins = createBins(road, index);
     this.speed = new Float32Array(this.bins.count);
     this.target = new Float32Array(this.bins.count);
@@ -362,12 +448,7 @@ class Flow {
 
       if (!delta) continue;
       const s = road.s[i];
-      const kind = delta < 0 ? leaves : joins;
-
-      const left = road.junctions.some(
-        (j) => Math.abs(j.s - s) < AT_JUNCTION && (j.kind & kind) !== 0
-      );
-
+      const left = road.joinsLeft(i);
       this.changes.push({ s, delta, left, lanes: road.lanes[i] });
     }
   }
@@ -502,8 +583,7 @@ class Flow {
 
   /**
    * Into `out`, where `car` is drawn now: on from its last step at its
-   * speed and acceleration, easing across and fading as it was; past the
-   * road's end, on the one it runs into, where its next step will put it.
+   * speed and acceleration, easing across and fading as it was.
    */
   drawn(car: Car, out: Drawn) {
     const { road } = this;
@@ -515,39 +595,20 @@ class Flow {
         ? car.s - (car.v * car.v) / (2 * car.a)
         : car.s + ((car.v + v) / 2) * age;
 
+    // Don't extrapolate through a junction before its gap is confirmed.
+    if (this.into && !car.leaving) s = Math.min(s, road.length);
     const hint = car.hint < 0 ? road.locate(car.s) : car.hint;
     const centre = road.laneCentre(hint, car.lane);
-    const sideways = LANE_CHANGE * age;
+    steer(car, centre, s - car.s, age, out);
+    out.fade = car.leaving
+      ? car.fade - age / FADE
+      : Math.min(car.fade + age / FADE, 1);
 
-    let lateral =
-      car.lateral +
-      Math.min(Math.max(centre - car.lateral, -sideways), sideways);
-
-    const slide = (SLIDE / FADE) * age;
-    let fade: number;
-
-    if (car.leaving) {
-      lateral += Math.max(car.slide - slide, -SLIDE);
-      fade = car.fade - age / FADE;
-    } else {
-      lateral += Math.min(car.slide + slide, 0);
-      fade = Math.min(car.fade + age / FADE, 1);
-    }
-
+    out.travel = car.travel + (s - car.s);
     out.road = road;
     out.hint = hint;
 
-    if (s > road.length && this.into && !car.leaving) {
-      const next = this.into.flow;
-      s = next.pastAdded(this.into.s + s - road.length);
-      out.road = next.road;
-      out.hint = next.road.locate(s);
-      lateral = next.road.laneCentre(out.hint, 0);
-    }
-
     out.s = s;
-    out.lateral = lateral;
-    out.fade = fade;
   }
 
   /** The index of the first car at or behind `s`, now. */
@@ -566,6 +627,52 @@ class Flow {
     return lo;
   }
 
+  // Cars are already front first for following. Seek once at each end of
+  // a visible run instead of testing every car on a multi-kilometre road.
+  *visibleRanges(level: number) {
+    const { seen, cars } = this;
+
+    if (!cars.length || !seen.includes(level)) return;
+
+    // Allow a car to travel beyond the near boundary between distant
+    // snapshots. The renderer skips cars already in the distant batch.
+    const pad = level === NEAR_TRAFFIC ? 10 : 0;
+
+    for (let end = seen.length; end > 0;) {
+      if (seen[end - 1] !== level) {
+        end--;
+        continue;
+      }
+
+      let start = end - 1;
+
+      while (start && seen[start - 1] === level) start--;
+      const first = end === seen.length ? 0 : this.indexAt(end * SECTION + pad);
+
+      const last =
+        start === 0 ? cars.length : this.indexAt(start * SECTION - pad);
+
+      if (first < last) yield { first, last };
+      end = start;
+    }
+  }
+
+  // A turn reserves its destination immediately, but the old lane stays
+  // occupied until the entire chassis, including a long trailer, clears it.
+  occupies(car: Car, lane: number) {
+    if (car.lane === lane) return true;
+    const i = car.hint < 0 ? this.road.locate(car.s) : car.hint;
+
+    if (lane >= this.road.lanes[i]) return false;
+    const centre = this.road.laneCentre(i, lane);
+    const half = (this.road.laneWidth[i] + car.width) / 2;
+
+    return (
+      Math.min(car.lateral, car.rearLateral) < centre + half &&
+      Math.max(car.lateral, car.rearLateral) > centre - half
+    );
+  }
+
   /** The nearest cars ahead of and behind `s` in `lane`, but `skip`. */
   neighbours(s: number, lane: number, skip?: Car) {
     const cars = this.cars;
@@ -574,14 +681,14 @@ class Flow {
     let behind: Car | null = null;
 
     for (let i = at - 1; i >= 0 && i >= at - 60; i--) {
-      if (cars[i].lane === lane && cars[i] !== skip) {
+      if (cars[i] !== skip && !cars[i].off && this.occupies(cars[i], lane)) {
         ahead = cars[i];
         break;
       }
     }
 
     for (let i = at; i < cars.length && i < at + 60; i++) {
-      if (cars[i].lane === lane && cars[i] !== skip) {
+      if (cars[i] !== skip && !cars[i].off && this.occupies(cars[i], lane)) {
         behind = cars[i];
         break;
       }
@@ -594,8 +701,7 @@ class Flow {
    * Whether `car` has room in `lane` where it is, at its speed: with gaps
    * cut to `slack` of what's comfortable, for a lane that's ending.
    */
-  fits(car: Car, lane: number, skip?: Car, slack = 1) {
-    const at = this.pos(car);
+  fits(car: Car, lane: number, skip?: Car, slack = 1, at = this.pos(car)) {
     const { ahead, behind } = this.neighbours(at, lane, skip);
     const gapAhead = ahead ? this.pos(ahead) - ahead.length - at : Infinity;
     const gapBehind = behind ? at - car.length - this.pos(behind) : Infinity;
@@ -617,7 +723,11 @@ class Flow {
 
       if (toBus >= 0 && toBus <= (MIN_GAP + car.v * 0.6) * slack) return false;
 
-      if (fromBus >= 0 && fromBus <= MIN_GAP + block.speed * MAKE_WAY_TIME) {
+      if (
+        fromBus >= 0 &&
+        fromBus <=
+          MIN_GAP + block.speed * (block.transfer ? 0.6 : MAKE_WAY_TIME)
+      ) {
         return false;
       }
     }
@@ -667,7 +777,9 @@ class Flow {
     car.t = this.clock;
     car.lane = lane;
     car.v = this.speedAt(s) * car.keen;
-    car.lateral = this.road.laneCentre(this.road.locate(s), lane);
+    car.hint = this.road.locate(s);
+    car.lateral = this.road.laneCentre(car.hint, lane);
+    car.rearLateral = car.lateral;
 
     return car;
   }
@@ -691,8 +803,10 @@ class Flow {
         const car = this.start(s, lane);
         cars.push(car);
         const k = this.density[this.bin(s)];
-        const spacing = Math.max(1 / Math.max(k, 1e-4), car.length + MIN_GAP);
-        s -= spacing * random(0.7, 1.3);
+        s -= Math.max(
+          random(0.7, 1.3) / Math.max(k, 1e-4),
+          car.length + MIN_GAP
+        );
       }
     }
 
@@ -701,7 +815,7 @@ class Flow {
     return cars.length;
   }
 
-  /** A new car joining at `s` from the left, if there's room for one. */
+  /** A new car joining at `s`, if there's room for one. */
   join(at: number) {
     const s = this.pastAdded(at);
     const lanes = this.lanesAt(s);
@@ -714,8 +828,8 @@ class Flow {
       const { ahead } = this.neighbours(s, lane);
 
       if (ahead) car.v = Math.min(car.v, ahead.v + 1);
-      car.lateral = this.road.laneCentre(this.road.locate(s), lane);
-      car.slide = -SLIDE;
+      car.lateral = this.road.laneCentre(car.hint, lane);
+      car.rearLateral = car.lateral;
       car.fade = 0;
       this.insert(car);
 
@@ -976,9 +1090,10 @@ export class Traffic {
 
   /** Whether `car`, its front `now` along `flow`, is due a step. */
   private due(flow: Flow, car: Car, now: number) {
-    const every = flow.seen[flow.section(now)]
-      ? this.pace.seen
-      : this.pace.unseen;
+    const every =
+      flow.seen[flow.section(now)] === NEAR_TRAFFIC
+        ? this.pace.seen
+        : this.pace.unseen;
 
     return (
       every <= 0 ||
@@ -1022,6 +1137,42 @@ export class Traffic {
       () => null
     );
 
+    function reserve(car: Car, stepped: boolean) {
+      const lane = car.lane;
+      const old = leaders[lane];
+      const rear = (stepped ? car.s : car.now) - car.length;
+
+      if (!old || rear < flow.pos(old) - old.length) leaders[lane] = car;
+
+      // Between steps the chassis and its road sample are unchanged.
+      // A bus may still force a change of lane before the next step.
+      if (leaders.length === 1 || (!stepped && car.exclusiveLane === lane))
+        return;
+      const i = car.hint;
+
+      if (
+        i >= 0 &&
+        car.lateral === car.rearLateral &&
+        lane < road.lanes[i] &&
+        road.lanes[i] === road.pavedLanes[i] &&
+        car.width <= road.laneWidth[i] &&
+        car.lateral === road.laneCentre(i, lane)
+      ) {
+        car.exclusiveLane = lane;
+
+        return;
+      }
+
+      car.exclusiveLane = -1;
+
+      for (let k = 0; k < leaders.length; k++) {
+        if (k === lane || !flow.occupies(car, k)) continue;
+        const other = leaders[k];
+
+        if (!other || rear < flow.pos(other) - other.length) leaders[k] = car;
+      }
+    }
+
     const { blocks } = flow;
     /** Buses passed: those with fronts ahead of the car now. */
     let passed = 0;
@@ -1041,7 +1192,11 @@ export class Traffic {
       const dt = Math.min(clock - car.t, MAX_STEP);
 
       if (dt <= 0 || !this.due(flow, car, now)) {
-        if (!car.leaving) leaders[car.lane] = car;
+        // A bus can appear anywhere between this driver's staggered
+        // updates. Resolve an overlap immediately, without advancing time.
+        if (blocks.length && !car.leaving) this.makeWay(flow, car, now, 0);
+
+        reserve(car, false);
         continue;
       }
 
@@ -1079,7 +1234,20 @@ export class Traffic {
         this.considerChange(flow, car, leaders);
       }
 
-      const leader = leaders[car.lane];
+      let leader = leaders[car.lane];
+
+      for (let lane = 0; lane < leaders.length; lane++) {
+        const other = leaders[lane];
+
+        if (!other || other === leader || !flow.occupies(car, lane)) continue;
+
+        if (
+          !leader ||
+          flow.pos(other) - other.length < flow.pos(leader) - leader.length
+        )
+          leader = other;
+      }
+
       const ahead = car.s + LOOKAHEAD + car.v * LOOKAHEAD_TIME;
 
       const v0 = Math.max(
@@ -1091,15 +1259,49 @@ export class Traffic {
       const lead = leader ? frontAt(leader, car.t) : Infinity;
       let gap = leader ? lead - leader.length - car.s : Infinity;
 
-      // Fading out from under a bus, it carries on as it goes.
-      if (car.leaving && gap < 0) gap = Infinity;
-
       car.spacing = leader
         ? (lead - car.s) / Math.max(lanesHere, 1)
         : NO_ONE_AHEAD;
 
       // Still in a lane that's ending, with no room to leave it: stop short.
-      const stop = flow.laneEnd(car.s, car.lane, MERGE_AHEAD, ahead0);
+      let stop = flow.laneEnd(car.s, car.lane, MERGE_AHEAD, ahead0);
+      const merge = flow.into;
+
+      if (
+        merge &&
+        !car.leaving &&
+        road.length - car.s < MERGE_AHEAD &&
+        !merge.flow.fits(
+          car,
+          0,
+          undefined,
+          0.5,
+          merge.flow.pastAdded(merge.s + Math.max(0, now - road.length))
+        )
+      ) {
+        stop = Math.min(stop, road.length);
+      }
+
+      // A left lane either exits or merges. If neither gap is open,
+      // queue before the split instead of renumbering into an occupied lane.
+      if (turn && !car.leaving && car.lane < -turn.delta) {
+        const exit = flow.diverges.find(
+          (d) => d.byLane && Math.abs(d.s - turn.s) < AT_JUNCTION
+        );
+
+        if (
+          !car.takes ||
+          (exit &&
+            !exit.into.fits(
+              car,
+              Math.min(car.lane, exit.into.lanesAt(0) - 1),
+              undefined,
+              0.5,
+              Math.max(0, now - exit.s)
+            ))
+        )
+          stop = Math.min(stop, turn.s);
+      }
 
       if (stop < Infinity) gap = Math.min(gap, stop - 3 - car.s);
       const dv = leader ? car.v - leader.v : 0;
@@ -1133,7 +1335,7 @@ export class Traffic {
       }
 
       // Never into the one ahead, where it'll be now.
-      if (leader && !car.leaving) {
+      if (leader) {
         const limit = frontAt(leader, clock) - leader.length - MIN_GAP / 4;
 
         if (car.s > limit) {
@@ -1142,25 +1344,22 @@ export class Traffic {
         }
       }
 
+      if (car.s >= stop) {
+        car.s = Math.max(before, stop - 0.1);
+        car.v = 0;
+      }
+
+      car.travel += car.s - before;
       car.t = clock;
       const braking = a < -0.6 || car.v < 1.5 ? 1 : 0;
       car.brake += (braking - car.brake) * Math.min(dt * 4, 1);
 
-      // Toward its lane's middle; in from, or out to, the left.
       car.hint = road.locate(car.s, car.hint);
-      const centre = road.laneCentre(car.hint, car.lane);
-      const sideways = LANE_CHANGE * dt;
-      car.lateral += Math.min(
-        Math.max(centre - car.lateral, -sideways),
-        sideways
-      );
-      const slide = (SLIDE / FADE) * dt;
+      steer(car, road.laneCentre(car.hint, car.lane), car.s - before, dt, car);
 
       if (car.leaving) {
-        car.slide = Math.max(car.slide - slide, -SLIDE);
         car.fade -= dt / FADE;
       } else {
-        car.slide = Math.min(car.slide + slide, 0);
         car.fade = Math.min(car.fade + dt / FADE, 1);
 
         if (car.s >= car.exitAt) car.leaving = true;
@@ -1235,27 +1434,55 @@ export class Traffic {
 
         if (car.leaving) continue;
 
-        if (Math.random() < d.share / Math.min(lanesHere, 2)) {
+        if (
+          Math.random() < d.share / Math.min(lanesHere, 2) &&
+          d.into.fits(car, 0, undefined, 0.5, car.s - d.s)
+        ) {
           car.off = dropped = true;
           car.s -= d.s;
           this.moveOnto(d.into, car, moving);
+          break;
         }
       }
 
-      // Leaving, it's out of the way already.
-      if (!car.off && !car.leaving) leaders[car.lane] = car;
+      if (!car.off) reserve(car, true);
     }
 
     if (dropped) flow.cars = cars.filter((car) => !car.off);
 
-    if (!flow.fed) flow.feed(leaders);
+    if (!flow.fed) {
+      for (; passed < blocks.length; passed++) {
+        const block = blocks[passed];
+
+        for (let lane = block.lo; lane <= block.hi; lane++)
+          leaders[lane] = block;
+      }
+
+      flow.feed(leaders);
+    }
   }
 
   /** Onto another carriageway, in `lane` or the nearest it has. */
   private moveOnto(flow: Flow, car: Car, moving: [Flow, Car][], lane = 0) {
+    car.exclusiveLane = -1;
     car.hint = flow.road.locate(car.s);
     car.lane = Math.min(lane, flow.road.lanes[car.hint] - 1);
     car.lateral = flow.road.laneCentre(car.hint, car.lane);
+    car.rearLateral = car.lateral;
+    // The destination may still have drivers to step this frame. Reserve
+    // this gap until all transfers are inserted into the sorted lists.
+    flow.blocks.push({
+      transfer: true,
+      s: car.s,
+      t: car.t,
+      v: car.v,
+      length: car.length,
+      lo: car.lane,
+      hi: car.lane,
+      speed: car.v,
+      held: 0,
+    });
+    flow.blocks.sort((a, b) => b.s - a.s);
     moving.push([flow, car]);
   }
 
@@ -1265,13 +1492,15 @@ export class Traffic {
    */
   private makeWay(flow: Flow, car: Car, now: number, dt: number) {
     for (const block of flow.blocks) {
-      if (car.lane < block.lo || car.lane > block.hi) continue;
+      if (block.transfer || car.lane < block.lo || car.lane > block.hi)
+        continue;
       const ahead = now - car.length - block.s;
 
       if (ahead < 0) {
         // In it, the bus having come along regardless.
         if (now <= block.s - block.length) continue;
       } else if (
+        dt === 0 ||
         block.speed < BUS_MOVING ||
         ahead > MAKE_WAY + block.speed * MAKE_WAY_TIME
       ) {

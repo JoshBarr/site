@@ -10,6 +10,10 @@ export const RAIL_URL = process.env.NEXT_PUBLIC_RAIL_URL ?? "/rail";
 /** Railhead above the track bed (the smoothed ground), m. */
 export const RAIL_TOP = 0.65;
 
+/** World metres relative to the bed, shared by the street clearance bake. */
+export const BALLAST_TOE = -0.4;
+export const BALLAST_TOP = RAIL_TOP - 0.2;
+
 export interface NetworkFile {
   flags: { tunnel: number; bridge: number; model: number };
   nodes: number[];

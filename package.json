@@ -37,7 +37,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run lint && npm run format:check && npm run typecheck && npm run knip && npm test",
+    "audit:roads": "node scripts/traffic/check_roads.mjs",
+    "check:roads": "vitest run test/scene/roadLaying.test.ts test/scene/terrainCache.test.ts test/scene/roadCorridor.test.ts test/scene/roadDecks.test.ts test/scene/streets.test.ts test/scene/localTraffic.test.ts test/scene/tunnels.test.ts test/scene/traffic.test.ts && node scripts/traffic/clearance.mjs && npm run audit:roads",
+    "check": "npm run lint && npm run format:check && npm run typecheck && npm run knip && npm test && npm run audit:roads",
     "build:assets": "bash scripts/build_assets.sh",
     "knip": "knip"
   },
@@ -52,6 +54,7 @@
     "@types/three": "0.187.0",
     "draco3d": "1.5.9",
     "happy-dom": "21.0.4",
+    "jiti": "2.7.0",
     "knip": "6.44.1",
     "meshoptimizer": "1.1.1",
     "msw": "3.0.3",

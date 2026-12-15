@@ -3,6 +3,7 @@ import {
   abs,
   clamp,
   float,
+  floor,
   fract,
   fwidth,
   min,
@@ -37,7 +38,16 @@ export function roadColor(mark, coverage: typeof mark.x | number = 1) {
   const across = mark.x;
   const along = mark.y;
   const lanes = mark.z;
-  const k = clamp(round(across), 0, lanes);
+  // During a taper the last edge is at a fractional lane. Compare it
+  // with the nearest whole divider so the solid line follows the seal.
+  const divider = clamp(round(across), 0, floor(lanes));
+
+  const k = select(
+    abs(across.sub(lanes)).lessThan(abs(across.sub(divider))),
+    lanes,
+    divider
+  );
+
   const distance = abs(across.sub(k)).mul(LANE_M);
   const blur = fwidth(across).mul(LANE_M).add(1e-4);
 

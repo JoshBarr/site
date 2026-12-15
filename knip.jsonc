@@ -19,7 +19,8 @@
       ],
       // macOS's, read by scripts/perf/cost.mjs for the GPU's busy share;
       // basis_universal's encoder (brew), run by scripts/trees/bake_atlas.ts.
-      "ignoreBinaries": ["ioreg", "basisu"],
+      // GDAL extracts OSM control nodes in scripts/traffic/controls.mjs.
+      "ignoreBinaries": ["ioreg", "basisu", "ogr2ogr"],
     },
     // The AWS stack and poller: its own package, so Alchemy stays out of the
     // site's dependencies. The poller runs src/lib's feeds.

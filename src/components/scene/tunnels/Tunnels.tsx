@@ -33,6 +33,7 @@ import {
   LAMP_EVERY,
   ROAD,
 } from "./geometry";
+import { portalCuts } from "./portals";
 import { createCutaway, cutaway, cutRadius, LINING_ORDER } from "./reveal";
 
 /**
@@ -82,13 +83,10 @@ const MOUTH_NIGHT = 0.035;
 const cameraPosition = new Vector3();
 const frustum = new Frustum();
 
-/**
- * Linings are only ever seen through the ground, cut away around something
- * followed through them (see reveal.ts): blended over it, fading out toward
- * the cut's edge, and lit by their own lamps whatever the sun's doing.
- */
-function createLiningMaterial() {
-  const material = new MeshBasicNodeMaterial({ transparent: true });
+// The cutaway blends the lining over the hill. Through an open portal
+// the same floor, arch and lamps are solid and write depth normally.
+function createLiningMaterial(throughGround = true) {
+  const material = new MeshBasicNodeMaterial({ transparent: throughGround });
   const part = attribute<"float">("part", "float");
   const mark = attribute<"vec4">("mark", "vec4");
   const tone = attribute<"vec3">("color", "vec3");
@@ -113,6 +111,17 @@ function createLiningMaterial() {
     tone.mul(LAMP_GLOW),
     select(isPart(ROAD), roadColor(mark), tone).mul(mix(BETWEEN_LAMPS, 1, pool))
   ).mul(lit);
+
+  if (!throughGround) {
+    material.colorNode = select(
+      isPart(LAMP),
+      vec3(1.3),
+      material.colorNode.mul(0.36)
+    );
+
+    return material;
+  }
+
   material.opacityNode = cutaway().mul(1 - GROUND_LEFT);
   // With nothing cut away there's nothing to see: no triangles at all,
   // rather than a mesh switched off, so its pipeline's built with the rest
@@ -155,73 +164,92 @@ export function Bores({
 
   const renderer = useRenderer();
 
-  const { group, portals, pool, lining, materials } = useMemo(() => {
-    const materials = {
-      lining: createLiningMaterial(),
-      portal: createPortalMaterial(),
-    };
+  const { group, portals, pool, lining, materials, interior, cut } =
+    useMemo(() => {
+      const materials = {
+        lining: createLiningMaterial(),
+        portal: createPortalMaterial(),
+        inside: createLiningMaterial(false),
+      };
 
-    const group = new Group();
+      const group = new Group();
+      const open = bores.filter((b) => b.openRoad);
+      const cut = open.length ? portalCuts(open) : null;
 
-    const lining =
-      lined && bores.length
-        ? new Mesh(createLinings(bores), materials.lining)
+      const interior = open.length
+        ? new Mesh(createLinings(open), materials.inside)
         : null;
 
-    if (lining) {
-      // Its vertices are wherever the cut is, or nowhere.
-      lining.frustumCulled = false;
-      lining.renderOrder = LINING_ORDER;
-      lining.name = "tunnel linings";
-      group.add(lining);
-    }
+      if (interior) {
+        interior.name = "open highway tunnels";
+        group.add(interior);
+      }
 
-    // The portals in view as one object (../geometryPool.ts; ?off=portalpool,
-    // a mesh a chunk of them).
-    // All portals are known up front. Allocate only their vertices,
-    // especially for the cable car's handful of tunnel mouths.
-    const pieces = createPortals(bores);
+      const lining =
+        lined && bores.length
+          ? new Mesh(createLinings(bores), materials.lining)
+          : null;
 
-    const vertices = pieces.reduce(
-      (sum, { geometry }) => sum + geometry.getAttribute("position").count,
-      0
-    );
+      if (lining) {
+        // Its vertices are wherever the cut is, or nowhere.
+        lining.frustumCulled = false;
+        lining.renderOrder = LINING_ORDER;
+        lining.name = "tunnel linings";
+        group.add(lining);
+      }
 
-    const pool = new GeometryPool(
-      materials.portal,
-      { position: 3, normal: 3, color: 3, mark: 4 },
-      [{ layer: 0, receiveShadow: true }],
-      canMultiDraw(renderer) && !switchedOff("portalpool"),
-      "tunnel portals",
-      vertices
-    );
+      // The portals in view as one object (../geometryPool.ts; ?off=portalpool,
+      // a mesh a chunk of them).
+      // All portals are known up front. Allocate only their vertices,
+      // especially for the cable car's handful of tunnel mouths.
+      const pieces = createPortals(bores);
 
-    group.add(pool.object);
+      const vertices = pieces.reduce(
+        (sum, { geometry }) => sum + geometry.getAttribute("position").count,
+        0
+      );
 
-    if (vertices && pool.object.children.length) {
-      precompileHidden(pool.object.children[0]);
-    }
+      const pool = new GeometryPool(
+        materials.portal,
+        { position: 3, normal: 3, color: 3, mark: 4 },
+        [{ layer: 0, receiveShadow: true }],
+        canMultiDraw(renderer) && !switchedOff("portalpool"),
+        "tunnel portals",
+        vertices
+      );
 
-    const portals = pieces.flatMap(({ geometry }) => pool.add(geometry) ?? []);
+      group.add(pool.object);
 
-    return { group, portals, pool, lining, materials };
-  }, [bores, lined, renderer]);
+      if (vertices && pool.object.children.length) {
+        precompileHidden(pool.object.children[0]);
+      }
+
+      const portals = pieces.flatMap(
+        ({ geometry }) => pool.add(geometry) ?? []
+      );
+
+      return { group, portals, pool, lining, materials, interior, cut };
+    }, [bores, lined, renderer]);
 
   useEffect(() => underground.add(bores), [bores]);
 
   useEffect(
     () => () => {
+      cut?.();
+      interior?.geometry.dispose();
+      materials.inside.dispose();
       lining?.geometry.dispose();
       pool.dispose();
       group.clear();
       materials.lining.dispose();
       materials.portal.dispose();
     },
-    [group, pool, lining, materials]
+    [group, pool, lining, materials, interior, cut]
   );
 
   useFrame(() => {
     camera.getWorldPosition(cameraPosition);
+    cut?.(cameraPosition);
     viewFrustum(camera, frustum);
     pool.begin();
 

@@ -13,7 +13,7 @@ import {
 // into grain too fine to see.
 
 /** Interleaved gradient noise, 0..1: even over any few neighbouring pixels. */
-const noise = (at) =>
+export const noise = (at) =>
   fract(fract(dot(at, vec2(0.06711056, 0.00583715))).mul(52.9829189));
 
 /**

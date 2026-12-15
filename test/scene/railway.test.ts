@@ -1,5 +1,6 @@
 import { Vector3 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
+import { createTrackChunks } from "../../src/components/scene/trains/geometry";
 import {
   type NetworkFile,
   type Point,
@@ -93,6 +94,47 @@ const lengthOf = (points: number[][]) =>
     );
 
 describe("the railway", () => {
+  it.each([
+    { flags: 0, bed: 2 },
+    { flags: file.flags.model, bed: 1 },
+  ])(
+    "keeps sleepers in step around a bend across chunks (flags $flags)",
+    ({ flags, bed }) => {
+      // A 20 m straight, then 25 m on a diagonal from the chunk boundary.
+      const line = new RailNetwork(
+        {
+          flags: file.flags,
+          nodes: [0, 1480, 0, 0, 1500, 0, 15, 1520, 0],
+          ways: [[flags, 0, 1, 2]],
+          platforms: [],
+        },
+        index
+      );
+
+      const chunks = createTrackChunks(line);
+      expect(chunks).toHaveLength(2);
+
+      const intervals = chunks.map((chunk) => {
+        const mesh = chunk.build();
+        const track = mesh.getAttribute("track");
+        expect(track.count).toBe(mesh.getAttribute("position").count);
+        const top = range(0, track.count).filter((i) => track.getZ(i) !== 0);
+        expect(top).toHaveLength(6);
+        expect(top.every((i) => track.getZ(i) === bed)).toBe(true);
+        const along = top.map((i) => track.getY(i));
+        mesh.dispose();
+
+        return [Math.min(...along), Math.max(...along)];
+      });
+
+      const [[start, end], [next, finish]] = intervals;
+      expect(start).toBe(0);
+      expect(end).toBe(next);
+      expect(finish).toBe(Math.round(45 / 0.65));
+      expect(end).toBeCloseTo((finish * 20) / 45);
+    }
+  );
+
   describe("finding a fix's track", () => {
     it("lists the nearest place on each line, best first", () => {
       const found = network.candidates(2, -500, null);

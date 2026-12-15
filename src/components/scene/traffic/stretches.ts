@@ -1,7 +1,8 @@
 import type { Frustum, Vector3 } from "three/webgpu";
 import { Sphere } from "three/webgpu";
 import type { Carriageway } from "./roads";
-import { SECTION, type Traffic } from "./sim";
+import type { TerrainHorizon } from "../terrain/horizon";
+import { SECTION, NEAR_TRAFFIC, DISTANT_TRAFFIC, type Traffic } from "./sim";
 
 // Which stretches of road can be seen, for the traffic on them: in the
 // view and near enough to draw. Cars on the rest are stepped less often
@@ -13,10 +14,10 @@ import { SECTION, type Traffic } from "./sim";
  */
 const PAD = 100;
 
-/** A sphere round each SECTION m of `road`, as `Flow.seen` counts them: x, y, z, radius. */
+/** A sphere round each SECTION m of `road`, as `Flow.seen` counts them: x, y, z, radius, highest vehicle roof. */
 export function stretchBounds(road: Carriageway) {
   const count = Math.max(Math.ceil(road.length / SECTION), 1);
-  const bounds = new Float32Array(count * 4);
+  const bounds = new Float32Array(count * 5);
   const min = [0, 0, 0];
   const max = [0, 0, 0];
   const place = { x: 0, y: 0, z: 0 };
@@ -49,10 +50,13 @@ export function stretchBounds(road: Carriageway) {
     const cx = (min[0] + max[0]) / 2;
     const cy = (min[1] + max[1]) / 2;
     const cz = (min[2] + max[2]) / 2;
-    bounds[n * 4] = cx;
-    bounds[n * 4 + 1] = cy;
-    bounds[n * 4 + 2] = cz;
-    bounds[n * 4 + 3] = Math.hypot(max[0] - cx, max[1] - cy, max[2] - cz) + PAD;
+    bounds[n * 5] = cx;
+    bounds[n * 5 + 1] = cy;
+    bounds[n * 5 + 2] = cz;
+    bounds[n * 5 + 3] = Math.hypot(max[0] - cx, max[1] - cy, max[2] - cz) + PAD;
+    // Allow for 6x magnification of a 4 m truck plus grade and the
+    // light sprites. A horizontal bend needn't raise the skyline test.
+    bounds[n * 5 + 4] = max[1] + 36;
   }
 
   return bounds;
@@ -69,30 +73,43 @@ export function markSeen(
   bounds: Float32Array[],
   frustum: Frustum,
   eye: Vector3,
-  range: number
+  range: number,
+  horizon?: TerrainHorizon | null,
+  fullRate = Infinity
 ) {
   traffic.flows.forEach((flow, f) => {
     const b = bounds[f];
     const { seen } = flow;
 
     for (let n = 0; n < seen.length; n++) {
-      const x = b[n * 4];
-      const y = b[n * 4 + 1];
-      const z = b[n * 4 + 2];
-      const r = b[n * 4 + 3];
+      const x = b[n * 5];
+      const y = b[n * 5 + 1];
+      const z = b[n * 5 + 2];
+      const r = b[n * 5 + 3];
       const dx = x - eye.x;
       const dy = y - eye.y;
       const dz = z - eye.z;
       const reach = range + r;
+      const distance2 = dx * dx + dy * dy + dz * dz;
 
-      if (dx * dx + dy * dy + dz * dz > reach * reach) {
+      if (distance2 > reach * reach) {
         seen[n] = 0;
         continue;
       }
 
       sphere.center.set(x, y, z);
       sphere.radius = r;
-      seen[n] = frustum.intersectsSphere(sphere) ? 1 : 0;
+
+      if (
+        !frustum.intersectsSphere(sphere) ||
+        horizon?.hides(dx, dz, eye.y, b[n * 5 + 4], r)
+      ) {
+        seen[n] = 0;
+        continue;
+      }
+
+      seen[n] =
+        distance2 > (fullRate + r) ** 2 ? DISTANT_TRAFFIC : NEAR_TRAFFIC;
     }
   });
 }

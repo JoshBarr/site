@@ -19,6 +19,7 @@ import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { TERRAIN_URL, type TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
+import type { RailNetwork } from "../trains/network";
 import type { TileCache } from "../terrain/TileCache";
 import { SHRUB_RANGES, shrubAttributes } from "./geometry";
 import { TREES_URL } from "./manifest";
@@ -220,6 +221,23 @@ export function keepShrubsOff(x: number, z: number, radius: number) {
   };
 }
 
+// Test a chunk once before looking up individual shrubs. The terrain
+// kerb field contains streets but misses the ballast beneath a bridge.
+let railway: RailNetwork | null = null;
+
+export function keepShrubsOffTracks(network: RailNetwork) {
+  railway = network;
+  clearingsChanged = true;
+
+  return () => {
+    if (railway === network) railway = null;
+  };
+}
+
+function hasTrack(x: number, z: number) {
+  return !!railway?.candidates(x, z, null, CHUNK).length;
+}
+
 /** Whether a shrub of `radius` at (x, z) would stand in a clearing. */
 function inClearing(x: number, z: number, radius: number) {
   for (const [cx, cz, r] of clearings) {
@@ -236,6 +254,11 @@ function inClearing(x: number, z: number, radius: number) {
  */
 function scatter(cover: Cover, cache: TileCache, cx: number, cz: number) {
   const scale = VERTICAL_SCALE;
+
+  const track = hasTrack((cx + 0.5) * CHUNK, (cz + 0.5) * CHUNK)
+    ? railway
+    : null;
+
   const found: { key: number; values: number[] }[] = [];
   let minY = Infinity;
   let maxY = -Infinity;
@@ -259,6 +282,13 @@ function scatter(cover: Cover, cache: TileCache, cx: number, cz: number) {
       const radius = (0.7 + hash2(gx, gz, 4) * 1.1) * (0.75 + 0.5 * scrub);
 
       if (clearings.size && inClearing(x, z, radius)) continue;
+
+      if (
+        track
+          ?.candidates(x, z, null, 2 + radius)
+          .some(({ snap }) => Math.abs(snap.y - ground * scale) < 3)
+      )
+        continue;
 
       if (cache.surfaceAt(x, z, surface)) {
         const kerb = (surface.kerb * 255 - ROAD_ZERO) / ROAD_UNIT;
@@ -392,7 +422,8 @@ function ShrubChunks({
         const x = (chunk.cx + 0.5) * CHUNK;
         const z = (chunk.cz + 0.5) * CHUNK;
 
-        if (inClearing(x, z, CHUNK)) build(chunk.cx, chunk.cz);
+        if (inClearing(x, z, CHUNK) || hasTrack(x, z))
+          build(chunk.cx, chunk.cz);
       }
     }
 

@@ -1,7 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { TerrainHorizon } from "../../src/components/scene/terrain/horizon";
+import { Box3, Frustum, Vector3 } from "three/webgpu";
+import {
+  markSeen,
+  stretchBounds,
+} from "../../src/components/scene/traffic/stretches";
 import { keepToKerb } from "../../src/components/scene/buses/run";
 import { Roads } from "../../src/components/scene/traffic/roads";
-import { RoadUser, Traffic } from "../../src/components/scene/traffic/sim";
+import {
+  DISTANT_TRAFFIC,
+  NEAR_TRAFFIC,
+  SECTION,
+  placeBumpers,
+  RoadUser,
+  Traffic,
+} from "../../src/components/scene/traffic/sim";
 import { TileIndex } from "../../src/components/scene/terrain/manifest";
 
 const ORIGIN: [number, number] = [1740000, 5430000];
@@ -92,6 +105,92 @@ function traffic() {
 
   return sim;
 }
+
+describe("terrain horizon", () => {
+  it("checks the entire tile, refreshes settled views and opens cutaways immediately", () => {
+    const horizon = new TerrainHorizon(5);
+    const eye = new Vector3(100, 10, 100);
+    const box = new Box3(new Vector3(3000, 0, 0), new Vector3(3200, 50, 200));
+
+    const terrain = {
+      heightAt: (_x: number, z: number) => (z < 180 ? 84.1 : 0),
+    };
+
+    expect(horizon.hidesBox(box, eye)).toBe(false);
+    horizon.update(eye, terrain, 0);
+    expect(horizon.hidesBox(box, eye)).toBe(true);
+    const version = horizon.version;
+    horizon.update(eye, terrain, 1);
+    expect(horizon.version).toBe(version);
+    box.max.y = 2500;
+    expect(horizon.hidesBox(box, eye)).toBe(false);
+    box.max.y = 50;
+    box.max.z = 3000;
+    expect(horizon.hidesBox(box, eye)).toBe(false);
+    box.max.z = 200;
+    horizon.update(eye, terrain, 1.01, false);
+    expect(horizon.hidesBox(box, eye)).toBe(false);
+    expect(horizon.version).toBeGreaterThan(version);
+    horizon.update(eye, terrain, 1.02);
+    expect(horizon.hidesBox(box, eye)).toBe(true);
+    terrain.heightAt = () => 0;
+    horizon.update(eye, terrain, 2);
+    expect(horizon.hidesBox(box, eye)).toBe(false);
+  });
+
+  it("only hides a distant stretch when the entire width is covered", () => {
+    const horizon = new TerrainHorizon(5);
+    const eye = new Vector3(0, 25, 0);
+
+    const terrain = {
+      heightAt: (_x: number, _z: number): number | undefined => 75,
+    };
+
+    horizon.update(eye, terrain, 0);
+    expect(horizon.hides(3000, 0, eye.y, 60, 200)).toBe(true);
+    expect(horizon.hides(900, 0, eye.y, 60, 200)).toBe(false);
+    expect(horizon.hides(3000, 0, 100, 60, 200)).toBe(false);
+    expect(horizon.hides(3000, 0, eye.y, 1800, 200)).toBe(false);
+    // A gap just across the wrap at zero azimuth exposes the left edge.
+    terrain.heightAt = (x, z) => (Math.abs(z + x * 0.05) < 3 ? 0 : 75);
+    horizon.update(eye, terrain, 1);
+    expect(horizon.hides(3000, 0, eye.y, 60, 200)).toBe(false);
+    terrain.heightAt = () => undefined;
+    horizon.update(eye, terrain, 2);
+    expect(horizon.hides(3000, 0, eye.y, 60, 200)).toBe(false);
+  });
+
+  it("uses a distant ridge only for objects entirely beyond it", () => {
+    const horizon = new TerrainHorizon(5);
+    const eye = new Vector3(0, 30, 0);
+
+    const heightAt = (x: number, _z: number, min = 0) =>
+      x > 2300 && x < 2450 && min === 5 ? 240 : 0;
+
+    horizon.update(eye, { heightAt }, 0);
+    expect(horizon.hides(5000, 0, eye.y, 100, 200)).toBe(true);
+    expect(horizon.hides(2500, 0, eye.y, 100, 200)).toBe(false);
+    expect(horizon.hides(1500, 0, eye.y, 100, 200)).toBe(false);
+  });
+
+  it("keeps distant cars visible at a lower update rate until covered", () => {
+    const sim = new Traffic(street(), index, 2000);
+    const [flow] = sim.flows;
+    const bounds = [stretchBounds(flow.road)];
+    const eye = new Vector3(0, 20, 0);
+    const view = new Frustum();
+
+    for (const plane of view.planes) plane.constant = 10000;
+    markSeen(sim, bounds, view, eye, 5000, undefined, 1000);
+    expect(flow.seen[0]).toBe(1);
+    expect(flow.seen.at(-1)).toBe(2);
+    const hills = new TerrainHorizon(5);
+    hills.update(eye, { heightAt: () => 100 }, 0);
+    markSeen(sim, bounds, view, eye, 5000, hills, 1000);
+    expect(flow.seen[0]).toBe(1);
+    expect(flow.seen.at(-1)).toBe(0);
+  });
+});
 
 describe("traffic sharing the road with buses", () => {
   it("finds the carriageway a bus is going along, and not the other way", () => {
@@ -266,6 +365,134 @@ describe("traffic stepped at its own pace, car by car", () => {
 
   const FRAME = 1 / 60;
 
+  it("seeks visible runs in road order and covers drivers crossing the cache boundary", () => {
+    const sim = new Traffic(motorway(), index, 2000);
+    sim.setConditions(null, "jam", PEAK);
+    const [flow] = sim.flows;
+
+    const cars = (level: number) =>
+      [...flow.visibleRanges(level)].flatMap(({ first, last }) =>
+        flow.cars.slice(first, last)
+      );
+
+    expect(cars(NEAR_TRAFFIC)).toEqual(flow.cars);
+    expect(cars(DISTANT_TRAFFIC)).toEqual([]);
+    flow.seen.set([2, 2, 1, 1, 0, 0, 2, 0, 1, 2]);
+    const distant = cars(DISTANT_TRAFFIC);
+    const near = cars(NEAR_TRAFFIC);
+
+    const inRun = (s: number, a: number, b: number, pad = 0) =>
+      s > a * SECTION - pad && s <= b * SECTION + pad;
+
+    expect(distant).toEqual(
+      flow.cars.filter(
+        ({ s }) => inRun(s, 0, 2) || inRun(s, 6, 7) || inRun(s, 9, 10)
+      )
+    );
+    expect(near).toEqual(
+      flow.cars.filter(({ s }) => inRun(s, 2, 4, 10) || inRun(s, 8, 9, 10))
+    );
+
+    // Drivers in the overlap are retained once, even when crossing
+    // the section boundary before the next refresh.
+    for (const car of distant) car.distantFrame = 1;
+    const live = near.filter((car) => car.distantFrame !== 1);
+    expect(live.length).toBeLessThan(near.length);
+    expect(new Set([...distant, ...live]).size).toBe(
+      distant.length + live.length
+    );
+  });
+
+  it("turns into a lane, straightens and stays put when stopped", () => {
+    const sim = new Traffic(motorway(), index, 2000);
+    sim.setConditions(null, null, PEAK);
+    const [flow] = sim.flows;
+    const { road } = flow;
+    const car = flow.cars.find((c) => c.lane === 0 && c.s > 400 && c.s < 600)!;
+
+    const drawn = {
+      road,
+      s: 0,
+      hint: -1,
+      travel: 0,
+      lateral: 0,
+      rearLateral: 0,
+      fade: 1,
+    };
+
+    const front = { x: 0, y: 0, z: 0 },
+      back = { x: 0, y: 0, z: 0 };
+
+    const start = car.lateral;
+    car.lane = 1;
+    expect(flow.occupies(car, 0)).toBe(true);
+    expect(flow.occupies(car, 1)).toBe(true);
+    car.v = 0;
+    flow.clock = car.t + 0.2;
+    flow.drawn(car, drawn);
+    expect(drawn.lateral).toBe(start);
+    expect(drawn.rearLateral).toBe(start);
+
+    car.v = 25;
+    flow.drawn(car, drawn);
+    placeBumpers(drawn, car.length, front, back);
+    expect(front.z).toBeGreaterThan(back.z);
+    expect(back.z).toBeGreaterThan(start);
+    expect(front.x - back.x).toBeCloseTo(car.length);
+    expect(car.lateral).toBe(start);
+    expect(car.rearLateral).toBe(start);
+
+    // Run a full lane change across simulation steps as well as the
+    // between-step prediction. Keep the road clear of other drivers.
+    flow.clock = car.t;
+    flow.cars = [car];
+    vi.mocked(Math.random).mockReturnValue(0.5);
+
+    for (let i = 0; i < 60; i++) sim.step(FRAME);
+    expect(car.lateral).toBeGreaterThan(car.rearLateral);
+    expect(car.rearLateral).toBeGreaterThan(start);
+
+    for (let i = 0; i < 600; i++) sim.step(FRAME);
+    flow.drawn(car, drawn);
+    expect(drawn.lateral).toBe(road.laneCentre(0, 1));
+    expect(drawn.rearLateral).toBe(drawn.lateral);
+    expect(flow.occupies(car, 0)).toBe(false);
+
+    // A car entering a new road must have a heading even at s = 0.
+    drawn.s = 0;
+    placeBumpers(drawn, car.length, front, back);
+    expect(front.x - back.x).toBeCloseTo(car.length);
+    expect(front.z).toBeCloseTo(back.z);
+  });
+
+  it("waits for space on the receiving road before crossing a merge", () => {
+    const sim = traffic();
+    const [ramp] = sim.flows;
+    const [main] = traffic().flows;
+    sim.flows.push(main);
+
+    const car = ramp.cars[0],
+      blocking = main.cars[0];
+
+    ramp.cars = [car];
+    main.cars = [blocking];
+    ramp.into = { flow: main, s: 1000 };
+    car.s = ramp.road.length - 0.15;
+    car.v = 8;
+    blocking.s = 1001;
+    blocking.v = 0;
+
+    for (let i = 0; i < 15; i++) sim.step(FRAME);
+    expect(ramp.cars).toContain(car);
+    expect(car.s).toBeLessThan(ramp.road.length);
+    expect(car.v).toBe(0);
+    main.cars = [];
+
+    for (let i = 0; i < 60; i++) sim.step(FRAME);
+    expect(main.cars).toContain(car);
+    expect(car.s).toBeGreaterThanOrEqual(1000);
+  });
+
   it("steps cars seen 20 times a second and the rest 4, spread over frames", () => {
     const sim = new Traffic(motorway(), index, 2000);
     sim.setConditions(null, null, PEAK);
@@ -312,7 +539,17 @@ describe("traffic stepped at its own pace, car by car", () => {
     const sim = new Traffic(motorway(), index, 2000);
     sim.setConditions(null, "jam", PEAK);
     const [flow] = sim.flows;
-    const drawn = { road: null!, s: 0, lateral: 0, fade: 0, hint: -1 };
+
+    const drawn = {
+      road: null!,
+      travel: 0,
+      s: 0,
+      lateral: 0,
+      rearLateral: 0,
+      fade: 0,
+      hint: -1,
+    };
+
     const last = new Map<object, { s: number; lateral: number }>();
     let worst = 0;
     let across = 0;
@@ -326,7 +563,7 @@ describe("traffic stepped at its own pace, car by car", () => {
         flow.drawn(car, drawn);
         const was = last.get(car);
 
-        // Once the fill's settled: it can start a car into the one ahead.
+        // Measure steady-state movement after the initial traffic settles.
         if (was && frame > 600 && drawn.s < 1990) {
           // Beyond its speed's travel in a frame, braking hard either side.
           const off = Math.abs(drawn.s - was.s - car.v * FRAME);
@@ -341,8 +578,8 @@ describe("traffic stepped at its own pace, car by car", () => {
     // A car stepped at a quarter second lands within centimetres of where
     // it was drawn going.
     expect(worst).toBeLessThan(0.05);
-    // Across no faster than changing lanes (1.6 m/s) and sliding in (2.5).
-    expect(across).toBeLessThan((1.6 + 2.5) * FRAME * 1.05);
+    // Even at spawn and despawn the front is limited to lane-change speed.
+    expect(across).toBeLessThan(1.6 * FRAME * 1.05);
   });
 
   it("never puts a car into the one ahead, seen or not", () => {
@@ -356,12 +593,9 @@ describe("traffic stepped at its own pace, car by car", () => {
       for (let frame = 0; frame < 60 * 60; frame++) {
         sim.step(FRAME);
 
-        // Once the fill's settled: it can start a car into the one ahead.
-        if (frame < 600) continue;
-
         for (let lane = 0; lane < 3; lane++) {
           const cars = flow.cars
-            .filter((c) => c.lane === lane && !c.leaving && c.fade >= 1)
+            .filter((c) => flow.occupies(c, lane))
             .map((c) => ({ s: flow.pos(c), length: c.length }))
             .sort((a, b) => b.s - a.s);
 

@@ -7,7 +7,9 @@
 #
 # Steps:
 #   terrain    public/terrain: height tiles, water, shore (LINZ DEM + OSM)
-#   streets    public/roads/streets from the terrain step’s cached OSM roads
+#   streets    public/roads/streets from the terrain step’s cached OSM roads,
+#              building decks, rail network and cached lidar. Refreshes road clearance in
+#              the terrain and tree manifests. Run after those builds.
 #   traffic    public/roads/roads.json (OSM + NZTA), its bridge decks then
 #              lifted to the lidar's heights. The trees step clears the
 #              canopy the lidar made of the decks, and the buildings step
@@ -143,9 +145,9 @@ if wants terrain || wants traffic || wants trees || wants landcover || wants far
 fi
 
 wants terrain && run terrain "$PY" -I scripts/terrain/build_tiles.py
-wants streets && run streets node scripts/traffic/build_streets.mjs
 wants traffic && run traffic node scripts/traffic/build_roads.mjs
 wants traffic && run decks "$PY" -I scripts/traffic/build_decks.py
+wants trains && run trains node scripts/trains/build_rail.mjs
 wants trees && run trees "$PY" -I scripts/trees/build_trees.py
 wants trees && run scrub "$PY" -I scripts/trees/build_trees.py scrub
 wants trees && run species-fetch "$PY" -I scripts/trees/build_species.py fetch
@@ -165,6 +167,11 @@ wants cablecar && run cablecar node scripts/trains/build_cablecar.mjs
 wants rooftones && run rooftones env ROOF_DUMP=.cache/buildings/roofs_dump.bin node scripts/buildings/build_tiles.mjs
 wants rooftones && run rooftones "$PY" -I scripts/buildings/build_roof_tones.py
 wants buildings && run buildings node scripts/buildings/build_tiles.mjs
+wants streets && run streets node scripts/traffic/build_streets.mjs
+wants streets && run road-audit node scripts/traffic/check_roads.mjs
+if wants trees || wants streets; then
+  run clearance node scripts/traffic/clearance.mjs --write
+fi
 wants heroes && run heroes node scripts/buildings/build_heroes.mjs
 wants venues && run venues node scripts/events/build_venues.mjs
 wants airport && run airport node scripts/airport/build_airfield.mjs
@@ -178,7 +185,6 @@ wants tunnels && run tunnels node scripts/tunnels/build_tunnels.mjs
 wants fences && run fences node scripts/details/build_fences.mjs
 wants sheep && run sheep "$PY" -I scripts/details/build_sheep.py
 wants buses && run buses node scripts/buses/build_routes.mjs
-wants trains && run trains node scripts/trains/build_rail.mjs
 wants trains && run crossings node scripts/trains/build_crossings.mjs
 wants trains && run stations node scripts/trains/build_stations.mjs
 wants stars && run stars node scripts/sky/build_stars.mjs

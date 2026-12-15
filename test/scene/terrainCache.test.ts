@@ -1,3 +1,4 @@
+import { Box3, Vector3 } from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
 import { arrivals } from "../../src/components/scene/arrivals";
 import { TileIndex } from "../../src/components/scene/terrain/manifest";
@@ -62,6 +63,38 @@ it("returns a terrain buffer to the worker only after copying all three layers",
 
   try {
     const [a, b, c] = index.tilesAt(2);
+
+    const bed = (h: number) => ({
+      box: new Box3(new Vector3(-16, 0, -16), new Vector3(0, 100, -8)),
+      roads: [
+        {
+          rows: [
+            -160,
+            -160,
+            0,
+            -20,
+            h,
+            h,
+            h,
+            0,
+            1,
+            0,
+            -160,
+            0,
+            -20,
+            h,
+            h,
+            h,
+            160,
+            1,
+          ],
+        },
+      ],
+    });
+
+    // Register the first road before the terrain arrives, the second
+    // after the worker buffer has already been transferred back.
+    const restore = cache.addRoadbed(bed(1000));
     cache.request(a, 0);
     cache.request(b, 1);
     cache.update();
@@ -70,11 +103,20 @@ it("returns a terrain buffer to the worker only after copying all three layers",
     expect(cache.loading).toBe(2);
     arrivals.settle({ ms: 100, bytes: 45 });
     expect(cache.loading).toBe(1);
+    expect(cache.heightAt(-12, -12, 2)).toBeDefined();
+    expect(cache.heightAt(-12, -12, 3)).toBeUndefined();
     cache.request(c, 2);
     cache.update();
     expect(received[2]).toBe(45);
     arrivals.settle(null);
 
+    const bytes = cache.texture.image.data!;
+    expect(bytes[0] * 256 + bytes[1]).toBe(10);
+    const remove = cache.addRoadbed(bed(500));
+    expect(bytes[0] * 256 + bytes[1]).toBe(5);
+    restore();
+    expect(bytes[0] * 256 + bytes[1]).toBe(5);
+    remove();
     expect(cache.texture.image.data?.[0]).toBe(10);
     expect(cache.ground.image.data?.[0]).toBe(11);
     expect(cache.roads.image.data?.[0]).toBe(12);

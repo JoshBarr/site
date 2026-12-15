@@ -35,6 +35,7 @@ import { LIVE_SHADOWS, SPLIT_CASTERS } from "../environment";
 import { castsLive } from "../landmarks/liveShadow";
 import { movingCaster } from "../landmarks/cascades";
 import { send } from "../upload";
+import { streetBuses } from "../traffic/streetQueue";
 import { highways } from "../traffic/shared";
 import { createLampMap, lampLight } from "../traffic/signs/matrix";
 import { seenUnderground } from "../tunnels/reveal";
@@ -410,6 +411,7 @@ function Fleet({
 
   useEffect(
     () => () => {
+      streetBuses.count = 0;
       fleet.simple.dispose();
       fleet.material.dispose();
       fleet.detailedMaterial.dispose();
@@ -481,6 +483,7 @@ function Fleet({
     fleet.detailed.begin();
     fleet.signs.begin();
     spots.begin();
+    streetBuses.count = 0;
     runs.forEach((run, i) => {
       const { bus } = run;
       const hold = holds.current.get(bus.id) ?? 0;
@@ -509,6 +512,15 @@ function Fleet({
       }
 
       if (more > 0) holds.current.set(bus.id, hold + more);
+      streetBuses.add(
+        centre.x,
+        centre.y - RIDE,
+        centre.z,
+        along.x,
+        along.z,
+        BUS.length,
+        BUS.width
+      );
       orient(along, rotation);
       spots.add(bus.id, centre.x, centre.y, centre.z, BUS.length);
 

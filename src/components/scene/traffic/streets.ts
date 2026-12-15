@@ -9,30 +9,65 @@ import {
   Sphere,
   Vector3,
 } from "three/webgpu";
+import { NEAR_SHADOW_LAYER } from "../environment";
+import type { TileCache } from "../terrain/TileCache";
 import { VERTICAL_SCALE } from "../terrain/scale";
+
+import { controlGeometry, controlMaterial } from "./controls";
+import { StreetQueue } from "./streetQueue";
+import { DECK_DEPTH, pavement, canSpanKerbs, STREET_TOP } from "./pavement";
+import { Asphalt } from "./surface";
+import { vehicles, passengerModel } from "./vehicles";
 
 interface Track {
   count: number;
   phase: number;
   period: number;
+  interval?: number;
+  begin?: number;
+  finish?: number;
+  gates?: number[];
   // Decimetres east and south, centimetres high, milliseconds, braking.
   points: number[];
 }
 
 interface StreetFile {
-  roads: { paint: boolean; rows: number[] }[];
+  roads: {
+    counts?: number[];
+    deck?: boolean;
+    piers?: number[];
+    fill?: number[];
+    paint: boolean;
+    lanes?: number;
+    rows: number[];
+  }[];
+  controls?: number[][];
   corners: number[][];
   tracks: Track[];
 }
 
-const height = (v: number) => v * 0.01 * VERTICAL_SCALE + 0.19;
+const height = (v: number) => v * 0.01 * VERTICAL_SCALE + STREET_TOP;
 
-export function buildStreets({ roads, corners, tracks }: StreetFile) {
+export function buildStreets(
+  { roads, corners, tracks }: StreetFile,
+  lod = false
+) {
+  const fine: number[] = [],
+    coarse: number[] = [];
+
   const positions: number[] = [],
     marks: number[] = [],
     indices: number[] = [];
 
-  for (const { paint, rows } of roads) {
+  for (const {
+    counts,
+    deck,
+    piers,
+    fill,
+    paint,
+    lanes: full = 2,
+    rows,
+  } of roads) {
     // Two kerbs, a centreline, distance along the way and line coverage.
     for (let i = 0; i < rows.length; i += 9) {
       const x = rows[i] / 10,
@@ -40,6 +75,7 @@ export function buildStreets({ roads, corners, tracks }: StreetFile) {
         dx = rows[i + 2] / 10,
         dz = rows[i + 3] / 10;
 
+      const lanes = counts?.[i / 9] ?? full;
       const n = positions.length / 3;
       positions.push(
         x - dx,
@@ -54,23 +90,178 @@ export function buildStreets({ roads, corners, tracks }: StreetFile) {
       );
 
       for (let k = 0; k < 3; k++)
-        marks.push(paint ? k : 0.5, rows[i + 7] / 10, 2, rows[i + 8] - 1);
-
-      if (i)
-        indices.push(
-          n - 3,
-          n,
-          n - 2,
-          n - 2,
-          n,
-          n + 1,
-          n - 2,
-          n + 1,
-          n - 1,
-          n - 1,
-          n + 1,
-          n + 2
+        marks.push(
+          paint ? (k * lanes) / 2 + (k - 1) * 0.09 : 0.5,
+          rows[i + 7] / 10,
+          lanes,
+          paint ? rows[i + 8] - 1 : -1
         );
+
+      if (i) {
+        const faces = pavement(rows, i);
+
+        const simplify = lod && !deck && canSpanKerbs(rows, i, faces);
+
+        const target = simplify ? fine : indices;
+
+        for (const vertex of faces) target.push(n - 3 + vertex);
+
+        if (simplify) coarse.push(n - 3, n, n - 1, n - 1, n, n + 2);
+      }
+    }
+
+    // Close exposed shoulders down to the sampled ground. Duplicate
+    // vertices so the vertical faces never darken the road normals.
+    const first = positions.length / 3 - rows.length / 3;
+
+    if (fill) {
+      const depth = new Map<number, number>();
+
+      for (let i = 0; i < fill.length; i += 2)
+        depth.set(fill[i], fill[i + 1] * 0.1 * VERTICAL_SCALE);
+
+      for (let i = 1; i < rows.length / 9; i++) {
+        if (!depth.has(i - 1) && !depth.has(i)) continue;
+
+        for (const side of [0, 2]) {
+          const n = positions.length / 3;
+
+          for (const k of [i - 1, i]) {
+            const j = 3 * (first + 3 * k + side);
+
+            for (const h of [0, depth.get(k) ?? 0.5]) {
+              positions.push(
+                positions[j],
+                positions[j + 1] - h,
+                positions[j + 2]
+              );
+              marks.push(0.5, 0, 1, -1);
+            }
+          }
+
+          if (side === 0) indices.push(n, n + 1, n + 2, n + 1, n + 3, n + 2);
+          else indices.push(n, n + 2, n + 1, n + 1, n + 2, n + 3);
+        }
+      }
+    }
+
+    // Transverse concrete piers, founded below bare earth. Keep
+    // each face separate so normals stay flat and don't affect the seal.
+    if (piers)
+      for (let j = 0; j < piers.length; j += 2) {
+        const i = piers[j] * 9;
+
+        const x = rows[i] / 10,
+          z = rows[i + 1] / 10;
+
+        const u = rows[i + 2] / 10,
+          v = rows[i + 3] / 10;
+
+        const along = 0.8 / Math.hypot(u, v);
+        const bottom = piers[j + 1] * 0.01 * VERTICAL_SCALE;
+        const top = height(rows[i + 5]) - DECK_DEPTH + 0.3;
+
+        const ring = [
+          [-1, -1],
+          [1, -1],
+          [1, 1],
+          [-1, 1],
+        ];
+
+        for (let k = 0; k < 4; k++) {
+          const n = positions.length / 3;
+
+          for (const corner of [k, (k + 1) % 4]) {
+            const [a, b] = ring[corner];
+
+            for (const y of [bottom, top]) {
+              positions.push(
+                x + a * 0.6 * u - b * along * v,
+                y,
+                z + a * 0.6 * v + b * along * u
+              );
+              marks.push(0.5, 0, 1, -2);
+            }
+          }
+
+          indices.push(n, n + 1, n + 2, n + 1, n + 3, n + 2);
+        }
+      }
+
+    // Fascias and underside where the council mesh stops short.
+    // Keep the edge low where a ramp joins another carriageway.
+    if (deck) {
+      for (let i = 0; i < rows.length; i += 9) {
+        const n = positions.length / 3;
+
+        for (const k of [0, 2]) {
+          const j = 3 * (first + i / 3 + k);
+
+          for (const y of [0, rows[i + 8] ? 0.8 : 0]) {
+            positions.push(
+              positions[j],
+              positions[j + 1] + y,
+              positions[j + 2]
+            );
+            marks.push(0.5, 0, 1, -2);
+          }
+        }
+
+        if (i)
+          indices.push(
+            n - 4,
+            n - 3,
+            n,
+            n - 3,
+            n + 1,
+            n,
+            n - 2,
+            n + 2,
+            n - 1,
+            n - 1,
+            n + 2,
+            n + 3
+          );
+      }
+
+      for (let i = 0; i < rows.length; i += 9) {
+        const n = positions.length / 3;
+
+        for (const k of [0, 2]) {
+          const j = 3 * (first + i / 3 + k);
+
+          for (const y of [rows[i + 8] ? 0.8 : 0, -DECK_DEPTH]) {
+            positions.push(
+              positions[j],
+              positions[j + 1] + y,
+              positions[j + 2]
+            );
+            marks.push(0.5, 0, 1, -2);
+          }
+        }
+
+        if (i)
+          indices.push(
+            n - 4,
+            n - 3,
+            n,
+            n - 3,
+            n + 1,
+            n,
+            n - 2,
+            n + 2,
+            n - 1,
+            n - 1,
+            n + 2,
+            n + 3,
+            n - 3,
+            n - 1,
+            n + 1,
+            n + 1,
+            n - 1,
+            n + 3
+          );
+      }
     }
   }
 
@@ -89,11 +280,19 @@ export function buildStreets({ roads, corners, tracks }: StreetFile) {
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
   geometry.setAttribute("mark", new Float32BufferAttribute(marks, 4));
-  geometry.setIndex(indices);
+  // [fine strips | common faces | coarse strips] gives both views one
+  // draw each, with shared buffers, normals, junctions and retaining walls.
+  const nearCount = fine.length + indices.length;
+  geometry.setIndex(fine.length ? fine.concat(indices) : indices);
   geometry.computeVertexNormals();
   geometry.computeBoundingSphere();
 
-  return { geometry, drivers: tracks };
+  if (fine.length) {
+    geometry.setIndex(fine.concat(indices, coarse));
+    geometry.setDrawRange(0, nearCount);
+  }
+
+  return { geometry, drivers: tracks, nearCount, farStart: fine.length };
 }
 
 const bounds = new Sphere(new Vector3(), 6);
@@ -101,6 +300,39 @@ const bounds = new Sphere(new Vector3(), 6);
 interface BufferValues {
   length: number;
   [index: number]: number;
+}
+
+// A route may cross tiles while stopped behind a bus. Keep the wheel
+// phase with the departure, even when it changes tile or instance slot.
+interface Odometer {
+  x: number;
+  y: number;
+  z: number;
+  metres: number;
+}
+
+export class StreetOdometers {
+  private last = new Map<number, Odometer>();
+  private current = new Map<number, Odometer>();
+
+  constructor(private travel: Float32Array) {}
+
+  begin() {
+    const spare = this.last;
+    this.last = this.current;
+    this.current = spare;
+    this.current.clear();
+  }
+
+  record(slot: number, key: number, x: number, y: number, z: number) {
+    const entry = this.last.get(key) ?? { x, y, z, metres: 0 };
+    entry.metres += Math.hypot(x - entry.x, y - entry.y, z - entry.z);
+    entry.x = x;
+    entry.y = y;
+    entry.z = z;
+    this.current.set(key, entry);
+    this.travel[slot] = entry.metres;
+  }
 }
 
 export function placeCars(
@@ -113,21 +345,52 @@ export function placeCars(
   glow: BufferValues,
   grade: BufferValues,
   lights: number,
-  offset = 0
+  offset = 0,
+  models?: Uint8Array,
+  bank?: Float32Array,
+  surface?: Asphalt,
+  queue?: StreetQueue,
+  odometers?: StreetOdometers,
+  opacity?: Float32Array
 ) {
   let n = offset;
 
-  for (const { points: p, count, phase, period } of tracks) {
+  for (const {
+    points: p,
+    count,
+    phase,
+    period,
+    interval,
+    gates,
+    begin = 0,
+    finish = period,
+  } of tracks) {
     const last = p.length - 5;
     // Pick just the evenly spaced departures currently on this section.
     // Half-open intervals give each shared endpoint to one tile.
-    const step = period / count;
-    const now = seconds * 1000 + phase * period;
+    const step = interval ?? period / count;
+
+    const now =
+      seconds * 1000 + (interval ? -phase * interval : phase * period);
+
     const first = Math.ceil((p[3] - now) / step);
 
-    for (let k = first; k * step + now < p[last + 3]; k++) {
+    for (
+      let k = first;
+      k * step + now < p[last + 3] + (queue?.lookback ?? 0);
+      k++
+    ) {
       if (n >= place.length / 4) return n;
-      const ms = k * step + now;
+      const nominal = k * step + now;
+
+      // Retire a blocked departure after a minute beyond its original
+      // journey, even if a parked bus never gets another fix.
+      if (nominal >= period + 60000) continue;
+      // phase is the same random fraction in every tile of this route.
+      const key = phase + k;
+      const ms = queue?.time(key, nominal, gates) ?? nominal;
+
+      if (ms < p[3] || ms >= p[last + 3]) continue;
 
       let lo = 0,
         hi = last / 5;
@@ -144,7 +407,7 @@ export function placeCars(
 
       const t = (ms - p[a + 3]) / (p[b + 3] - p[a + 3]);
 
-      const dx = p[b] - p[a],
+      let dx = p[b] - p[a],
         dz = p[b + 1] - p[a + 1];
 
       const x = (p[a] + dx * t) / 10,
@@ -153,39 +416,116 @@ export function placeCars(
       const y = height(p[a + 2] + (p[b + 2] - p[a + 2]) * t);
       bounds.center.set(x, y, z);
 
-      if (
-        eye.distanceToSquared(bounds.center) > RANGE ** 2 ||
-        !view.intersectsSphere(bounds)
-      )
-        continue;
+      const distance2 = eye.distanceToSquared(bounds.center);
+
+      if (distance2 > RANGE ** 2 || !view.intersectsSphere(bounds)) continue;
 
       const fade = Math.max(
         0,
         Math.min(
           1,
-          ms / 1200,
-          (period - ms) / 1200,
-          (RANGE - eye.distanceTo(bounds.center)) / 200
+          (ms - begin) / 1200,
+          (finish - ms) / 1200,
+          (period + 60000 - nominal) / 1200,
+          distance2 < (RANGE - 200) ** 2
+            ? 1
+            : (RANGE - Math.sqrt(distance2)) / 200
         )
       );
 
+      // k may change sign as the clock loops. Keep both choices stable
+      // through time, tile changes, and reordering by the frustum.
+      const id = ((k % count) + count) % count;
+      const model = passengerModel((phase * 173 + id * 0.381966) % 1);
+      const { length, width, height: roof, axles } = vehicles[model];
+
+      if (models) models[n] = model;
       place[4 * n] = x;
-      place[4 * n + 1] = y;
       place[4 * n + 2] = z;
-      place[4 * n + 3] = Math.atan2(dx, dz);
 
       const slope =
         (height(p[b + 2]) - height(p[a + 2])) /
-        Math.max(0.5, Math.hypot(dx, dz) / 10);
+        Math.max(0.5, Math.sqrt(dx * dx + dz * dz) / 10);
 
-      grade[n] = Math.max(-0.32, Math.min(0.32, slope));
-      shape[4 * n] = 4.4 * fade;
-      shape[4 * n + 1] = 1.8 * fade;
-      shape[4 * n + 2] = 1.5 * fade;
-      shape[4 * n + 3] =
-        0.18 + ((phase + (((k % count) + count) % count) * 0.618) % 1) * 0.76;
+      // During a stop the two positions coincide. Face down the incoming lane.
+      if (!dx && !dz) {
+        const prev = a >= 5 ? a - 5 : a,
+          next = b + 5 <= last ? b + 5 : b;
+
+        dx = p[next] - p[prev];
+        dz = p[next + 1] - p[prev + 1];
+      }
+
+      const heading = Math.atan2(dx, dz);
+
+      if (
+        queue &&
+        !queue.follow(key, nominal, ms, x, y, z, heading, length, width)
+      )
+        continue;
+
+      // Only nearby vehicles can show spokes.
+      if (odometers && distance2 < 250 ** 2) odometers.record(n, key, x, y, z);
+      place[4 * n + 3] = heading;
+
+      let base = y,
+        pitch = slope,
+        roll = 0;
+
+      // At distance the baked centreline already gives us elevation and
+      // grade. Blend out the five triangle lookups before they go subpixel.
+      if (surface && distance2 < 250 ** 2) {
+        const d = Math.sqrt(dx * dx + dz * dz) || 1,
+          s = dx / d,
+          c = dz / d;
+
+        const wheel = (along: number, across: number) =>
+          surface.height(
+            x + s * along + c * across,
+            z + c * along - s * across,
+            y + slope * along
+          );
+
+        const h = width * 0.44,
+          rear = axles[0],
+          front = axles[1];
+
+        const rl = wheel(rear, -h),
+          rr = wheel(rear, h),
+          fl = wheel(front, -h),
+          fr = wheel(front, h);
+
+        pitch = (fl + fr - rl - rr) / (2 * (front - rear));
+        roll = (rr + fr - rl - fl) / (4 * h);
+        // A rigid chassis on a twisted strip rests on its higher diagonal.
+        base =
+          Math.max(
+            (rl + fr) / 2 - (pitch * (front + rear)) / 2,
+            (rr + fl) / 2 - (pitch * (front + rear)) / 2,
+            wheel(0, 0) - 0.08
+          ) + 0.013;
+
+        if (distance2 > 180 ** 2) {
+          const weight = (250 - Math.sqrt(distance2)) / 70;
+          base = y + (base - y) * weight;
+          pitch = slope + (pitch - slope) * weight;
+          roll *= weight;
+        }
+      }
+
+      place[4 * n + 1] = base;
+      grade[n] = Math.max(-0.45, Math.min(0.45, pitch));
+
+      if (bank) bank[n] = Math.max(-0.32, Math.min(0.32, roll));
+
+      if (opacity) opacity[n] = fade;
+      shape[4 * n] = length;
+      shape[4 * n + 1] = width;
+      shape[4 * n + 2] = roof;
+      shape[4 * n + 3] = 0.18 + ((phase + id * 0.618) % 1) * 0.76;
       glow[3 * n] = lights * fade;
-      glow[3 * n + 1] = (lights * 0.45 + p[b + 4] * 0.75) * fade;
+      glow[3 * n + 1] =
+        (lights * 0.45 + (queue?.brake ? 1 : p[b + 4]) * 0.75) * fade;
       glow[3 * n + 2] = 60;
       n++;
     }
@@ -203,7 +543,12 @@ interface Tile {
   pending?: AbortController;
   retry?: number;
   mesh?: Mesh;
+  nearCount?: number;
+  farStart?: number;
+  signs?: Mesh;
+  shadow?: Mesh;
   drivers?: Track[];
+  restore?: () => void;
 }
 
 interface Manifest {
@@ -224,10 +569,16 @@ async function read<T>(key: string, signal: AbortSignal): Promise<T> {
 // movement. Terrain's kerb field remains visible while tiles arrive.
 export class StreetTiles {
   readonly group = new Group();
+  readonly surface = new Asphalt();
+  readonly queue = new StreetQueue();
+  private signs = controlMaterial();
   private tiles: Tile[] = [];
   private manifest?: AbortController;
 
-  constructor(private material: Material) {}
+  constructor(
+    private material: Material,
+    private cache?: TileCache | null
+  ) {}
 
   load() {
     const controller = new AbortController();
@@ -261,12 +612,45 @@ export class StreetTiles {
       const data = await read<StreetFile>(tile.key, controller.signal);
 
       if (controller.signal.aborted) return;
-      const { geometry, drivers } = buildStreets(data);
+
+      const { geometry, drivers, nearCount, farStart } = buildStreets(
+        data,
+        true
+      );
+
+      tile.nearCount = nearCount;
+      tile.farStart = farStart;
+      this.surface.add(geometry);
+      tile.restore = this.cache?.addRoadbed({
+        box: tile.box,
+        roads: data.roads,
+      });
       tile.drivers = drivers;
       tile.mesh = new Mesh(geometry, this.material);
       tile.mesh.receiveShadow = true;
       tile.mesh.visible = false;
       this.group.add(tile.mesh);
+
+      // Cast just the elevated strips onto the tracks and ground below.
+      // The shadow pass has no need for the whole suburb's road mesh.
+      const decks = data.roads.filter((r) => r.deck);
+
+      if (decks.length) {
+        const caster = buildStreets({ roads: decks, tracks: [], corners: [] });
+        tile.shadow = new Mesh(caster.geometry, this.material);
+        tile.shadow.layers.set(NEAR_SHADOW_LAYER);
+        tile.shadow.castShadow = true;
+        this.group.add(tile.shadow);
+      }
+
+      if (data.controls?.length) {
+        tile.signs = new Mesh(
+          controlGeometry(data.controls, this.surface),
+          this.signs.material
+        );
+        tile.signs.receiveShadow = true;
+        tile.mesh.add(tile.signs);
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
         tile.retry = performance.now() + 30000;
@@ -279,16 +663,32 @@ export class StreetTiles {
 
   private drop(tile: Tile) {
     tile.pending?.abort();
+    tile.restore?.();
+    tile.restore = undefined;
 
     if (tile.mesh) {
+      if (tile.shadow) {
+        this.group.remove(tile.shadow);
+        tile.shadow.geometry.dispose();
+        tile.shadow = undefined;
+      }
+
       this.group.remove(tile.mesh);
       tile.mesh.geometry.dispose();
+      tile.signs?.geometry.dispose();
+      tile.signs = undefined;
       tile.mesh = undefined;
       tile.drivers = undefined;
     }
   }
 
-  update(eye: Vector3, view: Frustum, draw: (drivers: Track[]) => void) {
+  update(
+    eye: Vector3,
+    view: Frustum,
+    seconds: number,
+    draw: (drivers: Track[]) => void
+  ) {
+    this.signs.clock.value = seconds % 30;
     let next: Tile | undefined;
 
     let nearest = Infinity,
@@ -306,6 +706,19 @@ export class StreetTiles {
 
       if (tile.mesh) {
         tile.mesh.visible = visible;
+
+        if (visible && tile.farStart) {
+          const geometry = tile.mesh.geometry;
+
+          if (distance >= 450)
+            geometry.setDrawRange(
+              tile.farStart,
+              geometry.index!.count - tile.farStart
+            );
+          else geometry.setDrawRange(0, tile.nearCount!);
+        }
+
+        if (tile.signs) tile.signs.visible = distance < 640;
 
         if (visible && tile.drivers) draw(tile.drivers);
       } else if (tile.pending) pending++;
@@ -327,6 +740,7 @@ export class StreetTiles {
 
   dispose() {
     this.manifest?.abort();
+    this.signs.material.dispose();
 
     for (const tile of this.tiles) this.drop(tile);
     this.tiles = [];

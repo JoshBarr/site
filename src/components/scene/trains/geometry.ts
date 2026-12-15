@@ -7,7 +7,13 @@ import {
   Vector2,
   Vector3,
 } from "three/webgpu";
-import { Point, RAIL_TOP, RailNetwork } from "./network";
+import {
+  Point,
+  RAIL_TOP,
+  RailNetwork,
+  BALLAST_TOE,
+  BALLAST_TOP,
+} from "./network";
 
 /** Parts of a car, for its `part` attribute. */
 export const BODY = 0;
@@ -104,18 +110,15 @@ export function createCarGeometry() {
 // --- Track. ---
 
 /** Half the gauge, centre to centre of the rails: 3 ft 6 in. */
-const HALF_GAUGE = 0.535;
-const RAIL_WIDTH = 0.07;
-const RAIL_DEPTH = 0.15;
+export const HALF_GAUGE = 0.535;
+export const RAIL_WIDTH = 0.07;
 
 /** The ballast shoulder spreads from the top to the toe, below the ground. */
-const BALLAST_TOP = RAIL_TOP - RAIL_DEPTH - 0.05;
 const BALLAST_HALF_TOP = 1.4;
 const BALLAST_HALF_TOE = 2.1;
-const BALLAST_TOE = -0.4;
 
-/** The sleepers' ends either side of the rails. */
-const SLEEPER_HALF = 1.05;
+/** Approximate spacing along the centreline, m. */
+const SLEEPER_PITCH = 0.65;
 
 /** Platform tops, above the railhead: about a Matangi's floor. */
 const PLATFORM_ABOVE_RAIL = 0.95;
@@ -128,9 +131,8 @@ const SIMPLIFY = 0.12;
 const SIMPLIFY_PLAIN = 0.4;
 
 const BALLAST = new Color(0x7e7e7e);
-const SLEEPERS = new Color(0x5e5e5e);
 const RAIL_SIDE = new Color(0x3a3a3a);
-const RAIL_HEAD = new Color(0xb4b4b4);
+export const RAIL_HEAD = new Color(0xb4b4b4);
 const PLATFORM = new Color(0xb8b8b8);
 const PLATFORM_EDGE = new Color(0x8e8e8e);
 
@@ -185,7 +187,10 @@ interface Line {
   points: Point[];
   /** World x/z across the track at each point, scaled for its mitre. */
   across: [number, number][];
+  /** Distance along the centreline in sleeper intervals. */
+  along: number[];
   detailed: boolean;
+  bridge: boolean;
 }
 
 /** A square of track: its world bounds, and its geometry when wanted. */
@@ -195,11 +200,9 @@ export interface TrackChunk {
 }
 
 /**
- * The track, low poly, in chunks: a ballast bed with its shoulders sunk
- * into the ground and a darker band of sleepers. The tracks modelled in
- * detail, from Wellington station to the first tunnels, have two rails
- * with bright heads as well, and the station's platforms. Nothing's laid
- * in tunnels. Each chunk is one geometry, coloured per vertex.
+ * The material draws sleepers on the ballast and rails where the track
+ * has no raised ones. From Wellington station to the first tunnels the
+ * rails are modelled in relief. Nothing's laid in tunnels.
  */
 export function createTrackChunks(network: RailNetwork): TrackChunk[] {
   const { model, tunnel } = network.flags;
@@ -231,9 +234,11 @@ export function createTrackChunks(network: RailNetwork): TrackChunk[] {
     if (way.flags & tunnel) continue;
     const detailed = (way.flags & model) !== 0;
 
+    const bridge = !!(way.flags & network.flags.bridge);
+
     const points = simplify(
       way.points.map((i) => network.point(i)),
-      detailed ? SIMPLIFY : SIMPLIFY_PLAIN
+      bridge ? 0 : detailed ? SIMPLIFY : SIMPLIFY_PLAIN
     );
 
     // Across the track at each point (world x/z), mitred at bends.
@@ -257,7 +262,24 @@ export function createTrackChunks(network: RailNetwork): TrackChunk[] {
       return [-tz * miter, tx * miter];
     });
 
-    const line: Line = { points, across, detailed };
+    // Count before splitting into chunks. Fit whole intervals to each way
+    // so even ways meeting end to end finish in the gap between sleepers.
+    const along = [0];
+
+    for (let i = 1; i < points.length; i++) {
+      const [x, y, z] = points[i];
+      const [a, b, c] = points[i - 1];
+      along.push(along[i - 1] + Math.hypot(x - a, y - b, z - c));
+    }
+
+    const length = along[along.length - 1];
+    const count = Math.round(length / SLEEPER_PITCH);
+
+    if (length > 0) {
+      for (let i = 1; i < along.length; i++) along[i] *= count / length;
+    }
+
+    const line: Line = { points, across, along, detailed, bridge };
 
     for (let i = 0; i < points.length - 1; i++) {
       const [ax, , az] = points[i];
@@ -303,12 +325,14 @@ function buildTrack(
   platforms: RailNetwork["platforms"]
 ) {
   const position: number[] = [];
-  const color: number[] = [];
+  // Metres across, sleeper intervals along, bed (0 solid, 1 raised rails,
+  // 2 flat rails), and linear grey. All faces share one material.
+  const track: number[] = [];
 
   const triangle = (tone: Color, ...points: Point[]) => {
     for (const p of points) {
       position.push(...p);
-      color.push(tone.r, tone.g, tone.b);
+      track.push(0, 0, 0, tone.r);
     }
   };
 
@@ -317,7 +341,7 @@ function buildTrack(
     triangle(tone, a, c, d);
   };
 
-  for (const [{ points, across, detailed }, i] of segments) {
+  for (const [{ points, across, along, detailed, bridge }, i] of segments) {
     const j = i + 1;
 
     // A point `offset` m across from track point k, `up` above its bed.
@@ -335,7 +359,7 @@ function buildTrack(
       u1: number
     ) => quad(tone, at(i, o0, u0), at(j, o0, u0), at(j, o1, u1), at(i, o1, u1));
 
-    // Ballast: shoulders, then the top either side of the sleepers.
+    // Ballast shoulders and one continuous top for the track pattern.
     strip(
       BALLAST,
       -BALLAST_HALF_TOE,
@@ -350,9 +374,28 @@ function buildTrack(
       BALLAST_HALF_TOE,
       BALLAST_TOE
     );
-    strip(BALLAST, -BALLAST_HALF_TOP, BALLAST_TOP, -SLEEPER_HALF, BALLAST_TOP);
-    strip(BALLAST, SLEEPER_HALF, BALLAST_TOP, BALLAST_HALF_TOP, BALLAST_TOP);
-    strip(SLEEPERS, -SLEEPER_HALF, BALLAST_TOP, SLEEPER_HALF, BALLAST_TOP);
+
+    const bed = (k: number, offset: number) => {
+      position.push(...at(k, offset, BALLAST_TOP));
+      track.push(offset, along[k], detailed ? 1 : 2, BALLAST.r);
+    };
+
+    bed(i, -BALLAST_HALF_TOP);
+    bed(j, -BALLAST_HALF_TOP);
+    bed(j, BALLAST_HALF_TOP);
+    bed(i, -BALLAST_HALF_TOP);
+    bed(j, BALLAST_HALF_TOP);
+    bed(i, BALLAST_HALF_TOP);
+
+    // Close the underside of the ballast where a road passes below.
+    if (bridge)
+      strip(
+        BALLAST,
+        BALLAST_HALF_TOE,
+        BALLAST_TOE,
+        -BALLAST_HALF_TOE,
+        BALLAST_TOE
+      );
 
     if (!detailed) continue;
 
@@ -398,8 +441,8 @@ function buildTrack(
     new BufferAttribute(new Float32Array(position), 3)
   );
   geometry.setAttribute(
-    "color",
-    new BufferAttribute(new Float32Array(color), 3)
+    "track",
+    new BufferAttribute(new Float32Array(track), 4)
   );
   geometry.computeVertexNormals();
   geometry.computeBoundingSphere();
