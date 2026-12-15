@@ -30,7 +30,11 @@ import {
   vec3,
 } from "three/tsl";
 import type { TileCache } from "../terrain/TileCache";
-import { TileIndex } from "../terrain/manifest";
+import { parkedCars } from "../waitangi/parking";
+import { WATERFRONT_ORIGIN } from "../port/wharfPlan";
+import { vehicles } from "./vehicles";
+import { VERTICAL_SCALE } from "../terrain/scale";
+import { TileIndex, nztmToWorld } from "../terrain/manifest";
 import { pixelAngle } from "../landmarks/common";
 import { hazeTransmittance } from "../haze";
 import { nearShadowFrustum } from "../landmarks/nearShadow";
@@ -373,6 +377,59 @@ function createFleet(capacity: number) {
 
 type Fleet = ReturnType<typeof createFleet>;
 
+// Parked cars share traffic's instancing, shadows and mesh LODs. They
+// never enter the driving simulation or its queues, lights and odometers.
+function waterfrontParking(index: TileIndex, cache: TileCache | null) {
+  const [east, south] = nztmToWorld(index.manifest, ...WATERFRONT_ORIGIN);
+  const bounds = new Sphere(new Vector3(east + 398, 3, south + 600), 155);
+  let cars: ReturnType<typeof parkedCars> | undefined;
+
+  return (fleet: Fleet, count: number) => {
+    if (
+      !cache ||
+      bounds.distanceToPoint(eye) * pixelAngle.value > 1.6 ||
+      !frustum.intersectsSphere(bounds)
+    )
+      return count;
+
+    if (!cars) {
+      // Wait for the same two fine terrain tiles used by the paving.
+      let ready = true;
+
+      const placed = parkedCars((x, z) => {
+        const h = cache.heightAt(east + x, south + z, index.maxLevel);
+
+        if (h === undefined) ready = false;
+
+        return (h ?? 0) * VERTICAL_SCALE;
+      });
+
+      if (!ready) return count;
+      cars = placed;
+    }
+
+    sphere.radius = 3;
+
+    for (const { x, y, z, heading, model, tone, grade } of cars) {
+      if (count >= fleet.capacity) break;
+      sphere.center.set(east + x, y, south + z);
+
+      if (!frustum.intersectsSphere(sphere)) continue;
+      const { length, width, height } = vehicles[model];
+      const i = count++;
+      fleet.place.setXYZW(i, east + x, y, south + z, heading);
+      fleet.shape.setXYZW(i, length, width, height, tone);
+      fleet.models[i] = model;
+      fleet.grade.setX(i, grade);
+      fleet.opacity[i] = 1;
+      fleet.bank[i] = fleet.travel[i] = 0;
+      fleet.glow.setXYZ(i, 0, 0, 0);
+    }
+
+    return count;
+  };
+}
+
 function uploadFleet(fleet: Fleet, n: number, distant = false) {
   const saved = fleet.distant;
   const start = distant ? 0 : saved.count;
@@ -632,6 +689,7 @@ function Vehicles({
   }, [traffic]);
 
   const fleet = useMemo(() => createFleet(limit + 1500), [limit]);
+  const park = useMemo(() => waterfrontParking(index, cache), [index, cache]);
   const streets = useStreets(manifest, merges);
 
   const override = useMemo(overrideFromUrl, []);
@@ -742,6 +800,7 @@ function Vehicles({
         fleet.opacity
       );
     });
+    count = park(fleet, count);
     fleet.tunnel.fill(0, highwaysCount, count);
     const hasProbe = uploadFleet(fleet, count);
 

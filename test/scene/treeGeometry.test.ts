@@ -1,51 +1,47 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { shrubs } from "../../src/components/scene/vegetation/shrubs";
 import {
-  SHRUB_RANGES,
-  shrubAttributes,
-} from "../../src/components/scene/trees/geometry";
+  PLANT_BYTES,
+  bakePlant,
+  cardMaterial,
+  plantCards,
+} from "../../src/components/scene/vegetation/cards";
 
-/** A shrub vertex stores its direction from the lobe centre and the lobe number. */
-function faces({ lobe, index }: ReturnType<typeof shrubAttributes>) {
-  const a = lobe.array;
-  const ix = index.array;
-  const found: { normal: number[]; centre: number[] }[] = [];
+describe("low canopy", () => {
+  const atlas = readFileSync("public/trees/shrubs/atlas.bin");
 
-  for (let f = 0; f < ix.length; f += 3) {
-    const p = [ix[f], ix[f + 1], ix[f + 2]].map((v) =>
-      [0, 1, 2, 3].map((c) => a[v * 4 + c])
+  for (const [i, species] of shrubs.entries()) {
+    it(
+      "fits the " + species.name + " mesh inside the two-triangle impostor",
+      () => {
+        const geometry = species.geometry();
+        const p = geometry.getAttribute("position");
+
+        let radius = 0,
+          high = -Infinity,
+          low = Infinity;
+
+        for (let i = 0; i < p.count; i++) {
+          radius = Math.max(radius, Math.hypot(p.getX(i), p.getZ(i)));
+          low = Math.min(low, p.getY(i));
+          high = Math.max(high, p.getY(i));
+        }
+
+        expect(low).toBeLessThan(0);
+        expect(low).toBeGreaterThanOrEqual(-species.root);
+        expect(high + species.root).toBeLessThanOrEqual(species.height);
+        expect(radius).toBeLessThanOrEqual(species.radius);
+        const frames = atlas.subarray(i * PLANT_BYTES, (i + 1) * PLANT_BYTES);
+        expect(frames.equals(bakePlant(geometry, species))).toBe(true);
+        const cards = cardMaterial(geometry, species, frames);
+        const { mesh } = plantCards(cards.material, 1);
+        expect(mesh.geometry.index?.count).toBe(6);
+        expect(mesh.material.maskShadowNode).toBeTruthy();
+        mesh.geometry.dispose();
+        cards.dispose();
+        geometry.dispose();
+      }
     );
-
-    const e1 = [0, 1, 2].map((c) => p[1][c] - p[0][c]);
-    const e2 = [0, 1, 2].map((c) => p[2][c] - p[0][c]);
-
-    found.push({
-      normal: [
-        e1[1] * e2[2] - e1[2] * e2[1],
-        e1[2] * e2[0] - e1[0] * e2[2],
-        e1[0] * e2[1] - e1[1] * e2[0],
-      ],
-      centre: [0, 1, 2].map((c) => (p[0][c] + p[1][c] + p[2][c]) / 3),
-    });
   }
-
-  return found;
-}
-
-describe("shrub geometry", () => {
-  const attributes = shrubAttributes();
-
-  it("faces outward, so back faces can be culled", () => {
-    for (const { normal, centre } of faces(attributes)) {
-      const facing = normal.reduce((sum, n, i) => sum + n * centre[i], 0);
-      expect(facing).toBeGreaterThan(0);
-    }
-  });
-
-  it("draws each shrub shape from its own part of the index", () => {
-    const [near, far] = SHRUB_RANGES;
-    expect(near.start).toBe(0);
-    expect(far.start).toBe(near.count);
-    expect(far.start + far.count).toBe(attributes.index.count);
-    expect(far.count).toBeLessThan(near.count);
-  });
 });

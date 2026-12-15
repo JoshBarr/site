@@ -27,7 +27,7 @@ Output (public/trees/):
   {band}/{x}/{y}.bin   one tile band of trees, in random order, so a
                        prefix is an even thinning of the whole tile
   scrub.png            share of each land cover texel under scrub (1 to
-                       3m), from the `scrub` step, for the scene's shrubs
+                       3m), from the scrub step, for the grazing mask
 
 Also caches the canopy's cover on the terrain's land cover grid, which the
 terrain's landcover step folds into its forest channel: far off, where the
@@ -1089,9 +1089,8 @@ SCRUB_LEVELS = 16
 def build_scrub():
     """
     Share of each land cover texel under scrub (public/trees/scrub.png, on
-    the terrain's land cover grid), for the shrubs the scene scatters there.
-    In town it takes in parked cars and fences as well; the scene keeps its
-    shrubs off streets and roofs itself.
+    the terrain's land cover grid), retained for the grazing mask. For the
+    observed plants drawn in the scene see build_shrubs.py.
     """
     grid, (rows, cols), _ = tree_grid()
     built = footprints(grid, (rows, cols))

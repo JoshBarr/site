@@ -102,13 +102,28 @@ class Wharf {
     }
   }
 
+  ladder({ at }: ReturnType<typeof span>, x: number, h: number) {
+    for (const d of [-0.37, 0.37])
+      this.post(at(x + d, -0.47, -1), h + 0.3, 0.075, PAINT);
+
+    for (let y = h - 0.1; y > -0.8; y -= 0.36)
+      this.beam(
+        at(x - 0.37, -0.47, y),
+        at(x + 0.37, -0.47, y),
+        0.065,
+        0.065,
+        PAINT
+      );
+  }
+
   // The water is on the left looking along each edge. A recessed dark
   // backing hides the beach slope between the piles at low water.
   quay(path: Plan[], height: number, apron = 5, lamps = false) {
     const h = height * VERTICAL_SCALE;
 
     for (let i = 1; i < path.length; i++) {
-      const { length, at } = span(path[i - 1], path[i]);
+      const edge = span(path[i - 1], path[i]);
+      const { length, at } = edge;
 
       const run = (
         offset: number,
@@ -126,6 +141,15 @@ class Wharf {
       run(0.23, h + 0.07, 0.35, 0.16, 0xa4a4a4);
       const bays = Math.max(1, Math.round(length / 4.2));
 
+      // Approximate spacing on long edges. Centre each ladder between
+      // two piles, away from the corners and the mooring fittings.
+      const ladders = Math.round(length / 105);
+
+      for (let j = 0; j < ladders; j++) {
+        const bay = Math.round(((j + 0.5) * bays) / ladders);
+        this.ladder(edge, (bay * length) / bays, h);
+      }
+
       for (let j = 0; j < bays; j++) {
         const x = ((j + 0.5) * length) / bays;
         const fender = j % 4 === 0;
@@ -135,21 +159,6 @@ class Wharf {
           fender ? 0.52 : 0.38,
           PILE
         );
-
-        if (j % 9 === 5) {
-          // Galvanised access ladders below the coping.
-          for (const d of [-0.37, 0.37])
-            this.post(at(x + d, -0.47, -1), h + 0.3, 0.075, PAINT);
-
-          for (let y = h - 0.1; y > -0.8; y -= 0.36)
-            this.beam(
-              at(x - 0.37, -0.47, y),
-              at(x + 0.37, -0.47, y),
-              0.065,
-              0.065,
-              PAINT
-            );
-        }
 
         if (fender) {
           this.post(at(x, 0.72, h), h + 0.55, 0.44, IRON);
@@ -561,6 +570,18 @@ const landing = span([107.6, -468.55], [128.5, -466.2]);
 const westHead = 3.65;
 const eastHead = 19.25;
 
+const lagoonRim: Plan[] = [
+  [238.7, -442],
+  [238.1, -435.6],
+  [243, -435.1],
+  [243.2, -436.6],
+  [258.6, -434.9],
+  [258.4, -433.4],
+  [288.2, -430.2],
+  [293, -436.2],
+  [286.1, -441.6],
+];
+
 // Suspended apron around the tidal opening. Reach past the filtered DEM
 // on all sides and tuck the outside edge into the surrounding plaza.
 export function createTePapaDeck() {
@@ -574,6 +595,46 @@ export function createTePapaDeck() {
   ];
 
   const corner = ([e, n]: Plan, y: number): Vec => [e, y, -n];
+
+  // The museum's sloping concrete base flares out into the water.
+  wharf.use(0x606060).slab(
+    [
+      [248.4, 5.95, 465.4],
+      [283.6, 5.95, 438.6],
+      [282.3, 1.85, 435.8],
+      [247, 1.85, 461.8],
+    ],
+    [0, -3.9, 0]
+  );
+
+  // Carry the paving out to the rail over the cut in the terrain.
+  const plazaEdge: Plan[] = [
+    [235, -442],
+    [234, -432],
+    [243, -431.5],
+    [258.4, -429.8],
+    [290, -426.4],
+    [298, -436.4],
+    [288.4, -444.6],
+  ];
+
+  const rim = lagoonRim.filter((_, i) => i !== 3 && i !== 4);
+
+  for (let i = 1; i < rim.length; i++) {
+    const top = i === 3 ? 2.7 : 3.33;
+    wharf
+      .use(0x696969)
+      .slab(
+        [
+          corner(rim[i - 1], top),
+          corner(rim[i], top),
+          corner(plazaEdge[i], 3.18),
+          corner(plazaEdge[i - 1], 3.18),
+        ],
+        [0, -0.48, 0]
+      );
+  }
+
   const ring = TE_PAPA_OPENING;
 
   for (let i = 0; i < ring.length; i++) {
@@ -774,8 +835,79 @@ export function createTePapaStairs(material: Material) {
   };
 }
 
+function tePapaLagoon(w: Wharf) {
+  // WCC's roof and soffit put the glazed link 4.4 m above the water.
+  // Run the ends just inside the two wings, including the rounded pavilion.
+  const { length, at } = span([239.7, -453.5], [249.5, -465.1]);
+  w.beam(at(0, 0, 6.95), at(length, 0, 6.95), 2.85, 0.34, CONCRETE);
+  w.beam(at(0, 0, 8.44), at(length, 0, 8.44), 2.58, 2.66, 0x414141);
+  w.beam(at(0, 0, 9.9), at(length, 0, 9.9), 3.1, 0.28, 0x999999);
+
+  for (const side of [-1, 1]) {
+    const frame = (d: number, h: number) => at(d, side * 1.4, h);
+
+    for (const h of [7.1, 8.8, 9.68])
+      w.beam(frame(0, h), frame(length, h), 0.17, 0.13, PAINT);
+
+    for (let i = 1; i < 12; i++)
+      w.post(frame((i * length) / 12, 7.1), 9.7, 0.09, 0xaaaaaa);
+
+    w.beam(frame(length - 0.6, 9.7), frame(length - 4, 7.1), 0.16, 0.16, PAINT);
+    w.beam(frame(length - 1, 4.4), frame(4, 6.85), 0.21, 0.21, 0x929292);
+  }
+
+  // Stepped windows around the pavilion at the garden end of the link.
+  // Follow the facets of the WCC walls, rising with the stair inside.
+  const windows: [Plan, Plan, number][] = [
+    [[242.4, -451.5], [244.3, -450.1], 6.1],
+    [[244.3, -450.3], [245.9, -449], 6.9],
+    [[245.9, -449], [245.1, -448.3], 6.9],
+    [[245.1, -447.3], [246.7, -447.4], 8.4],
+    [[246.7, -447.4], [246.6, -445.4], 8.4],
+    [[246.6, -445.4], [245, -445.7], 8.4],
+    [[243.8, -444.5], [243.8, -442.9], 10.2],
+  ];
+
+  for (const [a, b, h] of windows) {
+    w.beam([...a, h - 0.9], [...b, h - 0.9], 0.22, 1.8, 0x424242);
+    w.beam([...a, h], [...b, h], 0.32, 0.12, 0xaaaaaa);
+
+    for (const end of [a, b]) w.post([...end, h - 1.8], h, 0.16, PAINT);
+  }
+
+  // The promenade has a stepped recess overlooking the lagoon. The
+  // retaining wall and rail turn back into the plaza at the eastern end.
+  const edge = lagoonRim;
+
+  for (let i = 1; i < edge.length; i++) {
+    const a = edge[i - 1],
+      b = edge[i];
+
+    const top = i === 4 ? 2.78 : 3.34;
+    w.beam([...a, top - 0.8], [...b, top - 0.8], 0.5, 1.6, CONCRETE);
+
+    if (i !== 4) w.rail([...a, top], [...b, top]);
+  }
+
+  const terrace = span(edge[3], edge[4]);
+
+  for (let i = 0; i < 5; i++) {
+    const point = (d: number) => terrace.at(d, -0.48 * i, 2.61 + 0.15 * i);
+    w.beam(point(0), point(terrace.length), 0.52, 0.34, 0x898989);
+  }
+
+  // Shallow steps into the inner end of the pond beside the amphitheatre.
+  const steps = span([195.4, -475.3], [201.6, -486.6]);
+
+  for (let i = 0; i < 6; i++) {
+    const point = (d: number) => steps.at(d, 0.54 * i, 2.18 + 0.16 * i);
+    w.beam(point(0), point(steps.length), 0.56, 0.28, 0x959595);
+  }
+}
+
 function taranaki(w: Wharf) {
   tePapa(w);
+  tePapaLagoon(w);
   w.quay(
     [
       [47, -286],
@@ -804,6 +936,9 @@ function taranaki(w: Wharf) {
   w.quay([backEast, east], 3.1, 2.5);
   w.quay([west, backWest], 3.1, 2.5);
   w.quay([backWest, backEast], 3.1);
+  // Keep a way out on each side of the swimming area.
+  w.ladder(span(backEast, east), 21, 3.1 * VERTICAL_SCALE);
+  w.ladder(span(west, backWest), 23.5, 3.1 * VERTICAL_SCALE);
   w.walkway([82, -440.5], [98, -439], 3.65, 3.65, 3.4, false);
   w.rail([82, -439, 3.65], [98, -437.5, 3.65], true);
   w.rail([82, -442, 3.65], [98, -440.5, 3.65], true);

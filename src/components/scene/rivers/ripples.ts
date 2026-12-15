@@ -279,7 +279,7 @@ export function paintRipples() {
 let map: DataTexture | null = null;
 
 /** The pattern on the GPU, made once: every river's drawn with the one. */
-function ripplesMap() {
+export function ripplesMap() {
   if (map) return map;
 
   const { size, texels } = paintRipples();

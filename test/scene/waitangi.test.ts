@@ -12,6 +12,8 @@ import {
   bandEnd,
 } from "../../src/components/scene/trees/manifest";
 import { planting } from "../../src/components/scene/waitangi/gardens";
+import { bays, parkedCars } from "../../src/components/scene/waitangi/parking";
+import { vehicles } from "../../src/components/scene/traffic/vehicles";
 import { parkSurface } from "../../src/components/scene/waitangi/surface";
 import { createRecreation } from "../../src/components/scene/waitangi/recreation";
 
@@ -102,6 +104,26 @@ describe("Waitangi Park", () => {
       expect(through.intersectObjects(meshes)).toHaveLength(0);
     }
   });
+  it("parks within the painted bays on the same slope as the paving", () => {
+    const ground = (x: number, z: number) => 2 + x / 100 - z / 150;
+    const cars = parkedCars(ground);
+    expect(cars.length).toBeGreaterThan(0);
+    expect(cars.length).toBeLessThan(bays.length);
+    expect(parkedCars(ground)).toEqual(cars);
+
+    for (const { x, z, y, model, grade, heading } of cars) {
+      const bay = bays.find((b) => b.x === x && b.z === z)!;
+      expect(vehicles[model].width).toBeLessThan(bay.spacing);
+      expect(vehicles[model].length).toBeLessThan(5.5);
+      expect(Math.sin(heading + bay.angle)).toBeCloseTo(0);
+      expect(y).toBeCloseTo(ground(x, z) + 0.065);
+      expect(grade).toBeCloseTo(
+        Math.sin(heading) / 100 - Math.cos(heading) / 150,
+        6
+      );
+    }
+  });
+
   it("fits the relief grid and keeps the centre of the field clear", () => {
     const ground = (x: number, z: number) => 2 + x / 500 + z / 900;
     const surface = parkSurface(ground);

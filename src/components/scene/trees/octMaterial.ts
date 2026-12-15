@@ -697,7 +697,7 @@ export function octCard({
 /** The leaves' sprays and the barks (foliage.ts), a layer each. */
 let foliage: DataArrayTexture | null = null;
 
-function foliageMap() {
+export function foliageMap() {
   if (foliage) return foliage;
 
   foliage = new DataArrayTexture(

@@ -14,6 +14,9 @@ import {
   pow,
   reflect,
   smoothstep,
+  texture,
+  time,
+  vec2,
   vec3,
 } from "three/tsl";
 import {
@@ -35,7 +38,7 @@ import {
   sparkle,
   sunScatter,
 } from "../ocean/calm";
-import { ripples } from "../rivers/ripples";
+import { ripples, ripplesMap } from "../rivers/ripples";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
 
@@ -68,6 +71,8 @@ export interface WaterLook {
    * attributes (../rivers/ripples.ts). `?off=flow` stills it.
    */
   flows?: boolean;
+  /** Short wind ripples on a shallow, enclosed pond. */
+  pond?: boolean;
 }
 
 /**
@@ -111,6 +116,24 @@ const STIR = 0.5;
  */
 const ESTUARY = 1;
 
+function pondSlope() {
+  // Two crossing trains of ripples. Reuse the rivers' mipmapped slopes
+  // so they settle to a flat sheet once the ripples are subpixel.
+  const p = positionWorld.xz;
+
+  const first = texture(
+    ripplesMap(),
+    p.mul(0.16).add(vec2(0.05, 0.02).mul(time))
+  );
+
+  const second = texture(
+    ripplesMap(),
+    p.yx.mul(0.24).add(vec2(-0.03, 0.06).mul(time))
+  );
+
+  return first.xy.add(second.yx).sub(1).mul(0.23);
+}
+
 /**
  * Still water, shaded as the sea is when it's calm (../ocean/Ocean.tsx),
  * less its planar mirror, which is only true at sea level: the sky's in it
@@ -124,6 +147,7 @@ function createWaterMaterial({
   fades = false,
   sea,
   flows = false,
+  pond = false,
 }: WaterLook) {
   const material = new MeshBasicNodeMaterial({
     polygonOffset: true,
@@ -149,9 +173,10 @@ function createWaterMaterial({
 
   const running = flows && !switchedOff("flow") ? ripples() : null;
 
-  // Level, but for a running river's ripples.
-  const normal = running
-    ? normalize(vec3(running.tilt.x.negate(), 1, running.tilt.y.negate()))
+  const tilt = pond ? pondSlope() : running?.tilt;
+
+  const normal = tilt
+    ? normalize(vec3(tilt.x.negate(), 1, tilt.y.negate()))
     : vec3(0, 1, 0);
 
   const view = normalize(cameraPosition.sub(positionWorld));
@@ -195,7 +220,7 @@ function createWaterMaterial({
       )
     ),
     mirror,
-    fresnel.mul(MIRROR)
+    pond ? fresnel.mul(0.5).add(0.15) : fresnel.mul(MIRROR)
   ).add(glint);
 
   const water = sea
@@ -254,16 +279,7 @@ function asTheSea(
   ).add(sparkle(sunAmount).add(sheen(sunAmount)).mul(sunIntensity).mul(lit));
 }
 
-/**
- * The water a built file describes, once it's loaded: `build` makes its
- * geometry, `look` its material (see createWaterMaterial). With no look
- * yet (a river's waits for the sea's), none's made.
- */
-export function useWaterMesh<T>(
-  url: string,
-  build: (file: T) => BufferGeometry,
-  look: WaterLook | null
-) {
+export function useWaterFile<T>(url: string) {
   const [file, setFile] = useState<T | null>(null);
 
   useEffect(() => {
@@ -289,13 +305,28 @@ export function useWaterMesh<T>(
     };
   }, [url]);
 
+  return file;
+}
+
+/** Share one download across water surfaces with different looks. */
+export function useWaterMesh<T>(
+  file: T | null,
+  build: (file: T) => BufferGeometry,
+  look: WaterLook | null
+) {
   const mesh = useMemo(() => {
     if (!file || !look) return null;
 
     const built: WaterMesh = new Mesh(build(file), createWaterMaterial(look));
 
     // Its y is scaled in the shader; the sphere's isn't.
-    built.frustumCulled = false;
+    built.frustumCulled = !!look.pond;
+
+    if (look.pond && built.geometry.boundingSphere) {
+      const centre = built.geometry.boundingSphere.center;
+      centre.y = centre.y * VERTICAL_SCALE + LIFT;
+    }
+
     // After the terrain, as the sea is; one that fades, after the sea.
     built.renderOrder = look.fades ? 2 : 1;
 

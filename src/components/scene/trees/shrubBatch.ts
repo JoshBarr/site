@@ -1,195 +1,212 @@
-import {
-  Group,
-  InstancedBufferGeometry,
-  InstancedInterleavedBuffer,
-  InterleavedBufferAttribute,
-  type Material,
-  Mesh,
-} from "three/webgpu";
+import { Color, Group, InstancedMesh, Matrix4, Vector3 } from "three/webgpu";
 import { NEAR_SHADOW_LAYER } from "../environment";
-import { DrawList } from "../multiDraw";
+import { castsNearShadow } from "../landmarks/nearShadow";
 import { send } from "../upload";
-import { SHRUB_RANGES, shrubAttributes } from "./geometry";
+import { plantCards, PLANT_BYTES } from "../vegetation/cards";
+import { createModel } from "../vegetation/layer";
+import { shrubs } from "../vegetation/shrubs";
+import type { Species } from "../vegetation/planting";
 
-interface Chunk {
-  data?: Float32Array;
+export interface Shrub {
+  x: number;
+  y: number;
+  z: number;
+  kind: number;
+  width: number;
+  height: number;
+  turn: number;
+  tone: number;
 }
 
-// Each chunk contributes a prefix of its randomly ordered shrubs. Remember
-// which prefixes we packed so a stationary view costs no copies or uploads.
-class Prefixes {
-  private data: Float32Array[] = [];
-  private counts: number[] = [];
-  private length = 0;
-  private changed = false;
-  instances = 0;
+// Keep the previous order so a stationary camera doesn't upload again.
+// The shadow pass reads just the prefix of cards inside the shadow volume.
+class Instances {
+  private previous: Shrub[] = [];
+  private count = 0;
+  private retained = 0;
 
-  begin() {
-    this.length = this.instances = 0;
-    this.changed = false;
+  add(plant: Shrub) {
+    if (this.count === this.retained && this.previous[this.count] === plant)
+      this.retained++;
+    else this.previous[this.count] = plant;
+    this.count++;
   }
 
-  push(data: Float32Array, count: number) {
-    const i = this.length++;
+  finish(
+    write: (plant: Shrub, i: number) => void,
+    upload: (count: number, start: number) => void,
+    reset = false
+  ) {
+    const start = reset ? 0 : this.retained;
 
-    if (this.data[i] !== data || this.counts[i] !== count) {
-      this.changed = true;
-      this.data[i] = data;
-      this.counts[i] = count;
-    }
+    for (let i = start; i < this.count; i++) write(this.previous[i], i);
+    upload(this.count, start);
+    this.previous.length = this.count;
+    this.count = this.retained = 0;
+  }
+}
 
-    this.instances += count;
+function pool(species: Species, shadows: boolean, baked?: Uint8Array) {
+  const model = createModel(species, baked);
+  const group = new Group();
+  group.name = species.name;
+
+  const near = new Instances(),
+    far = new Instances();
+
+  const rest: Shrub[] = [];
+
+  const matrix = new Matrix4(),
+    scale = new Vector3();
+
+  // One site per 4 m cell. Even a full square around the eye fits.
+  const side = Math.ceil((species.meshDistance * 2) / 4) + 2;
+  const mesh = new InstancedMesh(model.geometry, model.material, side * side);
+  mesh.setColorAt(0, new Color());
+  mesh.frustumCulled = false;
+  mesh.receiveShadow = true;
+
+  if (shadows) castsNearShadow(mesh);
+  group.add(mesh);
+
+  function allocate(capacity: number) {
+    const cards = plantCards(model.cards.material, capacity);
+    const shadow = plantCards(model.cards.material, 0).mesh;
+    shadow.geometry.setAttribute("site", cards.sites);
+    shadow.geometry.setAttribute("shape", cards.shapes);
+    shadow.layers.set(NEAR_SHADOW_LAYER);
+    shadow.castShadow = true;
+    cards.mesh.receiveShadow = true;
+    cards.mesh.frustumCulled = shadow.frustumCulled = false;
+    group.add(cards.mesh, shadow);
+
+    return {
+      ...cards,
+      shadow,
+      dispose() {
+        group.remove(cards.mesh, shadow);
+        cards.mesh.geometry.dispose();
+        shadow.geometry.dispose();
+      },
+    };
   }
 
-  end() {
-    if (this.data.length !== this.length) {
-      this.data.length = this.counts.length = this.length;
-      this.changed = true;
-    }
+  let cards = allocate(512);
+  let casters = 0;
 
-    return this.changed;
-  }
+  return {
+    group,
+    add(plant: Shrub, close: boolean, cast: boolean) {
+      if (close) near.add(plant);
+      else if (cast) {
+        far.add(plant);
+        casters++;
+      } else rest.push(plant);
+    },
+    finish() {
+      near.finish(
+        (p, i) => {
+          matrix.makeRotationY(p.turn);
+          matrix.scale(scale.set(p.width, p.height, p.width));
+          matrix.setPosition(p.x, p.y, p.z);
+          mesh.setMatrixAt(i, matrix);
+          mesh.instanceColor!.setXYZ(i, p.tone, p.tone, p.tone);
+        },
+        (count, start) => {
+          mesh.count = count;
+          mesh.visible = count > 0;
+          send(mesh.instanceMatrix, count, start);
+          send(mesh.instanceColor!, count, start);
+        }
+      );
 
-  write(out: InstancedInterleavedBuffer["array"], first: number) {
-    let at = first * STRIDE;
+      const total = casters + rest.length;
+      const grow = total > cards.sites.count;
 
-    for (let i = 0; i < this.length; i++) {
-      const data = this.data[i];
-      const total = data.length / 4;
-
-      for (let j = 0; j < this.counts[i]; j++) {
-        out[at++] = data[j * 4];
-        out[at++] = data[j * 4 + 1];
-        out[at++] = data[j * 4 + 2];
-        out[at++] = data[j * 4 + 3];
-        // The shader thins by rank within the original, unthinned chunk.
-        out[at++] = (j + 0.5) / total;
+      if (grow) {
+        const capacity = Math.max(cards.sites.count * 2, total);
+        cards.dispose();
+        cards = allocate(capacity);
       }
-    }
-  }
+
+      for (const plant of rest) far.add(plant);
+      far.finish(
+        (p, i) => {
+          cards.sites.setXYZW(i, p.x, p.y, p.z, p.width);
+          cards.shapes.setXYZW(
+            i,
+            p.height,
+            Math.cos(p.turn),
+            -Math.sin(p.turn),
+            p.tone
+          );
+        },
+        (count, start) => {
+          cards.mesh.visible = count > 0;
+          cards.mesh.geometry.instanceCount = count;
+          cards.shadow.visible = casters > 0;
+          cards.shadow.geometry.instanceCount = casters;
+          send(cards.sites, count, start);
+          send(cards.shapes, count, start);
+        },
+        grow
+      );
+      casters = rest.length = 0;
+    },
+    dispose() {
+      cards.dispose();
+      mesh.dispose();
+      model.dispose();
+      group.clear();
+    },
+  };
 }
 
-const STRIDE = 5;
-
-/** One draw per shape per pass. Put casters first within each shape
- * so the shadow pass can read a prefix of the same instance buffer. */
+// All visible chunks share one model and one impostor draw per form,
+// including the WebGL fallback. Use the same pose on both sides of the cut.
 export class PooledShrubs {
   readonly object = new Group();
-  private readonly mesh: Mesh<InstancedBufferGeometry>;
-  private readonly shadowMesh: Mesh<InstancedBufferGeometry>;
-  private readonly list = new DrawList(2);
-  private readonly shadowList = new DrawList(2);
-  private readonly groups = SHRUB_RANGES.map(() => ({
-    casters: new Prefixes(),
-    rest: new Prefixes(),
-  }));
-  private buffer!: InstancedInterleavedBuffer;
+  private readonly pools: ReturnType<typeof pool>[];
 
-  constructor(material: Material) {
-    this.object.matrixAutoUpdate = false;
-    this.mesh = this.createMesh(material);
-    this.shadowMesh = this.createMesh(material);
-    this.shadowMesh.layers.set(NEAR_SHADOW_LAYER);
-    this.shadowMesh.castShadow = true;
-    this.resize(4096);
-  }
-
-  private createMesh(material: Material) {
-    const mesh = new Mesh(new InstancedBufferGeometry(), material);
-    mesh.matrixAutoUpdate = false;
-    mesh.frustumCulled = false;
-    mesh.receiveShadow = true;
-    mesh.visible = false;
-    this.object.add(mesh);
-
-    return mesh;
-  }
-
-  private resize(capacity: number) {
-    this.buffer = new InstancedInterleavedBuffer(
-      new Float32Array(capacity * STRIDE),
-      STRIDE
+  constructor(shadows: boolean, atlas?: Uint8Array) {
+    this.pools = shrubs.map((species, i) =>
+      pool(
+        species,
+        shadows,
+        atlas?.subarray(i * PLANT_BYTES, (i + 1) * PLANT_BYTES)
+      )
     );
-    const shrub = new InterleavedBufferAttribute(this.buffer, 4, 0);
-    const rank = new InterleavedBufferAttribute(this.buffer, 1, 4);
 
-    for (const [mesh, list] of [
-      [this.mesh, this.list],
-      [this.shadowMesh, this.shadowList],
-    ] as const) {
-      const geometry = new InstancedBufferGeometry();
-      const { lobe, index } = shrubAttributes();
-      geometry.setAttribute("lobe", lobe);
-      geometry.setIndex(index);
-      geometry.setAttribute("shrub", shrub);
-      geometry.setAttribute("shrubRank", rank);
-      list.attach(geometry);
-      mesh.geometry.dispose();
-      mesh.geometry = geometry;
+    for (const batch of this.pools) this.object.add(batch.group);
+  }
+
+  draw(
+    plants: Shrub[],
+    count: number,
+    eye: Vector3,
+    pixelAngle: number,
+    cast: boolean
+  ) {
+    for (let i = 0; i < count; i++) {
+      const p = plants[i];
+      const species = shrubs[p.kind];
+
+      const range = Math.min(
+        species.meshDistance,
+        (species.meshPixel * p.height) / pixelAngle
+      );
+
+      const distance =
+        (p.x - eye.x) ** 2 + (p.y - eye.y) ** 2 + (p.z - eye.z) ** 2;
+
+      this.pools[p.kind].add(p, distance < range * range, cast);
     }
   }
-
-  add(chunk: Chunk, data: Float32Array) {
-    chunk.data = data;
-  }
-
-  remove(chunk: Chunk) {
-    chunk.data = undefined;
-  }
-
-  begin() {
-    for (const { casters, rest } of this.groups) {
-      casters.begin();
-      rest.begin();
-    }
-  }
-
-  draw(chunk: Chunk, count: number, far: boolean, castShadow: boolean) {
-    if (!chunk.data || !count) return;
-    const group = this.groups[far ? 1 : 0];
-    (castShadow ? group.casters : group.rest).push(chunk.data, count);
-  }
-
   end() {
-    let total = 0;
-    let changed = false;
-
-    for (const { casters, rest } of this.groups) {
-      if (casters.end()) changed = true;
-
-      if (rest.end()) changed = true;
-      total += casters.instances + rest.instances;
-    }
-
-    if (!changed) return;
-
-    if (total > this.buffer.count)
-      this.resize(Math.max(total, this.buffer.count * 2));
-
-    this.list.begin();
-    this.shadowList.begin();
-    let first = 0;
-
-    for (let i = 0; i < this.groups.length; i++) {
-      const { casters, rest } = this.groups[i];
-      const range = SHRUB_RANGES[i];
-      const count = casters.instances + rest.instances;
-      const array = this.buffer.array;
-      casters.write(array, first);
-      rest.write(array, first + casters.instances);
-      this.list.push(range.start, range.count, first, count);
-      this.shadowList.push(range.start, range.count, first, casters.instances);
-      first += count;
-    }
-
-    send(this.buffer, total);
-    this.mesh.visible = this.list.end() > 0;
-    this.shadowMesh.visible = this.shadowList.end() > 0;
+    for (const batch of this.pools) batch.finish();
   }
-
   dispose() {
-    this.mesh.geometry.dispose();
-    this.shadowMesh.geometry.dispose();
+    for (const batch of this.pools) batch.dispose();
     this.object.clear();
   }
 }

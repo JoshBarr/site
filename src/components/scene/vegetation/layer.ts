@@ -11,7 +11,15 @@ import {
   MeshStandardNodeMaterial,
   Group,
 } from "three/webgpu";
-import { positionGeometry, positionLocal } from "three/tsl";
+import {
+  attribute,
+  texture,
+  varying,
+  positionGeometry,
+  positionLocal,
+} from "three/tsl";
+import { foliageMap } from "../trees/octMaterial";
+import { SHADE_SCALE } from "../trees/foliage";
 import { send } from "../upload";
 import { random } from "../random";
 import { cardMaterial, plantCards } from "./cards";
@@ -122,7 +130,7 @@ function batch(
   };
 }
 
-function createModel(species: Species) {
+export function createModel(species: Species, baked?: Uint8Array) {
   const geometry = species.geometry();
 
   const material = new MeshStandardNodeMaterial({
@@ -132,7 +140,17 @@ function createModel(species: Species) {
   });
 
   material.positionNode = bend(positionLocal, positionGeometry.y, species);
-  const cards = cardMaterial(geometry, species);
+
+  if (geometry.hasAttribute("skin")) {
+    const skin = varying(attribute("skin", "vec3"));
+    const picture = texture(foliageMap(), skin.xy).depth(skin.z);
+    material.colorNode = picture.rrr.mul(SHADE_SCALE);
+    material.opacityNode = picture.g;
+    material.alphaTest = 0.3;
+    material.maskShadowNode = picture.g.greaterThan(0.3);
+  }
+
+  const cards = cardMaterial(geometry, species, baked);
 
   return {
     geometry,

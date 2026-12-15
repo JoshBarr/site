@@ -768,6 +768,33 @@ function prepareBuilding({ id, soup }) {
 
     if (floor) continue;
 
+    // The former Wakefield Street footbridge and landing were part of
+    // the Amora Hotel mesh. The hotel ends at the southern abutment.
+    if (
+      id === 8388632 &&
+      [a, b, c].every((v) => {
+        const e = positions[v * 3];
+        const n = positions[v * 3 + 1];
+
+        return e > 1748894 && e < 1748921 && n > 5427461 && n < 5427489;
+      })
+    )
+      continue;
+
+    // Both faces of Te Papa's glazed link would grow walls right down
+    // through the lagoon. Keep the two wings and let waterfrontGeometry
+    // supply the raised span between them (WCC roof and soffit bounds).
+    if (
+      id === 8585217 &&
+      [a, b, c].every((v) => {
+        const e = positions[v * 3];
+        const n = positions[v * 3 + 1];
+
+        return e > 1749239 && e < 1749250.2 && n > 5427534.4 && n < 5427547;
+      })
+    )
+      continue;
+
     // The source is double-sided, so its winding means nothing.
     if (normal[2] < 0) [b, c] = [c, b];
     roof.push(a, b, c);
@@ -2421,6 +2448,13 @@ async function main() {
       footprint ||
       (Math.hypot(e - 1749085, n - 5427560) > 3 &&
         Math.hypot(e - 1749030, n - 5427732) > 10)
+  );
+
+  // The former Civic Administration and Municipal Office buildings
+  // shared one WCC mesh. Keep the footprint match to prevent infill.
+  buildings = buildings.filter(
+    ({ id, centre: [e, n] }) =>
+      !(id === 17694739 && Math.hypot(e - 1748780, n - 5427630) < 45)
   );
 
   // And the highways' own, the same way.

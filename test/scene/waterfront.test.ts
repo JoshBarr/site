@@ -6,6 +6,9 @@ import {
 import { sampleHeight } from "../../src/components/scene/terrain/sampleHeight";
 import { clearWharves } from "../../src/components/scene/terrain/wharves";
 import {
+  BufferAttribute,
+  BufferGeometry,
+  DoubleSide,
   Matrix4,
   Mesh,
   MeshStandardMaterial,
@@ -13,6 +16,12 @@ import {
   Vector3,
 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
+import { decodeTile } from "../../src/components/scene/buildings/decode";
+import type { BuildingsManifest } from "../../src/components/scene/buildings/manifest";
+import {
+  createLakesGeometry,
+  type LakesFile,
+} from "../../src/components/scene/lakes/geometry";
 import {
   createCanopy,
   createWaterfront,
@@ -75,7 +84,99 @@ describe("the inner waterfront", () => {
     expect(down.intersectObject(deck)[0].point.y).toBeGreaterThan(3);
   });
 
-  it("keeps both openings below low tide even on cached dry terrain", () => {
+  it("keeps a clear passage over Te Papa Lagoon under the glazed link", async () => {
+    const down = new Raycaster(
+      new Vector3(244.6, 14, 459.3),
+      new Vector3(0, -1, 0)
+    );
+
+    expect(down.intersectObjects(meshes)[0].point.y).toBeCloseTo(10.04);
+
+    const lakes: LakesFile = JSON.parse(
+      readFileSync("public/lakes/lakes.json", "utf8")
+    );
+
+    const water = new Mesh(createLakesGeometry(lakes, WATERFRONT_ORIGIN));
+    expect(down.intersectObject(water)[0].point.y).toBeCloseTo(1.92);
+
+    // Check the shipped museum as well as the waterfront. Dropping
+    // the bridge roof to the ground used to seal this passage.
+    const through = new Raycaster(
+      new Vector3(249, 3.5, 456),
+      new Vector3(-0.77, 0, 0.64).normalize(),
+      0,
+      11
+    );
+
+    expect(
+      through.intersectObjects([...meshes, new Mesh(createTePapaDeck())])
+    ).toHaveLength(0);
+
+    await expectOpen(through);
+  });
+
+  it("leaves the former council offices and Wakefield Street link clear at every LOD", async () => {
+    for (const [x, z] of [
+      [-241, 352],
+      [-210, 385],
+      [-95, 525.8],
+    ]) {
+      await expectOpen(
+        new Raycaster(new Vector3(x, 60, z), new Vector3(0, -1, 0), 0, 55)
+      );
+    }
+  });
+
+  async function expectOpen(through: Raycaster) {
+    const manifest: BuildingsManifest = JSON.parse(
+      readFileSync("public/buildings/manifest.json", "utf8")
+    );
+
+    const dx = WATERFRONT_ORIGIN[0] - manifest.origin[0];
+    const dz = manifest.origin[1] - WATERFRONT_ORIGIN[1];
+    through.ray.origin.add(new Vector3(dx, 0, dz));
+    const material = new MeshStandardMaterial({ side: DoubleSide });
+    const start = through.ray.origin;
+    const end = through.ray.at(through.far, new Vector3());
+    let checked = 0;
+
+    for (const { level, tiles } of manifest.levels) {
+      for (const [x, y, minX, minZ, maxX, maxZ] of tiles) {
+        if (
+          minX > Math.max(start.x, end.x) ||
+          maxX < Math.min(start.x, end.x) ||
+          minZ > Math.max(start.z, end.z) ||
+          maxZ < Math.min(start.z, end.z)
+        )
+          continue;
+        const file = readFileSync(`public/buildings/${level}/${x}/${y}.bin`);
+
+        const { data } = await decodeTile(new Uint8Array(file).buffer, {
+          minX,
+          minZ,
+          maxX,
+          maxZ,
+          encoding: manifest.encoding,
+        });
+
+        if (!data) continue;
+        checked++;
+        const geometry = new BufferGeometry();
+        geometry.setAttribute(
+          "position",
+          new BufferAttribute(data.position, 3)
+        );
+        geometry.setIndex(new BufferAttribute(data.index, 1));
+        expect(
+          through.intersectObject(new Mesh(geometry, material))
+        ).toHaveLength(0);
+      }
+    }
+
+    expect(checked).toBeGreaterThanOrEqual(manifest.levels.length);
+  }
+
+  it("keeps the tidal openings and the higher lagoon clear of terrain", () => {
     const index = new TileIndex(
       JSON.parse(readFileSync("public/terrain/manifest.json", "utf8"))
     );
@@ -127,6 +228,9 @@ describe("the inner waterfront", () => {
       }
 
       expect(at(140, 462)).toBeCloseTo(3);
+      expect(at(246, 459)).toBeLessThan(1.92);
+      expect(at(261, 453)).toBeLessThan(1.92);
+      expect(at(266, 423)).toBeCloseTo(3);
     }
   });
 

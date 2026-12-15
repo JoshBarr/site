@@ -95,6 +95,11 @@ for (const [e, n, y, dx, dz, half] of [
     from[1] - to[1],
     width / 2,
   ]),
+  // City to Sea's broad deck, flared landings and south ramp. The
+  // western approach includes a spurious 45 m crown in Civic Square.
+  [1748855, 5427657, 7, 42, 5, 11],
+  [1748897, 5427652, 7, 33, -25, 12],
+  [1748867, 5427636, 6, 46, 7, 8],
   // The climbing net in the children’s garden also reads as a tree.
   [1749547, 5427327, 3.4, 6, 0, 3.6],
   [1749082, 5427559.5, 3.65, 16, -1.5, 1.7],

@@ -21,16 +21,18 @@
 #              leaves out the council's models of them: when a bridge
 #              changes, run trees, landcover and buildings again
 #   trees      public/trees: lidar-found trees, and scrub.png, the scrub
-#              cover the scene scatters shrubs by (uses terrain's caches,
+#              cover used by the grazing map (uses terrain's caches,
 #              footprints, 1m roof lidar and LINZ aerial photos for gardens;
 #              clears the highways' lanes and the railway's bridges, so
 #              reads roads.json and the trains step's network.json); then
 #              each tree's kind, from the land cover (LCDB) and
-#              OpenStreetMap's named trees (build_species.py)
+#              OpenStreetMap's named trees (build_species.py). Low plant
+#              pages use the canopy, garden photos and LCDB (build_shrubs.py).
 #   impostors  public/trees/impostors.ktx2: the trees' impostor atlas, drawn
 #              from their models (trees/impostor.ts) and compressed (needs
 #              basisu: brew install basis_universal). Not from data: run it
 #              when the models change (test/scene/impostorBake.test.ts says)
+#              Also bakes public/trees/shrubs/atlas.bin for the low plants.
 #   aircraft   public/aircraft: paint and window masks for the Wellington fleet.
 #   ships      public/ships: ferry paint and ship impostors for the harbour and model browser.
 #              Run after changing the ship models or view layout.
@@ -167,8 +169,10 @@ fi
 wants trees && run trees "$PY" -I scripts/trees/build_trees.py
 wants trees && run scrub "$PY" -I scripts/trees/build_trees.py scrub
 wants trees && run species-fetch "$PY" -I scripts/trees/build_species.py fetch
+wants trees && run shrubs "$PY" -I scripts/trees/build_shrubs.py
 wants trees && run species "$PY" -I scripts/trees/build_species.py
 wants impostors && run impostors npx jiti scripts/trees/bake_atlas.ts
+wants impostors && run shrub-impostors npx jiti scripts/trees/bake_shrubs.ts
 wants impostors && run cards npx jiti scripts/trees/fitCards.ts
 wants aircraft && run aircraft npx jiti scripts/flights/liveries.ts
 wants ships && run liveries npx jiti scripts/vessels/liveries.ts

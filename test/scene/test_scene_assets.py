@@ -17,11 +17,28 @@ def script(name):
 
 
 trees = script("trees/build_trees.py")
+shrubs = script("trees/build_shrubs.py")
 species = script("trees/build_species.py")
 outlines = script("buildings/fetch_outlines.py")
 
 
 class SceneAssets(unittest.TestCase):
+    def test_shrubs_require_greenery_in_town_and_retain_the_best_return(self):
+        height = np.zeros((512, 512), dtype=np.float32)
+        allowed = np.ones_like(height, dtype=bool)
+        green = np.zeros_like(allowed)
+        cover = np.full_like(height, shrubs.URBAN, dtype=np.uint8)
+        height[:2, :8] = 1.6
+        height[1, 1] = 2.35
+        green[:2, :2] = True
+        allowed[:, 4:6] = False
+        cover[:, 4:] = shrubs.FINE
+        result = shrubs.observations(height, allowed, cover, green)
+        self.assertEqual(result[0, 0], (3 << 6) | 10)
+        self.assertEqual(result[0, 1], 0)
+        self.assertEqual(result[0, 2], 0)
+        self.assertEqual(result[0, 3], (shrubs.FINE << 4) | 5)
+
     def test_outline_merge(self):
         house = box(0, 0, 20, 12)
         shed = box(21, 0, 26, 6)

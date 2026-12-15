@@ -68,12 +68,30 @@ export function Waterfront({ index }: { index: TileIndex }) {
   // Parked vehicles and fittings on the working piers read as low scrub.
   useEffect(() => {
     const clear = [
+      // City to Sea deck and the paved approaches across Civic Square.
+      [-76, -326, 13],
+      [-95, -340, 12],
+      [-108, -356, 15],
+      [-130, -345, 15],
+      [-160, -344, 22],
+      [-187, -337, 19],
+      [-209, -349, 15],
       [71, -386, 52],
       [63, -320, 26],
       [81, -437, 17],
       [91, -449, 11],
       [90, -465, 13],
       [116, -465, 18],
+      // Te Papa Lagoon and its paved rim. Follow the bend around the
+      // pavilion so the bush on the Bush City bank stays in place.
+      [188, -483, 14],
+      [211, -483, 13],
+      [228, -473, 10],
+      [241, -463, 9],
+      [256, -445, 18],
+      [244, -432, 10],
+      [279, -438, 17],
+      [292, -430, 12],
       [72, 49, 54],
       [-55, 93, 24],
       [177, 403, 45],

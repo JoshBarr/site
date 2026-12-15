@@ -1,36 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import {
-  Box3,
-  Frustum,
-  Group,
-  InstancedBufferAttribute,
-  InstancedBufferGeometry,
-  Material,
-  Matrix4,
-  Mesh,
-  Object3D,
-  Vector3,
-} from "three/webgpu";
-import { PooledShrubs } from "./shrubBatch";
-import { NEAR_SHADOW_LAYER } from "../environment";
-import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
-import { canMultiDraw } from "../multiDraw";
-import { useRenderer } from "../renderer";
-import { switchedOff } from "../stats";
-import { TERRAIN_URL, type TileIndex } from "../terrain/manifest";
+import { Box3, Frustum, Matrix4, Vector3 } from "three/webgpu";
+import { PooledShrubs, type Shrub } from "./shrubBatch";
+import { nearShadowFrustum } from "../landmarks/nearShadow";
+import { pixelAngle } from "../landmarks/common";
+import { PLANT_BYTES } from "../vegetation/cards";
+import { shrubs } from "../vegetation/shrubs";
+import type { TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import type { RailNetwork } from "../trains/network";
 import type { TileCache } from "../terrain/TileCache";
-import { SHRUB_RANGES, shrubAttributes } from "./geometry";
 import { TREES_URL } from "./manifest";
-import {
-  createShrubMaterial,
-  shrubFullDistance,
-  shrubMaxDistance,
-  shrubShare,
-  SIZE_SPLIT,
-} from "./shrubMaterial";
 
 export interface ShrubsQuality {
   /** Every shrub is drawn this close, m; further out, fewer. */
@@ -60,22 +40,13 @@ export const SHRUBS_MOBILE: ShrubsQuality = {
 /** Shrubs are scattered in squares this wide, m. */
 const CHUNK = 64;
 
-/** Candidates per chunk side: one in each cell of a jittered grid. */
-const CELLS = 21;
-const SPACING = CHUNK / CELLS;
-
-/** A candidate's chance of a shrub, per share of scrub cover. */
-const DENSITY = 1.65;
-
-/** Town's scrub is partly parked cars and fences: thinned by its share. */
-const URBAN_THINNING = 0.55;
+const SPACING = 4;
+const CELLS = CHUNK / SPACING;
+const PAGE = 1024;
 
 /** Shrubs keep this clear of the kerb, m, and off any building. */
 const KERB_CLEARANCE = 1.2;
 const MAX_BUILDING = 0.02;
-
-/** Tiles further than this draw their shrubs' lobes as octahedra, m. */
-const DISTANT = 220;
 
 /** Chunks this far past the far limit are let go. */
 const KEEP = 1.3;
@@ -87,30 +58,58 @@ const RECHECK = 24;
 const ROAD_ZERO = 128;
 const ROAD_UNIT = 8;
 
-/** Scrub and town cover over the terrain's land cover grid. */
-interface Cover {
-  scrub: Uint8Array;
-  urban: Uint8Array;
-  /** World x/z of the grid's north-west corner, and metres a texel. */
-  x0: number;
-  z0: number;
-  cell: number;
-  cols: number;
-  rows: number;
+// A page covers 4 km. Only request those touching the view and bound
+// decoded memory as the camera crosses the region.
+class Cover {
+  private readonly pages = new Map<string, Uint8Array | null>();
+  constructor(
+    private available: Set<string>,
+    private half: number,
+    readonly atlas: Uint8Array
+  ) {}
+
+  page(cx: number, cz: number) {
+    const x = Math.floor((cx * CHUNK + this.half) / (PAGE * SPACING));
+    const z = Math.floor((cz * CHUNK + this.half) / (PAGE * SPACING));
+    const key = x + "_" + z;
+
+    if (!this.available.has(key)) return undefined;
+
+    if (!this.pages.has(key)) {
+      this.pages.set(key, null);
+      loadChannel(TREES_URL + "/shrubs/" + key + ".png").then(
+        (data) => {
+          if (this.pages.has(key)) this.pages.set(key, data);
+        },
+        (e) => {
+          console.error("shrubs", e);
+          this.pages.delete(key);
+          this.available.delete(key);
+        }
+      );
+
+      if (this.pages.size > 9)
+        this.pages.delete(this.pages.keys().next().value!);
+    }
+
+    return this.pages.get(key);
+  }
 }
 
-async function loadChannel(url: string, channel: number) {
+async function loadChannel(url: string) {
   const response = await fetch(url);
 
   if (!response.ok) throw new Error(`${url}: ${response.status}`);
 
-  // Fractions, not colours: they must arrive untouched.
+  // Packed sample positions, growth forms and heights must arrive untouched.
   const bitmap = await createImageBitmap(await response.blob(), {
     colorSpaceConversion: "none",
     premultiplyAlpha: "none",
   });
 
   const { width, height } = bitmap;
+
+  if (width !== PAGE || height !== PAGE) throw new Error("Invalid shrub page");
   const canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   ctx.drawImage(bitmap, 0, 0);
@@ -118,55 +117,29 @@ async function loadChannel(url: string, channel: number) {
   const rgba = ctx.getImageData(0, 0, width, height).data;
   const values = new Uint8Array(width * height);
 
-  for (let i = 0; i < values.length; i++) values[i] = rgba[i * 4 + channel];
+  for (let i = 0; i < values.length; i++) values[i] = rgba[i * 4];
 
-  return { values, width, height };
+  return values;
 }
 
-async function loadCover(terrain: TileIndex): Promise<Cover> {
-  const { landcover, origin } = terrain.manifest;
-
-  if (!landcover) throw new Error("terrain manifest has no land cover");
-
-  const [scrub, urban] = await Promise.all([
-    loadChannel(`${TREES_URL}/scrub.png`, 0),
-    loadChannel(`${TERRAIN_URL}/landcover.png`, 2),
+async function loadCover(terrain: TileIndex) {
+  const [response, baked] = await Promise.all([
+    fetch(TREES_URL + "/shrubs/index.json"),
+    fetch(TREES_URL + "/shrubs/atlas.bin"),
   ]);
 
-  const [west, , east, north] = landcover.bounds;
+  const atlas = new Uint8Array(await baked.arrayBuffer());
 
-  if (scrub.width !== urban.width || scrub.height !== urban.height) {
-    throw new Error("scrub was built for a different land cover grid");
-  }
+  if (!baked.ok || atlas.length !== shrubs.length * PLANT_BYTES)
+    throw new Error("Invalid shrub atlas");
 
-  return {
-    scrub: scrub.values,
-    urban: urban.values,
-    x0: west - origin[0],
-    z0: -(north - origin[1]),
-    cell: (east - west) / scrub.width,
-    cols: scrub.width,
-    rows: scrub.height,
-  };
-}
+  if (!response.ok) throw new Error("shrub pages: " + response.status);
 
-/** Bilinear share (0..1) of a cover channel at world x/z. */
-function coverAt(cover: Cover, values: Uint8Array, x: number, z: number) {
-  const u = (x - cover.x0) / cover.cell - 0.5;
-  const v = (z - cover.z0) / cover.cell - 0.5;
-
-  if (u < 0 || v < 0 || u >= cover.cols - 1 || v >= cover.rows - 1) return 0;
-  const i = Math.floor(u);
-  const j = Math.floor(v);
-  const fu = u - i;
-  const fv = v - j;
-  const s = j * cover.cols + i;
-  const top = values[s] * (1 - fu) + values[s + 1] * fu;
-
-  const bottom =
-    values[s + cover.cols] * (1 - fu) + values[s + cover.cols + 1] * fu;
-
-  return (top * (1 - fv) + bottom * fv) / 255;
+  return new Cover(
+    new Set(await response.json()),
+    terrain.manifest.rootSize / 2,
+    atlas
+  );
 }
 
 /** 0..1 from integer coordinates and a salt. */
@@ -192,10 +165,7 @@ interface Chunk {
   count: number;
   minY: number;
   maxY: number;
-  /** Its own mesh, drawn piece by piece (WebGL). */
-  mesh?: Mesh<InstancedBufferGeometry>;
-  /** Packed positions and sizes for the visible batch (WebGPU). */
-  data?: Float32Array;
+  plants: Shrub[];
 }
 
 const surface = { building: 0, kerb: 0 };
@@ -248,19 +218,16 @@ function inClearing(x: number, z: number, radius: number) {
   return false;
 }
 
-/**
- * Scatter one chunk's shrubs: a candidate in each cell, kept by the scrub
- * cover there, off streets, buildings and the sea; in a random order, so a
- * prefix is an even thinning.
- */
-function scatter(cover: Cover, cache: TileCache, cx: number, cz: number) {
+// Retain the measured location and height. Randomise bearing, spread,
+// tone and draw order independently of the camera and terrain LOD.
+function scatter(page: Uint8Array, cache: TileCache, cx: number, cz: number) {
   const scale = VERTICAL_SCALE;
 
   const track = hasTrack((cx + 0.5) * CHUNK, (cz + 0.5) * CHUNK)
     ? railway
     : null;
 
-  const found: { key: number; values: number[] }[] = [];
+  const found: (Shrub & { rank: number })[] = [];
   let minY = Infinity;
   let maxY = -Infinity;
 
@@ -268,26 +235,18 @@ function scatter(cover: Cover, cache: TileCache, cx: number, cz: number) {
     for (let i = 0; i < CELLS; i++) {
       const gx = cx * CELLS + i;
       const gz = cz * CELLS + j;
-      const x = (gx + hash2(gx, gz, 1)) * SPACING;
-      const z = (gz + hash2(gx, gz, 2)) * SPACING;
-      const scrub = coverAt(cover, cover.scrub, x, z);
+      const sample = page[(gz & (PAGE - 1)) * PAGE + (gx & (PAGE - 1))];
 
-      if (scrub <= 0) continue;
-      const urban = coverAt(cover, cover.urban, x, z);
-      // Neighbouring cells share a patch of scrub. World coordinates keep
-      // the clusters independent of chunk boundaries.
-      const patch = hash2(Math.floor(gx / 3), Math.floor(gz / 3), 8);
-
-      const chance =
-        scrub * DENSITY * (1 - URBAN_THINNING * urban) * (0.6 + 0.8 * patch);
-
-      if (hash2(gx, gz, 3) >= chance) continue;
+      if (!sample) continue;
+      const kind = (sample >> 4) & 3;
+      const x = gx * SPACING + ((sample >> 6) & 1) * 2;
+      const z = gz * SPACING + (sample >> 7) * 2;
+      const height = 0.85 + (sample & 15) * 0.15;
       const ground = cache.heightAt(x, z);
 
       if (ground === undefined || ground < 0.5) continue;
 
-      const radius =
-        (0.95 + hash2(gx, gz, 4) * 1.25) * (0.84 + 0.52 * scrub + 0.18 * patch);
+      const radius = height * (0.53 + hash2(gx, gz, 4) * 0.36);
 
       if (clearings.size && inClearing(x, z, radius)) continue;
 
@@ -306,28 +265,27 @@ function scatter(cover: Cover, cache: TileCache, cx: number, cz: number) {
         if (surface.building > MAX_BUILDING) continue;
       }
 
-      const height = Math.min(radius * (0.92 + hash2(gx, gz, 5) * 0.64), 2.9);
       const y = ground * scale;
       minY = Math.min(minY, y);
       maxY = Math.max(maxY, y + height);
-
+      const species = shrubs[kind];
       found.push({
-        key: hash2(gx, gz, 6),
-        values: [
-          x,
-          y,
-          z,
-          Math.round(radius * 100) * SIZE_SPLIT + Math.round(height * 100),
-        ],
+        x,
+        y,
+        z,
+        kind,
+        height: height / (species.height - species.root),
+        width: radius / species.radius,
+        turn: hash2(gx, gz, 1) * Math.PI * 2,
+        tone: 0.62 + hash2(gx, gz, 2) * 0.55,
+        rank: hash2(gx, gz, 6),
       });
     }
   }
 
-  found.sort((a, b) => a.key - b.key);
-  const data = new Float32Array(found.length * 4);
-  found.forEach(({ values }, n) => data.set(values, n * 4));
+  found.sort((a, b) => a.rank - b.rank);
 
-  return { data, minY, maxY };
+  return { plants: found, minY, maxY };
 }
 
 const box = new Box3();
@@ -337,7 +295,7 @@ const projScreen = new Matrix4();
 const cameraPosition = new Vector3();
 
 function setBox(cx: number, cz: number, minY: number, maxY: number) {
-  // The widest shrubs, with lobe jitter and the distant size boost.
+  // Allow for the crown, wind and the buried part of the stem.
   const margin = 7;
   box.min.set(cx * CHUNK - margin, minY - 2, cz * CHUNK - margin);
   box.max.set((cx + 1) * CHUNK + margin, maxY + 4, (cz + 1) * CHUNK + margin);
@@ -345,12 +303,7 @@ function setBox(cx: number, cz: number, minY: number, maxY: number) {
   return box;
 }
 
-/**
- * Shrubs where the lidar found scrub too low for trees (see `scrub` in
- * build_trees.py), scattered in chunks around the camera by its cover and
- * grounded on the terrain as loaded. Chunks are rebuilt as finer terrain
- * arrives under them.
- */
+/** Stream observed low plants, regrounding them as finer terrain arrives. */
 export function Shrubs({
   terrain,
   cache,
@@ -387,37 +340,21 @@ function ShrubChunks({
   quality: ShrubsQuality;
 }) {
   const camera = useThree((state) => state.camera);
-  const renderer = useRenderer();
 
-  const { group, material, chunks, draws } = useMemo(() => {
-    const group = new Group();
-    group.matrixAutoUpdate = false;
-    const material = createShrubMaterial();
-
-    // ?off=shrubpool, a mesh a chunk.
-    const draws: ShrubDraws =
-      canMultiDraw(renderer) && !switchedOff("shrubpool")
-        ? new PooledShrubs(material)
-        : new ShrubMeshes(material);
-
-    group.add(draws.object);
-
-    return { group, material, chunks: new Map<number, Chunk>(), draws };
-  }, [renderer]);
-
-  useEffect(() => {
-    shrubFullDistance.value = quality.fullDistance;
-    shrubMaxDistance.value = quality.maxDistance;
-  }, [quality]);
+  const { chunks, draws } = useMemo(
+    () => ({
+      chunks: new Map<number, Chunk>(),
+      draws: new PooledShrubs(quality.shadowDistance > 0, cover.atlas),
+    }),
+    [quality, cover, cache]
+  );
 
   useEffect(
     () => () => {
       draws.dispose();
       chunks.clear();
-      group.clear();
-      material.dispose();
     },
-    [chunks, group, material, draws]
+    [draws, chunks]
   );
 
   const recheck = useMemo(() => ({ next: 0 }), []);
@@ -455,8 +392,6 @@ function ShrubChunks({
 
     const above = Math.max(cameraPosition.y - ground, 0);
 
-    draws.begin();
-
     if (above >= reach) {
       draws.end();
 
@@ -482,21 +417,25 @@ function ShrubChunks({
           chunk?.maxY ?? ground + 50
         ).distanceToPoint(cameraPosition);
 
-        const share = shrubShare(distance);
+        const share =
+          distance >= reach
+            ? 0
+            : Math.min(1, (quality.fullDistance / Math.max(distance, 1)) ** 2);
 
         if (!share || !frustum.intersectsBox(box)) continue;
 
         if (!chunk) {
-          wanted.push({ cx, cz, distance });
+          if (cover.page(cx, cz)) wanted.push({ cx, cz, distance });
           continue;
         }
 
         if (!chunk.count) continue;
 
         draws.draw(
-          chunk,
+          chunk.plants,
           Math.ceil(chunk.count * share),
-          distance > DISTANT,
+          cameraPosition,
+          pixelAngle.value,
           shadows &&
             distance < quality.shadowDistance &&
             shadowFrustum.intersectsBox(box)
@@ -545,7 +484,6 @@ function ShrubChunks({
       );
 
       if (distance > reach * KEEP) {
-        draws.remove(chunk);
         chunks.delete(chunk.key);
       }
     }
@@ -556,11 +494,11 @@ function ShrubChunks({
     const x = (cx + 0.5) * CHUNK;
     const z = (cz + 0.5) * CHUNK;
     const level = cache.levelAt(x, z);
-    const { data, minY, maxY } = scatter(cover, cache, cx, cz);
-    const old = chunks.get(key);
+    const page = cover.page(cx, cz);
 
-    if (old) draws.remove(old);
-    const count = data.length / 4;
+    if (!page) return;
+    const { plants, minY, maxY } = scatter(page, cache, cx, cz);
+    const count = plants.length;
     // An empty chunk is boxed at its middle's ground, to be let go in time.
     const middle = (cache.heightAt(x, z) ?? 0) * VERTICAL_SCALE;
 
@@ -570,111 +508,13 @@ function ShrubChunks({
       cz,
       level,
       count,
+      plants,
       minY: count ? minY : middle,
       maxY: count ? maxY : middle,
     };
 
-    if (count) draws.add(chunk, data, quality.shadowDistance > 0);
     chunks.set(key, chunk);
   }
 
-  return <primitive object={group} name="shrubs" />;
-}
-
-/** Each shrub's place in its chunk's order, for the thinning. */
-function ranks(count: number) {
-  const out = new Float32Array(count);
-
-  for (let i = 0; i < count; i++) out[i] = (i + 0.5) / count;
-
-  return out;
-}
-
-/** How the chunks' shrubs get to the GPU and are drawn. */
-interface ShrubDraws {
-  /** In the scene for the whole time. */
-  readonly object: Object3D;
-  /** A chunk's shrubs, (x, ground, z, size) each, to be drawn. */
-  add(chunk: Chunk, data: Float32Array, shadows: boolean): void;
-  remove(chunk: Chunk): void;
-  /** Between `begin` and `end`, a frame's `draw` of each chunk in view. */
-  begin(): void;
-  draw(chunk: Chunk, count: number, far: boolean, castShadow: boolean): void;
-  end(): void;
-  dispose(): void;
-}
-
-/**
- * A mesh per chunk, each its own draw: what three's WebGL fallback can do.
- * About 7 µs of the main thread each, and a city view has 150 of them.
- */
-class ShrubMeshes implements ShrubDraws {
-  readonly object = new Group();
-  private material: Material;
-  private drawn: Mesh[] = [];
-
-  constructor(material: Material) {
-    this.material = material;
-    this.object.matrixAutoUpdate = false;
-  }
-
-  add(chunk: Chunk, data: Float32Array, shadows: boolean) {
-    const geometry = new InstancedBufferGeometry();
-    const { lobe, index } = shrubAttributes();
-    geometry.setAttribute("lobe", lobe);
-    geometry.setIndex(index);
-    geometry.setAttribute("shrub", new InstancedBufferAttribute(data, 4));
-    geometry.setAttribute(
-      "shrubRank",
-      new InstancedBufferAttribute(ranks(chunk.count), 1)
-    );
-    geometry.instanceCount = 0;
-
-    const mesh = new Mesh(geometry, this.material);
-    mesh.matrixAutoUpdate = false;
-    // Culled per chunk; there's no position attribute to bound.
-    mesh.frustumCulled = false;
-    mesh.visible = false;
-
-    if (shadows) castsNearShadow(mesh);
-    else mesh.receiveShadow = true;
-
-    this.object.add(mesh);
-    chunk.mesh = mesh;
-  }
-
-  remove(chunk: Chunk) {
-    if (!chunk.mesh) return;
-    this.object.remove(chunk.mesh);
-    chunk.mesh.geometry.dispose();
-    chunk.mesh = undefined;
-  }
-
-  begin() {
-    for (const mesh of this.drawn) mesh.visible = false;
-    this.drawn.length = 0;
-  }
-
-  draw(chunk: Chunk, count: number, far: boolean, castShadow: boolean) {
-    const { mesh } = chunk;
-
-    if (!mesh) return;
-    mesh.visible = true;
-    mesh.geometry.instanceCount = count;
-    const range = SHRUB_RANGES[far ? 1 : 0];
-    mesh.geometry.setDrawRange(range.start, range.count);
-
-    if (mesh.layers.isEnabled(NEAR_SHADOW_LAYER)) mesh.castShadow = castShadow;
-    this.drawn.push(mesh);
-  }
-
-  end() {}
-
-  dispose() {
-    for (const child of this.object.children) {
-      if (child instanceof Mesh) child.geometry.dispose();
-    }
-
-    this.object.clear();
-  }
+  return <primitive object={draws.object} name="shrubs" />;
 }

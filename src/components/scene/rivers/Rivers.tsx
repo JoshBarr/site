@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { useWaterMesh, type WaterLook } from "../lakes/water";
+import { useWaterFile, useWaterMesh, type WaterLook } from "../lakes/water";
 import { useCalmSea } from "../ocean/calm";
 import type { TileIndex } from "../terrain/manifest";
 import { createRiversGeometry, type RiversFile } from "./geometry";
@@ -42,7 +42,8 @@ export function Rivers({ index, sea }: { index: TileIndex; sea: boolean }) {
     [sea, calm]
   );
 
-  const mesh = useWaterMesh(`${RIVERS_URL}/rivers.json`, build, look);
+  const file = useWaterFile<RiversFile>(`${RIVERS_URL}/rivers.json`);
+  const mesh = useWaterMesh(file, build, look);
 
   return mesh && <primitive object={mesh} name="rivers" />;
 }

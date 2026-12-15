@@ -1,5 +1,6 @@
 import {
   BufferAttribute,
+  DoubleSide,
   type BufferGeometry,
   DataTexture,
   InstancedBufferAttribute,
@@ -25,14 +26,13 @@ import { bend } from "./wind";
 
 // The tree baker expects a model one unit high. Bake the same triangles
 // as the close mesh, including the portion buried below ground.
-function plantAtlas(
-  geometry: BufferGeometry,
-  species: Species,
-  layout: AtlasLayout
-) {
+const FRAME_SIZE = 32;
+export const PLANT_BYTES = (FRAME_SIZE * FRAMES) ** 2 * 4;
+
+export function bakePlant(geometry: BufferGeometry, species: Species) {
   const { height, root, radius } = species;
-  const width = layout.frameSize * FRAMES;
-  const data = new Uint8Array(width * width * 4);
+  const layout = plantLayout(species);
+  const data = new Uint8Array(PLANT_BYTES);
   const at = new Float32Array(geometry.attributes.position.array);
   const facing = new Float32Array(geometry.attributes.normal.array);
 
@@ -55,41 +55,48 @@ function plantAtlas(
       at,
       facing,
       paint: new Float32Array(geometry.attributes.color.array),
-      skin: new Float32Array(),
+      skin: new Float32Array(geometry.attributes.skin?.array ?? []),
       index: Uint32Array.from({ length: at.length / 3 }, (_, i) => i),
       solid: 0,
     },
     radius / height,
     0
   );
-  const map = new DataTexture(data, width, width);
+
+  return data;
+}
+
+function plantLayout(species: Species): AtlasLayout {
+  return {
+    frameSize: FRAME_SIZE,
+    columns: 1,
+    rows: 1,
+    levels: 4,
+    albedoScale: 1,
+    cut: species.cut,
+  };
+}
+
+export function cardMaterial(
+  model: BufferGeometry,
+  species: Species,
+  baked?: Uint8Array
+) {
+  const { height, root, radius } = species;
+  const layout = plantLayout(species);
+  const width = FRAME_SIZE * FRAMES;
+  const map = new DataTexture(baked ?? bakePlant(model, species), width, width);
   map.generateMipmaps = true;
   map.minFilter = LinearMipmapLinearFilter;
   map.magFilter = LinearFilter;
   map.needsUpdate = true;
 
-  return map;
-}
-
-export function cardMaterial(model: BufferGeometry, species: Species) {
-  const { height, root, radius, cut } = species;
-
-  const layout: AtlasLayout = {
-    frameSize: 32,
-    columns: 1,
-    rows: 1,
-    levels: 4,
-    albedoScale: 1,
-    cut,
-  };
-
-  const map = plantAtlas(model, species, layout);
   const site = attribute("site", "vec4");
   const shape = attribute("shape", "vec4");
   const centre = site.xyz.add(vec3(0, shape.x.mul(height * 0.5 - root), 0));
   const eye = cameraPosition.sub(modelPosition).sub(centre);
 
-  const { material, offset } = octCard({
+  const { material, offset, shadowOffset, shadowPixel } = octCard({
     atlas: texture(map),
     original: attribute("corner", "vec2"),
     layout,
@@ -105,6 +112,10 @@ export function cardMaterial(model: BufferGeometry, species: Species) {
 
   const above = offset.y.div(shape.x).add(height * 0.5 - root);
   material.positionNode = bend(centre.add(offset), above, species);
+
+  material.castShadowPositionNode = modelPosition.add(centre).add(shadowOffset);
+  material.maskShadowNode = shadowPixel;
+  material.shadowSide = DoubleSide;
 
   return {
     material,

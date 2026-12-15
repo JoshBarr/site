@@ -6,6 +6,7 @@ import {
   Mesh,
   SRGBColorSpace,
 } from "three/webgpu";
+import { bays } from "./parking";
 import { paintGrass } from "../vegetation/wetlandGrass";
 import type { PlantSite } from "../vegetation/planting";
 import {
@@ -18,7 +19,7 @@ import {
 } from "./plan";
 
 // Vertices and diagonals coincide with the terrain's finest 2 m patches.
-const west = 316,
+const west = 260,
   east = 576,
   north = 512,
   south = 748;
@@ -157,33 +158,52 @@ function paint(ctx: CanvasRenderingContext2D, sites: readonly PlantSite[]) {
     ],
     paving
   );
-  // Angled parking along the harbour building and the Te Papa edge.
-  ctx.save();
-  ctx.translate(502, 560);
-  ctx.rotate(0.132);
-  ctx.fillStyle = "#656565";
-  ctx.fillRect(-3, 0, 29, 39);
-  ctx.strokeStyle = "#cccccc";
-  ctx.lineWidth = 0.13;
-
-  for (let j = 0; j < 9; j++) {
-    ctx.strokeRect(j * 2.52, 0, 2.52, 5.5);
-    ctx.strokeRect(j * 2.52, 16, 2.52, 5.5);
-
-    if (j < 4) ctx.strokeRect(20, j * 2.52 + 26, 5.5, 2.52);
-  }
-
-  ctx.restore();
-  ctx.save();
-  ctx.translate(320, 537);
-  ctx.rotate(-0.084);
-  ctx.fillStyle = "#666666";
-  ctx.fillRect(-5, 0, 14, 102);
+  // Car parks and aisles. The trees on the western divider and the
+  // entrance off Cable Street sit outside the painted rows.
+  line(
+    [
+      [268, 637],
+      [297, 569],
+      [288, 552],
+      [318, 533],
+      [329, 534],
+      [338, 633],
+      [326, 660],
+    ],
+    "#666666"
+  );
+  line(
+    [
+      [496, 557],
+      [530, 561],
+      [525, 600],
+      [479, 594],
+    ],
+    "#656565"
+  );
   ctx.strokeStyle = "#cccccc";
   ctx.lineWidth = 0.15;
 
-  for (let j = 0; j < 38; j++) ctx.strokeRect(3, j * 2.6, 5.7, 2.6);
+  for (const { x, z, angle, spacing } of bays) {
+    ctx.save();
+    ctx.translate(x, z);
+    ctx.rotate(angle);
+    ctx.strokeRect(-spacing / 2, -2.75, spacing, 5.5);
+    ctx.restore();
+  }
+
+  // Long coach stands parallel to the Cable Street entrance.
+  ctx.save();
+  ctx.translate(298, 599);
+  ctx.rotate(0.42);
+
+  for (let i = 0; i < 3; i++) {
+    ctx.strokeRect(-1.7, i * 14 - 7, 3.4, 14);
+    ctx.strokeRect(1.7, i * 14 - 7, 3.4, 14);
+  }
+
   ctx.restore();
+
   // Civic-side plaza, path through the rain gardens, play and court edges.
   line(
     [

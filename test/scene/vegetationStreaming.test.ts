@@ -1,6 +1,5 @@
-import { Mesh, MeshBasicNodeMaterial } from "three/webgpu";
+import { InstancedMesh, Mesh, Vector3 } from "three/webgpu";
 import { expect, it } from "vitest";
-import { SHRUB_RANGES } from "../../src/components/scene/trees/geometry";
 import { PooledShrubs } from "../../src/components/scene/trees/shrubBatch";
 import {
   joinBands,
@@ -31,75 +30,67 @@ it("keeps CPU tree views on the current instance buffer through appends, moves a
   expect(b.data.buffer).toBe(initial.buffer);
 });
 
-it("packs visible shrub prefixes by shape with just the casters at the start of each", () => {
-  const pool = new PooledShrubs(new MeshBasicNodeMaterial());
-  const [view, shadow] = pool.object.children;
+it("switches shrubs to cards at the same site and keeps a shared shadow prefix", () => {
+  const pool = new PooledShrubs(true);
+  const eye = new Vector3();
 
-  if (!(view instanceof Mesh && shadow instanceof Mesh))
-    throw new Error("missing passes");
+  const plant = {
+    x: 3,
+    y: 0,
+    z: 0,
+    kind: 0,
+    width: 1.4,
+    height: 1.1,
+    turn: 0.7,
+    tone: 0.95,
+  };
 
-  const a = {},
-    b = {},
-    c = {},
-    d = {};
+  const distant = { ...plant, x: 156 };
+  const rest = { ...plant, x: 520 };
 
-  pool.add(a, new Float32Array(8).fill(1));
-  pool.add(b, new Float32Array(4).fill(2));
-  pool.add(c, new Float32Array(12).fill(3));
-  pool.add(d, new Float32Array(8).fill(4));
-
-  const frame = () => {
-    pool.begin();
-    pool.draw(a, 1, false, false);
-    pool.draw(c, 2, true, false);
-    pool.draw(b, 1, false, true);
-    pool.draw(d, 2, true, true);
+  const draw = () => {
+    pool.draw([rest], 1, eye, 0.001, false);
+    pool.draw([plant, distant], 2, eye, 0.001, true);
     pool.end();
   };
 
-  frame();
-  const [near, far] = SHRUB_RANGES;
-  expect([...view.geometry.indirect.array]).toEqual([
-    near.count,
-    2,
-    near.start,
-    0,
-    0,
-    far.count,
-    4,
-    far.start,
-    0,
-    2,
-  ]);
-  expect([...shadow.geometry.indirect.array]).toEqual([
-    near.count,
-    1,
-    near.start,
-    0,
-    0,
-    far.count,
-    2,
-    far.start,
-    0,
-    2,
-  ]);
-  const records = view.geometry.getAttribute("shrub");
-  expect(records.data).toBe(shadow.geometry.getAttribute("shrub").data);
-  expect([0, 1, 2, 3, 4, 5].map((i) => records.getX(i))).toEqual([
-    2, 1, 4, 4, 3, 3,
-  ]);
-  expect(view.geometry.getAttribute("shrubRank").getX(1)).toBe(0.25);
-  const version = records.data.version;
-  frame();
-  expect(records.data.version).toBe(version);
+  draw();
+  const [mesh, view, shadow] = pool.object.children[0].children;
 
-  pool.remove(a);
-  pool.add(a, new Float32Array(8).fill(7));
-  frame();
-  expect(records.getX(1)).toBe(7);
-
-  pool.begin();
+  if (
+    !(
+      mesh instanceof InstancedMesh &&
+      view instanceof Mesh &&
+      shadow instanceof Mesh
+    )
+  )
+    throw Error("missing passes");
+  expect(mesh.count).toBe(1);
+  expect(mesh.instanceMatrix.array[12]).toBe(plant.x);
+  expect(view.geometry.instanceCount).toBe(2);
+  expect(shadow.geometry.instanceCount).toBe(1);
+  const sites = view.geometry.getAttribute("site");
+  expect(sites).toBe(shadow.geometry.getAttribute("site"));
+  expect(sites.getX(0)).toBe(distant.x);
+  expect(sites.getX(1)).toBe(rest.x);
+  const version = sites.version;
+  draw();
+  expect(sites.version).toBe(version);
+  eye.z = 80;
+  draw();
+  expect(mesh.count).toBe(0);
+  expect(sites.getX(0)).toBe(plant.x);
+  expect(sites.getW(0)).toBeCloseTo(plant.width);
+  expect(view.geometry.getAttribute("shape").getZ(0)).toBeCloseTo(
+    -Math.sin(plant.turn)
+  );
+  pool.draw(Array(600).fill(distant), 600, eye, 0.001, true);
   pool.end();
-  expect(view.visible || shadow.visible).toBe(false);
+  const resized = pool.object.children[0].children[1];
+
+  if (!(resized instanceof Mesh)) throw Error("missing cards");
+  expect(resized.geometry.getAttribute("site").getX(599)).toBe(distant.x);
+  pool.end();
+  expect(resized.visible).toBe(false);
   pool.dispose();
 });
