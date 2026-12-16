@@ -23,7 +23,7 @@ export const treeViewer = uniform(new Vector3());
  * Every tree is drawn this close; further out, a share falling with the
  * square of distance (so trees per pixel stay steady), out to the far limit.
  */
-export const DESKTOP_FULL_DISTANCE = 2750;
+export const DESKTOP_FULL_DISTANCE = 2500;
 export const treeFullDistance = uniform(DESKTOP_FULL_DISTANCE);
 export const treeMaxDistance = uniform(20_000);
 

@@ -3,6 +3,8 @@
 // PORT=3000 node scripts/perf/travel.mjs
 // ROUTE=north flies through the northern suburbs with Scene info open.
 // PORT=3000 ROUTE=north FRAMES=540 node scripts/perf/travel.mjs
+// ROUTE=karori holds W from Karori through Wilton towards Johnsonville.
+// PORT=3000 ROUTE=karori LIVE=1 node scripts/perf/travel.mjs
 // FRAMES=160 for a faster crossing, HEIGHT=900 for a taller screen.
 // TILES=1 counts tile requests and indirect draws in the streaming layers.
 // Each run uses a new browser. Give the scene time for its first sweep.
@@ -10,14 +12,18 @@
 import { chromium } from "playwright-core";
 
 const port = process.env.PORT ?? "3100";
-const north = process.env.ROUTE === "north";
+const karori = process.env.ROUTE === "karori";
+const north = karori || process.env.ROUTE === "north";
+const live = process.env.LIVE === "1";
 
-const view = north
-  ? "cam=1748580.45,5431788.66,554.19,1749741.99,5432538.3,149.8&cloud=85"
-  : "shot=airport&cloud=50&freeze";
+const view = karori
+  ? "cam=1744530,5426490,554,1745417,5427550,150"
+  : north
+    ? "cam=1748580.45,5431788.66,554.19,1749741.99,5432538.3,149.8"
+    : "shot=airport&freeze";
 
 const tiles = process.env.TILES === "1";
-const frames = Number(process.env.FRAMES ?? 300);
+const frames = Number(process.env.FRAMES ?? (karori ? 700 : 300));
 const height = Number(process.env.HEIGHT ?? (north ? 704 : 688));
 const time = process.env.TIME ?? "2026-11-10T00:00:00Z";
 
@@ -65,8 +71,13 @@ try {
   }
 
   page.on("pageerror", (error) => console.error(error.message));
+
+  const weather = live
+    ? ""
+    : `&t=${time}&rain=0&wind=8,340&cloud=${north ? 85 : 50}`;
+
   await page.goto(
-    `http://localhost:${port}/scene?${view}&t=${time}&rain=0&wind=8,340&cost&longframes`
+    `http://localhost:${port}/scene?${view}${weather}&cost&longframes`
   );
   await page.waitForFunction(
     () =>
@@ -79,7 +90,7 @@ try {
   if (north) await page.locator('button[aria-label="Scene info"]').click();
   await page.waitForTimeout(north ? 4000 : 3200);
 
-  const run = async ({ frames, tiles, north }) => {
+  const run = async ({ frames, tiles, north, karori }) => {
     const { controls, renderer, scenePass } = window.__cost;
     const log = window.__longFrames;
     const origin = controls.getPosition();
@@ -142,8 +153,22 @@ try {
       };
     }
 
+    const forward = (type) =>
+      window.dispatchEvent(
+        new KeyboardEvent(type, {
+          code: "KeyW",
+          key: "w",
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+
+    if (karori) forward("keydown");
+
     for (let i = 1; i <= frames + 140; i++) {
-      if (i <= frames) {
+      if (karori && i === frames + 1) forward("keyup");
+
+      if (!karori && i <= frames) {
         const t = i / frames;
         const x = origin.x + (north ? 2100 : -7000) * t;
         const z = origin.z - (north ? 2650 : 3100) * t;
@@ -178,6 +203,10 @@ try {
       });
       previous = now;
       lastCallback = callback;
+    }
+
+    if (karori && controls.getPosition().z >= origin.z) {
+      throw new Error("W did not move the camera north");
     }
 
     const delta = heap() - before;
@@ -216,7 +245,7 @@ try {
     };
   };
 
-  const result = await page.evaluate(run, { frames, tiles, north });
+  const result = await page.evaluate(run, { frames, tiles, north, karori });
 
   for (const [layer, { count, urls }] of requests) {
     console.log(layer, count, "tile requests,", count - urls.size, "repeats");

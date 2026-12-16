@@ -74,6 +74,7 @@ import { FERRY_PAINT } from "./ferryPaint";
 import { shipMaterial } from "./shipMaterial";
 import { createModelMaterial, HIDDEN } from "../models/lod";
 import { createShipCards } from "./shipCards";
+import { precompileHidden } from "../pipelines";
 import { send } from "../upload";
 import { viewFrustum } from "../geometryPool";
 import { switchedOff } from "../stats";
@@ -315,7 +316,11 @@ function createDetailed() {
   const models = new Map<number, Detailed>();
 
   /** A ship's model, if it's built or there's time this frame to build it. */
-  const get = (spec: ShipSpec, budget: { builds: number }, pixels: number) => {
+  const get = (
+    spec: ShipSpec,
+    budget: { builds: number } | null,
+    pixels: number
+  ) => {
     const key = modelKey(spec);
     let model = models.get(spec.mmsi);
 
@@ -328,7 +333,7 @@ function createDetailed() {
     let shape = model?.[tier];
 
     // Keep a loaded mesh on screen while the next tier is queued.
-    if (!shape && budget.builds > 0 && pixels > LOW_PIXELS) {
+    if (!shape && budget && budget.builds > 0) {
       budget.builds--;
       shape = createShipModel(spec, tier === "low");
 
@@ -785,6 +790,8 @@ export function Vessels({
     cards.begin(lights);
     let fallback = false;
     const budget = { builds: BUILDS_PER_FRAME };
+    let prepare: ShipSpec | undefined;
+    let largest = LOW_PIXELS * 0.7;
     const shown = new Set<number>();
 
     const show = (at: Point, tone: Color, intensity: number) => {
@@ -951,8 +958,17 @@ export function Vessels({
           ? cards.add(spec, ship, camera.position, pixels * viewport.dpr)
           : null;
 
+      // Keep drawing the impostor until the normal handover. With a spare
+      // build, ready the largest approaching hull and its shader first.
+      if (card && pixels > largest && !detailed.models.has(spec.mmsi)) {
+        prepare = spec;
+        largest = pixels;
+      }
+
       const model =
-        inRange && !card ? detailed.get(spec, budget, pixels) : null;
+        inRange && !card
+          ? detailed.get(spec, pixels > LOW_PIXELS ? budget : null, pixels)
+          : null;
 
       const simple = inRange && !card && !model;
 
@@ -1058,6 +1074,12 @@ export function Vessels({
         wakes.setMatrixAt(wakeCount++, matrix);
       }
     });
+
+    if (prepare && budget.builds) {
+      const model = detailed.get(prepare, budget, largest);
+
+      if (model) precompileHidden(model.mesh);
+    }
 
     for (const [mmsi, { mesh }] of detailed.models) {
       if (!shown.has(mmsi)) mesh.visible = false;

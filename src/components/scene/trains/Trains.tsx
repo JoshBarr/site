@@ -40,19 +40,15 @@ import { hazeTransmittance } from "../haze";
 import { TrailMaterial } from "../trailMaterial";
 import { seenUnderground } from "../tunnels/reveal";
 import { createCarGeometry, ROOF, WINDOWS, BODY } from "./geometry";
-import { Point, RAIL_TOP, RailNetwork } from "./network";
+import { RAIL_TOP, RailNetwork } from "./network";
 import {
   CARRIAGE,
   distanceAt,
-  drive,
-  follow,
   GAP,
-  isPeak,
   LOCOMOTIVE,
   MATANGI,
   orient,
   pointAt,
-  Routes,
   Run,
 } from "./run";
 import {
@@ -69,7 +65,7 @@ import { send } from "../upload";
 import { useTrains } from "./useTrains";
 import type { Watch } from "./crossingWatch";
 import { sceneNow, useSeek } from "../clock";
-import { switchedOff } from "../stats";
+import { DELAY, MAX_TRAINS, useRuns } from "./useRuns";
 import type { Line } from "../../../lib/trains";
 import {
   Candidate,
@@ -79,22 +75,10 @@ import {
   useFollowSpots,
 } from "../follow/store";
 
-const MAX_TRAINS = 64;
 const MAX_CARS = MAX_TRAINS * 8;
 
 /** Of each detailed car at once. */
 const MAX_DETAILED = 24;
-
-/**
- * Trains are drawn this far behind live, ms, so the fix after where one's
- * drawn is nearly always in hand for its pace (pace.ts) to be fitted to,
- * not guessed at: they report in a batch every 30 seconds, each position
- * up to 30 s older than its stamp, and the newest reaches the page some
- * seconds after that. The "up to ~55 s old" measured 2026-11-04 was before
- * the AWS poller; a live check on 2026-11-27 had buses' newest fixes
- * reaching the page 2–32 s old.
- */
-const DELAY = 90_000;
 
 // Under `?off=pace`, as trains were run before pace.ts: straight from fix
 // to fix by their stamps, waiting at the last for the next, then making
@@ -418,7 +402,6 @@ export function Trains({
   lights?: number;
   watch?: Watch | null;
 }) {
-  const trains = useTrains();
   const { epoch } = useSeek();
   const cars = useMemo(createCars, []);
   const detailed = useMemo(createDetailedCars, []);
@@ -438,62 +421,9 @@ export function Trains({
 
   const sprites = useMemo(() => createRunLights(MAX_LIGHTS), []);
   const spots = useFollowSpots("train");
-  const routes = useRef(new Map<string, Point[] | null>());
   const playheads = useRef(new Map<string, number>());
-  const driven = useMemo(() => !switchedOff("pace"), []);
-
-  /** Each train's run as last fitted, to carry its pace on from. */
-  const fitted = useRef({ epoch, runs: new Map<string, Run>() });
-
-  const runs = useMemo(() => {
-    // Ways between fixes are found once, and kept while they're in use.
-    const previous = routes.current;
-    const kept = new Map<string, Point[] | null>();
-
-    const cached: Routes = (key, find) => {
-      const route = kept.has(key)
-        ? kept.get(key)!
-        : previous.has(key)
-          ? previous.get(key)!
-          : find();
-
-      kept.set(key, route);
-
-      return route;
-    };
-
-    const peak = isPeak(new Date(sceneNow()));
-
-    const result = trains
-      .slice(0, MAX_TRAINS)
-      .map((train) => follow(train, network, index, epoch, cached, peak))
-      .filter((run): run is Run => run !== null);
-
-    routes.current = kept;
-
-    if (driven) {
-      // Fitted as far as they've been drawn, and on from there.
-      const now = (sceneNow() - DELAY - epoch) / 1000;
-      const before = fitted.current;
-      const same = before.epoch === epoch;
-
-      for (const run of result) {
-        drive(
-          run,
-          stations,
-          same ? before.runs.get(run.train.id) : undefined,
-          now
-        );
-      }
-
-      fitted.current = {
-        epoch,
-        runs: new Map(result.map((run) => [run.train.id, run])),
-      };
-    }
-
-    return result;
-  }, [trains, network, index, epoch, stations, driven]);
+  const trains = useTrains();
+  const runs = useRuns(trains, network, index, stations, epoch);
 
   useFollowCandidates(
     "train",

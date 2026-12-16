@@ -22,6 +22,7 @@ import { NEAR_SHADOW_LAYER } from "../environment";
 import { nearShadowFrustum } from "../landmarks/nearShadow";
 import { GeometryPool, type PoolPiece, viewFrustum } from "../geometryPool";
 import { canMultiDraw } from "../multiDraw";
+import { precompileHidden } from "../pipelines";
 import { useRenderer } from "../renderer";
 import { addLoadingSource, track } from "../loading";
 import { switchedOff } from "../stats";
@@ -164,6 +165,8 @@ export function Fences({
       canMultiDraw(renderer) && !switchedOff("fencepool"),
       "fences"
     );
+
+    if (pool.object.children.length) precompileHidden(pool.object.children[0]);
 
     const tiles = new Map<string, Tile>(
       manifest.tiles.map((tile) => [`${tile[0]},${tile[1]}`, tile])

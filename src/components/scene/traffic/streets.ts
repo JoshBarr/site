@@ -550,6 +550,7 @@ export function placeCars(
 }
 
 const RANGE = 2000;
+const SIGN_RANGE = 640;
 const ROOT = (process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads") + "/streets";
 
 interface Tile {
@@ -560,6 +561,7 @@ interface Tile {
   mesh?: Mesh;
   nearCount?: number;
   farStart?: number;
+  controls?: number[][];
   signs?: Mesh;
   shadow?: Mesh;
   drivers?: Track[];
@@ -649,14 +651,7 @@ export class StreetTiles {
         this.group.add(tile.shadow);
       }
 
-      if (data.controls?.length) {
-        tile.signs = new Mesh(
-          controlGeometry(data.controls, this.surface),
-          this.signs.material
-        );
-        tile.signs.receiveShadow = true;
-        tile.mesh.add(tile.signs);
-      }
+      if (data.controls?.length) tile.controls = data.controls;
     } catch (error) {
       if (!controller.signal.aborted) {
         tile.retry = performance.now() + 30000;
@@ -680,6 +675,7 @@ export class StreetTiles {
       this.group.remove(tile.mesh);
       tile.mesh.geometry.dispose();
       tile.signs?.geometry.dispose();
+      tile.controls = undefined;
       tile.signs = undefined;
       tile.mesh = undefined;
       tile.drivers = undefined;
@@ -694,6 +690,8 @@ export class StreetTiles {
   ) {
     this.signs.clock.value = seconds % 30;
     let next: Tile | undefined;
+    let prepare: Tile | undefined;
+    let signDistance = SIGN_RANGE + 200;
 
     let nearest = Infinity,
       pending = 0;
@@ -722,7 +720,14 @@ export class StreetTiles {
           else geometry.setDrawRange(0, tile.nearCount!);
         }
 
-        if (tile.signs) tile.signs.visible = distance < 640;
+        if (tile.signs) tile.signs.visible = distance < SIGN_RANGE;
+
+        // Keep the paint and signal geometry out of the street tile's
+        // arrival frame. Prepare one tile at a time as it comes into range.
+        if (tile.controls && distance < signDistance) {
+          prepare = tile;
+          signDistance = distance;
+        }
 
         if (visible && tile.drivers) draw(tile.drivers);
       } else if (tile.pending) pending++;
@@ -737,6 +742,17 @@ export class StreetTiles {
           next = tile;
         }
       }
+    }
+
+    if (prepare?.mesh && prepare.controls) {
+      prepare.signs = new Mesh(
+        controlGeometry(prepare.controls, this.surface),
+        this.signs.material
+      );
+      prepare.signs.receiveShadow = true;
+      prepare.signs.visible = signDistance < SIGN_RANGE;
+      prepare.mesh.add(prepare.signs);
+      prepare.controls = undefined;
     }
 
     if (next && pending < 3) void this.request(next);

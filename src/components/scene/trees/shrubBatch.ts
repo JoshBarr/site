@@ -1,6 +1,7 @@
 import { Color, Group, InstancedMesh, Matrix4, Vector3 } from "three/webgpu";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
+import { precompileHidden } from "../pipelines";
 import { send } from "../upload";
 import { plantCards, PLANT_BYTES } from "../vegetation/cards";
 import { createModel } from "../vegetation/layer";
@@ -94,6 +95,7 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
   }
 
   let cards = allocate(512);
+  precompileHidden(cards.mesh);
   let casters = 0;
 
   return {

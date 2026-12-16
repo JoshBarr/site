@@ -173,14 +173,25 @@ export type Routes = (
 ) => Point[] | null;
 
 /** Follows a train along the tracks from fix to fix. */
-export function follow(
+export function follow(...args: Parameters<typeof followSteps>): Run | null {
+  const steps = followSteps(...args);
+  let step = steps.next();
+
+  while (!step.done) step = steps.next();
+
+  return step.value;
+}
+
+/** Pause between path searches. One long gap in the feed can require
+ * sixteen searches through the rail yard for a single pair of fixes. */
+export function* followSteps(
   train: Train,
   network: RailNetwork,
   index: TileIndex,
   epoch: number,
   routes: Routes,
   peak: boolean
-): Run | null {
+): Generator<void, Run | null> {
   const fixes = train.trail.map(([e, n, time]) => [
     ...nztmToWorld(index.manifest, e, n),
     (time - epoch) / 1000,
@@ -240,24 +251,27 @@ export function follow(
     const limit =
       TOP_SPEED * Math.max(fixes[i][2] - fixes[previous][2], 1) + 300;
 
-    steps[i] = here.map(({ snap, score }) => {
+    for (const { snap, score } of here) {
       let best: Step = { cost: Infinity, from: -1, route: null };
-      steps[previous].forEach((step, k) => {
+
+      for (const [k, step] of steps[previous].entries()) {
         const a = options[previous][k].snap;
 
         const route = routes(`${a.edge}:${a.t}>${snap.edge}:${snap.t}`, () =>
           network.route(a, snap, limit)
         );
 
-        if (!route) return;
+        yield;
+
+        if (!route) continue;
         const detour = lengthOf(route) - Math.hypot(snap.x - a.x, snap.z - a.z);
         const cost = step.cost + score + detour * DETOUR;
 
         if (cost < best.cost) best = { cost, from: k, route };
-      });
+      }
 
-      return best;
-    });
+      steps[i].push(best);
+    }
 
     if (steps[i].every(({ cost }) => cost === Infinity)) fresh();
     previous = i;

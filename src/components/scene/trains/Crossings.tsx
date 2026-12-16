@@ -33,6 +33,7 @@ import {
   varying,
   vec3,
 } from "three/tsl";
+import { precompileHidden } from "../pipelines";
 import { sceneNow, useSeek } from "../clock";
 import { hazeTransmittance } from "../haze";
 import { lampGlow } from "../lamps";
@@ -349,11 +350,16 @@ export function Crossings({ watch }: { watch: Watch }) {
   const built = useMemo(() => {
     const signals = createSignals(watch.crossings.length);
 
+    const masts = createMasts(watch.crossings, signals);
+    const decks = createDecks(watch.crossings);
+    precompileHidden(masts);
+    precompileHidden(decks);
+
     return {
       signals,
-      masts: createMasts(watch.crossings, signals),
+      masts,
+      decks,
       glow: createGlow(watch.crossings, signals),
-      decks: createDecks(watch.crossings),
     };
   }, [watch]);
 
