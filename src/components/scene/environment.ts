@@ -7,6 +7,7 @@ import {
   LightProbe,
   type Light,
   Matrix4,
+  type Node,
   RedFormat,
   type RenderTarget,
   Vector3,
@@ -17,6 +18,7 @@ import {
   If,
   abs,
   float,
+  getShIrradianceAt,
   max,
   mix,
   normalWorld,
@@ -24,6 +26,7 @@ import {
   shadow,
   smoothstep,
   uniform,
+  uniformArray,
   vec4,
 } from "three/tsl";
 import { GROUND_BOUNCE, REFERENCE_SUN } from "./lighting/daylight";
@@ -291,6 +294,13 @@ export const lightsFor = perRenderer(
           )
         : new LightProbe();
 
+    // Self-shaded surfaces can read the same coefficients as LightProbeNode.
+    // applyLighting copies into these nine vectors in place on each sky change.
+    const skyCoefficients =
+      skyDome instanceof LightProbe
+        ? uniformArray(skyDome.sh.coefficients, "vec3")
+        : null;
+
     /** The sun. Created here so its shadow can be shared (see sunShadow). */
     const sunLight = new DirectionalLight();
 
@@ -448,6 +458,7 @@ export const lightsFor = perRenderer(
     return {
       sunLight,
       skyDome,
+      skyCoefficients,
       nearShadowLight,
       midShadowLight,
       liveShadowLight,
@@ -467,6 +478,24 @@ export const lightsFor = perRenderer(
 );
 
 export const sunlit = rendererNode((renderer) => lightsFor(renderer).sunlit);
+
+/**
+ * Diffuse irradiance on a unit world normal, in the same units as skylight.
+ * The comparison mode keeps the original flat fill for self-shaded land.
+ */
+export function skylightAt(normal: Node<"vec3">) {
+  return rendererNode((renderer) => {
+    const { skyCoefficients } = lightsFor(renderer);
+
+    if (!skyCoefficients) return bindingsFor(renderer).skylight;
+
+    // SAFETY: Three returns RGB from the vec3 coefficients but declares a
+    // bare Node. All three channels of our sky carry the same irradiance.
+    const rgb = getShIrradianceAt(normal, skyCoefficients) as Node<"vec3">;
+
+    return rgb.x;
+  });
+}
 
 export const cloudShadowMap = {
   sample: (p) =>

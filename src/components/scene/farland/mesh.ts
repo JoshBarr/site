@@ -1,3 +1,4 @@
+import { BufferAttribute, BufferGeometry } from "three/webgpu";
 import { nztmToWorld, type TerrainManifest } from "../terrain/manifest";
 
 // The far land's mesh, as scripts/farland/build_farland.py writes it to
@@ -31,6 +32,16 @@ export interface FarLandMesh {
   positions: Float32Array;
   /** Three to a triangle, anticlockwise from above, the farthest first. */
   indices: Uint16Array;
+}
+
+/** Surveyed slopes in world axes, before the shader bends the horizon. */
+export function farLandGeometry({ positions, indices }: FarLandMesh) {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new BufferAttribute(positions, 3));
+  geometry.setIndex(new BufferAttribute(indices, 1));
+  geometry.computeVertexNormals();
+
+  return geometry;
 }
 
 /** land.bin's mesh, in the world `manifest` lays out. */

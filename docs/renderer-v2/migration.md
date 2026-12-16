@@ -10,7 +10,7 @@ The starting point is the shipped optimisation pass at `f4c61d12`. The public as
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | [Assets](assets.md)           | Compiled LODs for plants, aircraft, ships, vehicles and infrastructure. Tree transitions share ranges with the GPU masks. The model browser compares adjacent levels, including kānuka and road vehicles. | Automatic screen-error measurement and comparison of cards with cheap meshes.   |
 | [Frame](frame.md)             | The main camera schedules cached shadows and reflections. Each renderer owns its depth history, shadows, cloud fields and lens. Sweeps only pause feedback on their own renderer.                         | Multiple independent main cameras on one renderer.                              |
-| [Lighting](lighting.md)       | Each renderer publishes calibrated daylight and meters its own sky. Wellington and the model browser use a directional probe for meshes and cards.                                                        | Directional lighting on distant terrain.                                        |
+| [Lighting](lighting.md)       | Each renderer publishes calibrated daylight and meters its own sky. Meshes, cards and the distant ranges share a directional probe.                                                                       | —                                                                               |
 | [Composition](composition.md) | Weather accounts for haze at each contributing sample. WebGPU shares the volume with the forward image. Five card views check haze and overlap. Use `?off=airtransport` for comparison.                   | A new air and geometry boundary and signed foreground blur.                     |
 | [World](world.md)             | Buildings select independently for camera, near and mid shadows and mirror. They share page demand and triangle budgets. Compare with `?off=buildingviews`.                                               | Apply the coverage walk to other families and verify cross-cell build metadata. |
 
@@ -29,7 +29,7 @@ npm test -- test/scene/lod.test.ts test/scene/atlasRecipes.test.ts test/scene/mo
 npm test -- test/scene/localTraffic.test.ts test/scene/powerCells.test.ts test/scene/fences.test.ts
 npm test -- test/scene/rendererResources.test.tsx test/scene/viewHistory.test.ts test/scene/clock.test.ts test/scene/frame.test.tsx test/scene/cloudWeather.test.ts test/scene/scene.test.tsx
 npm test -- test/scene/stagger.test.ts test/scene/stillView.test.ts test/scene/keptMirror.test.ts test/scene/cascades.test.ts test/scene/clearSky.test.ts
-npm test -- test/scene/lighting.test.ts test/scene/diffuse.test.tsx
+npm test -- test/scene/lighting.test.ts test/scene/diffuse.test.tsx test/scene/farland.test.ts
 npm test -- test/scene/treeTransitions.test.ts test/scene/treePreview.test.tsx test/scene/nearSpecies.test.ts test/scene/air.test.ts test/scene/worldQuery.test.ts
 npm run bake:impostors -- --check --report .cache/atlas-report.json
 ```
@@ -38,7 +38,7 @@ The browser checks drive Chrome on macOS against a local development server. The
 
 The [diagnostic script](../../scripts/shots/diagnostics.mjs) measures both forward and two-layer errors against the independent depth mask. It saves the five air views and two waterfront reports under `.cache/shots/diagnostics-webgpu` or `.cache/shots/diagnostics-webgl`. Use `--air` or `--world` to run one part. The [building check](../../scripts/shots/buildings.mjs) holds a shadow-only request open, verifies independent fallback and refinement, then cuts to the harbour. On WebGPU it also holds a reflected page and checks that releasing the page replaces the parent in the actual mirror draw before the extended expiry.
 
-The [renderer probe](../../scripts/shots/renderers.mjs) builds a small fixture in memory and runs two renderers in one page. It draws the **same material** with low sun and overcast lighting. The four channels encode direct intensity, exposure, retained depth and zenith radiance. The first reading must survive drawing the second canvas. The second must survive disposing the first. The [mounted canvas test](../../test/scene/rendererResources.test.tsx) also checks independent cloud cover, live casters, the depth query and overlay bindings, graph replacement and teardown.
+The [renderer probe](../../scripts/shots/renderers.mjs) builds a small fixture in memory and runs two renderers in one page. It draws the **same material** with low sun and overcast lighting. The four channels encode direct intensity, exposure, retained depth and zenith radiance. The first reading must survive drawing the second canvas. The second must survive disposing the first. A second material compares vertex skylight on four slopes with Three’s CPU evaluation, including a change from overcast to low sun on the surviving canvas. The [mounted canvas test](../../test/scene/rendererResources.test.tsx) also checks independent cloud cover, live casters, the depth query and overlay bindings, graph replacement and teardown.
 
 The [history script](../../scripts/shots/history.mjs) freezes a cloudy overview, moves the camera, cuts to another place, resizes, returns to live time and rests then reactivates the cloud pass. It also checks near and cloud shadow refreshes and the WebGPU mirror across cuts and seeks. It replays available responses from `.cache/shots/api` and rejects uncached API requests locally.
 
@@ -63,6 +63,7 @@ node scripts/shots/shoot.mjs before --base http://localhost:3100 --only "$views"
 node scripts/shots/shoot.mjs after --base http://localhost:3000 --only "$views"
 node scripts/shots/compare.mjs before after
 node scripts/shots/shoot.mjs fallback --base http://localhost:3000 --only overview-noon-half,wetland-close --params webgl
+node scripts/shots/shoot.mjs ranges --base http://localhost:3000 --only ranges-
 ```
 
 Open the generated comparison under `.cache/shots/`. Check the number of matched names, camera framing and completion of the opening reveal first. The comparison highlights pixels differing by more than eight channel levels. Waves, cloud jitter, moving vehicles and foliage can differ on repeated captures. Compare an outlier to a second capture of the same revision and inspect the location and structure of differences. A whole missing ship is important even if it accounts for very few pixels.

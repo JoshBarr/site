@@ -61,7 +61,7 @@ The sea, lakes and pool now use one `levelLambert` expression for a level, white
 
 Wellington and [the model browser](../../src/components/scene/lighting/PreviewLights.tsx) default to a Three `LightProbe`. The scene updates its nine coefficients when the lighting snapshot commits. They already include the calibrated intensity. The probe stays mounted through clock changes and is shared with the water and pool reflection layers. The sun or moon still supplies a separate direct beam. In the scene the cloud shadow map occludes it locally. The preview blocks it under a closed deck.
 
-Meshes and relightable cards evaluate the probe at their respective world normals. Buildings keep their existing ambient occlusion. The flat water calculation uses the matching upward value. Distant land beyond the terrain tiles keeps its approximate haze-weighted sky fill. For comparison, reload the same scene with `?off=directionalsky` or select **Hemisphere** in `/models`. The browser also retains **Studio**.
+Meshes and relightable cards evaluate the probe at their respective world normals. Buildings keep their existing ambient occlusion. The flat water calculation uses the matching upward value. For comparison, reload the same scene with `?off=directionalsky` or select **Hemisphere** in `/models`. The browser also retains **Studio**.
 
 [The reference integral](../../src/components/scene/lighting/diffuse.ts) mirrors the scattering table about the solar bearing, counting the two shared edge columns once. It integrates in bearing and sine of elevation, using the table's nonuniform elevations. The direct disk stays out. The clear fraction is normalised to the existing level diffuse scale. Cloud and night fill are uniform. Ground bounce stays at 0.35 of the upward value.
 
@@ -78,3 +78,19 @@ Project the radiance in world space and let Three apply the clamped-cosine facto
 To review, choose **Wetland grass**, **Mesh**, **Compare** and **Façade** in `/models`. Select **Low sun**, rotate the sun to 120° and switch between **Hemisphere** and **Directional**. Observe the perpendicular walls and roof on both sides. Repeat with **Overcast**. For the plant check **Actual size** near the mesh threshold as well. The test of a single tilted baked normal isolates the probe from the separate effects of filtering, coverage and two-sided blade shading.
 
 Keep the existing sky texture for the background, reflections and the bright forward lobe in haze. A low-order fit describes diffuse incidence only. A previous terrain-only visibility bake cost substantial data for little visible benefit. Test directionality on representative buildings and crowns before adding any new world textures.
+
+## Distant terrain
+
+[The South Island ranges](../../src/components/scene/farland/FarLand.tsx) shade their own vertices so they can fade into the sky beyond the tiled terrain. [`skylightAt(normal)`](../../src/components/scene/environment.ts) reads the renderer’s nine probe coefficients and uses Three’s own cosine convolution. The uniform array references the vectors that `applyLighting` updates in place. A level patch still receives `skylight`. The comparison switch `?off=directionalsky` restores the old flat fill here and the hemisphere on nearby meshes.
+
+Both direct and diffuse light use the surveyed slope in world axes. Height exaggeration and the camera-dependent curvature of the horizon leave that normal unchanged. The distant ranges lie beyond the local shadow maps, so the direct term uses mean cloud transmission. Only the diffuse term receives the existing night attenuation. Each mesh keeps its own seasonal snowline.
+
+The [slope test](../../test/scene/farland.test.ts) compares both calculations with the same reference integral as above. Each of the 5,386 above-sea vertices counts once. RMS error is relative to level diffuse irradiance, before direct light, snow reflectance, haze and display.
+
+| Preview preset | Flat fill | Directional |
+| -------------- | --------: | ----------: |
+| Noon           |     3.05% |       0.33% |
+| Low sun        |    11.36% |       2.43% |
+| Overcast       |     0.62% |          0% |
+
+The visible effect is small through the air over Cook Strait. Across the four magnified WebGPU reference views the largest change was two channel levels out of 255. The mesh, haze model and number of passes are unchanged.

@@ -1,10 +1,17 @@
 import { readFile } from "node:fs/promises";
+import { Vector3 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import { snowlineAt } from "../../src/components/scene/farland/FarLand";
 import {
   FAR_LAND_EAST,
+  farLandGeometry,
   parseFarLand,
 } from "../../src/components/scene/farland/mesh";
+import {
+  diffuseSky,
+  fitDiffuse,
+} from "../../src/components/scene/lighting/diffuse";
+import { previewLighting } from "../../src/components/scene/lighting/PreviewLights";
 import { originIndex } from "../fixtures/terrain";
 
 // The South Island on the horizon: its mesh as the build writes it, and the
@@ -119,6 +126,40 @@ describe("the mesh that's built", () => {
       expect(turn).toBeGreaterThan(0);
       expect(Math.max(a[1], b[1], c[1])).toBeGreaterThan(0);
     }
+  });
+
+  it("improves on flat sky fill across the surveyed slopes", async () => {
+    const geometry = farLandGeometry(await load());
+    const { normal, position } = geometry.attributes;
+    const slope = new Vector3();
+    const out = new Vector3();
+
+    // Equal weight per above-sea vertex, before albedo, direct sun and haze.
+    for (const preset of ["noon", "low", "overcast"] as const) {
+      const sky = diffuseSky(previewLighting(preset));
+      const probe = fitDiffuse(sky);
+
+      let flat = 0,
+        directional = 0,
+        count = 0;
+
+      for (let i = 0; i < normal.count; i++) {
+        if (position.getY(i) <= 0) continue;
+        slope.fromBufferAttribute(normal, i);
+        const reference = sky.irradiance(slope);
+        const fitted = probe.getIrradianceAt(slope, out).x;
+        flat += (sky.skylight - reference) ** 2;
+        directional += (fitted - reference) ** 2;
+        count++;
+      }
+
+      const rms = (sum: number) => Math.sqrt(sum / count) / sky.skylight;
+
+      expect(rms(directional)).toBeLessThan(rms(flat) / 3);
+      expect(rms(directional)).toBeLessThan(0.03);
+    }
+
+    geometry.dispose();
   });
 
   it("is drawn from the farthest of it to the nearest", async () => {

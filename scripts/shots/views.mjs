@@ -54,6 +54,9 @@ const AT_SUN = "cam=1750000,5427800,140,1760000,5428300,5900";
 const AT_SUNSET = "cam=1751500,5428900,400,1745730,5427250,900";
 const GLOW = "cloud=30&rain=0&vis=20000";
 
+/** Across Cook Strait to Tapuae-o-Uenuku, magnified to see individual slopes. */
+const RANGES = "cam=1739600,5423600,650,1735370,5420200,660&zoom=13";
+
 /** A street of houses from ~80 m up and ~250 m off. */
 const HOUSES_NEWTOWN = "cam=1749300,5424900,120,1749450,5425100,33";
 const HOUSES_MT_VICTORIA = "cam=1749800,5426800,150,1749950,5427000,97";
@@ -157,6 +160,10 @@ const LIST = [
   ["overview-evening-clear", "overview", EVENING, CLEAR],
   ["overview-dusk-half", "overview", DUSK, HALF],
   ["overview-night-clear", "overview", NIGHT, CLEAR],
+  ["ranges-evening", RANGES, EVENING, FINE],
+  ["ranges-winter", RANGES, "2026-08-25T00:00:00Z", FINE],
+  ["ranges-overcast", RANGES, NOON, "cloud=100&rain=0&vis=30000"],
+  ["ranges-moon", RANGES, MOON, FINE],
   ["harbour-noon-half", "harbour", NOON, HALF],
   ["harbour-evening-clear", "harbour", EVENING, CLEAR],
   ["harbour-noon-rain", "harbour", NOON, RAIN],

@@ -1,10 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  BufferAttribute,
-  BufferGeometry,
-  Mesh,
-  MeshBasicNodeMaterial,
-} from "three/webgpu";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { Mesh, MeshBasicNodeMaterial, type Node } from "three/webgpu";
 import {
   cameraPosition,
   dot,
@@ -23,17 +18,18 @@ import {
 } from "three/tsl";
 import {
   skyBrightness,
-  skylight,
+  skylightAt,
   sunDirection,
   sunIntensity,
 } from "../environment";
 import { sunUnderCloud } from "../cloudLight";
+import { REFERENCE_SUN } from "../lighting/daylight";
 import { track } from "../loading";
 import { skyAlong } from "../sky/backdrop";
 import type { TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { clearTo, earthDrop } from "./air";
-import { type FarLandMesh, loadFarLand } from "./mesh";
+import { farLandGeometry, type FarLandMesh, loadFarLand } from "./mesh";
 
 // The South Island on the horizon: the Marlborough Sounds across Cook
 // Strait, 30 to 60 km off, and behind them the Richmond and Kaikōura ranges,
@@ -79,9 +75,7 @@ export function snowlineAt(time: Date) {
   return (SNOW_HIGH + SNOW_LOW) / 2 + ((SNOW_HIGH - SNOW_LOW) / 2) * season;
 }
 
-const snowline = uniform(SNOW_HIGH);
-
-function createMaterial(rootSize: number) {
+function createMaterial(rootSize: number, snowline: Node<"float">) {
   const material = new MeshBasicNodeMaterial();
 
   // Its own haze, below: the scene's fog fades everything out at the
@@ -106,15 +100,16 @@ function createMaterial(rootSize: number) {
     min(clearTo(vec3(positionGeometry.x, lifted, positionGeometry.z)), MOST)
   );
 
-  // Lit as the terrain is, near enough: the sun on the slopes facing it,
-  // the sky on them all. Less the fill the night's skylight has for the eye
-  // adapting to the dark: it doesn't, to snow 100 km off.
+  // Both lights see the surveyed slope. The mesh is in world axes and the
+  // camera-dependent drop above must never turn a slope away from the sky.
+  // Keep the night attenuation on the diffuse term alone: the eye doesn't
+  // adapt to snow 100 km away.
   const light = varying(
     max(dot(normalGeometry, sunDirection), 0)
       // What gets under the cloud here: there's no saying what's over it.
       .mul(sunIntensity.mul(sunUnderCloud))
-      .mul(3 / Math.PI)
-      .add(skylight.mul(skyBrightness).div(Math.PI))
+      .mul(REFERENCE_SUN / Math.PI)
+      .add(skylightAt(normalGeometry).mul(skyBrightness).div(Math.PI))
   );
 
   const level = varying(height);
@@ -140,19 +135,15 @@ function createMaterial(rootSize: number) {
   return material;
 }
 
-function createMesh({ positions, indices, rootSize }: FarLandMesh) {
-  const geometry = new BufferGeometry();
-
-  geometry.setAttribute("position", new BufferAttribute(positions, 3));
-  geometry.setIndex(new BufferAttribute(indices, 1));
-  geometry.computeVertexNormals();
-
-  const mesh = new Mesh(geometry, createMaterial(rootSize));
+function createMesh(land: FarLandMesh) {
+  const snowline = uniform(SNOW_HIGH);
+  const material = createMaterial(land.rootSize, snowline);
+  const mesh = new Mesh(farLandGeometry(land), material);
 
   // The shader moves it: its bounds aren't where it's drawn.
   mesh.frustumCulled = false;
 
-  return mesh;
+  return { mesh, snowline };
 }
 
 /** Start the one fetch with the terrain so the opening drawing can share it. */
@@ -179,7 +170,7 @@ export function useFarLand(index: TileIndex, enabled: boolean) {
 }
 
 export function FarLand({ land, time }: { land: FarLandMesh; time: Date }) {
-  const mesh = useMemo(() => createMesh(land), [land]);
+  const { mesh, snowline } = useMemo(() => createMesh(land), [land]);
 
   useEffect(
     () => () => {
@@ -191,9 +182,9 @@ export function FarLand({ land, time }: { land: FarLandMesh; time: Date }) {
 
   const snow = snowlineAt(time);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     snowline.value = snow;
-  }, [snow]);
+  }, [snow, snowline]);
 
   return <primitive object={mesh} name="South Island" />;
 }

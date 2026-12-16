@@ -79,6 +79,10 @@ The main camera now owns the [refresh schedule](frame.md#scheduling-shadows-and-
 
 Each canvas keeps [its own depth, shadow maps, weather and post-processing state](frame.md#ownership-and-lifetime). Shared materials resolve their [lighting inputs](lighting.md#where-to-change-things) from the renderer building the shader. The [two-renderer probe](../../scripts/shots/renderers.mjs) checks GPU values before and after releasing one canvas.
 
+## Distant terrain
+
+The [South Island ranges](lighting.md#distant-terrain) use the same directional skylight as Wellington. The distant mesh samples it at each vertex, before the horizon curves away. Use the four `ranges-` views in [the capture set](../../scripts/shots/views.mjs) to inspect the slopes through the haze.
+
 ## What would justify more machinery?
 
 A second use must demonstrate an actual common decision before extending a shared interface. A new temporal cache must name the artifact it prevents, its invalidation rule, its fallback and its memory owner. A new image pass must state what information cannot be obtained from the existing passes. Every replacement should be removable independently until its visual and runtime cost is understood.
