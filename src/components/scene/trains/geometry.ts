@@ -182,6 +182,11 @@ function simplify(points: Point[], tolerance: number): Point[] {
 /** Track built in square chunks this wide, m, each on its own. */
 const CHUNK = 1500;
 
+// The station approaches pack hundreds of parallel segments into a
+// single square. Tracks builds one mesh a frame, so cap the work even
+// there. A segment has at most ten strips (60 vertices) including rails.
+const SEGMENTS_PER_MESH = 144;
+
 /** Where a run of track goes, mitred across at each point. */
 interface Line {
   points: Point[];
@@ -207,22 +212,23 @@ export interface TrackChunk {
 export function createTrackChunks(network: RailNetwork): TrackChunk[] {
   const { model, tunnel } = network.flags;
 
-  const cells = new Map<
-    string,
-    {
-      box: Box3;
-      segments: [Line, number][];
-      platforms: RailNetwork["platforms"];
-    }
-  >();
+  interface Cell {
+    box: Box3;
+    segments: [Line, number][];
+    platforms: RailNetwork["platforms"];
+  }
+
+  const cells: Cell[] = [];
+  const current = new Map<string, Cell>();
 
   const cellAt = (x: number, z: number) => {
     const key = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`;
-    let cell = cells.get(key);
+    let cell = current.get(key);
 
-    if (!cell) {
+    if (!cell || cell.segments.length >= SEGMENTS_PER_MESH) {
       cell = { box: new Box3(), segments: [], platforms: [] };
-      cells.set(key, cell);
+      current.set(key, cell);
+      cells.push(cell);
     }
 
     return cell;
@@ -314,7 +320,7 @@ export function createTrackChunks(network: RailNetwork): TrackChunk[] {
     }
   }
 
-  return [...cells.values()].map(({ box, segments, platforms }) => ({
+  return cells.map(({ box, segments, platforms }) => ({
     box,
     build: () => buildTrack(segments, platforms),
   }));

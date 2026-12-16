@@ -2,7 +2,6 @@ import {
   HalfFloatType,
   LinearFilter,
   MeshBasicNodeMaterial,
-  NearestFilter,
   PerspectiveCamera,
   QuadMesh,
   RGFormat,
@@ -168,20 +167,15 @@ const options = {
   type: HalfFloatType,
   format: RGFormat,
   depthBuffer: false,
-  minFilter: NearestFilter,
-  magFilter: NearestFilter,
+  minFilter: LinearFilter,
+  magFilter: LinearFilter,
   generateMipmaps: false,
 };
 
 // Red holds the sky seen (0..1) and green holds depth in metres.
 // LinearFilter makes Three bind a sampler for gather. Both gather and
 // textureLoad read individual texels regardless of the filtering mode.
-const raw = new RenderTarget(1, 1, {
-  ...options,
-  minFilter: LinearFilter,
-  magFilter: LinearFilter,
-});
-
+const raw = new RenderTarget(1, 1, options);
 const blurred = new RenderTarget(1, 1, options);
 
 /** The half-size pictures' size, pixels. */
@@ -382,14 +376,6 @@ if (AO) {
   addSwitch("building AO", ambientOcclusion);
 }
 
-/** The four pixels round a point, from the one up and left of it. */
-const ROUND = [
-  [0, 0],
-  [1, 0],
-  [0, 1],
-  [1, 1],
-] as const;
-
 /**
  * The share of the sky's light that reaches `position` (world) past what's
  * around it, 0..1, as the last frame saw it: 1 where that frame didn't see
@@ -406,7 +392,6 @@ export function skySeenAt(position) {
     const among = uv.mul(lastDepth.size).sub(0.5).div(2);
     const corner = floor(among);
     const within = among.sub(corner);
-    const last = size.sub(1);
     const here = was.w;
     const slack = pixelWidth(here).mul(SLOPE);
     const seen = float(1).toVar();
@@ -414,26 +399,21 @@ export function skySeenAt(position) {
     // Nothing's read while there's no picture, so switched off it costs
     // the buildings a branch.
     If(aoShown.greaterThan(0), () => {
-      const sum = float(0).toVar();
-      const weight = float(0).toVar();
+      // Gather at the shared corner of the four texels. Clamp-to-edge
+      // handles the picture boundary. Reorder WebGPU's lanes into rows
+      // (top left, top right, bottom left, bottom right).
+      const map = texture(blurred.texture, corner.add(1).div(size));
+      const light = map.gather(0).wzxy;
+      const depth = map.gather(1).wzxy;
 
-      for (const [x, y] of ROUND) {
-        const read = textureLoad(
-          blurred.texture,
-          ivec2(corner.add(vec2(x, y)).clamp(vec2(0), last))
-        );
-
-        // Between the four by how near each is, and only those at this
-        // point's depth: the rest are of something in front or behind. (A
-        // little of each all the same, for when none is.)
-        const across = x ? within.x : within.x.oneMinus();
-        const down = y ? within.y : within.y.oneMinus();
-        const same = max(abs(read.g.sub(here)).div(slack).oneMinus(), 0);
-        const w = across.mul(down).mul(same.add(1e-3));
-
-        sum.addAssign(read.r.mul(w));
-        weight.addAssign(w);
-      }
+      // Bilinear weights, reduced for surfaces at a different depth.
+      // Retain a small contribution even when no depth matches.
+      const across = vec2(within.x.oneMinus(), within.x);
+      const down = vec2(within.y.oneMinus(), within.y);
+      const same = max(abs(depth.sub(here)).div(slack).oneMinus(), 0);
+      const weights = across.xyxy.mul(down.xxyy).mul(same.add(1e-3));
+      const sum = dot(light, weights);
+      const weight = dot(vec4(1), weights);
 
       const onScreen = here
         .greaterThan(0)

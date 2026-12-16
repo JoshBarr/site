@@ -135,6 +135,45 @@ describe("the railway", () => {
     }
   );
 
+  it("spreads a dense yard over several builds without losing or duplicating rails", () => {
+    const count = 400;
+
+    const yard = new RailNetwork(
+      {
+        flags: file.flags,
+        nodes: range(0, count).flatMap((i) => [3 * i, 100, 0, 3 * i, 200, 0]),
+        ways: range(0, count).map((i) => [file.flags.model, 2 * i, 2 * i + 1]),
+        platforms: [],
+      },
+      index
+    );
+
+    const chunks = createTrackChunks(yard);
+    expect(chunks.length).toBeGreaterThan(1);
+    const starts: number[] = [];
+
+    for (const chunk of chunks) {
+      const mesh = chunk.build();
+      const track = mesh.getAttribute("track");
+      const position = mesh.getAttribute("position");
+      expect(position.count).toBeLessThan(10000);
+
+      for (let i = 0; i < track.count; i += 6) {
+        if (track.getZ(i) === 1) {
+          const start = new Vector3().fromBufferAttribute(position, i);
+          expect(chunk.box.containsPoint(start)).toBe(true);
+          starts.push(Math.round(start.x - track.getX(i)));
+        }
+      }
+
+      mesh.dispose();
+    }
+
+    expect(starts.sort((a, b) => a - b)).toEqual(
+      range(0, count).map((i) => 3 * i)
+    );
+  });
+
   describe("finding a fix's track", () => {
     it("lists the nearest place on each line, best first", () => {
       const found = network.candidates(2, -500, null);

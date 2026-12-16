@@ -167,8 +167,9 @@ export function createAirfieldMaps(manifest: TerrainManifest): AirfieldMaps {
   };
 }
 
-/** Past the textures' edges, the runway's stopways and paint, m. */
-const MARGIN = 300;
+// The bake already pads the aerodrome by 16 m and includes both
+// stopways. Allow another 32 m for filtered edges at grazing angles.
+const MARGIN = 32;
 
 const aerodrome = new Box3();
 const frustum = new Frustum();
