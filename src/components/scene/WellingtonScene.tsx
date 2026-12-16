@@ -1361,6 +1361,13 @@ function Controls({
     panOnly(c, map);
     c.minDistance = map ? MAP_ZOOM[0] : MIN_DISTANCE;
     c.maxDistance = map ? MAP_ZOOM[1] : MAX_DISTANCE;
+
+    if (shared && !placed.current) {
+      const zoom = Number(new URLSearchParams(location.search).get("zoom"));
+
+      if (Number.isFinite(zoom) && zoom > 0) c.zoomTo(zoom);
+    }
+
     const [p, t] = map && !shared ? mapView(target) : [position, target];
     c.setLookAt(p.x, p.y, p.z, t.x, t.y, t.z, placed.current);
     placed.current = true;
@@ -1807,7 +1814,7 @@ function Controls({
       camera.updateProjectionMatrix();
     }
 
-    share(camera.position, c.getTarget(orbit, false), touched.current, delta);
+    share(camera, c.getTarget(orbit, false), touched.current, delta);
 
     // What the camera's aimed at: the rig's, unless the controls have it.
     const aim = shot && !around ? shot.target : c.getTarget(orbit);

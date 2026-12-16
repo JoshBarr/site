@@ -496,7 +496,7 @@ describe("the scene", { timeout: 30_000 }, () => {
     expect(finger / mouse).toBeCloseTo(2, 1);
   });
 
-  it("shares the camera and focus after both have held still for five seconds", async () => {
+  it("shares the camera and focus after both have held still for three seconds", async () => {
     history.replaceState({ key: "scene" }, "", "/?wind=8,340#city");
     const length = history.length;
     scene = await renderScene(NOON);
@@ -514,7 +514,7 @@ describe("the scene", { timeout: 30_000 }, () => {
     setCut(true);
     goTo(SHOTS[1]);
     await frames(2);
-    await frame(4);
+    await frame(2);
     expect(cam()).toBeNull();
 
     // Just the focus moves, restarting the wait.
@@ -522,7 +522,7 @@ describe("the scene", { timeout: 30_000 }, () => {
     const t = c.getTarget(new Vector3());
     c.setLookAt(p.x, p.y, p.z, t.x + 10, t.y, t.z, false);
     await frames(2);
-    await frame(4);
+    await frame(2);
     expect(cam()).toBeNull();
     await frame(1);
     expect(cam()).toBe("1753400,5423500,450,1756250,5430925,30");
@@ -533,8 +533,20 @@ describe("the scene", { timeout: 30_000 }, () => {
 
     c.setLookAt(start.x, start.y, start.z, focus.x, focus.y, focus.z, false);
     await frames(2);
-    await frame(5);
+    await frame(3);
     expect(cam()).toBeNull();
+
+    // A trackpad pinch can leave both the position and focus at the start.
+    c.zoomTo(1.75);
+    await frames(2);
+    await frame(3);
+    expect(cam()).not.toBeNull();
+    expect(new URL(location.href).searchParams.get("zoom")).toBe("1.75");
+    c.zoomTo(1);
+    await frames(2);
+    await frame(3);
+    expect(cam()).toBeNull();
+    expect(new URL(location.href).searchParams.has("zoom")).toBe(false);
   });
 
   it("walks the way it faces from the keyboard, and turns", async () => {
@@ -601,11 +613,12 @@ describe("the scene", { timeout: 30_000 }, () => {
       1746479.39, 5428525.29, 387.24, 1746415.32, 5428735.07, 182.58,
     ];
 
-    history.replaceState(null, "", "/?map&cam=" + view.join(","));
+    history.replaceState(null, "", "/?map&zoom=1.75&cam=" + view.join(","));
     setMapView(true);
     scene = await renderScene(NOON);
     await frames(5);
     expect(currentView()?.map((n) => Number(n.toFixed(2)))).toEqual(view);
+    expect(scene.state().camera.zoom).toBe(1.75);
   });
 
   it("goes up to the map view and back, panned by the mouse at the edge", async () => {
@@ -703,7 +716,7 @@ describe("the scene", { timeout: 30_000 }, () => {
     expect(zoomed.x).toBeGreaterThan(stopped.x + 100);
 
     await frames(80);
-    await scene.frame(5);
+    await scene.frame(3);
     const params = new URL(location.href).searchParams;
     expect(params.has("map")).toBe(true);
     expect(params.get("cam")?.split(",").map(Number)).toEqual(
@@ -719,7 +732,7 @@ describe("the scene", { timeout: 30_000 }, () => {
     expect(camera.position.y).toBeLessThan(UNDER_DECK + 0.01);
     expect(c.mouseButtons.left).toBe(ACTION.ROTATE);
     expect(c.maxDistance).toBe(14000);
-    await scene.frame(5);
+    await scene.frame(3);
     expect(new URL(location.href).searchParams.has("map")).toBe(false);
   });
 });
