@@ -1,11 +1,8 @@
 import { Vector3 } from "three/webgpu";
-import {
-  CSM,
-  liveBounds,
-  liveShadowLight,
-  SPLIT_CASTERS,
-} from "../environment";
-import { movingCaster, nearActivity } from "./cascades";
+import { CSM, lightsFor, SPLIT_CASTERS } from "../environment";
+import { perRenderer } from "../rendererResources";
+import { bindingsFor } from "../lighting/bindings";
+import { createCascades } from "./cascades";
 
 /** Ownership changes only when the near map is replaced. Keep a margin for
  * motion until then, and a wider one for admission than for retention. */
@@ -51,52 +48,80 @@ export class LiveRegion {
   }
 }
 
-export const liveRegion = new LiveRegion();
-let width = 0;
-let distant = false;
-let elapsed = Infinity;
+/** All layers in this renderer agree on the last near fit and live membership. */
+export const castersFor = perRenderer((renderer) => {
+  const lights = lightsFor(renderer);
+  const { liveBounds, liveShadowLight } = lights;
+  const { sunDirection, clearRadius, clearAround } = bindingsFor(renderer);
+  const cascades = createCascades(lights);
+  const { movingCaster, nearActivity } = cascades;
+  const liveRegion = new LiveRegion();
+  let width = 0;
+  let distant = false;
+  let elapsed = Infinity;
 
-/** Start the live pass only if a caster actually turns up. */
-export function beginLiveFrame(
-  halfWidth: number,
-  delta = 0,
-  refresh = false,
-  remote = false
-) {
-  if (refresh) distant = remote;
-  // A new fit, or a previously empty map, needs depth on its first frame.
-  elapsed = refresh || !liveBounds.value.z ? Infinity : elapsed + delta;
-  width = halfWidth;
-  liveBounds.value.z = 0;
-  liveShadowLight.shadow.needsUpdate = false;
-}
+  /** Start the live pass only if a caster actually turns up. */
+  function beginLiveFrame(
+    halfWidth: number | null,
+    delta = 0,
+    refresh = false,
+    remote = false
+  ) {
+    if (refresh) distant = remote;
+    // A new fit, or a previously empty map, needs depth on its first frame.
+    elapsed = refresh || !liveBounds.value.z ? Infinity : elapsed + delta;
 
-export function requestLiveShadow(slow = false) {
-  liveBounds.value.z = width;
+    if (halfWidth !== null) width = halfWidth;
+    liveBounds.value.z = 0;
+    liveShadowLight.shadow.needsUpdate = false;
+  }
 
-  if (slow && elapsed < 0.1) return;
-  elapsed = 0;
-  liveShadowLight.shadow.needsUpdate = true;
-}
+  function requestLiveShadow(slow = false) {
+    liveBounds.value.z = width;
 
-export function castsLive(
-  id: string,
-  position: Vector3,
-  radius: number,
-  moving: boolean,
-  rate: "auto" | "fast" = "auto"
-) {
-  const live = liveRegion.owns(id, position, radius, moving);
+    if (slow && elapsed < 0.1) return;
+    elapsed = 0;
+    liveShadowLight.shadow.needsUpdate = true;
+  }
 
-  if (moving && (!live || SPLIT_CASTERS)) movingCaster(position, radius, live);
+  function castsLive(
+    id: string,
+    position: Vector3,
+    radius: number,
+    moving: boolean,
+    rate: "auto" | "fast" = "auto"
+  ) {
+    const live = liveRegion.owns(id, position, radius, moving);
 
-  if (!live) return false;
+    if (moving && (!live || SPLIT_CASTERS))
+      movingCaster(position, radius, live);
 
-  // Start the handover before a vehicle drives out of the live square.
-  // Ownership itself must stay fixed until the cached map is rewritten.
-  if (CSM && (!moving || !liveRegion.includes(position, radius + 8)))
-    nearActivity.request();
-  requestLiveShadow(rate === "auto" && distant);
+    if (!live) return false;
 
-  return true;
-}
+    // Start the handover before a vehicle drives out of the live square.
+    // Ownership itself must stay fixed until the cached map is rewritten.
+    if (CSM && (!moving || !liveRegion.includes(position, radius + 8)))
+      nearActivity.request();
+    requestLiveShadow(rate === "auto" && distant);
+
+    return true;
+  }
+
+  return {
+    nearShadowLight: lights.nearShadowLight,
+    midShadowLight: lights.midShadowLight,
+    nearShadowClip: lights.nearShadowClip,
+    liveBounds,
+    liveShadowLight,
+    ...cascades,
+    sunDirection,
+    clearRadius,
+    clearAround,
+    liveRegion,
+    beginLiveFrame,
+    requestLiveShadow,
+    castsLive,
+  };
+});
+
+export type Casters = ReturnType<typeof castersFor>;

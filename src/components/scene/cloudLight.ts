@@ -1,4 +1,5 @@
-import { uniform } from "three/tsl";
+import { bindingsFor } from "./lighting/bindings";
+import { rendererNode } from "./rendererResources";
 
 // One account of the light under cloud. Droplets take almost nothing out of
 // the light: a cloud turns the sun's beam aside, some of it back up and the
@@ -14,13 +15,17 @@ import { uniform } from "three/tsl";
  * over the whole sky: what the air and anything else that doesn't look up
  * its own shadow is lit by, and what's beyond the cloud shadow map's edge.
  */
-export const sunUnderCloud = uniform(1);
+export const sunUnderCloud = rendererNode(
+  (renderer) => bindingsFor(renderer).sunUnderCloud
+);
 
 /**
  * The sun on a level white wall, as the scene's light: what the top of a
  * deck is lit by, of which its underside shows what gets down through it.
  */
-export const sunOnDeck = uniform(0);
+export const sunOnDeck = rendererNode(
+  (renderer) => bindingsFor(renderer).sunOnDeck
+);
 
 /** A layer of cloud, as the light meets it. */
 export interface CloudOver {

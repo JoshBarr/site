@@ -15,7 +15,7 @@ export function watchView(camera: Camera) {
   let seek = currentSeek();
 
   return {
-    change() {
+    change(): "cut" | "seek" | null {
       if (seek !== currentSeek()) return "seek";
 
       if (cut !== cuts.get(camera)) return "cut";

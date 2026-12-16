@@ -26,6 +26,7 @@ import {
   vec4,
 } from "three/tsl";
 import { switchedOff } from "../stats";
+import { perRenderer } from "../rendererResources";
 import { LAST_DEPTH_DRAWN } from "../lastDepth";
 import {
   BASE,
@@ -178,4 +179,7 @@ function createAtlas() {
   return { tags, table, depth, basis, eye, grid, sample };
 }
 
-export const atlas = VIRTUAL ? createAtlas() : null;
+export const atlasFor = perRenderer(createAtlas, ({ tags, depth }) => {
+  tags.dispose();
+  depth.dispose();
+});

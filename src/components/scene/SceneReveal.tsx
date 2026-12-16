@@ -62,7 +62,7 @@ export function SceneReveal({
 
     if (!canvas) return;
     const ctx = canvas.getContext("2d", { alpha: false });
-    const depth = getSceneDepth();
+    const depth = getSceneDepth(renderer);
 
     if (
       !ctx ||

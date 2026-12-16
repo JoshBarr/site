@@ -25,38 +25,29 @@ import { airDiagnostic } from "../air/diagnostic";
 import { nightGlow } from "../glow";
 import { depthOfField } from "../lens";
 import { dithered } from "../dither";
-import { exhaustScene } from "../flights/exhaust";
+
 import { quakeWarp } from "../quakes/glow";
 import { tvScreen } from "../time/tv";
 import { switchedOff } from "../stats";
 import { type CloudQuality, createCloudNode } from "../clouds/cloudNode";
 import { createSunDepth, SUN_MAP } from "../clouds/sunDepth";
-import {
-  cloudLayers as layers,
-  cloudNoise,
-  cloudsSeen,
-} from "../clouds/density";
+import { bindingsFor } from "../lighting/bindings";
+import { layersFor, cloudNoise } from "../clouds/density";
 import { createDrops } from "../clouds/drops";
 import type { RainUniforms } from "../clouds/rain";
 import { cloudHistory } from "../clouds/temporal";
-import { skyMarched, skyRest } from "../clouds/clearSky";
+import { skyMarchedFor, skyRest } from "../clouds/clearSky";
 import { wetLens } from "../clouds/wetLens";
 import { isWebGPU } from "../renderer";
-import {
-  overCloudsPass,
-  overlayPass,
-  sceneDepthNode,
-  setOverCloudsDepth,
-} from "../overClouds";
+import { overCloudsPass, overlayPass, overlaysFor } from "../overClouds";
 import { hazeShadow, shadedHaze } from "../hazeShadow";
 import { airGlow } from "../skyglow";
+import { lightsFor } from "../environment";
 import { createHazeVolume } from "../hazeVolume";
 import { stopDown } from "../sky/skyModel";
 import { LAST_DEPTH } from "../lastDepth";
 import { exposeForCost } from "../cost";
 import { ownedTargets } from "../owned";
-
-const emptyDepth = sceneDepthNode.value;
 
 /**
  * The finished frame as the canvas shows it: stopped down where the sky
@@ -98,6 +89,9 @@ export function createFrameGraph({
   raining,
   overlaid,
 }: FrameOptions) {
+  const layers = layersFor(renderer);
+  const { cloudsSeen } = bindingsFor(renderer);
+  const skyMarched = skyMarchedFor(renderer);
   const { keep, dispose } = ownedTargets();
   const pipeline = keep(new RenderPipeline(renderer));
   // Tone mapped and dithered by hand, as its last node (see dithered).
@@ -124,10 +118,11 @@ export function createFrameGraph({
   const output = scenePass.getTextureNode("output");
 
   const overlayDepth = scenePass.getTexture("depth");
-  setOverCloudsDepth(overlayDepth);
+  const { sceneDepthNode, empty, exhaust } = overlaysFor(renderer);
+  sceneDepthNode.value = overlayDepth;
   keep({
     dispose() {
-      if (sceneDepthNode.value === overlayDepth) setOverCloudsDepth(emptyDepth);
+      if (sceneDepthNode.value === overlayDepth) sceneDepthNode.value = empty;
     },
   });
 
@@ -157,20 +152,20 @@ export function createFrameGraph({
     };
   }
 
-  const glow = keep(nightGlow(output, dark));
+  const glow = keep(nightGlow(renderer, output, dark));
 
   // What's drawn over the clouds (../overClouds.ts), last: in front of
   // them, but with no depth of its own for them to stop at.
   let lay = (under) => under;
 
   if (overlaid) {
-    const above = overCloudsPass(camera, keep);
+    const above = overCloudsPass(renderer, camera, keep);
 
     lay = (under) => vec4(under.rgb.mul(above.a.oneMinus()).add(above.rgb), 1);
   }
 
   // Bent where a quake's wave is passing.
-  const displacement = overlayPass(exhaustScene, camera, keep, 0.5)();
+  const displacement = overlayPass(exhaust, camera, keep, 0.5)();
   const heat = displacement.xy.sub(displacement.z).mul(3.2).div(screenSize);
   const seen = output.sample(quakeWarp(depth, camera).add(heat));
   const color = glow ? seen.add(glow) : seen;
@@ -185,7 +180,7 @@ export function createFrameGraph({
   if (!noiseReady || switchedOff("clouds")) {
     return {
       ...baseFrame,
-      tv: present(lay(depthOfField(color, depth, keep))),
+      tv: present(lay(depthOfField(renderer, color, depth, keep))),
       history: null,
       drops: null,
       volume: null,
@@ -208,7 +203,8 @@ export function createFrameGraph({
       ? keep(
           createSunDepth(
             quality.lightSteps,
-            renderer.hasFeature("float32-filterable")
+            renderer.hasFeature("float32-filterable"),
+            layers
           )
         )
       : null;
@@ -223,7 +219,7 @@ export function createFrameGraph({
   // in front of their own hits. The fallback walks to opaque depth only.
   const volume =
     webgpu && !switchedOff("hazeshadow") && !switchedOff("froxels")
-      ? keep(createHazeVolume(eye))
+      ? keep(createHazeVolume(eye, lightsFor(renderer)))
       : null;
 
   const cloudNode = createCloudNode({
@@ -271,6 +267,7 @@ export function createFrameGraph({
           : walkedHaze({
               depth,
               ...eye,
+              layers,
               resolutionScale:
                 quality.resolutionScale / renderer.getPixelRatio(),
               keep,
@@ -327,7 +324,7 @@ export function createFrameGraph({
     return vec4(withWeather(base, sky), 1);
   })();
 
-  const composite = depthOfField(picture, depth, keep);
+  const composite = depthOfField(renderer, picture, depth, keep);
 
   // Water on the lens over everything (?off=wetlens for none). What it
   // bends into view is blurred anyway, so that goes without the depth of
@@ -342,7 +339,7 @@ export function createFrameGraph({
     return {
       ...frame,
       drops: null,
-      tv: present(wetLens(lay(composite), behind)),
+      tv: present(wetLens(renderer, lay(composite), behind)),
     };
   }
 
@@ -365,7 +362,7 @@ export function createFrameGraph({
   const streaks = overlayPass(rainScene, camera, keep);
 
   const tv = present(
-    wetLens(vec4(over(lay(composite).rgb, streaks()), 1), (uv) =>
+    wetLens(renderer, vec4(over(lay(composite).rgb, streaks()), 1), (uv) =>
       over(behind(uv), streaks(uv))
     )
   );

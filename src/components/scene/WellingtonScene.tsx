@@ -13,7 +13,6 @@ import { CameraControls, CameraControlsImpl } from "@react-three/drei";
 import {
   Box3,
   type Camera,
-  DirectionalLight,
   PerspectiveCamera,
   Vector3,
   WebGPURenderer,
@@ -30,8 +29,6 @@ import {
   varying,
 } from "three/tsl";
 import {
-  clearAround,
-  clearRadius,
   edgeFade,
   hazeColor,
   hazeHeight,
@@ -44,7 +41,7 @@ import { Conditions, lowCloudBase, useConditions, windVector } from "./weather";
 import { loadManifest, nztmToWorld, TileIndex } from "./terrain/manifest";
 import { addLoadingSource, track } from "./loading";
 import { usePacing } from "./pacing";
-import { stagger } from "./stagger";
+import { scheduleFor } from "./stagger";
 import { SceneReveal, type Reveal } from "./SceneReveal";
 import { SceneLoading } from "./SceneLoading";
 import { WorldQuery, useWorldQuery } from "./world/sources";
@@ -56,6 +53,7 @@ import {
   TERRAIN_DESKTOP,
   TERRAIN_MOBILE,
 } from "./terrain/Terrain";
+import { bindingsFor } from "./lighting/bindings";
 import { applyLighting } from "./lighting/apply";
 import { lightingAt } from "./lighting/snapshot";
 import * as environment from "./environment";
@@ -128,7 +126,7 @@ import {
   setVignette,
   subscribeActive,
 } from "./scope/scope";
-import { cloudsSeen } from "./clouds/density";
+
 import { withMirroredCloud } from "./clouds/mirrored";
 import { focusOn, updateLens } from "./lens";
 import { pivotAt, pivotView, pointAt } from "./pivot";
@@ -574,6 +572,9 @@ function Controls({
   const orbit = useMemo(() => new Vector3(), []);
   const renderer = useRenderer();
 
+  const { clearAround, clearRadius, cloudsSeen, hazeDensity } =
+    bindingsFor(renderer);
+
   // For the cost table's orbit (scripts/perf/cost.mjs), with ?cost.
   useEffect(
     () => exposeForCost({ controls: controls.current ?? undefined }),
@@ -949,7 +950,8 @@ function Controls({
       const reach = e.pointerType === "touch" ? TAP_REACH : undefined;
 
       const clear = (at: Vector3) =>
-        hazeTransmittanceBetween(camera.position, at) > FAINTEST;
+        hazeTransmittanceBetween(camera.position, at, hazeDensity.value) >
+        FAINTEST;
 
       const vehicles = vehiclesAt(camera, x, y, rect.height, reach, clear);
       const towers = towersAt(camera, x, y, rect.height, reach, clear);
@@ -1907,7 +1909,7 @@ function Sun({
   index: TileIndex;
   direction: [number, number, number];
 }) {
-  const light = useRef<DirectionalLight>(environment.sunLight);
+  const { sunLight: sun } = environment.lightsFor(useRenderer());
 
   const centre = useMemo(() => {
     const [x, z] = nztmToWorld(index.manifest, ...SHADOW_CENTRE);
@@ -1915,20 +1917,12 @@ function Sun({
     return new Vector3(x, 0, z);
   }, [index]);
 
-  // The sun moves as the scene's clock runs; its shadows follow, on the
-  // frame that's their turn (./stagger.ts): the near and mid maps want
-  // rendering for the same move.
-  const stale = useRef(false);
+  const schedule = scheduleFor(useThree((state) => state.camera));
+  const previous = useRef<typeof direction | null>(null);
 
+  // The regional map spans the core. Only the sun's direction and the
+  // terrain stand-ins on SHADOW_LAYER affect its contents.
   useLayoutEffect(() => {
-    stale.current = true;
-  }, [direction]);
-
-  // One shadow map over the core, independent of the camera. The terrain and
-  // sun barely change, so it re-renders only when casters (a cheap stand-in
-  // on SHADOW_LAYER) finish loading, not every frame.
-  useEffect(() => {
-    const sun = light.current;
     const half = SHADOW_EXTENT / 2;
     sun.target.position.copy(centre);
     sun.target.updateMatrixWorld();
@@ -1947,19 +1941,23 @@ function Sun({
     sun.shadow.normalBias = 8;
     sun.shadow.bias = -0.0002;
     sun.shadow.autoUpdate = false;
-    sun.shadow.needsUpdate = true;
-  }, [centre]);
+    previous.current = null;
+  }, [centre, sun]);
 
-  const casterVersion = useRef(-1);
   useFrame(() => {
-    if (environment.shadowCasters.version !== casterVersion.current) {
-      casterVersion.current = environment.shadowCasters.version;
-      stale.current = true;
-    }
+    const last = previous.current;
 
-    if (stale.current && stagger.ask("far")) {
-      stale.current = false;
-      light.current.shadow.needsUpdate = true;
+    const moved =
+      last &&
+      last !== direction &&
+      last.some((component, i) => component !== direction[i]);
+
+    if (last && !moved && !schedule.dirty("far")) return;
+    const reason = !last ? "first" : moved ? "sun" : "casters";
+
+    if (schedule.ask("far", reason)) {
+      previous.current = direction;
+      sun.shadow.needsUpdate = true;
     }
   });
 
@@ -1967,13 +1965,7 @@ function Sun({
     (v, i) => centre.getComponent(i) + v * SUN_DISTANCE
   );
 
-  return (
-    <primitive
-      object={environment.sunLight}
-      name="sun"
-      position={[sunX, sunY, sunZ]}
-    />
-  );
+  return <primitive object={sun} name="sun" position={[sunX, sunY, sunZ]} />;
 }
 
 function useIsMobile() {
@@ -2088,6 +2080,9 @@ export function Scene({
     [conditions.wind, swell]
   );
 
+  const renderer = useRenderer();
+  const { skyDome } = environment.lightsFor(renderer);
+
   const lighting = useMemo(
     () => lightingAt(time, conditions, hazeHeight.value),
     [time, conditions]
@@ -2097,8 +2092,8 @@ export function Scene({
   const deck = conditions.cloudCover > 0 ? lowCloudBase(conditions) : null;
 
   useLayoutEffect(() => {
-    applyLighting(lighting);
-  }, [lighting]);
+    applyLighting(renderer, lighting);
+  }, [renderer, lighting]);
 
   useTide();
   usePacing();
@@ -2176,7 +2171,7 @@ export function Scene({
 
   const layers = (
     <TerrainHorizonContext.Provider value={horizon}>
-      <primitive object={environment.skyDome} />
+      <primitive object={skyDome} />
       <Atmosphere rootSize={index.manifest.rootSize} />
       <Sun index={index} direction={lighting.light.direction} />
       {shown("sky") && (

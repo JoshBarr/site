@@ -132,6 +132,7 @@ export interface TileObjects {
 }
 
 interface Resident extends TileObjects {
+  installed: number;
   level: number;
   triangles: number;
   lastUsed: number;
@@ -324,12 +325,17 @@ export class BuildingCache {
   }
 
   /** The tile's objects, if loaded; marks it as in use this frame. */
-  use(tile: BuildingTile): TileObjects | undefined {
+  use(tile: BuildingTile) {
     const entry = this.resident.get(tile.key);
 
     if (entry) entry.lastUsed = this.frame;
 
     return entry;
+  }
+
+  /** Installed since the previous pass lists were built. */
+  arrived(entry: Resident) {
+    return entry.installed === this.frame;
   }
 
   /** Read the cache without pinning a page or treating a failure as ready. */
@@ -510,6 +516,7 @@ export class BuildingCache {
       }
 
       this.resident.set(tile.key, {
+        installed: this.frame,
         buildingCount,
         object,
         mesh,

@@ -6,13 +6,13 @@
 
 The starting point is the shipped optimisation pass at `f4c61d12`. The public asset formats, render targets and resolution settings are unchanged. Wetland grass has a new mesh and matching atlas. Directional skylight is the default. Use `?off=directionalsky` for a comparison with the original hemisphere. No frame-rate change is assumed.
 
-| Work                          | Running now                                                                                                                                                                                                   | Still to prove                                                                  |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| [Assets](assets.md)           | Compiled LODs for plants, aircraft, ships, vehicles and infrastructure. Tree transitions share ranges with the GPU masks. The model browser compares adjacent levels, including kānuka and road vehicles.     | Automatic screen-error measurement and comparison of cards with cheap meshes.   |
-| [Frame](frame.md)             | Both canvas roots use `SceneFrame`. One priority-1 callback submits and retains depth before AO. Camera cuts, time seeks and grid changes invalidate affected histories. Precompile skips feedback promotion. | Independent simultaneous depth histories and secondary-view scheduling.         |
-| [Lighting](lighting.md)       | Physical and calibrated daylight, a published snapshot and one diffuse expression for level water. Wellington and the model browser use a directional probe for meshes and cards.                             | Renderer-local bindings and directional lighting on distant terrain.            |
-| [Composition](composition.md) | Weather accounts for haze at each contributing sample. WebGPU shares the volume with the forward image. Five card views check haze and overlap. Use `?off=airtransport` for comparison.                       | A new air and geometry boundary and signed foreground blur.                     |
-| [World](world.md)             | Buildings select independently for camera, near and mid shadows and mirror. They share page demand and triangle budgets. Compare with `?off=buildingviews`.                                                   | Apply the coverage walk to other families and verify cross-cell build metadata. |
+| Work                          | Running now                                                                                                                                                                                               | Still to prove                                                                  |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [Assets](assets.md)           | Compiled LODs for plants, aircraft, ships, vehicles and infrastructure. Tree transitions share ranges with the GPU masks. The model browser compares adjacent levels, including kānuka and road vehicles. | Automatic screen-error measurement and comparison of cards with cheap meshes.   |
+| [Frame](frame.md)             | The main camera schedules cached shadows and reflections. Each renderer owns its depth history, shadows, cloud fields and lens. Sweeps only pause feedback on their own renderer.                         | Multiple independent main cameras on one renderer.                              |
+| [Lighting](lighting.md)       | Each renderer publishes calibrated daylight and meters its own sky. Wellington and the model browser use a directional probe for meshes and cards.                                                        | Directional lighting on distant terrain.                                        |
+| [Composition](composition.md) | Weather accounts for haze at each contributing sample. WebGPU shares the volume with the forward image. Five card views check haze and overlap. Use `?off=airtransport` for comparison.                   | A new air and geometry boundary and signed foreground blur.                     |
+| [World](world.md)             | Buildings select independently for camera, near and mid shadows and mirror. They share page demand and triangle budgets. Compare with `?off=buildingviews`.                                               | Apply the coverage walk to other families and verify cross-cell build metadata. |
 
 ## Before changing production behaviour
 
@@ -27,7 +27,8 @@ Run `npm run check` at the repository root. It includes lint, formatting, type c
 ```sh
 npm test -- test/scene/lod.test.ts test/scene/atlasRecipes.test.ts test/scene/modelPreview.test.tsx test/scene/vegetation.test.ts test/scene/vegetationStreaming.test.ts test/scene/impostorBake.test.ts test/scene/ships.test.ts test/scene/aircraft.test.ts
 npm test -- test/scene/localTraffic.test.ts test/scene/powerCells.test.ts test/scene/fences.test.ts
-npm test -- test/scene/viewHistory.test.ts test/scene/clock.test.ts test/scene/frame.test.tsx test/scene/cloudWeather.test.ts test/scene/scene.test.tsx
+npm test -- test/scene/rendererResources.test.tsx test/scene/viewHistory.test.ts test/scene/clock.test.ts test/scene/frame.test.tsx test/scene/cloudWeather.test.ts test/scene/scene.test.tsx
+npm test -- test/scene/stagger.test.ts test/scene/stillView.test.ts test/scene/keptMirror.test.ts test/scene/cascades.test.ts test/scene/clearSky.test.ts
 npm test -- test/scene/lighting.test.ts test/scene/diffuse.test.tsx
 npm test -- test/scene/treeTransitions.test.ts test/scene/treePreview.test.tsx test/scene/nearSpecies.test.ts test/scene/air.test.ts test/scene/worldQuery.test.ts
 npm run bake:impostors -- --check --report .cache/atlas-report.json
@@ -35,11 +36,15 @@ npm run bake:impostors -- --check --report .cache/atlas-report.json
 
 The browser checks drive Chrome on macOS against a local development server. The [model script](../../scripts/shots/models.mjs) checks the [cutoffs](assets.md#inspecting-a-cut), compares grass brightness at 57 CSS pixels under low sun, exercises desktop and mobile tree transitions, counts ship requests across a side swap and simulates truncated assets. It saves lighting comparisons under `.cache/shots/models-webgpu` and `.cache/shots/models-webgl` for visual review.
 
-The [diagnostic script](../../scripts/shots/diagnostics.mjs) measures both forward and two-layer errors against the independent depth mask. It saves the five air views and two waterfront reports under `.cache/shots/diagnostics-webgpu` or `.cache/shots/diagnostics-webgl`. Use `--air` or `--world` to run one part. The [building check](../../scripts/shots/buildings.mjs) holds a shadow-only request open, verifies independent fallback and refinement, then cuts to the harbour.
+The [diagnostic script](../../scripts/shots/diagnostics.mjs) measures both forward and two-layer errors against the independent depth mask. It saves the five air views and two waterfront reports under `.cache/shots/diagnostics-webgpu` or `.cache/shots/diagnostics-webgl`. Use `--air` or `--world` to run one part. The [building check](../../scripts/shots/buildings.mjs) holds a shadow-only request open, verifies independent fallback and refinement, then cuts to the harbour. On WebGPU it also holds a reflected page and checks that releasing the page replaces the parent in the actual mirror draw before the extended expiry.
 
-The [history script](../../scripts/shots/history.mjs) freezes a cloudy overview, moves the camera, cuts to another place, resizes, returns to live time and rests then reactivates the cloud pass. It replays available responses from `.cache/shots/api` and rejects uncached API requests locally.
+The [renderer probe](../../scripts/shots/renderers.mjs) builds a small fixture in memory and runs two renderers in one page. It draws the **same material** with low sun and overcast lighting. The four channels encode direct intensity, exposure, retained depth and zenith radiance. The first reading must survive drawing the second canvas. The second must survive disposing the first. The [mounted canvas test](../../test/scene/rendererResources.test.tsx) also checks independent cloud cover, live casters, the depth query and overlay bindings, graph replacement and teardown.
+
+The [history script](../../scripts/shots/history.mjs) freezes a cloudy overview, moves the camera, cuts to another place, resizes, returns to live time and rests then reactivates the cloud pass. It also checks near and cloud shadow refreshes and the WebGPU mirror across cuts and seeks. It replays available responses from `.cache/shots/api` and rejects uncached API requests locally.
 
 ```sh
+node scripts/shots/renderers.mjs
+node scripts/shots/renderers.mjs --webgl
 PORT=3000 node scripts/shots/models.mjs
 PORT=3000 node scripts/shots/models.mjs --webgl
 PORT=3000 node scripts/shots/diagnostics.mjs

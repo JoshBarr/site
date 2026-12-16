@@ -9,8 +9,8 @@ import {
 } from "three/webgpu";
 import type { PooledBuildings, PoolRange, TileDraw } from "../buildings/pool";
 import { exposeForCost } from "../cost";
-import { lastDepth } from "../lastDepth";
-import { nearShadowLight } from "../environment";
+import { lastDepthFor } from "../lastDepth";
+import { lightsFor } from "../environment";
 import { createCasters } from "./casters";
 import { createGpu } from "./gpu";
 import { treeNearDistance } from "../trees/material";
@@ -18,7 +18,7 @@ import { changedCards } from "./trees";
 import { forest } from "./worldCards";
 import { BLOCK, FULL, WORLD, SPLIT, layout, MAX_TILES } from "./pages";
 import { RangePool } from "../multiDraw";
-import { atlas, FEEDBACK_INTERVAL } from "./receiver";
+import { atlasFor, FEEDBACK_INTERVAL } from "./receiver";
 
 // Three's WebGPU backend exposes the buffers behind the pooled camera draws.
 // Borrow them only after the scene pass has uploaded this frame's changes.
@@ -48,7 +48,9 @@ function project(tile: Tile, basis: Matrix4) {
 }
 
 export function createCache(renderer: WebGPURenderer, pool: PooledBuildings) {
-  const { depth, tags, basis, eye } = atlas!;
+  const { nearShadowLight } = lightsFor(renderer);
+  const lastDepth = lastDepthFor(renderer);
+  const { depth, tags, basis, eye } = atlasFor(renderer);
   // SAFETY: Only the WebGPU pooled path constructs this cache. Three uses
   // backend.get(attribute).buffer and backend.get(texture).texture for draws.
   const backend = renderer.backend as typeof renderer.backend & Backend;

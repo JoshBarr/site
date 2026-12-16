@@ -84,7 +84,8 @@ import {
   NEAR_SHADOW_LAYER,
   seaLevel,
 } from "../environment";
-import { castsLive } from "../landmarks/liveShadow";
+import { useRenderer } from "../renderer";
+import { castersFor } from "../landmarks/liveShadow";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import {
   Candidate,
@@ -769,6 +770,9 @@ export function Vessels({
     },
     [meshes, trails, sprites, detailed]
   );
+
+  const renderer = useRenderer();
+  const { castsLive } = castersFor(renderer);
 
   useFrame(({ camera, clock, viewport }, delta) => {
     if (!shore) return;

@@ -442,7 +442,7 @@ class CloudHistoryNode extends Node {
 
     // A sweep can suppress nested draws. Present a real render if one
     // happened, but never promote this target to feedback during a sweep.
-    if (precompiling()) return;
+    if (precompiling(renderer)) return;
 
     [this.current, this.previous] = [this.previous, this.current];
     this.previousView.value.copy(this.camera.matrixWorldInverse);

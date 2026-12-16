@@ -5,6 +5,7 @@ import type {
   Material,
   Object3D,
   PassNode,
+  Renderer,
   SkinnedMesh,
   WebGPURenderer,
 } from "three/webgpu";
@@ -156,7 +157,7 @@ export function CompileInBackground() {
 const LOOK_EVERY = 1000;
 
 /** Sweeps running, so the frame knows to put the renderer's target back. */
-let sweeping = 0;
+const sweeping = new WeakMap<Renderer, number>();
 
 /**
  * Whether a precompile is under way. three's PassNode.compileAsync() leaves
@@ -164,8 +165,8 @@ let sweeping = 0;
  * meantime included, so whoever draws to the canvas sets it back to null
  * first while this is true.
  */
-export function precompiling() {
-  return sweeping > 0;
+export function precompiling(renderer: Renderer) {
+  return sweeping.has(renderer);
 }
 
 /** What three keys a material's shader by, near enough: one built is all built. */
@@ -179,6 +180,14 @@ function shaderOf(object: Object3D, material: Material) {
     mesh.isSkinnedMesh === true,
     ...Object.keys(mesh.geometry?.attributes ?? {}),
   ].join();
+}
+
+/** True inside Three's suppressed draw only. A real frame can run while
+ * an asynchronous shader sweep is still outstanding. */
+export function compilingDraw(renderer: Pick<WebGPURenderer, "render">) {
+  return (
+    "_precompilationState" in renderer && renderer._precompilationState != null
+  );
 }
 
 /**
@@ -199,21 +208,16 @@ function shaderOf(object: Object3D, material: Material) {
 export function drawNothingInPrecompile(
   renderer: Pick<WebGPURenderer, "render" | "copyFramebufferToTexture">
 ) {
-  // SAFETY: a private field of three's Renderer, looked for before it's
-  // relied on: null but while compileAsync() is listing or building.
-  const internals = renderer as any;
-
-  if (!("_precompilationState" in internals)) return null;
-
-  const within = () => internals._precompilationState !== null;
+  if (!("_precompilationState" in renderer)) return null;
   const { render, copyFramebufferToTexture } = renderer;
 
   renderer.render = function (scene, camera) {
-    if (!within()) render.call(this, scene, camera);
+    if (!compilingDraw(renderer)) render.call(this, scene, camera);
   };
 
   renderer.copyFramebufferToTexture = function (texture, rectangle) {
-    if (!within()) copyFramebufferToTexture.call(this, texture, rectangle);
+    if (!compilingDraw(renderer))
+      copyFramebufferToTexture.call(this, texture, rectangle);
   };
 
   return () => {
@@ -330,7 +334,7 @@ export async function precompile(
     return 0;
   }
 
-  sweeping++;
+  sweeping.set(renderer, (sweeping.get(renderer) ?? 0) + 1);
 
   try {
     // Restore once, immediately after listing. Visibility can change on
@@ -345,7 +349,10 @@ export async function precompile(
 
     await done;
   } finally {
-    sweeping--;
+    const left = sweeping.get(renderer)! - 1;
+
+    if (left) sweeping.set(renderer, left);
+    else sweeping.delete(renderer);
   }
 
   return fresh;

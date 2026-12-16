@@ -7,12 +7,12 @@ import { type CloudWeather, useCloudWeather } from "../clouds/useCloudWeather";
 import { FRAME_PRIORITY } from "../frameOrder";
 import { setNightGlow } from "../glow";
 import { createGovernor } from "../governor";
-import { wantLastDepth } from "../lastDepth";
+import { lastDepthFor } from "../lastDepth";
 import { useOverClouds } from "../overClouds";
 import { usePrecompile } from "../pipelines";
-import { useRenderer } from "../renderer";
+import { useRenderer, useRendererLifetime } from "../renderer";
 import { getSceneDepth, setSceneDepth } from "../sceneDepth";
-import { glowInAir } from "../skyglow";
+import { glowInAirFor } from "../skyglow";
 import { createFrameGraph, type FrameGraph } from "./graph";
 import { createFrameRunner, type FrameWeather } from "./runFrame";
 import { createViewHistory } from "./viewHistory";
@@ -23,7 +23,7 @@ export function SceneFrame({
   night = 0,
   ...observations
 }: CloudWeather & { quality: CloudQuality; night?: number }) {
-  const weather = useCloudWeather(observations);
+  const weather = useCloudWeather(useRenderer(), observations);
 
   return <FrameRenderer quality={quality} night={night} {...weather} />;
 }
@@ -41,10 +41,12 @@ export function FrameRenderer(inputs: FrameInputs) {
   const renderer = useRenderer();
   const scene = useThree((state) => state.scene);
   const camera = useThree((state) => state.camera);
-  const overlaid = useOverClouds();
+  const overlaid = useOverClouds(renderer);
   const dark = night > 0;
   const raining = !hidden && precipitation > 0;
   const [graph, setGraph] = useState<FrameGraph | null>(null);
+
+  useRendererLifetime(renderer);
 
   // Build and publish only on commit, before the first frame. A development
   // remount gets fresh targets rather than reusing ones already disposed.
@@ -62,13 +64,13 @@ export function FrameRenderer(inputs: FrameInputs) {
     });
 
     const depth = next.scenePass.getTexture("depth");
-    setSceneDepth(depth);
+    setSceneDepth(renderer, depth);
     setGraph(next);
 
     return () => {
-      if (getSceneDepth() === depth) {
-        setSceneDepth(null);
-        glowInAir.value = 0;
+      if (getSceneDepth(renderer) === depth) {
+        setSceneDepth(renderer, null);
+        glowInAirFor(renderer).value = 0;
       }
 
       next.dispose();
@@ -86,10 +88,10 @@ export function FrameRenderer(inputs: FrameInputs) {
   ]);
 
   useEffect(() => {
-    setNightGlow(night);
-  }, [night]);
+    setNightGlow(renderer, night);
+  }, [renderer, night]);
 
-  useEffect(() => (AO ? wantLastDepth() : undefined), []);
+  useEffect(() => (AO ? lastDepthFor(renderer).want() : undefined), [renderer]);
 
   return graph && <FrameLoop graph={graph} weather={inputs} />;
 }

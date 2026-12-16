@@ -40,7 +40,7 @@ import { sunUnderCloud } from "../cloudLight";
 import { moonlit, seaLevel, sunDirection, sunIntensity } from "../environment";
 import { hazeColor, hazeTransmittance, phase } from "../haze";
 import { pixelAngle } from "../landmarks/common";
-import { sceneDepthNode } from "../overClouds";
+import { sceneDepthAt } from "../overClouds";
 import { NOZZLE_HEIGHT } from "./pontoon";
 
 // The fountain's spray, worked out on the GPU from nothing but the time: each
@@ -370,11 +370,7 @@ export function createSpray(centre: Vector3, count: number) {
   const viewZ = varying(cameraViewMatrix.mul(vec4(position, 1)).z);
 
   const inFront = step(
-    perspectiveDepthToViewZ(
-      sceneDepthNode.sample(screenUV).r,
-      cameraNear,
-      cameraFar
-    ),
+    perspectiveDepthToViewZ(sceneDepthAt(screenUV), cameraNear, cameraFar),
     viewZ
   );
 

@@ -1,3 +1,4 @@
+import { bindingsFor } from "../lighting/bindings";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -41,15 +42,10 @@ import {
   vec2,
   vec4,
 } from "three/tsl";
-import {
-  KEPT_MIRROR_LAYER,
-  REFLECTION_LAYER,
-  seaLevel,
-  sunDirection,
-  sunIntensity,
-} from "../environment";
+import { KEPT_MIRROR_LAYER, REFLECTION_LAYER, seaLevel } from "../environment";
 import { switchedOff } from "../stats";
-import { stagger } from "../stagger";
+import { scheduleFor } from "../stagger";
+import { compilingDraw } from "../pipelines";
 import { watchView } from "../frame/viewHistory";
 import { createStillView } from "../stillView";
 
@@ -128,9 +124,6 @@ const MIRROR_HELD = switchedOff("stillmirror") ? 1 : 4;
 
 /** Which of those frames is its turn (see ../stillView.ts). */
 const MIRROR_TURN = 2;
-
-/** Why the kept picture's drawn again without waiting its turn. */
-const URGENT = new Set(["size", "lens", "cut", "seek"]);
 
 /** Steps toward what each ray meets: two find it where the depth's smooth. */
 const STEPS = 3;
@@ -377,9 +370,31 @@ export function keepMirror(
 
   globalThis.__mirrorKept = tally;
 
-  /** Why the kept picture won't do for this camera any more, if it won't. */
-  const outgrown = (main: Camera, width: number, height: number) => {
+  const draw = node.updateBefore.bind(node);
+  const still = createStillView(camera, MIRROR_HELD, MIRROR_TURN);
+  const view = watchView(camera);
+  const schedule = scheduleFor(camera);
+
+  function refreshReason(
+    { sunDirection, sunIntensity }: ReturnType<typeof bindingsFor>,
+    main: Camera,
+    width: number,
+    height: number,
+    now: number
+  ) {
+    // The comparison harness can hold an existing picture through a cut.
+    if (globalThis.__mirrorHold && then.width > 0) return null;
+    const jump = view.change();
+
+    if (jump) return jump;
+
+    if (!then.width) return "first";
+
     if (width !== then.width || height !== then.height) return "size";
+
+    const expired = now - then.at >= MIRROR_KEEP ? "age" : null;
+
+    if (frames - then.frame < WAIT) return expired;
 
     const e = main.projectionMatrix.elements;
 
@@ -422,17 +437,15 @@ export function keepMirror(
       }
     }
 
-    return null;
-  };
-
-  const draw = node.updateBefore.bind(node);
-  const still = createStillView(camera, MIRROR_HELD, MIRROR_TURN);
-  const view = watchView(camera);
+    return schedule.dirty("picture") ? "buildings" : expired;
+  }
 
   node.updateBefore = (frame) => {
     const { renderer, scene, camera: main, object, material: drawing } = frame;
 
     if (!renderer || !scene || !main) return draw(frame);
+
+    if (compilingDraw(renderer)) return;
 
     frames++;
     tally.frames = frames;
@@ -443,47 +456,12 @@ export function keepMirror(
     const height = Math.round(size.y * resolutionScale * MIRROR_WIDE * FINER);
     const now = performance.now() / 1000;
 
-    // `__mirrorHold` keeps the picture whatever the camera does, to check
-    // it against a new one (.cache/shots/trees-octahedral/keep-test.mjs).
-    const held = globalThis.__mirrorHold && then.width > 0;
+    const lighting = bindingsFor(renderer);
+    const why = refreshReason(lighting, main, width, height, now);
 
-    const wanted = held
-      ? null
-      : (view.change() ??
-        (now - then.at >= MIRROR_KEEP
-          ? "age"
-          : frames - then.frame >= WAIT
-            ? outgrown(main, width, height)
-            : null));
-
-    // Drawn when it's its turn among the frame's occasional work
-    // (../stagger.ts), a frame on at the soonest: the picture's wider than
-    // the view, and waits WAIT frames as it is. At once where there's no
-    // picture yet or it's the wrong size or shape.
-    const atOnce = then.width === 0 || (wanted !== null && URGENT.has(wanted));
-
-    const why = wanted && (atOnce || stagger.ask("picture")) ? wanted : null;
-
-    if (why) {
-      tally.why[why] = (tally.why[why] ?? 0) + 1;
-
+    if (why && schedule.ask("picture", why)) {
       picture.setSize(width, height);
       placeMirror(eye, main, seaLevel.value, MIRROR_WIDE);
-      into.value.multiplyMatrices(eye.projectionMatrix, eye.matrixWorldInverse);
-      outOf.value.copy(into.value).invert();
-
-      then.at = now;
-      then.frame = frames;
-      main.getWorldPosition(then.position);
-      then.view.copy(main.matrixWorldInverse);
-      then.lens[0] = main.projectionMatrix.elements[0];
-      then.lens[1] = main.projectionMatrix.elements[5];
-      then.sun.copy(sunDirection.value);
-      then.light = sunIntensity.value;
-      then.level = seaLevel.value;
-      then.width = width;
-      then.height = height;
-      tally.drawn++;
 
       // No sky in it: where there's no land it's clear, to show the mirror's.
       const target = renderer.getRenderTarget();
@@ -493,31 +471,49 @@ export function keepMirror(
       const sky = scene.backgroundNode;
 
       renderer.getClearColor(colour);
-      renderer.setMRT(null);
-      renderer.setRenderTarget(picture);
-      renderer.autoClear = true;
-      renderer.setClearColor(0x000000, 0);
-      scene.backgroundNode = null;
 
-      renderer.render(scene, eye);
+      try {
+        renderer.setMRT(null);
+        renderer.setRenderTarget(picture);
+        renderer.autoClear = true;
+        renderer.setClearColor(0x000000, 0);
+        scene.backgroundNode = null;
+        renderer.render(scene, eye);
+      } catch (error) {
+        then.width = 0;
+        throw error;
+      } finally {
+        scene.backgroundNode = sky;
+        renderer.setClearColor(colour, alpha);
+        renderer.autoClear = autoClear;
+        renderer.setRenderTarget(target);
+        renderer.setMRT(mrt);
+
+        // The nested render borrows Three's mutable node frame.
+        frame.renderer = renderer;
+        frame.scene = scene;
+        frame.camera = main;
+        frame.object = object;
+        frame.material = drawing;
+      }
+
+      into.value.multiplyMatrices(eye.projectionMatrix, eye.matrixWorldInverse);
+      outOf.value.copy(into.value).invert();
+      then.at = now;
+      then.frame = frames;
+      main.getWorldPosition(then.position);
+      then.view.copy(main.matrixWorldInverse);
+      then.lens[0] = main.projectionMatrix.elements[0];
+      then.lens[1] = main.projectionMatrix.elements[5];
+      then.sun.copy(lighting.sunDirection.value);
+      then.light = lighting.sunIntensity.value;
+      then.level = seaLevel.value;
+      then.width = width;
+      then.height = height;
+      tally.why[why] = (tally.why[why] ?? 0) + 1;
+      tally.drawn++;
       view.accept();
-
-      scene.backgroundNode = sky;
-      renderer.setClearColor(colour, alpha);
-      renderer.autoClear = autoClear;
-      renderer.setRenderTarget(target);
-      renderer.setMRT(mrt);
-
-      // Drawing it left the frame as its own.
-      frame.renderer = renderer;
-      frame.scene = scene;
-      frame.camera = main;
-      frame.object = object;
-      frame.material = drawing;
-    }
-
-    // The mirror as it was, while the camera's still and its land is.
-    if (!why && still.stands(width, height)) return;
+    } else if (still.stands(width, height)) return;
 
     still.made(width, height);
     draw(frame);

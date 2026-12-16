@@ -14,8 +14,10 @@ import {
 } from "three/tsl";
 import GUI from "lil-gui";
 import * as environment from "../environment";
-import { hazeColor, hazeDensity, hazeHeight, hazeTransmittance } from "../haze";
-import { showSky, skyFor, skyRadiance } from "../sky/skyModel";
+import { bindingsFor } from "../lighting/bindings";
+import { useRenderer } from "../renderer";
+import { hazeColor, hazeHeight, hazeTransmittance } from "../haze";
+import { skyForRenderer, skyFor, skyRadiance } from "../sky/skyModel";
 import { updateLens } from "../lens";
 import { Conditions } from "../weather";
 import { markCameraCut } from "../frame/viewHistory";
@@ -122,21 +124,30 @@ function Sun({ altitude, bearing, cover, clouds }) {
     );
   }, [altitude, bearing]);
 
+  const renderer = useRenderer();
+  const light = bindingsFor(renderer);
+
   // The light from the sky model, as the scene's Sun has it.
   const sky = useMemo(
-    () => skyFor(altitude, hazeDensity.value, hazeHeight.value, clouds),
-    [altitude, clouds]
+    () => skyFor(altitude, light.hazeDensity.value, hazeHeight.value, clouds),
+    [altitude, clouds, light]
   );
 
   const lit = sky.sun;
   const skylight = environment.skylightFor(cover, 1, sky.under);
 
   useEffect(() => {
-    environment.sunDirection.value.copy(direction);
-    environment.sunIntensity.value = lit / 3;
-    environment.skylight.value = skylight;
-    showSky(sky, [direction.x, direction.y, direction.z], 0, 0, cover);
-  }, [direction, lit, cover, sky, skylight]);
+    light.sunDirection.value.copy(direction);
+    light.sunIntensity.value = lit / 3;
+    light.skylight.value = skylight;
+    skyForRenderer(renderer).showSky(
+      sky,
+      [direction.x, direction.y, direction.z],
+      0,
+      0,
+      cover
+    );
+  }, [direction, lit, cover, sky, skylight, light, renderer]);
 
   return (
     <>

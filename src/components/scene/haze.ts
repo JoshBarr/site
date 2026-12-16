@@ -1,3 +1,5 @@
+import { bindingsFor } from "./lighting/bindings";
+import { rendererNode } from "./rendererResources";
 import { Color, Vector3 } from "three/webgpu";
 import {
   abs,
@@ -20,7 +22,9 @@ import { hazeLobes, hazeRadiance, nightSky } from "./sky/skyModel";
 // boundary layer over the harbour is thick and the hilltops clear above it.
 
 /** Extinction at sea level, per metre. Set from visibility. */
-export const hazeDensity = uniform(1e-4);
+export const hazeDensity = rendererNode(
+  (renderer) => bindingsFor(renderer).hazeDensity
+);
 
 /** Height over which haze thins by a factor of e, in metres. */
 export const hazeHeight = uniform(900);
@@ -104,16 +108,17 @@ export function hazeAlongRay(start, rise) {
  * hazeTransmittance, on the CPU: whether something at `to` can be made out
  * from `from` at all.
  */
-export function hazeTransmittanceBetween(from: Vector3, to: Vector3) {
+export function hazeTransmittanceBetween(
+  from: Vector3,
+  to: Vector3,
+  density: number
+) {
   const h0 = Math.max(from.y, 0);
   const k = (Math.max(to.y, 0) - h0) / hazeHeight.value;
   const ratio = Math.abs(k) < 1e-3 ? 1 - k * 0.5 : (1 - Math.exp(-k)) / k;
 
   return Math.exp(
-    -hazeDensity.value *
-      from.distanceTo(to) *
-      Math.exp(-h0 / hazeHeight.value) *
-      ratio
+    -density * from.distanceTo(to) * Math.exp(-h0 / hazeHeight.value) * ratio
   );
 }
 
@@ -122,8 +127,13 @@ export function hazeTransmittanceBetween(from: Vector3, to: Vector3) {
  * back in by twice it, there's no fog: it's what's being watched, and an
  * aircraft off the map's edge or in thick haze would be grey on grey.
  */
-export const clearAround = uniform(new Vector3(0, -1e7, 0));
-export const clearRadius = uniform(0);
+const clearAround = rendererNode(
+  (renderer) => bindingsFor(renderer).clearAround
+);
+
+export const clearRadius = rendererNode(
+  (renderer) => bindingsFor(renderer).clearRadius
+);
 
 /** 0 in the clearing around the followed vehicle, 1 beyond it. */
 export function outsideClearing(position) {

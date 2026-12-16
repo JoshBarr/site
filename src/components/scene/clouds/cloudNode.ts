@@ -48,7 +48,7 @@ import {
   skyThrough,
 } from "./density";
 import { rainfall, RainUniforms } from "./rain";
-import { rainDeck, rainField } from "./rainField";
+import { rainDeck, measuredDeck } from "./rainField";
 import { switchedOff } from "../stats";
 import { createSunward, SunDepth, sunSteps } from "./sunDepth";
 
@@ -213,7 +213,7 @@ export function createCloudNode({
   const lowCloud = low.shape.z
     .greaterThan(0)
     .or(deckLid.greaterThan(0))
-    .or(rainField.deck.greaterThan(0));
+    .or(measuredDeck.greaterThan(0));
 
   const midCloud = mid.shape.z.greaterThan(0);
 

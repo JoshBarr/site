@@ -1,3 +1,5 @@
+import { perRenderer, rendererNode } from "../rendererResources";
+import { rainFieldFor } from "./rainField";
 import {
   Data3DTexture,
   DataTexture,
@@ -45,23 +47,21 @@ function createLayerUniforms() {
 export type CloudLayerUniforms = ReturnType<typeof createLayerUniforms>;
 
 /** The sky's layers. Clouds keeps them current with the weather and wind. */
-export const cloudLayers = {
+export const layersFor = perRenderer((renderer) => ({
+  measuredDeck: rainFieldFor(renderer).deck,
+  deckLid: uniform(0),
   low: createLayerUniforms(),
   mid: createLayerUniforms(),
   cirrus: createLayerUniforms(),
-};
+}));
+
+export type CloudLayers = ReturnType<typeof layersFor>;
 
 /**
  * 0..1, how far an overcast sky closes the low layer into an unbroken deck:
  * the sky's overcast, unless the clouds are hidden while the light isn't.
  */
-export const deckLid = uniform(0);
-
-/**
- * 1..0, how much of the clouds is drawn: zoomed in on a satellite through
- * the telescope they're let go, as the march falls apart that magnified.
- */
-export const cloudsSeen = uniform(1);
+export const deckLid = rendererNode((renderer) => layersFor(renderer).deckLid);
 
 export const NOISE_SIZE = 64;
 export const WEATHER_SIZE = 256;

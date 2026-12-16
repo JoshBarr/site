@@ -1,3 +1,4 @@
+import { lightsFor } from "../environment";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { WorldQuery } from "../world/sources";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -39,9 +40,10 @@ import { VERTICAL_SCALE } from "../terrain/scale";
 import { TileIndex, nztmToWorld } from "../terrain/manifest";
 import { pixelAngle } from "../landmarks/common";
 import { hazeTransmittance } from "../haze";
-import { nearShadowFrustum } from "../landmarks/nearShadow";
+import { casterFrustum } from "../landmarks/nearShadow";
 import { NEAR_SHADOW_LAYER } from "../environment";
-import { vehicleSky } from "./vehicleSky";
+import { vehicleSkyFor } from "./vehicleSky";
+import { castersFor, type Casters } from "../landmarks/liveShadow";
 import { vehicleLod } from "./vehicleLod";
 import { send } from "../upload";
 import { GeometryPool, PoolPiece, viewFrustum } from "../geometryPool";
@@ -135,6 +137,7 @@ function Surfaces({ roads, merges }: { roads: Roads; merges: RampMerges }) {
   const horizon = useTerrainHorizon();
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
+  const { nearShadowLight } = lightsFor(renderer);
 
   const { pool, material, chunks } = useMemo(() => {
     const material = new MeshStandardNodeMaterial({
@@ -194,7 +197,7 @@ function Surfaces({ roads, merges }: { roads: Roads; merges: RampMerges }) {
   useFrame(() => {
     camera.getWorldPosition(eye);
     viewFrustum(camera, roadView);
-    nearShadowFrustum(roadShadow);
+    casterFrustum(nearShadowLight, roadShadow);
     let next: (typeof chunks)[number] | null = null;
     let nearest = ROAD_RANGE;
     pool.begin();
@@ -256,8 +259,8 @@ const roadView = new Frustum();
 const roadShadow = new Frustum();
 
 // Local streets and highways share mesh batches and lamp draws.
-function createFleet(capacity: number) {
-  const lod = vehicleLod(capacity);
+function createFleet(capacity: number, casters: Casters) {
+  const lod = vehicleLod(capacity, casters);
   const models = new Uint8Array(capacity);
   const bank = new Float32Array(capacity);
   const travel = new Float32Array(capacity);
@@ -696,7 +699,14 @@ function Vehicles({
     };
   }, [traffic]);
 
-  const fleet = useMemo(() => createFleet(limit + 1500), [limit]);
+  const renderer = useRenderer();
+  const vehicleSky = vehicleSkyFor(renderer);
+
+  const fleet = useMemo(
+    () => createFleet(limit + 1500, castersFor(renderer)),
+    [limit, renderer]
+  );
+
   const park = useMemo(() => waterfrontParking(index, cache), [index, cache]);
   const streets = useStreets(manifest, merges);
   const world = useContext(WorldQuery);

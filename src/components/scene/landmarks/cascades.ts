@@ -1,10 +1,5 @@
 import { Matrix4, Sphere, Vector3 } from "three/webgpu";
-import {
-  CSM,
-  nearShadowClip,
-  nearShadowLight,
-  SPLIT_CASTERS,
-} from "../environment";
+import { CSM, type lightsFor, SPLIT_CASTERS } from "../environment";
 
 /** Beyond this distance the 3D trees cast their steady wind lean only. */
 export const SWAY_RANGE = 60;
@@ -77,8 +72,6 @@ export class MovingBounds {
   }
 }
 
-export const movingBounds = new MovingBounds();
-
 // The moving layers pack their instances after the shadow fit, so a
 // request made this frame is seen by the next fit. Keep it until drawn.
 export class NearActivity {
@@ -130,29 +123,33 @@ export class NearActivity {
   }
 }
 
-export const nearActivity = new NearActivity();
+export function createCascades({
+  nearShadowClip,
+  nearShadowLight,
+}: ReturnType<typeof lightsFor>) {
+  const nearActivity = new NearActivity();
+  const movingBounds = new MovingBounds();
 
-/** A distant train or rotor shouldn't keep an unrelated map awake. */
-export function movingCaster(
-  position: Vector3,
-  radius: number,
-  live?: boolean
-) {
-  if (!CSM) return;
+  /** A distant train or rotor shouldn't keep an unrelated map awake. */
+  function movingCaster(position: Vector3, radius: number, live?: boolean) {
+    if (!CSM) return;
 
-  if (
-    !nearActivity.intersects(
-      position,
-      radius,
-      nearShadowClip.value,
-      nearShadowLight.shadow.camera.right
+    if (
+      !nearActivity.intersects(
+        position,
+        radius,
+        nearShadowClip.value,
+        nearShadowLight.shadow.camera.right
+      )
     )
-  )
-    return;
+      return;
 
-  // A coarse vehicle without a separate shadow draw can only wake the cache.
-  if (SPLIT_CASTERS && live !== undefined)
-    movingBounds.include(position, radius);
+    // A coarse vehicle without a separate shadow draw can only wake the cache.
+    if (SPLIT_CASTERS && live !== undefined)
+      movingBounds.include(position, radius);
 
-  if (!live) nearActivity.request();
+    if (!live) nearActivity.request();
+  }
+
+  return { nearActivity, movingBounds, movingCaster };
 }

@@ -1,10 +1,8 @@
+import { rendererKey } from "./rendererKey";
 import { Matrix4, Mesh, Vector3 } from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
 import {
-  liveBounds,
-  liveShadowLight,
   NEAR_SHADOW_LAYER,
-  nearShadowLight,
   shadowMode,
 } from "../../src/components/scene/environment";
 import { BuildingIndex } from "../../src/components/scene/buildings/manifest";
@@ -19,15 +17,22 @@ import {
   trackingSpan,
 } from "../../src/components/scene/landmarks/cascades";
 import {
-  beginLiveFrame,
   LiveRegion,
-  requestLiveShadow,
+  castersFor,
 } from "../../src/components/scene/landmarks/liveShadow";
 import { createTurbineObject } from "../../src/components/scene/landmarks/WindTurbines";
 import {
   E_44,
   SWT_2_3_82,
 } from "../../src/components/scene/landmarks/turbineModels";
+
+const {
+  beginLiveFrame,
+  requestLiveShadow,
+  liveShadowLight,
+  liveBounds,
+  nearShadowLight,
+} = castersFor(rendererKey());
 
 describe("cached cascades", () => {
   it("defaults to the adaptive split and preserves the comparison modes", () => {
@@ -134,7 +139,7 @@ describe("cached cascades", () => {
       true
     );
 
-    turbines.selectCasters?.();
+    turbines.selectCasters?.(nearShadowLight);
     const main = turbines.object.children[0];
     const near = turbines.object.getObjectByName("near turbines");
 

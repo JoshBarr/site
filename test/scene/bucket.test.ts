@@ -1,3 +1,4 @@
+import { rendererKey } from "./rendererKey";
 import { describe, expect, it } from "vitest";
 import {
   BUCKETS,
@@ -22,11 +23,12 @@ import {
   KEPT_MIRROR_LAYER,
   POOL_LAYER,
   REFLECTION_LAYER,
-  skyDome,
-  sunLight,
+  lightsFor,
 } from "../../src/components/scene/environment";
 
 it("keeps the same lights in the main view and its reflections", () => {
+  const { skyDome, sunLight } = lightsFor(rendererKey());
+
   for (const light of [skyDome, sunLight]) {
     for (const layer of [0, POOL_LAYER, REFLECTION_LAYER, KEPT_MIRROR_LAYER]) {
       expect(light.layers.isEnabled(layer)).toBe(true);

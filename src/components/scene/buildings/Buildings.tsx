@@ -1,3 +1,4 @@
+import { bindingsFor } from "../lighting/bindings";
 import { useTerrainHorizon } from "../terrain/horizon";
 import {
   type RefObject,
@@ -14,40 +15,33 @@ import { Box3, type Camera, Frustum, Vector3 } from "three/webgpu";
 import {
   CSM,
   MID_SHADOW_LAYER,
-  midShadowCasters,
-  midShadowLight,
-  nearShadowLight,
-  sunDirection,
+  lightsFor,
   NEAR_SHADOW_LAYER,
   REFLECTION_LAYER,
 } from "../environment";
 import { addLoadingSource, hasFirstViewLoaded, track } from "../loading";
-import {
-  castsNearShadow,
-  midShadowFrustum,
-  nearShadowFrustum,
-} from "../landmarks/nearShadow";
+import { castsNearShadow, casterFrustum } from "../landmarks/nearShadow";
 import { canMultiDraw } from "../multiDraw";
-import { MIRROR_WIDE } from "../ocean/keptMirror";
-import { useRenderer } from "../renderer";
+import { MIRROR_KEEP, MIRROR_WIDE } from "../ocean/keptMirror";
+import { isWebGPU, useRenderer } from "../renderer";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
 import { drawnAssets } from "../sceneInfo";
-import { wantLastDepth } from "../lastDepth";
+import { lastDepthFor } from "../lastDepth";
 import { precompiling } from "../pipelines";
 import { VIRTUAL } from "../vsm/receiver";
 import { createCache } from "../vsm/cache";
 import { TileIndex } from "../terrain/manifest";
 import { createLightsMaterial, PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
-import { createBuildingMaterial, windowLights, windowsLit } from "./material";
+import { createBuildingMaterial } from "./material";
 import { clearModelled, setModelled } from "./modelled";
 import { PooledBuildings, PoolRange, TileDraw } from "./pool";
 import { surroundings } from "../traffic/skyline";
 import { BuildingCache, selectTiles, tileBounds, TileObjects } from "./tiles";
 import { MidCoverage } from "./midCoverage";
 import { createBuildingViews } from "./views";
-import { nearActivity } from "../landmarks/cascades";
+import { scheduleFor } from "../stagger";
 
 interface BuildingViews {
   views: boolean;
@@ -117,11 +111,12 @@ export function Buildings({
   occupancy?: number;
 }) {
   const [index, setIndex] = useState<BuildingIndex | null>(null);
+  const { windowLights, windowsLit } = bindingsFor(useRenderer());
 
   useEffect(() => {
     windowLights.value = lights;
     windowsLit.value = occupancy;
-  }, [lights, occupancy]);
+  }, [lights, occupancy, windowLights, windowsLit]);
 
   useEffect(() => {
     track(loadBuildingIndex()).then(
@@ -200,8 +195,11 @@ function BuildingTiles({
   loadLights: boolean;
 }) {
   const camera = useThree((state) => state.camera);
+  const schedule = scheduleFor(camera);
   const world = useContext(WorldQuery);
   const renderer = useRenderer();
+  const { midShadowLight, nearShadowLight } = lightsFor(renderer);
+  const { sunDirection, windowLights } = bindingsFor(renderer);
 
   const { cache, material, lightsMaterial, pool, lightPool } = useMemo(() => {
     const material = createBuildingMaterial(index.manifest);
@@ -309,6 +307,7 @@ function BuildingTiles({
   // The sea's kept mirror (../ocean/keptMirror.ts) is wider than the view,
   // and the tiles past the view's sides are drawn into it alone.
   const wide = quality.reflections ? MIRROR_WIDE : 1;
+  const kept = quality.reflections && MIRROR_KEEP > 0 && isWebGPU(renderer);
   const beside = useRef(new Set<BuildingTile>());
 
   /** The pooled tiles shown this frame, and how far each is: nearest first. */
@@ -317,7 +316,7 @@ function BuildingTiles({
   const virtual = useRef<ReturnType<typeof createCache> | null>(null);
   useEffect(() => {
     if (!VIRTUAL || !pool) return;
-    const release = wantLastDepth();
+    const release = lastDepthFor(renderer).want();
     const cache = createCache(renderer, pool);
     virtual.current = cache;
 
@@ -331,7 +330,7 @@ function BuildingTiles({
   // The scene pipeline at priority 1 has finished uploading geometry and depth.
   useFrame(
     ({ scene }) => {
-      if (virtual.current && !precompiling())
+      if (virtual.current && !precompiling(renderer))
         virtual.current.update(
           pooled.current,
           sunDirection.value,
@@ -388,9 +387,10 @@ function BuildingTiles({
       const drawMid = midOn && (!cached || midShadowLight.shadow.needsUpdate);
       coverage?.begin();
 
-      if (drawNear || (planViews && nearOn)) nearShadowFrustum(nearFrustum);
+      if (drawNear || (planViews && nearOn))
+        casterFrustum(nearShadowLight, nearFrustum);
 
-      if (midOn) midShadowFrustum(midFrustum);
+      if (midOn) casterFrustum(midShadowLight, midFrustum);
 
       if (planViews) cache.beginViews();
 
@@ -411,7 +411,8 @@ function BuildingTiles({
           if (!plan.main.has(tile)) beside.current.add(tile);
         }
 
-        if (plan.nearChanged && !drawNear && nearOn) nearActivity.request();
+        if (plan.nearChanged && nearOn && !nearShadowLight.shadow.needsUpdate)
+          schedule.invalidate("near");
       } else {
         selectTiles(
           index,
@@ -460,6 +461,18 @@ function BuildingTiles({
 
         const seen = main && !horizon?.hidesBox(bounds, eye);
         const reflected = plan ? plan.mirror.has(tile) : quality.reflections;
+
+        // A late page can refine the reflected city while the camera is
+        // fixed. Turning past an already resident page needs no refresh.
+        if (
+          kept &&
+          plan &&
+          reflected &&
+          cache.arrived(objects) &&
+          ((mirrored && (objects.mesh || objects.range)) ||
+            (lit && (objects.lights || objects.lightRange)))
+        )
+          schedule.invalidate("picture");
 
         const near = plan
           ? plan.near.has(tile)
@@ -535,7 +548,7 @@ function BuildingTiles({
             : sum !== midSum.current
       ) {
         midSum.current = sum;
-        midShadowCasters.version++;
+        schedule.invalidate("mid");
       }
 
       for (const objects of visible.current) {

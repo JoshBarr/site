@@ -31,10 +31,9 @@ import {
 import {
   BASE_RISE,
   CloudLayerUniforms,
-  cloudLayers,
+  type CloudLayers,
   COLUMN_THRESHOLD,
   DECK_FLOOR,
-  deckLid,
   EXTINCTION,
   layerDensity,
   LayerStyle,
@@ -42,11 +41,11 @@ import {
   MID_BODY_TOP,
   MID_STYLE,
 } from "./density";
-import { cloudField } from "./cloudField";
+import { cloudPull } from "./cloudField";
 import { sunUnderCloud } from "../cloudLight";
 import { skyMarched } from "./clearSky";
-import { stagger } from "../stagger";
-import { rainDeck, rainField } from "./rainField";
+import type { RefreshSchedule } from "../stagger";
+import { rainDeck } from "./rainField";
 
 // The clouds' shadows, worked out periodically into a small map over the
 // country around the camera, rather than for every pixel lit. Each texel holds
@@ -110,7 +109,7 @@ const EROSION = 0.3;
  * deck's in it, closed as the march closes it; before that it was left out
  * (see cloudShadow in environment).
  */
-export function createCloudShadowMap(toSun) {
+export function createCloudShadowMap(toSun, cloudLayers: CloudLayers) {
   const target = new RenderTarget(MAP_SIZE, MAP_SIZE, {
     type: HalfFloatType,
     format: RGFormat,
@@ -122,7 +121,7 @@ export function createCloudShadowMap(toSun) {
   // light has faded out anyway.
   const ray = normalize(vec3(toSun.x, max(toSun.y, 0.05), toSun.z));
   // The map lies halfway up the low layer.
-  const { low, mid } = cloudLayers;
+  const { low, mid, deckLid, measuredDeck } = cloudLayers;
   const plane = low.shape.x.add(low.shape.y).mul(0.5);
   // Across the ground per metre climbed along the ray.
   const slope = ray.xz.div(ray.y);
@@ -188,7 +187,7 @@ export function createCloudShadowMap(toSun) {
 
     const present =
       layer === low
-        ? covered.or(deckLid.greaterThan(0)).or(rainField.deck.greaterThan(0))
+        ? covered.or(deckLid.greaterThan(0)).or(measuredDeck.greaterThan(0))
         : covered;
 
     If(present, () => {
@@ -205,7 +204,7 @@ export function createCloudShadowMap(toSun) {
       // Even a clear satellite cell retains 1 - pull of the deck.
       // Rain can only thicken it. Beyond optical depth 17.5 the light
       // rounds to zero in RG16F (exp(-17.5) < 2^-25).
-      const closure = deckLid.mul(cloudField.pull.oneMinus());
+      const closure = deckLid.mul(cloudPull.oneMinus());
 
       const depth = layer.shape.y
         .sub(layer.shape.x)
@@ -241,7 +240,7 @@ export function createCloudShadowMap(toSun) {
   const quad = new QuadMesh(material);
   let sinceDrawn = Infinity;
   const clearColor = new Color();
-  let cleared: WeakRef<WebGPURenderer> | undefined;
+  let cleared = false;
 
   /**
    * The map where p's ray to the sun crosses its plane, and how far past
@@ -262,6 +261,10 @@ export function createCloudShadowMap(toSun) {
   };
 
   return {
+    dispose() {
+      material.dispose();
+      target.dispose();
+    },
     sample(p) {
       const { map, past } = read(p);
       // Ground above the low cloud's base is partly or wholly over it.
@@ -290,13 +293,14 @@ export function createCloudShadowMap(toSun) {
       x: number,
       z: number,
       delta: number,
-      jump = false
+      jump: "cut" | "seek" | null,
+      schedule: RefreshSchedule
     ) {
       const clear =
         low.shape.value.z <= 0 &&
         mid.shape.value.z <= 0 &&
         deckLid.value <= 0 &&
-        rainField.deck.value <= 0;
+        measuredDeck.value <= 0;
 
       if (clear) {
         // Keep the outside-map blend centred as the camera moves.
@@ -305,7 +309,7 @@ export function createCloudShadowMap(toSun) {
           Math.round(z / TEXEL) * TEXEL
         );
 
-        if (cleared?.deref() === renderer) return;
+        if (cleared) return;
 
         // A first quad draw can be skipped during pipeline compilation.
         // Clear the target explicitly so it cannot stay black all day.
@@ -313,30 +317,35 @@ export function createCloudShadowMap(toSun) {
         const alpha = renderer.getClearAlpha();
         renderer.getClearColor(clearColor);
         renderer.setRenderTarget(target);
-        renderer.setClearColor(0xffffff, 1);
-        renderer.clearColor();
-        renderer.setClearColor(clearColor, alpha);
-        renderer.setRenderTarget(previous);
-        cleared = new WeakRef(renderer);
+
+        try {
+          renderer.setClearColor(0xffffff, 1);
+          renderer.clearColor();
+          cleared = true;
+        } finally {
+          renderer.setClearColor(clearColor, alpha);
+          renderer.setRenderTarget(previous);
+        }
+
         sinceDrawn = Infinity;
 
         return;
       }
 
-      cleared = undefined;
+      cleared = false;
       // The distant fallback or another moment's light can otherwise
       // linger across a cut while the map waits its turn.
       sinceDrawn = jump ? Infinity : sinceDrawn + delta;
 
       // It takes its turn among the frame's occasional work (../stagger.ts),
       // which is a frame coming at least, so it's asked for a frame ahead.
-      const ahead = stagger.waits ? delta : 0;
+      const ahead = schedule.waits ? delta : 0;
 
       if (sinceDrawn + ahead < REFRESH) return;
 
-      // But for the first, which the clouds can't be lit without.
-      if (sinceDrawn !== Infinity && !stagger.ask("cloudShadow")) return;
-      sinceDrawn = 0;
+      const reason = jump ?? (sinceDrawn === Infinity ? "first" : "drift");
+
+      if (!schedule.ask("cloudShadow", reason)) return;
       // On whole texels, so the shadows don't crawl as the camera moves.
       centre.value.set(
         Math.round(x / TEXEL) * TEXEL,
@@ -344,8 +353,13 @@ export function createCloudShadowMap(toSun) {
       );
       const previous = renderer.getRenderTarget();
       renderer.setRenderTarget(target);
-      quad.render(renderer);
-      renderer.setRenderTarget(previous);
+
+      try {
+        quad.render(renderer);
+        sinceDrawn = 0;
+      } finally {
+        renderer.setRenderTarget(previous);
+      }
     },
   };
 }

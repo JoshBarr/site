@@ -1,3 +1,4 @@
+import { perRenderer } from "./rendererResources";
 import {
   FloatType,
   MeshBasicNodeMaterial,
@@ -25,16 +26,31 @@ import {
 /** Points read at once, at most. */
 export const DEPTH_POINTS = 32;
 
-let depth: Texture | null = null;
+interface Readback {
+  depth: Texture | null;
+  reader: ReturnType<typeof createReader> | null;
+}
+
+const readbackFor = perRenderer<Readback>(
+  () => ({ depth: null, reader: null }),
+  (state) => {
+    state.depth = null;
+    state.reader?.dispose();
+    state.reader = null;
+  }
+);
 
 /** The depth texture the frame is drawn with, or null when there isn't one. */
-export function setSceneDepth(texture: Texture | null) {
-  depth = texture;
+export function setSceneDepth(
+  renderer: WebGPURenderer,
+  texture: Texture | null
+) {
+  readbackFor(renderer).depth = texture;
 }
 
 /** Borrow the current pass's depth for the opening reveal. */
-export function getSceneDepth() {
-  return depth;
+export function getSceneDepth(renderer: WebGPURenderer) {
+  return readbackFor(renderer).depth;
 }
 
 function createReader() {
@@ -61,10 +77,19 @@ function createReader() {
     depthBuffer: false,
   });
 
-  return { uvs, near, far, sampled, quad: new QuadMesh(material), target };
+  return {
+    uvs,
+    near,
+    far,
+    sampled,
+    quad: new QuadMesh(material),
+    target,
+    dispose() {
+      material.dispose();
+      target.dispose();
+    },
+  };
 }
-
-let reader: ReturnType<typeof createReader> | null = null;
 
 /**
  * How far in front of `camera` (along its view axis, m) the scene was drawn
@@ -76,8 +101,11 @@ export async function sceneDepthsAt(
   camera: PerspectiveCamera,
   points: { x: number; y: number }[]
 ): Promise<Float32Array | null> {
+  const state = readbackFor(renderer);
+  const { depth } = state;
+
   if (!depth || !points.length) return null;
-  reader ??= createReader();
+  const reader = (state.reader ??= createReader());
   const { uvs, near, far, sampled, quad, target } = reader;
   const n = Math.min(points.length, DEPTH_POINTS);
 
@@ -93,10 +121,16 @@ export async function sceneDepthsAt(
 
   const previous = renderer.getRenderTarget();
   renderer.setRenderTarget(target);
-  quad.render(renderer);
-  renderer.setRenderTarget(previous);
+
+  try {
+    quad.render(renderer);
+  } finally {
+    renderer.setRenderTarget(previous);
+  }
 
   const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, n, 1);
+
+  if (state.depth !== depth) return null;
   const depths = new Float32Array(n);
 
   for (let i = 0; i < n; i++) depths[i] = Number(pixels[i * 4]);

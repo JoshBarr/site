@@ -8,7 +8,7 @@ import {
   Vector3,
 } from "three/webgpu";
 import { positionLocal, positionWorld, referenceAttribute } from "three/tsl";
-import { liveShadowLight } from "../environment";
+
 import { snap } from "../landmarks/nearShadow";
 import { MovingModels } from "../models/moving";
 import { send } from "../upload";
@@ -28,7 +28,10 @@ export class FlightShadows {
   private readonly delta = new Vector3();
   private refreshing = false;
 
-  constructor(private readonly shadow: DirectionalLightShadow) {}
+  constructor(
+    private readonly shadow: DirectionalLightShadow,
+    private readonly liveShadow: DirectionalLightShadow
+  ) {}
 
   begin() {
     this.refreshing = this.shadow.needsUpdate;
@@ -40,9 +43,7 @@ export class FlightShadows {
   // Only follow a shadow if the aircraft actually cast into this map.
   offset(hex: string, position: Vector3, casts: boolean, live = false) {
     if (live)
-      return snapped(this.delta.copy(position), liveShadowLight.shadow).sub(
-        position
-      );
+      return snapped(this.delta.copy(position), this.liveShadow).sub(position);
 
     if (this.refreshing && casts) {
       // Keep the texel grid fixed on the airframe between refreshes, too.
@@ -101,8 +102,8 @@ export class FlightModels extends MovingModels {
     return true;
   }
 
-  override end() {
-    super.end();
+  override end(refresh = true) {
+    super.end(refresh);
     send(this.offsets, this.size);
   }
 }

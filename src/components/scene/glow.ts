@@ -1,3 +1,5 @@
+import { type Renderer } from "three/webgpu";
+import { perRenderer } from "./rendererResources";
 import { luminance, max, uniform, vec4 } from "three/tsl";
 import { switchedOff } from "./stats";
 import { bloom } from "three/addons/tsl/display/BloomNode.js";
@@ -29,21 +31,21 @@ const LEVELS = 3;
 const RADIUS = 0.15;
 
 /** A uniform, so it changes through dusk without rebuilding the pass. */
-const strength = uniform(0);
+const strengthFor = perRenderer(() => uniform(0));
 
 /** How strongly lights glow, 0..1. */
-export function setNightGlow(night: number) {
-  strength.value = STRENGTH * night;
+export function setNightGlow(renderer: Renderer, night: number) {
+  strengthFor(renderer).value = STRENGTH * night;
 }
 
 /**
  * The glow of `color` (the scene pass's linear HDR output), to add to it,
  * at the strength setNightGlow gives. Null by day: no pass at all.
  */
-export function nightGlow(color, night: boolean) {
+export function nightGlow(renderer: Renderer, color, night: boolean) {
   if (!night || switchedOff("bloom")) return null;
 
-  const node = bloom(color, strength, RADIUS, THRESHOLD);
+  const node = bloom(color, strengthFor(renderer), RADIUS, THRESHOLD);
 
   if (!switchedOff("bloomlevels")) {
     // SAFETY: BloomNode blurs and sizes its levels up to _nMips

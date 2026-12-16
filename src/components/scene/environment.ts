@@ -1,8 +1,11 @@
+import { perRenderer, rendererNode } from "./rendererResources";
+import { bindingsFor } from "./lighting/bindings";
 import {
   Color,
   DirectionalLight,
   HemisphereLight,
   LightProbe,
+  type Light,
   Matrix4,
   RedFormat,
   type RenderTarget,
@@ -27,25 +30,33 @@ import { GROUND_BOUNCE, REFERENCE_SUN } from "./lighting/daylight";
 import { canMultiDraw } from "./multiDraw";
 import { switchedOff } from "./stats";
 import { FULL } from "./vsm/pages";
-import { atlas, VIRTUAL } from "./vsm/receiver";
+import { atlasFor, VIRTUAL } from "./vsm/receiver";
+import { layersFor } from "./clouds/density";
 import { createCloudShadowMap } from "./clouds/shadow";
 
-// Scene-wide lighting state, shared by materials that shade themselves
-// (water, sky and clouds). See ./lighting/apply.ts for the main scene.
+// Shared shader expressions resolve the light of the renderer building them.
+// CPU readers and writers use bindingsFor(renderer) directly.
 
 /**
  * Unit vector toward the sun (x east, y up, z south), and its light, 1 for
  * the full sun. While the sun's down they're the moon's: what the scene's
  * lit by, whichever it is (see `moonlit`).
  */
-export const sunDirection = uniform(new Vector3(0, 1, 0));
-export const sunIntensity = uniform(1);
+export const sunDirection = rendererNode(
+  (renderer) => bindingsFor(renderer).sunDirection
+);
+
+export const sunIntensity = rendererNode(
+  (renderer) => bindingsFor(renderer).sunIntensity
+);
 
 /**
  * 1 while the light in sunDirection is the moon's, 0 while it's the sun's:
  * no sun's disc drawn there, and a fainter glow around it in the haze.
  */
-export const moonlit = uniform(0);
+export const moonlit = rendererNode(
+  (renderer) => bindingsFor(renderer).moonlit
+);
 
 /** Sky colour at the horizon and overhead. Also the fog colour. */
 export const skyHorizon = uniform(new Color("#3a3a3a"));
@@ -57,7 +68,9 @@ export const skyZenith = uniform(new Color("#0a0a0a"));
  * hang over the night like a grey fog. The moon lights them back up some, and
  * the city's glow in them is added on top.
  */
-export const skyBrightness = uniform(1);
+export const skyBrightness = rendererNode(
+  (renderer) => bindingsFor(renderer).skyBrightness
+);
 
 const NIGHT_SKY = 0.2;
 
@@ -83,7 +96,9 @@ export const seaLevel = uniform(0);
  * 0..1: how close to a full grey lid the sky is. Closes the low cloud into a
  * deck and dims the sun.
  */
-export const overcast = uniform(0);
+export const overcast = rendererNode(
+  (renderer) => bindingsFor(renderer).overcast
+);
 
 /** Overcast amount for a cloud cover fraction: full cover reads as a lid. */
 export function overcastFor(cloudCover: number) {
@@ -99,7 +114,9 @@ const CLEAR_SKY = 0.25;
  * Diffuse irradiance on level ground. This is the upward value of the
  * probe, also used by level surfaces that shade themselves.
  */
-export const skylight = uniform(CLEAR_SKY);
+export const skylight = rendererNode(
+  (renderer) => bindingsFor(renderer).skylight
+);
 
 /**
  * At night, what the eye makes of starlight, the city's light off the cloud
@@ -126,17 +143,6 @@ export function skylightFor(
   );
 }
 
-// Use one stable light across the main view and its reflections, including
-// at night and under a closed deck. ?off=directionalsky restores the old
-// hemisphere for comparison without adding a second source of diffuse light.
-export const skyDome =
-  typeof location !== "undefined" && switchedOff("directionalsky")
-    ? new HemisphereLight(
-        new Color(1, 1, 1),
-        new Color().setScalar(GROUND_BOUNCE)
-      )
-    : new LightProbe();
-
 /**
  * Objects on this layer are seen only by the water's reflection camera, which
  * sees nothing else (bar the sky). Lets reflections use cheaper stand-ins.
@@ -145,9 +151,6 @@ export const REFLECTION_LAYER = 1;
 
 /** The shadow-casting stand-in for the terrain, seen only by shadow cameras. */
 export const SHADOW_LAYER = 2;
-
-/** Bumped when shadow casters change, so the shadow map can re-render. */
-export const shadowCasters = { version: 0 };
 
 /**
  * Small casters (towers, turbines) are too fine for the sun's map; they go on
@@ -195,9 +198,6 @@ export const LIVE_SHADOWS = CSM || mode === "live";
 
 export const LIVE_SHADOW_LAYER = 7;
 
-/** Bumped when what casts into the mid shadow map changes. */
-export const midShadowCasters = { version: 0 };
-
 /**
  * Terrain, near and mid shadow resolution, half on touch screens. Set here, before three
  * first builds the maps, and never changed: three resizes a map by destroying
@@ -238,27 +238,6 @@ function slimMap<T extends object>(node: T) {
   return node;
 }
 
-/** The sun. Created here so its shadow can be shared (see sunShadow). */
-export const sunLight = new DirectionalLight();
-
-// Three shares a lights node across the scene's cameras. Changing its
-// light set inside a reflection made later draws in the main pass rebuild
-// their pipelines every frame, keeping the Bucket Fountain view loading.
-for (const light of [skyDome, sunLight]) {
-  light.layers.enable(REFLECTION_LAYER);
-  light.layers.enable(KEPT_MIRROR_LAYER);
-  light.layers.enable(POOL_LAYER);
-}
-
-sunLight.shadow.mapSize.setScalar(SHADOW_MAP_SIZE);
-
-/**
- * The sun's shadow factor (1 lit, 0 shadowed). Lit materials get it through
- * the light; self-shaded ones like the water sample it directly. One node, so
- * one shadow map, rendered once.
- */
-const sunShadow = slimMap(shadow(sunLight, sunLight.shadow));
-
 /**
  * Filters a light's shadow with one hardware-filtered tap (the depth compare
  * samples bilinearly), not three's default five: the same edges in
@@ -274,8 +253,6 @@ function filterOnce(light: DirectionalLight) {
 
   lightShadow.filterNode = BasicShadowFilter;
 }
-
-filterOnce(sunLight);
 
 /**
  * A map that stands in for the sun, never added to the scene, so it lights
@@ -293,127 +270,210 @@ function standIn(layer: number, size = SHADOW_MAP_SIZE) {
   return light;
 }
 
-/** Casts the near shadow map: fine, following the view, everything in it. */
-export const nearShadowLight = standIn(NEAR_SHADOW_LAYER);
+const suns = new WeakSet<Light>();
 
-/** The near map's shadow factor (1 lit, 0 shadowed). */
-const nearShadow = slimMap(shadow(nearShadowLight, nearShadowLight.shadow));
+export function isSun(light: Light) {
+  return suns.has(light);
+}
 
-/**
- * Casts the mid shadow map: the buildings alone, over what's in view out to
- * several kilometres, coarser and re-rendered only as they or its fit
- * change (see ./landmarks/nearShadow.ts).
- */
-export const midShadowLight = standIn(MID_SHADOW_LAYER);
+export const lightsFor = perRenderer(
+  (renderer) => {
+    const { sunDirection, sunIntensity } = bindingsFor(renderer);
 
-/** The mid map's shadow factor. */
-const midShadow = slimMap(shadow(midShadowLight, midShadowLight.shadow));
+    // Use one stable light across the main view and its reflections, including
+    // at night and under a closed deck. ?off=directionalsky restores the old
+    // hemisphere for comparison without adding a second source of diffuse light.
+    const skyDome =
+      typeof location !== "undefined" && switchedOff("directionalsky")
+        ? new HemisphereLight(
+            new Color(1, 1, 1),
+            new Color().setScalar(GROUND_BOUNCE)
+          )
+        : new LightProbe();
 
-/**
- * World to the near map's clip space, as last fitted: where a surface is in
- * its square (−1 to 1 across). Identity until it's fitted, which puts
- * everything outside it.
- */
-export const nearShadowClip = uniform(new Matrix4());
+    /** The sun. Created here so its shadow can be shared (see sunShadow). */
+    const sunLight = new DirectionalLight();
 
-// SAFETY: shadow() makes a float node, the light's shadow factor; it's typed
-// as a ShadowNode, which TSL's operators don't take.
-const nearFactor = float(nearShadow as any);
+    // Three shares a lights node across the scene's cameras. Changing its
+    // light set inside a reflection made later draws in the main pass rebuild
+    // their pipelines every frame, keeping the Bucket Fountain view loading.
+    for (const light of [skyDome, sunLight]) {
+      light.layers.enable(REFLECTION_LAYER);
+      light.layers.enable(KEPT_MIRROR_LAYER);
+      light.layers.enable(POOL_LAYER);
+    }
 
-// SAFETY: as nearFactor.
-const midFactor = float(midShadow as any);
+    sunLight.shadow.mapSize.setScalar(SHADOW_MAP_SIZE);
 
-/** Centre and half-width of the live square in near-map clip coordinates.
- * Zero width means no live casters this frame. Both lights share a basis. */
-export const liveBounds = uniform(new Vector3());
-export const liveShadowLight = standIn(LIVE_SHADOW_LAYER, SHADOW_MAP_SIZE / 4);
+    /**
+     * The sun's shadow factor (1 lit, 0 shadowed). Lit materials get it through
+     * the light; self-shaded ones like the water sample it directly. One node, so
+     * one shadow map, rendered once.
+     */
+    const sunShadow = slimMap(shadow(sunLight, sunLight.shadow));
 
-liveShadowLight.shadow.needsUpdate = false;
+    filterOnce(sunLight);
+    suns.add(sunLight);
+    const atlas = VIRTUAL ? atlasFor(renderer) : null;
 
-const liveShadow = slimMap(shadow(liveShadowLight, liveShadowLight.shadow));
+    /** Casts the near shadow map: fine, following the view, everything in it. */
+    const nearShadowLight = standIn(NEAR_SHADOW_LAYER);
 
-// SAFETY: as nearFactor.
-const liveFactor = float(liveShadow as any);
+    /** The near map's shadow factor (1 lit, 0 shadowed). */
+    const nearShadow = slimMap(shadow(nearShadowLight, nearShadowLight.shadow));
 
-/** How far in from the near square's edge the mid map takes over, of half. */
-const HANDOVER = 0.08;
+    /**
+     * Casts the mid shadow map: the buildings alone, over what's in view out to
+     * several kilometres, coarser and re-rendered only as they or its fit
+     * change (see ./landmarks/nearShadow.ts).
+     */
+    const midShadowLight = standIn(MID_SHADOW_LAYER);
 
-/**
- * The near map inside its square and the mid map outside it, handed over
- * across a band at its edge so the line between them doesn't show. Both
- * maps hold the buildings, so multiplied they'd darken the near square with
- * the mid map's coarse edges; branched, a surface looks up only the one
- * (both in the band).
- */
-const localShadow = Fn((builder) => {
-  if (FULL && atlas && canMultiDraw(builder.renderer)) return atlas.sample;
+    /** The mid map's shadow factor. */
+    const midShadow = slimMap(shadow(midShadowLight, midShadowLight.shadow));
 
-  const projected = nearShadowClip.mul(vec4(positionWorld, 1)).xy;
-  const across = CSM ? projected.toVar() : projected;
-  const edge = max(abs(across.x), abs(across.y));
-  const near = float(1).sub(smoothstep(1 - HANDOVER, 1, edge));
-  const lit = float(1).toVar();
+    /**
+     * World to the near map's clip space, as last fitted: where a surface is in
+     * its square (−1 to 1 across). Identity until it's fitted, which puts
+     * everything outside it.
+     */
+    const nearShadowClip = uniform(new Matrix4());
 
-  If(near.greaterThan(0), () => {
-    lit.assign(nearFactor);
-  });
+    // SAFETY: shadow() makes a float node, the light's shadow factor; it's typed
+    // as a ShadowNode, which TSL's operators don't take.
+    const nearFactor = float(nearShadow as any);
 
-  // In the prototype only non-building casters remain in the near map.
-  // Fall back to the usual handover if the renderer cannot pool buildings.
-  if (atlas && canMultiDraw(builder.renderer)) return lit.mul(atlas.sample);
+    // SAFETY: as nearFactor.
+    const midFactor = float(midShadow as any);
 
-  If(near.lessThan(1), () => {
-    lit.assign(mix(midFactor, lit, near));
-  });
+    /** Centre and half-width of the live square in near-map clip coordinates.
+     * Zero width means no live casters this frame. Both lights share a basis. */
+    const liveBounds = uniform(new Vector3());
+    const liveShadowLight = standIn(LIVE_SHADOW_LAYER, SHADOW_MAP_SIZE / 4);
 
-  if (LIVE_SHADOWS) {
-    // Skip the per-pixel bounds test entirely when the live map is empty.
-    If(liveBounds.z.greaterThan(0), () => {
-      const d = abs(across.sub(liveBounds.xy));
-      const inside = max(d.x, d.y).lessThan(liveBounds.z);
-      // For a small group, test its bounds independently of the static
-      // texture result. Waiting on that lookup stalls even pixels outside.
-      If(
-        CSM && !SPLIT_CASTERS ? inside.and(lit.greaterThan(0)) : inside,
-        () => {
-          lit.mulAssign(liveFactor);
-        }
-      );
-    });
-  }
+    liveShadowLight.shadow.needsUpdate = false;
 
-  return lit;
-})();
+    const liveShadow = slimMap(shadow(liveShadowLight, liveShadowLight.shadow));
 
-/**
- * The sun let through the clouds at a surface (1 clear, 0 shadowed). With
- * the light under cloud worked out (./cloudLight.ts) that's the map, deck
- * and all: under one there's no sun, and the even light it passes is the
- * sky's. Before, under an overcast deck the dimmed sun stood in for that
- * even light, so the shadows faded out as the deck closed.
- */
-export const cloudShadowMap = createCloudShadowMap(sunDirection);
+    // SAFETY: as nearFactor.
+    const liveFactor = float(liveShadow as any);
 
-const cloudShadow = cloudShadowMap.sample(positionWorld);
+    /** How far in from the near square's edge the mid map takes over, of half. */
+    const HANDOVER = 0.08;
 
-/**
- * The sun at a surface, every shadow on it: the terrain's (the sun's own
- * map), the buildings' and the small things' (near or mid), the clouds'.
- * Lit materials get it through the light; self-shaded ones (the water)
- * multiply it in themselves.
- */
-// A closed deck already blocks all direct light. Test the actual sample
-// so gaps, high ground and the map's edge still get the full shadow test.
-export const sunlit = Fn(() => {
-  // The bias uses the geometric normal. On flat-shaded water that needs
-  // screen derivatives, so compute it before neighbouring pixels diverge.
-  normalWorld.toStack();
+    /**
+     * The near map inside its square and the mid map outside it, handed over
+     * across a band at its edge so the line between them doesn't show. Both
+     * maps hold the buildings, so multiplied they'd darken the near square with
+     * the mid map's coarse edges; branched, a surface looks up only the one
+     * (both in the band).
+     */
+    const localShadow = Fn((builder) => {
+      if (FULL && atlas && canMultiDraw(builder.renderer)) return atlas.sample;
 
-  // SAFETY: as above.
-  const ground = float(sunShadow as any).mul(localShadow);
+      const projected = nearShadowClip.mul(vec4(positionWorld, 1)).xy;
+      const across = CSM ? projected.toVar() : projected;
+      const edge = max(abs(across.x), abs(across.y));
+      const near = float(1).sub(smoothstep(1 - HANDOVER, 1, edge));
+      const lit = float(1).toVar();
 
-  return cloudShadow.greaterThan(0).select(ground.mul(cloudShadow), 0);
-})();
+      If(near.greaterThan(0), () => {
+        lit.assign(nearFactor);
+      });
+
+      // In the prototype only non-building casters remain in the near map.
+      // Fall back to the usual handover if the renderer cannot pool buildings.
+      if (atlas && canMultiDraw(builder.renderer)) return lit.mul(atlas.sample);
+
+      If(near.lessThan(1), () => {
+        lit.assign(mix(midFactor, lit, near));
+      });
+
+      if (LIVE_SHADOWS) {
+        // Skip the per-pixel bounds test entirely when the live map is empty.
+        If(liveBounds.z.greaterThan(0), () => {
+          const d = abs(across.sub(liveBounds.xy));
+          const inside = max(d.x, d.y).lessThan(liveBounds.z);
+          // For a small group, test its bounds independently of the static
+          // texture result. Waiting on that lookup stalls even pixels outside.
+          If(
+            CSM && !SPLIT_CASTERS ? inside.and(lit.greaterThan(0)) : inside,
+            () => {
+              lit.mulAssign(liveFactor);
+            }
+          );
+        });
+      }
+
+      return lit;
+    })();
+
+    /**
+     * The sun let through the clouds at a surface (1 clear, 0 shadowed). With
+     * the light under cloud worked out (./cloudLight.ts) that's the map, deck
+     * and all: under one there's no sun, and the even light it passes is the
+     * sky's. Before, under an overcast deck the dimmed sun stood in for that
+     * even light, so the shadows faded out as the deck closed.
+     */
+    const cloudShadowMap = createCloudShadowMap(
+      sunDirection,
+      layersFor(renderer)
+    );
+
+    const cloudShadow = cloudShadowMap.sample(positionWorld);
+
+    /**
+     * The sun at a surface, every shadow on it: the terrain's (the sun's own
+     * map), the buildings' and the small things' (near or mid), the clouds'.
+     * Lit materials get it through the light; self-shaded ones (the water)
+     * multiply it in themselves.
+     */
+    // A closed deck already blocks all direct light. Test the actual sample
+    // so gaps, high ground and the map's edge still get the full shadow test.
+    const sunlit = Fn(() => {
+      // The bias uses the geometric normal. On flat-shaded water that needs
+      // screen derivatives, so compute it before neighbouring pixels diverge.
+      normalWorld.toStack();
+
+      // SAFETY: as above.
+      const ground = float(sunShadow as any).mul(localShadow);
+
+      return cloudShadow.greaterThan(0).select(ground.mul(cloudShadow), 0);
+    })();
+
+    // When both lights are below the horizon, the direct light is zero.
+    // Keep the water's separate use of sunlit intact. It also dims reflections.
+    sunLight.shadow.shadowNode = sunIntensity.greaterThan(0).select(sunlit, 1);
+
+    return {
+      sunLight,
+      skyDome,
+      nearShadowLight,
+      midShadowLight,
+      liveShadowLight,
+      liveBounds,
+      nearShadowClip,
+      cloudShadowMap,
+      sunlit,
+      dispose() {
+        cloudShadowMap.dispose();
+
+        for (const node of [sunShadow, nearShadow, midShadow, liveShadow])
+          node.dispose();
+      },
+    };
+  },
+  (lights) => lights.dispose()
+);
+
+export const sunlit = rendererNode((renderer) => lightsFor(renderer).sunlit);
+
+export const cloudShadowMap = {
+  sample: (p) =>
+    rendererNode((renderer) => lightsFor(renderer).cloudShadowMap.sample(p)),
+  sampleMid: (p) =>
+    rendererNode((renderer) => lightsFor(renderer).cloudShadowMap.sampleMid(p)),
+};
 
 /**
  * Radiance of a level white Lambertian surface. The direct light is in
@@ -426,7 +486,3 @@ export const levelLambert = sunIntensity
   .mul(sunlit)
   .add(skylight)
   .div(Math.PI);
-
-// When both lights are below the horizon, the direct light is zero.
-// Keep the water's separate use of sunlit intact. It also dims reflections.
-sunLight.shadow.shadowNode = sunIntensity.greaterThan(0).select(sunlit, 1);

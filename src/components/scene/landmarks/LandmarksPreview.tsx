@@ -1,3 +1,4 @@
+import { PreviewResources } from "../renderer";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useThree } from "@react-three/fiber";
 import { CameraControls } from "@react-three/drei";
@@ -334,6 +335,7 @@ export const LandmarksPreview: React.FC = () => {
       // As the scene: after R3F has put in its default, ACES.
       onCreated={({ gl }) => applyToneMapping(gl)}
     >
+      <PreviewResources />
       <Lighting night={settings.night} sun={settings.sun} />
       <Ground night={settings.night} />
       <Assets settings={settings} />

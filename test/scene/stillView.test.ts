@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PerspectiveCamera } from "three/webgpu";
-import { stagger } from "../../src/components/scene/stagger";
+import { scheduleFor } from "../../src/components/scene/stagger";
 import { createStillView } from "../../src/components/scene/stillView";
 
 // What's made for a view kept while the camera's still, a few frames at most.
@@ -62,6 +62,7 @@ describe("a still view", () => {
     const eye = camera();
     const views = [0, 1, 2].map((turn) => createStillView(eye, 4, turn));
     const when: number[][] = [[], [], []];
+    const stagger = scheduleFor(eye);
     const release = stagger.drive();
 
     try {

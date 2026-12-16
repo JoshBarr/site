@@ -45,7 +45,7 @@ Start with independent changes against the same scene. Keep the capture set, sha
 | Frame    | Extract scene construction and frame execution from the cloud component. Make render, depth retention and AO a single ordered operation.                                  | Same R3F priority, precompile behaviour, preview canvas, map, rain, clear sky, night, reveal and fallback branches.                                                              |
 | Lighting | Compute the physical daylight inputs, calibrated daylight response and selected scene light in testable functions. Publish one coherent result to the existing consumers. | Same twilight thresholds, solar and lunar directions, hemisphere intensity, under-cloud values, reflected sky and final stop-down.                                               |
 
-The renderer consumes lighting through the existing published nodes during this stage. Keep the `meterSky` and `stopDown` imports stable. The scene and cloud preview now both mount [SceneFrame](../../src/components/scene/frame/FrameRenderer.tsx). Pass-specific LOD decisions stay out of the global lighting calculation.
+The scene and cloud preview both mount [SceneFrame](../../src/components/scene/frame/FrameRenderer.tsx). Pass-specific LOD decisions stay out of the global lighting calculation.
 
 ## Second implementation
 
@@ -70,6 +70,14 @@ The renderer consumes lighting through the existing published nodes during this 
 ## Vehicles and infrastructure
 
 [Vehicle and infrastructure selection](assets.md#vehicles-and-infrastructure) now covers road traffic, street lamps, towers, power and railway wires, and fences. Use **Auto** and **Compare** on a vehicle in `/models` to inspect the same cutoffs as the scene.
+
+## Shadow and reflection scheduling
+
+The main camera now owns the [refresh schedule](frame.md#scheduling-shadows-and-reflections) across graph changes. It coordinates the three cached sun maps, cloud shadow and kept reflection. A late building page can refresh the reflected city before the picture expires.
+
+## Renderer ownership
+
+Each canvas keeps [its own depth, shadow maps, weather and post-processing state](frame.md#ownership-and-lifetime). Shared materials resolve their [lighting inputs](lighting.md#where-to-change-things) from the renderer building the shader. The [two-renderer probe](../../scripts/shots/renderers.mjs) checks GPU values before and after releasing one canvas.
 
 ## What would justify more machinery?
 

@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { createStagger, Job } from "../../src/components/scene/stagger";
+import { PerspectiveCamera } from "three/webgpu";
+import {
+  createStagger,
+  Job,
+  scheduleFor,
+} from "../../src/components/scene/stagger";
+
+const routine = {
+  near: "activity",
+  picture: "age",
+  mid: "fit",
+  far: "sun",
+  cloudShadow: "drift",
+} as const;
 
 // The frame's occasional work, one job let through a frame.
 
@@ -23,7 +36,7 @@ function run(
     const now: Job[] = [];
 
     for (const job of waiting) {
-      if (stagger.ask(job)) now.push(job);
+      if (stagger.ask(job, routine[job])) now.push(job);
     }
 
     for (const job of now) waiting.delete(job);
@@ -43,6 +56,74 @@ function driven() {
 }
 
 describe("the frame's staggered work", () => {
+  it("isolates camera queues, keeps one across graph replacements and clears it on release", () => {
+    const eye = new PerspectiveCamera();
+    const schedule = scheduleFor(eye);
+    const preview = scheduleFor(eye.clone());
+    const release = schedule.drive();
+    schedule.begin();
+    schedule.invalidate("mid");
+    expect(schedule.ask("mid", "casters")).toBe(false);
+    expect(preview.dirty("mid")).toBe(false);
+    expect(preview.ask("mid", "casters")).toBe(true);
+    const next = scheduleFor(eye);
+    next.begin();
+    expect(next.going).toBe("mid");
+    expect(next.ask("mid", "casters")).toBe(true);
+    next.invalidate("near");
+    release();
+    expect(next.dirty("near")).toBe(false);
+    expect(next.going).toBeNull();
+    expect(next.inspect().frame).toBe(0);
+  });
+
+  it("holds invalidations through cooldowns and coalesces them into the latest fit", () => {
+    const schedule = driven();
+    schedule.begin();
+    schedule.invalidate("mid");
+    schedule.begin();
+    expect(schedule.busy).toBe(false);
+    expect(schedule.dirty("mid")).toBe(true);
+    expect(schedule.ask("mid", "casters")).toBe(false);
+    schedule.invalidate("mid");
+    schedule.begin();
+    expect(schedule.ask("mid", "fit")).toBe(true);
+    expect(schedule.dirty("mid")).toBe(false);
+    const snapshot = schedule.inspect();
+    expect(snapshot.jobs.mid).toMatchObject({
+      last: 3,
+      reason: "fit",
+      counts: { fit: 1 },
+      pending: null,
+    });
+    schedule.invalidate("mid");
+    expect(snapshot.jobs.mid.dirty).toBe(false);
+    expect(schedule.dirty("mid")).toBe(true);
+  });
+
+  it("admits incompatible pictures immediately without stealing another job's reservation", () => {
+    const schedule = driven();
+    schedule.begin();
+    expect(schedule.ask("near", "first")).toBe(true);
+    expect(schedule.ask("mid", "first")).toBe(true);
+    expect(schedule.ask("far", "sun")).toBe(false);
+    schedule.begin();
+    schedule.invalidate("picture");
+    expect(schedule.ask("picture", "buildings")).toBe(false);
+    expect(schedule.ask("picture", "size")).toBe(true);
+    expect(schedule.ask("near", "cut")).toBe(true);
+    expect(schedule.ask("cloudShadow", "seek")).toBe(true);
+    expect(schedule.ask("far", "sun")).toBe(true);
+    expect(schedule.dirty("picture")).toBe(false);
+    schedule.begin();
+    expect(schedule.going).toBeNull();
+    expect(schedule.ask("picture", "lens")).toBe(true);
+    expect(schedule.inspect().jobs.picture.counts).toEqual({
+      size: 1,
+      lens: 1,
+    });
+  });
+
   it("lets a job through the frame after it asks", () => {
     const ran = run(driven(), 4, (frame) => (frame === 0 ? ["near"] : []));
 
@@ -72,11 +153,11 @@ describe("the frame's staggered work", () => {
 
     stagger.begin();
     expect(stagger.busy).toBe(false);
-    stagger.ask("mid");
+    stagger.ask("mid", "casters");
 
     stagger.begin();
     expect(stagger.busy).toBe(true);
-    expect(stagger.ask("mid")).toBe(true);
+    expect(stagger.ask("mid", "casters")).toBe(true);
     expect(stagger.busy).toBe(true);
 
     stagger.begin();
@@ -87,32 +168,32 @@ describe("the frame's staggered work", () => {
     const stagger = driven();
 
     stagger.begin();
-    stagger.ask("picture");
+    stagger.ask("picture", "age");
     // Let through here, and no longer wanted.
     stagger.begin();
     stagger.begin();
-    stagger.ask("picture");
-    stagger.ask("near");
+    stagger.ask("picture", "age");
+    stagger.ask("near", "fit");
     stagger.begin();
 
     // It waits again with the rest, no further ahead for having asked.
-    expect(stagger.ask("picture")).toBe(false);
-    expect(stagger.ask("near")).toBe(true);
+    expect(stagger.ask("picture", "age")).toBe(false);
+    expect(stagger.ask("near", "fit")).toBe(true);
   });
 
   it("lets everything through with no frame loop driving it", () => {
     const stagger = createStagger({ on: true });
 
-    expect(stagger.ask("near")).toBe(true);
-    expect(stagger.ask("mid")).toBe(true);
+    expect(stagger.ask("near", "fit")).toBe(true);
+    expect(stagger.ask("mid", "casters")).toBe(true);
     expect(stagger.waits).toBe(false);
 
     const release = stagger.drive();
 
     expect(stagger.waits).toBe(true);
-    expect(stagger.ask("near")).toBe(false);
+    expect(stagger.ask("near", "fit")).toBe(false);
     release();
-    expect(stagger.ask("near")).toBe(true);
+    expect(stagger.ask("near", "fit")).toBe(true);
   });
 
   it("lets everything through switched off, and gives no turns", () => {
@@ -121,8 +202,8 @@ describe("the frame's staggered work", () => {
     stagger.drive();
     stagger.begin();
 
-    expect(stagger.ask("near")).toBe(true);
-    expect(stagger.ask("far")).toBe(true);
+    expect(stagger.ask("near", "fit")).toBe(true);
+    expect(stagger.ask("far", "sun")).toBe(true);
     expect(stagger.turn(4, 1)).toBe(false);
   });
 

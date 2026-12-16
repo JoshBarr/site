@@ -1,3 +1,4 @@
+import { perRenderer } from "../rendererResources";
 import {
   AddEquation,
   Camera,
@@ -108,13 +109,13 @@ const RUSH = 8;
 /** Faster than this, m/s, the camera jumped: no wind from that. */
 const JUMP = 3000;
 
-/** 1 with water on the glass, 0 dry: the composite skips dry glass. */
-const wet = uniform(0);
-
-/** The frame's width over its height. */
-const aspect = uniform(1);
-
 function createField() {
+  /** 1 with water on the glass, 0 dry: the composite skips dry glass. */
+  const wet = uniform(0);
+
+  /** The frame's width over its height. */
+  const aspect = uniform(1);
+
   const target = new RenderTarget(1, 1, {
     type: HalfFloatType,
     depthBuffer: false,
@@ -219,11 +220,27 @@ function createField() {
   const mesh = new Mesh(geometry, material);
   mesh.frustumCulled = false;
   const scene = new Scene();
-  const threads = createThreads(quad, material);
+  const threads = createThreads(quad, material, aspect);
   scene.add(mesh, threads.mesh);
 
   return {
     target,
+    wet,
+    aspect,
+    water: createLensWater(),
+    lastAt: new Vector3(),
+    placed: false,
+    dispose() {
+      target.dispose();
+      material.dispose();
+      geometry.dispose();
+      place.dispose();
+      sweep.dispose();
+      threads.mesh.material.dispose();
+      threads.geometry.dispose();
+      threads.ends.dispose();
+      threads.radii.dispose();
+    },
     place,
     sweep,
     places,
@@ -241,7 +258,11 @@ function createField() {
  * its ends, so the pieces meet without a bulge where they join. Blended
  * as `like` blends.
  */
-function createThreads(quad: PlaneGeometry, like: MeshBasicNodeMaterial) {
+function createThreads(
+  quad: PlaneGeometry,
+  like: MeshBasicNodeMaterial,
+  aspect
+) {
   // Its ends (x0, y0 the older, x1, y1) and its radius.
   const endData = new Float32Array(THREADS * 4);
   const radiusData = new Float32Array(THREADS);
@@ -311,8 +332,7 @@ function createThreads(quad: PlaneGeometry, like: MeshBasicNodeMaterial) {
   return { mesh, geometry, ends, radii, endData, radiusData };
 }
 
-let field: ReturnType<typeof createField> | null = null;
-const water = createLensWater();
+const fieldFor = perRenderer(createField, (field) => field.dispose());
 
 const drop: DrawnDrop = {
   x: 0,
@@ -326,17 +346,15 @@ const drop: DrawnDrop = {
 
 const piece: DrawnThread = { x0: 0, y0: 0, x1: 0, y1: 0, radius: 0 };
 
-const getField = () => (field ??= createField());
-
 /**
  * The finished `frame`, seen through the water on the lens. `view` gives
  * the frame's colour at a screen uv, near enough, for what the drops bend
  * into view.
  */
-export function wetLens(frame, view: (uv) => any) {
+export function wetLens(renderer: WebGPURenderer, frame, view: (uv) => any) {
   if (switchedOff("wetlens")) return frame;
 
-  const { target } = getField();
+  const { target, wet, aspect } = fieldFor(renderer);
 
   return Fn(() => {
     const color = frame.rgb.toVar();
@@ -398,8 +416,7 @@ const down = new Vector3();
 const air = new Vector3();
 const rainAt = new Vector3();
 const rush = new Vector3();
-const lastAt = new Vector3();
-let placed = false;
+
 const clearColor = new Color();
 
 /**
@@ -415,7 +432,8 @@ export function updateWetLens(
   delta: number,
   held = false
 ) {
-  const f = getField();
+  const f = fieldFor(renderer);
+  const { wet, aspect, lastAt, water } = f;
 
   renderer.getSize(size);
   const width = Math.max(Math.round(size.x * FIELD_SCALE), 1);
@@ -432,7 +450,7 @@ export function updateWetLens(
   down.set(0, -1, 0).applyQuaternion(turned);
 
   // The camera's own speed, as wind, eased off.
-  if (placed && delta > 0) {
+  if (f.placed && delta > 0) {
     rush.copy(camera.position).sub(lastAt).divideScalar(delta);
     const speed = rush.length();
 
@@ -443,7 +461,7 @@ export function updateWetLens(
   }
 
   lastAt.copy(camera.position);
-  placed = true;
+  f.placed = true;
 
   if (switchedOff("lensrush")) rush.set(0, 0, 0);
 
@@ -528,15 +546,20 @@ export function updateWetLens(
   renderer.getClearColor(clearColor);
   const clearAlpha = renderer.getClearAlpha();
   renderer.setRenderTarget(f.target);
-  renderer.setClearColor(0x000000, 0);
-  renderer.clear();
-  renderer.render(f.scene, f.camera);
-  renderer.setRenderTarget(previous);
-  renderer.setClearColor(clearColor, clearAlpha);
+
+  try {
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear();
+    renderer.render(f.scene, f.camera);
+  } finally {
+    renderer.setRenderTarget(previous);
+    renderer.setClearColor(clearColor, clearAlpha);
+  }
 }
 
 /** Wipes the lens dry. */
-export function dryLens() {
+export function dryLens(renderer: WebGPURenderer) {
+  const { wet, water } = fieldFor(renderer);
   water.clear();
   wet.value = 0;
 }

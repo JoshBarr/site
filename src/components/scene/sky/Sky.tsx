@@ -1,3 +1,5 @@
+import { bindingsFor } from "../lighting/bindings";
+import { useRenderer } from "../renderer";
 import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Matrix3 } from "three/webgpu";
@@ -6,13 +8,12 @@ import { equatorial, planets, PLANETS, skyRotation } from "./ephemeris";
 import {
   createSkyGroup,
   createSkySprites,
-  limitingMagnitude,
   limitingMagnitudeFor,
   SKY_PRIORITY,
 } from "./skySprites";
 import { STARS } from "./stars";
 import { Satellites } from "./Satellites";
-import { hideMoon, useMoon } from "./moon";
+import { useMoon } from "./moon";
 import { switchedOff } from "../stats";
 import { sunDirection, sunPosition } from "../sun";
 
@@ -64,15 +65,15 @@ export function Sky({
   /** 0 by day to 1 at night: the Moon brightens with it. */
   night: number;
 }) {
+  const { limitingMagnitude } = bindingsFor(useRenderer());
   const { group, points } = useStars();
   const sun = useMemo(() => sunDirection(sunPosition(time)), [time]);
 
   useMoon(sun, night);
-  useEffect(() => hideMoon, []);
 
   useEffect(() => {
     limitingMagnitude.value = limitingMagnitudeFor(sunAltitude);
-  }, [sunAltitude]);
+  }, [sunAltitude, limitingMagnitude]);
 
   // The planets creep along: placed again as the scene's clock ticks.
   useEffect(() => {

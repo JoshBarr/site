@@ -24,7 +24,8 @@ import {
   NEAR_SHADOW_LAYER,
   POOL_LAYER,
 } from "../environment";
-import { castsLive } from "../landmarks/liveShadow";
+import { useRenderer } from "../renderer";
+import { castersFor } from "../landmarks/liveShadow";
 import { pixelAngle, rotateX, rotateY } from "../landmarks/common";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import type { Wind } from "../landmarks/WindTurbines";
@@ -302,6 +303,9 @@ export function BucketFountain({
     }),
     []
   );
+
+  const renderer = useRenderer();
+  const { castsLive } = castersFor(renderer);
 
   useFrame(({ camera }, delta) => {
     const { base, group, tipping, spray, buckets, pools, looks } = built;

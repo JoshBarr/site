@@ -1,3 +1,4 @@
+import { castersFor } from "../landmarks/liveShadow";
 import { useTerrainHorizon } from "../terrain/horizon";
 import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -23,8 +24,8 @@ import { CardTiles } from "../vsm/trees";
 import { storage } from "three/tsl";
 import { arrivals } from "../arrivals";
 import { focalPixels } from "../landmarks/common";
-import { NEAR_SHADOW_LAYER, sunDirection } from "../environment";
-import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
+import { NEAR_SHADOW_LAYER } from "../environment";
+import { castsNearShadow, casterFrustum } from "../landmarks/nearShadow";
 import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { exposeForCost } from "../cost";
@@ -200,6 +201,8 @@ function TreeTiles({
 }) {
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
+  const casters = castersFor(renderer);
+  const { sunDirection, nearShadowLight } = casters;
 
   const { group, material, near, atlas, draws, cards, world } = useMemo(() => {
     const group = new Group();
@@ -252,7 +255,8 @@ function TreeTiles({
 
     const near = new NearSpecies(
       createLeafyMaterial(index.manifest),
-      index.manifest
+      index.manifest,
+      casters
     );
 
     group.add(near.group);
@@ -265,7 +269,7 @@ function TreeTiles({
     if (cards) material.userData.staticTreeShadow = true;
 
     return { group, material, near, atlas, draws, cards, world };
-  }, [index, renderer, quality]);
+  }, [index, renderer, quality, casters]);
 
   useEffect(() => world?.mount(), [world]);
 
@@ -433,7 +437,7 @@ function TreeTiles({
 
     // Only tiles inside the near shadow map cast into it; the rest would
     // be drawn into it only to be clipped.
-    nearShadowFrustum(shadowFrustum);
+    casterFrustum(nearShadowLight, shadowFrustum);
 
     const focal = focalPixels(frame);
 

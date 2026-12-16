@@ -9,7 +9,6 @@ import { createRenderer } from "./render";
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  setSceneDepth(null);
 });
 
 it("keeps the loading text until colour starts, even after a long wait on the wireframe", async () => {
@@ -25,7 +24,8 @@ it("keeps the loading text until colour starts, even after a long wait on the wi
   const canvas = document.createElement("canvas");
   const ctx = { canvas, fillRect() {}, fill() {}, stroke() {} };
   Object.assign(canvas, { getContext: () => ctx });
-  setSceneDepth(new Texture());
+  const device = createRenderer({ canvas });
+  setSceneDepth(device, new Texture());
 
   const onPaint = vi.fn();
   const finish = vi.fn();
@@ -38,7 +38,7 @@ it("keeps the loading text until colour starts, even after a long wait on the wi
       heightAt={{ current: () => 0 }}
       farLand={null}
     />,
-    { gl: createRenderer, camera: new PerspectiveCamera() }
+    { gl: () => device, camera: new PerspectiveCamera() }
   );
 
   const forest = addLoadingSource(() => 1, undefined, "paint");
@@ -58,6 +58,7 @@ it("keeps the loading text until colour starts, even after a long wait on the wi
     expect(onPaint).toHaveBeenCalledOnce();
   } finally {
     forest();
+    setSceneDepth(device, null);
     await renderer.unmount();
   }
 });

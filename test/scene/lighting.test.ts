@@ -1,11 +1,8 @@
+import { rendererKey } from "./rendererKey";
 import { LightProbe, Vector3 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
-import {
-  sunOnDeck,
-  sunUnderCloud,
-} from "../../src/components/scene/cloudLight";
-import * as environment from "../../src/components/scene/environment";
-import { hazeDensity } from "../../src/components/scene/haze";
+import { bindingsFor } from "../../src/components/scene/lighting/bindings";
+import { lightsFor } from "../../src/components/scene/environment";
 import { applyLighting } from "../../src/components/scene/lighting/apply";
 import {
   calibrateDaylight,
@@ -15,13 +12,9 @@ import {
   lightingAt,
   nightFor,
 } from "../../src/components/scene/lighting/snapshot";
-import {
-  meterSky,
-  nightSky,
-  stopDown,
-} from "../../src/components/scene/sky/skyModel";
+import { skyForRenderer } from "../../src/components/scene/sky/skyModel";
 import { sunDirection } from "../../src/components/scene/sun";
-import { vehicleSky } from "../../src/components/scene/traffic/vehicleSky";
+import { vehicleSkyFor } from "../../src/components/scene/traffic/vehicleSky";
 import type { Conditions } from "../../src/components/scene/weather";
 
 const reference = { haze: 3.912 / 30000, hazeHeight: 900 };
@@ -65,6 +58,12 @@ function at(utc: string, cloudCover = 0) {
 }
 
 describe("Wellington lighting", () => {
+  const renderer = rendererKey();
+  const environment = { ...bindingsFor(renderer), ...lightsFor(renderer) };
+  const { sunUnderCloud, sunOnDeck, hazeDensity } = environment;
+  const { meterSky, nightSky, stopDown } = skyForRenderer(renderer);
+  const vehicleSky = vehicleSkyFor(renderer);
+
   function irradiance(normal: Vector3) {
     const probe = environment.skyDome;
 
@@ -78,7 +77,7 @@ describe("Wellington lighting", () => {
     const clear = at("2026-11-10T06:22:00Z");
     const facing = new Vector3(...clear.solarDirection).setY(0).normalize();
     const away = facing.clone().negate();
-    applyLighting(clear);
+    applyLighting(renderer, clear);
     expect(irradiance(facing)).toBeGreaterThan(irradiance(away));
     const initial = irradiance(facing);
 
@@ -86,13 +85,13 @@ describe("Wellington lighting", () => {
       at("2026-11-10T06:22:00Z", 1),
       at("2026-11-25T12:00:00Z"),
     ]) {
-      applyLighting(uniform);
+      applyLighting(renderer, uniform);
       expect(environment.skyDome).toBe(probe);
       expect(irradiance(facing)).toBeCloseTo(irradiance(away), 8);
       expect(irradiance(facing)).toBeCloseTo(uniform.skylight * 0.675, 8);
     }
 
-    applyLighting(clear);
+    applyLighting(renderer, clear);
     expect(irradiance(facing)).toBeCloseTo(initial, 8);
   });
 
@@ -122,7 +121,7 @@ describe("Wellington lighting", () => {
       expect(vehicleSky.texture.version).toBe(version);
       expect(lighting.night).toBe(0);
       expect(lighting.light.direction).toEqual(sunDirection(lighting.sun));
-      applyLighting(lighting);
+      applyLighting(renderer, lighting);
       expect(vehicleSky.texture.version).toBe(version + 1);
       expect(hazeDensity.value).toBeCloseTo(Math.log(20) / 30000, 10);
       expect(environment.sunLight.intensity).toBeCloseTo(direct, 6);
@@ -147,7 +146,7 @@ describe("Wellington lighting", () => {
     expect(lighting.solarDirection).toEqual(sunDirection(lighting.sun));
     expect(lighting.solarDirection[1]).toBeLessThan(0);
     expect(lighting.night).toBeCloseTo(0.89167944, 7);
-    applyLighting(lighting);
+    applyLighting(renderer, lighting);
     expect(environment.sunDirection.value.y).toBeCloseTo(0.13500439, 7);
     expect(environment.moonlit.value).toBe(1);
     expect(environment.skyBrightness.value).toBeCloseTo(0.29070329, 7);
@@ -158,12 +157,12 @@ describe("Wellington lighting", () => {
   it("keeps the night fill when the moon sets", () => {
     const full = at("2026-11-25T12:00:00Z");
 
-    applyLighting(full);
+    applyLighting(renderer, full);
     expect(environment.sunLight.intensity).toBeCloseTo(0.29973524, 7);
     expect(environment.sunIntensity.value).toBeCloseTo(0.29973524 / 3, 7);
     expect(environment.skyBrightness.value).toBeCloseTo(0.34986762, 7);
 
-    applyLighting(at("2026-11-10T12:00:00Z", 1));
+    applyLighting(renderer, at("2026-11-10T12:00:00Z", 1));
     expect(environment.sunIntensity.value).toBe(0);
     expect(environment.skylight.value).toBeCloseTo(0.85, 7);
     expect(nightSky.value).toBeCloseTo(0.2, 7);

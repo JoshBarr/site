@@ -1,3 +1,4 @@
+import { perRenderer, rendererNode } from "./rendererResources";
 import {
   Camera,
   HalfFloatType,
@@ -43,19 +44,32 @@ import type { Keep } from "./owned";
 /** Blur at the horizon, as a fraction of the largest blur, at f/4. */
 const BLUR_AT_F4 = 0.3;
 
-/** Blur at the horizon, as a fraction of the largest blur. */
-const backgroundBlur = uniform(BLUR_AT_F4);
-
-/** Distance to the plane of focus, metres. */
-const focusDistance = uniform(1000);
-
-/** Largest blur radius in UV units, set as a fraction of the frame height. */
-const radius = uniform(new Vector2());
 const MAX_RADIUS_OF_HEIGHT = 0.008;
 
-/** The scene camera's planes, for depths read in the blur's own pass. */
-const near = uniform(5);
-const far = uniform(80000);
+const lensFor = perRenderer(() => {
+  /** Blur at the horizon, as a fraction of the largest blur. */
+  const backgroundBlur = uniform(BLUR_AT_F4);
+
+  /** Distance to the plane of focus, metres. */
+  const focusDistance = uniform(1000);
+
+  /** Largest blur radius in UV units, set as a fraction of the frame height. */
+  const radius = uniform(new Vector2());
+
+  /** The scene camera's planes, for depths read in the blur's own pass. */
+  const near = uniform(5);
+  const far = uniform(80000);
+
+  return { backgroundBlur, focusDistance, radius, near, far };
+});
+
+const backgroundBlur = rendererNode(
+  (renderer) => lensFor(renderer).backgroundBlur
+);
+
+const focusDistance = rendererNode(
+  (renderer) => lensFor(renderer).focusDistance
+);
 
 /**
  * Lens blur taps, as three's dof node lays them out (Vogel's spiral, which
@@ -251,6 +265,9 @@ export function updateLens(
   delta: number,
   own = false
 ) {
+  const { backgroundBlur, focusDistance, radius, near, far } =
+    lensFor(renderer);
+
   renderer.getDrawingBufferSize(size);
   radius.value.set(
     (MAX_RADIUS_OF_HEIGHT * size.y) / size.x,
@@ -313,8 +330,15 @@ export const lensBlur = (distance) =>
  * into discs, the bokeh. `keep` lists its render targets to be freed with
  * the pipeline.
  */
-export function depthOfField(color, depth, keep: Keep) {
+export function depthOfField(
+  renderer: WebGPURenderer,
+  color,
+  depth,
+  keep: Keep
+) {
   if (switchedOff("dof")) return color;
+
+  const { radius, near, far } = lensFor(renderer);
 
   // 0..1 of the largest blur.
   const blurOf = (at) =>

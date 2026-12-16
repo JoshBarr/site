@@ -108,4 +108,59 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
     mid: after.mid.length,
     mirror: after.mirror.length,
   });
+
+  // WebGL renders the reflection directly. On WebGPU move across the
+  // waterfront so the same tile also refines the reflected city. Hold
+  // expiry well past the test and wait for actual mirror submissions.
+  if (webgl) return;
+  const show = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+
+  await page.route("**/buildings/" + key + ".bin*", async (route) => {
+    waiting.resolve();
+    await show.promise;
+    await route.continue();
+  });
+
+  const mirror = (id) =>
+    page.waitForFunction(
+      (id) =>
+        window
+          .__worldQuery?.()
+          ?.mirror?.existing.tiles.includes("building/" + id),
+      id,
+      { timeout: 45000 }
+    );
+
+  const tally = () => page.evaluate(() => window.__mirrorKept.why);
+  let beforeRelease;
+
+  try {
+    await page.goto(
+      base +
+        "/scene?worldQuery&cost&mirrorkeep=120&cam=1749410,5427590,80,1749370,5427400,4&t=2026-11-10T00:00:00Z&cloud=0&rain=0&freeze"
+    );
+    await Promise.race([
+      waiting.promise,
+      page
+        .waitForTimeout(30000)
+        .then(() => assert.fail("Reflected tile was never requested")),
+    ]);
+    await mirror(parent);
+    await page.waitForFunction(() => {
+      const { frame, jobs } = window.__cost.refresh();
+      const { picture } = jobs;
+
+      return !picture.dirty && !picture.pending && frame - picture.last > 12;
+    });
+    beforeRelease = await tally();
+  } finally {
+    show.resolve();
+  }
+
+  await mirror(key);
+  const refined = await tally();
+  assert.ok(refined.buildings > (beforeRelease.buildings ?? 0));
+  assert.equal(refined.age, undefined);
+  console.log("Reflected tile refined before expiry", beforeRelease, refined);
 });

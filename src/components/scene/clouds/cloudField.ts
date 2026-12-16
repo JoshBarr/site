@@ -1,3 +1,4 @@
+import { perRenderer, rendererNode } from "../rendererResources";
 import {
   ClampToEdgeWrapping,
   DataTexture,
@@ -43,25 +44,6 @@ export interface SeenClouds {
   cells: Uint8Array;
 }
 
-const data = new Uint8Array(FIELD_SIZE * FIELD_SIZE).fill(255);
-const field = new DataTexture(data, FIELD_SIZE, FIELD_SIZE, RedFormat);
-
-Object.assign(field, {
-  wrapS: ClampToEdgeWrapping,
-  wrapT: ClampToEdgeWrapping,
-  magFilter: LinearFilter,
-  minFilter: LinearFilter,
-  needsUpdate: true,
-});
-
-export const cloudField = {
-  texture: field,
-  /** 0..1, how far the map shares the cover out: 0 without one. */
-  pull: uniform(0),
-  /** 1 / the map's mean, so the share averages 1 over the map. */
-  boost: uniform(1),
-};
-
 /** How far a scan `age` ms old pulls, 0..PULL. */
 export function pullFor(age: number) {
   const t = Math.min(Math.max((age - FRESH) / (FADED - FRESH), 0), 1);
@@ -69,33 +51,64 @@ export function pullFor(age: number) {
   return PULL * (1 - t);
 }
 
-/**
- * Fills the field from what was `seen`, `age` ms before the scene's time;
- * null leaves it even. Returns the pull it's given.
- */
-export function setCloudField(seen: SeenClouds | null, age = 0): number {
-  if (!seen) {
-    cloudField.pull.value = 0;
+export function createCloudField() {
+  const data = new Uint8Array(FIELD_SIZE * FIELD_SIZE).fill(255);
+  const field = new DataTexture(data, FIELD_SIZE, FIELD_SIZE, RedFormat);
 
-    return 0;
-  }
-
-  const { cells } = seen;
-  let sum = 0;
-
-  cells.forEach((value, k) => {
-    data[k] = value;
-    sum += value;
+  Object.assign(field, {
+    wrapS: ClampToEdgeWrapping,
+    wrapT: ClampToEdgeWrapping,
+    magFilter: LinearFilter,
+    minFilter: LinearFilter,
+    needsUpdate: true,
   });
 
-  const mean = sum / cells.length / 255;
+  const cloudField = {
+    texture: field,
+    /** 0..1, how far the map shares the cover out: 0 without one. */
+    pull: uniform(0),
+    /** 1 / the map's mean, so the share averages 1 over the map. */
+    boost: uniform(1),
+  };
 
-  field.needsUpdate = true;
-  cloudField.boost.value = 1 / Math.max(mean, LEAST_MEAN);
-  cloudField.pull.value = pullFor(age);
+  /**
+   * Fills the field from what was `seen`, `age` ms before the scene's time;
+   * null leaves it even. Returns the pull it's given.
+   */
+  function setCloudField(seen: SeenClouds | null, age = 0): number {
+    if (!seen) {
+      cloudField.pull.value = 0;
 
-  return cloudField.pull.value;
+      return 0;
+    }
+
+    const { cells } = seen;
+    let sum = 0;
+
+    cells.forEach((value, k) => {
+      data[k] = value;
+      sum += value;
+    });
+
+    const mean = sum / cells.length / 255;
+
+    field.needsUpdate = true;
+    cloudField.boost.value = 1 / Math.max(mean, LEAST_MEAN);
+    cloudField.pull.value = pullFor(age);
+
+    return cloudField.pull.value;
+  }
+
+  return { ...cloudField, setCloudField };
 }
+
+export const cloudFieldFor = perRenderer(createCloudField, ({ texture }) =>
+  texture.dispose()
+);
+
+export const cloudPull = rendererNode(
+  (renderer) => cloudFieldFor(renderer).pull
+);
 
 const uvOf = (xz) => xz.add(SPAN / 2).div(SPAN);
 
@@ -104,8 +117,12 @@ const uvOf = (xz) => xz.add(SPAN / 2).div(SPAN);
  * 1 over the map; 1 everywhere without one.
  */
 export const cloudShare = (xz) =>
-  mix(
-    float(1),
-    texture(field, uvOf(xz)).r.mul(cloudField.boost),
-    cloudField.pull
-  );
+  rendererNode((renderer) => {
+    const cloudField = cloudFieldFor(renderer);
+
+    return mix(
+      float(1),
+      texture(cloudField.texture, uvOf(xz)).r.mul(cloudField.boost),
+      cloudField.pull
+    );
+  });

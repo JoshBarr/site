@@ -9,7 +9,7 @@ import {
   LOW_ANGLE,
   sampleStepped,
 } from "./coverage";
-import { rainAt, rainDeck, rainShare } from "./rainField";
+import { type rainFieldFor, rainDeck, rainShare } from "./rainField";
 
 // Rain falls from the low cloud: from the thick of each cloud, and from all
 // of an overcast deck, blowing downwind as it falls. Seen far off it's grey
@@ -130,7 +130,9 @@ export function rainfallAt(
   weather: DataTexture,
   low: CloudLayerUniforms,
   rain: RainUniforms,
-  p: Vector3
+  p: Vector3,
+  cover: number,
+  rainAt: ReturnType<typeof rainFieldFor>["rainAt"]
 ) {
   const base = low.shape.value.x;
   const fallen = Math.max(base - p.y, 0);
@@ -151,7 +153,7 @@ export function rainfallAt(
   const { share, deck } = rainAt(x, z);
 
   return (
-    Math.max(raining, overcast.value, deck) *
+    Math.max(raining, cover, deck) *
     share *
     (0.5 + 0.5 * broad.g) *
     smoothstepTo(base + 50, base - FADE_IN, p.y)

@@ -4,10 +4,9 @@ import { http, HttpResponse } from "msw/http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSceneTime } from "../../src/components/scene/clock";
 import {
-  cloudField,
+  createCloudField,
   FIELD_SIZE,
   pullFor,
-  setCloudField,
 } from "../../src/components/scene/clouds/cloudField";
 import { useSeenClouds } from "../../src/components/scene/clouds/seenClouds";
 import type { CloudMap } from "../../src/lib/cloudMap";
@@ -20,6 +19,8 @@ import { server } from "../msw";
 
 const ORIGIN = "http://localhost:3000";
 
+const cloudField = createCloudField();
+const { setCloudField } = cloudField;
 const MINUTE = 60_000;
 
 /** Cloudy over the west half of the map, clear over the east. */

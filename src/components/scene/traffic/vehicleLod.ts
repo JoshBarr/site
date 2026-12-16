@@ -33,13 +33,14 @@ import { vehicleDetails } from "./vehicleDetail";
 import { farVehicleGeometry, tinyVehicleGeometry } from "./farVehicle";
 import { pixelAngle } from "../landmarks/common";
 import { LIVE_SHADOWS } from "../environment";
-import { liveRegion, requestLiveShadow } from "../landmarks/liveShadow";
+import type { Casters } from "../landmarks/liveShadow";
 import { liveInstances } from "../models/moving";
 import { send } from "../upload";
 import { seenUnderground } from "../tunnels/reveal";
 import { vehicleGeometry } from "./vehicleGeometry";
 import { vehicles } from "./vehicles";
-import { SKY_RANGE, vehicleSky } from "./vehicleSky";
+import { rendererNode } from "../rendererResources";
+import { SKY_RANGE, vehicleSkyFor } from "./vehicleSky";
 
 const matrix = new Matrix4();
 const bounds = new Sphere();
@@ -72,7 +73,7 @@ const tempBasis = new Matrix3();
 export function vehicleMaterial(
   paint?: Node<"float">,
   spin?: [Node<"vec3">, Node<"vec3">],
-  sky = vehicleSky.texture
+  sky?: ReturnType<typeof vehicleSkyFor>["texture"]
 ) {
   const material = new MeshStandardNodeMaterial();
 
@@ -102,9 +103,14 @@ export function vehicleMaterial(
 
   // Keep reflected radiance separate from the panel's diffuse light.
   // Glass in shade can still see bright sky. Tunnel roofs block that sky.
-  const reflected = cubeTexture(sky, reflectVector, finish.x.mul(4)).r.mul(
-    SKY_RANGE
-  );
+  const reflected = rendererNode(
+    (renderer) =>
+      cubeTexture(
+        sky ?? vehicleSkyFor(renderer).texture,
+        reflectVector,
+        finish.x.mul(4)
+      ).r
+  ).mul(SKY_RANGE);
 
   const strength = finish.z
     .mul(grazing.mul(0.46).add(0.54))
@@ -130,7 +136,10 @@ export function vehicleMaterial(
   return material;
 }
 
-export function vehicleLod(capacity: number) {
+export function vehicleLod(
+  capacity: number,
+  casters?: Pick<Casters, "liveRegion" | "requestLiveShadow">
+) {
   const group = new Group();
 
   const material = vehicleMaterial();
@@ -321,9 +330,9 @@ export function vehicleLod(capacity: number) {
       if (
         alpha >= 0.5 &&
         shadow &&
-        liveRegion.open &&
+        casters?.liveRegion.open &&
         shadow.count < shadow.instanceMatrix.count &&
-        liveRegion.includes(centre, length * 0.6)
+        casters.liveRegion.includes(centre, length * 0.6)
       )
         shadow.setMatrixAt(shadow.count++, matrix);
 
@@ -394,7 +403,7 @@ export function vehicleLod(capacity: number) {
           shadow.visible = shadow.count > 0;
 
           if (shadow.count) {
-            requestLiveShadow();
+            casters?.requestLiveShadow();
             send(shadow.instanceMatrix, shadow.count);
           }
         }

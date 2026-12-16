@@ -80,8 +80,10 @@ import {
 } from "./geometry";
 import { createModelMaterial, HIDDEN, isNear } from "../models/lod";
 import { send } from "../upload";
-import { castsLive } from "../landmarks/liveShadow";
-import { LIVE_SHADOWS, nearShadowLight } from "../environment";
+import { useRenderer } from "../renderer";
+import { castersFor } from "../landmarks/liveShadow";
+import { overlaysFor } from "../overClouds";
+import { LIVE_SHADOWS } from "../environment";
 import { FlightModels, FlightShadows } from "./shadows";
 import {
   buildPath,
@@ -932,9 +934,19 @@ export function Flights({
   const { aircraft, skew } = useFlights();
   const { epoch } = useSeek();
   const planes = useMemo(createPlanes, []);
-  const shadows = useMemo(() => new FlightShadows(nearShadowLight.shadow), []);
+  const renderer = useRenderer();
+  const { castsLive, nearShadowLight, liveShadowLight } = castersFor(renderer);
+
+  const shadows = useMemo(
+    () => new FlightShadows(nearShadowLight.shadow, liveShadowLight.shadow),
+    [nearShadowLight, liveShadowLight]
+  );
+
   const exhaust = useMemo(createExhaust, []);
-  useEffect(() => exhaust.mount(), [exhaust]);
+  useEffect(
+    () => exhaust.mount(overlaysFor(renderer).exhaust),
+    [exhaust, renderer]
+  );
   const trails = useMemo(createTrails, []);
   const sprites = useMemo(createLights, []);
   const spots = useFollowSpots("plane");
@@ -1378,11 +1390,14 @@ export function Flights({
       send(mesh.instanceMatrix, mesh.count);
     }
 
-    for (const near of Object.values(planes.near)) near.end();
+    for (const near of Object.values(planes.near))
+      near.end(nearShadowLight.shadow.needsUpdate);
 
-    for (const instances of planes.models.values()) instances.end();
+    for (const instances of planes.models.values())
+      instances.end(nearShadowLight.shadow.needsUpdate);
 
-    for (const models of planes.blades) models.end();
+    for (const models of planes.blades)
+      models.end(nearShadowLight.shadow.needsUpdate);
 
     exhaust.end();
 

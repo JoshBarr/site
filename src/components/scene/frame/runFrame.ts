@@ -1,22 +1,25 @@
 import { PerspectiveCamera, Vector2, Vector3 } from "three/webgpu";
-import { cloudShadowMap } from "../environment";
+import { bindingsFor } from "../lighting/bindings";
+import { lightsFor } from "../environment";
 import { switchedOff } from "../stats";
 import { sampleFrame } from "../sceneInfo";
 import { isFrozen } from "../clock";
-import { cloudLayers as layers, cloudNoise } from "../clouds/density";
+import { layersFor, cloudNoise } from "../clouds/density";
 import { DROP_REACH } from "../clouds/drops";
+import { rainFieldFor } from "../clouds/rainField";
 import { rainfallAt } from "../clouds/rain";
-import { createSkyRest, skyEmpty, skyMarched } from "../clouds/clearSky";
+import { createSkyRest, skyEmpty, skyMarchedFor } from "../clouds/clearSky";
 import { lensRain } from "../clouds/lensWater";
 import { dryLens, updateWetLens } from "../clouds/wetLens";
 import type { createGovernor } from "../governor";
-import { glowInAir } from "../skyglow";
-import { meterSky } from "../sky/skyModel";
+import { glowInAirFor } from "../skyglow";
+import { skyForRenderer } from "../sky/skyModel";
 import { hasFirstViewLoaded } from "../loading";
 import { precompiling } from "../pipelines";
 import { sceneShown } from "../visibility";
 import { createStillView } from "../stillView";
-import { keepLastDepth, prepareLastDepth } from "../lastDepth";
+import { scheduleFor } from "../stagger";
+import { keepLastDepth, lastDepthFor } from "../lastDepth";
 import { updateAO } from "../ao";
 import type { FrameGraph } from "./graph";
 import { createViewHistory } from "./viewHistory";
@@ -57,7 +60,15 @@ export function createFrameRunner(
     inAir,
   } = graph;
 
+  const glowInAir = glowInAirFor(renderer);
+  const layers = layersFor(renderer);
+  const skyMarched = skyMarchedFor(renderer);
+  const { cloudShadowMap } = lightsFor(renderer);
+  const { overcast } = bindingsFor(renderer);
+  const { meterSky } = skyForRenderer(renderer);
+  const { rainAt } = rainFieldFor(renderer);
   const facing = new Vector3();
+  const schedule = scheduleFor(camera);
   const resting = createSkyRest();
   const backing = new Vector2();
 
@@ -85,11 +96,17 @@ export function createFrameRunner(
     // How hard it's raining on the lens. With the clouds hidden (the map)
     // there's no lens to wet.
     if (weather.hidden) {
-      dryLens();
+      dryLens(renderer);
     } else {
       const onCamera = drops
-        ? rainfallAt(cloudNoise.weather, layers.low, rain, camera.position) *
-          lensRain(weather.precipitation)
+        ? rainfallAt(
+            cloudNoise.weather,
+            layers.low,
+            rain,
+            camera.position,
+            overcast.value,
+            rainAt
+          ) * lensRain(weather.precipitation)
         : 0;
 
       updateWetLens(renderer, camera, onCamera, rain, delta, held);
@@ -101,7 +118,8 @@ export function createFrameRunner(
       camera.position.x,
       camera.position.z,
       delta,
-      jump !== null
+      jump,
+      schedule
     );
 
     // With nothing in the sky for the march to draw, it and what follows it
@@ -135,7 +153,7 @@ export function createFrameRunner(
     // backing size now, before the march selects this frame's subpixel.
     renderer.getDrawingBufferSize(backing);
     const change = jump ?? view.gridChange(backing.x, backing.y, scale);
-    prepareLastDepth(renderer, camera, change !== null);
+    lastDepthFor(renderer).prepare(camera, change !== null);
 
     if (change && change !== "scale") history?.invalidate(change);
 
@@ -169,7 +187,7 @@ export function createFrameRunner(
 
     // A precompile leaves the scene pass bound and can suppress the draw.
     // Keep the previous real depth and its producer on every backend.
-    const compiling = precompiling();
+    const compiling = precompiling(renderer);
 
     if (compiling) renderer.setRenderTarget(null);
 

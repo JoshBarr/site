@@ -3,6 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import {
   BufferGeometry,
   type Camera,
+  type DirectionalLight,
   Frustum,
   Group,
   InstancedBufferAttribute,
@@ -39,10 +40,9 @@ import {
   LIVE_SHADOW_LAYER,
   LIVE_SHADOWS,
   NEAR_SHADOW_LAYER,
-  nearShadowLight,
 } from "../environment";
-import { castsLive } from "./liveShadow";
-import { castsNearShadow, nearShadowFrustum } from "./nearShadow";
+import { castersFor } from "./liveShadow";
+import { castsNearShadow, casterFrustum } from "./nearShadow";
 import {
   BLADE,
   createTurbineGeometry,
@@ -137,6 +137,7 @@ export function WindTurbines({
   timeScale?: number;
 }) {
   const renderer = useRenderer();
+  const { nearShadowLight, castsLive } = castersFor(renderer);
   const windRef = useRef(wind);
   windRef.current = wind;
   const outputsRef = useRef(outputs);
@@ -176,7 +177,8 @@ export function WindTurbines({
   }, [turbines]);
 
   useFrame((_, delta) => {
-    if (nearShadowLight.shadow.needsUpdate) turbines.selectCasters?.();
+    if (nearShadowLight.shadow.needsUpdate)
+      turbines.selectCasters?.(nearShadowLight);
     const dt = Math.min(delta, 0.1) * timeScaleRef.current;
     const t = (time.current += dt);
     const { speed, direction } = windRef.current;
@@ -379,8 +381,8 @@ function turbineViews(
   }
 
   return {
-    selectCasters() {
-      nearShadowFrustum(frustum);
+    selectCasters(light: DirectionalLight) {
+      casterFrustum(light, frustum);
       mesh.visible = select(shadow);
     },
     selectView(camera: Camera) {

@@ -1,3 +1,4 @@
+import { perRenderer, rendererNode } from "../rendererResources";
 import {
   ClampToEdgeWrapping,
   DataTexture,
@@ -83,25 +84,6 @@ const NUDGE = SPAN / SIZE / 4;
  */
 const HOLD = 0.7;
 
-const data = new Uint8Array(SIZE * SIZE).fill(255);
-const field = new DataTexture(data, SIZE, SIZE, RedFormat);
-
-Object.assign(field, {
-  wrapS: ClampToEdgeWrapping,
-  wrapT: ClampToEdgeWrapping,
-  magFilter: LinearFilter,
-  minFilter: LinearFilter,
-  needsUpdate: true,
-});
-
-export const rainField = {
-  texture: field,
-  /** The hardest rate in the field, mm/h. */
-  hardest: uniform(0),
-  /** 1 to close the low cloud over the rain, 0 without gauges or clouds. */
-  deck: uniform(0),
-};
-
 /** A gauge in world x/z, and its rate in mm/h. */
 export interface PlacedGauge {
   x: number;
@@ -129,37 +111,6 @@ export interface RadarSeen {
 
 /** Extinction goes as rate^0.63 (./rain.ts), and drops' count about so. */
 const SHARE_POWER = 0.63;
-
-/** Each texel's rate as it's shown, mm/h. */
-const shown = new Float32Array(SIZE * SIZE);
-
-/**
- * What the gauges say of each texel, mm/h: its rate, or with the radar,
- * what to add to the radar's.
- */
-const gauged = new Float32Array(SIZE * SIZE);
-
-/** The scan the field's drawn from, if any, and how it's read. */
-let scan: {
-  time: number;
-  rates: Float32Array;
-  /** The radar's rates times this agree with the gauges'. */
-  bias: number;
-  /** How its showers drift, m/s. */
-  velocity: [number, number];
-} | null = null;
-
-/** How far the scan was carried when the field was last drawn, m. */
-let carried: [number, number] = [0, 0];
-
-/** The field before the newest scan came, fading out from then (wall ms). */
-let fading: { from: Float32Array; since: number } | null = null;
-
-/** The rate the texture's shares are of, mm/h. */
-let scale = 0;
-
-/** What the field last came to: see setRainField. */
-let hardest: number | null = null;
 
 /** A scan's rate at x, z (world), mm/h: bilinear, dry past its edges. */
 function radarAt(rates: Float32Array, x: number, z: number) {
@@ -369,214 +320,311 @@ function smoothstepTo(from: number, to: number, x: number) {
   return t * t * (3 - 2 * t);
 }
 
-/**
- * Draws the field for `now` (scene ms; `wall` for the fade), and says how
- * hard its hardest rain is: 0 if that's dry. `fresh` when what it's drawn
- * from is new, and its shares are of the hardest whatever that was.
- */
-function draw(now: number, wall: number, fresh: boolean) {
-  let dx = 0;
-  let dz = 0;
+export function createRainField() {
+  const data = new Uint8Array(SIZE * SIZE).fill(255);
+  const field = new DataTexture(data, SIZE, SIZE, RedFormat);
 
-  if (scan) {
-    const ahead = Math.min(Math.max(now - scan.time, 0), AHEAD) / 1000;
+  Object.assign(field, {
+    wrapS: ClampToEdgeWrapping,
+    wrapT: ClampToEdgeWrapping,
+    magFilter: LinearFilter,
+    minFilter: LinearFilter,
+    needsUpdate: true,
+  });
 
-    dx = scan.velocity[0] * ahead;
-    dz = scan.velocity[1] * ahead;
-  }
+  const rainField = {
+    texture: field,
+    /** The hardest rate in the field, mm/h. */
+    hardest: uniform(0),
+    /** 1 to close the low cloud over the rain, 0 without gauges or clouds. */
+    deck: uniform(0),
+  };
 
-  let faded = 1;
+  /** Each texel's rate as it's shown, mm/h. */
+  const shown = new Float32Array(SIZE * SIZE);
 
-  if (fading) {
-    faded = smoothstepTo(0, FADE, wall - fading.since);
+  /**
+   * What the gauges say of each texel, mm/h: its rate, or with the radar,
+   * what to add to the radar's.
+   */
+  const gauged = new Float32Array(SIZE * SIZE);
 
-    if (faded >= 1) fading = null;
-  }
+  /** The scan the field's drawn from, if any, and how it's read. */
+  let scan: {
+    time: number;
+    rates: Float32Array;
+    /** The radar's rates times this agree with the gauges'. */
+    bias: number;
+    /** How its showers drift, m/s. */
+    velocity: [number, number];
+  } | null = null;
 
-  let most = 0;
+  /** How far the scan was carried when the field was last drawn, m. */
+  let carried: [number, number] = [0, 0];
 
-  for (let j = 0; j < SIZE; j++) {
-    const z = -SPAN / 2 + ((j + 0.5) * SPAN) / SIZE;
+  /** The field before the newest scan came, fading out from then (wall ms). */
+  let fading: { from: Float32Array; since: number } | null = null;
 
-    for (let i = 0; i < SIZE; i++) {
-      const k = j * SIZE + i;
-      let rate = gauged[k];
+  /** The rate the texture's shares are of, mm/h. */
+  let scale = 0;
 
-      if (scan) {
-        const x = -SPAN / 2 + ((i + 0.5) * SPAN) / SIZE;
+  /** What the field last came to: see setRainField. */
+  let hardest: number | null = null;
 
-        rate = Math.max(
-          rate + scan.bias * radarAt(scan.rates, x - dx, z - dz),
-          0
-        );
-      }
+  /**
+   * Draws the field for `now` (scene ms; `wall` for the fade), and says how
+   * hard its hardest rain is: 0 if that's dry. `fresh` when what it's drawn
+   * from is new, and its shares are of the hardest whatever that was.
+   */
+  function draw(now: number, wall: number, fresh: boolean) {
+    let dx = 0;
+    let dz = 0;
 
-      if (fading) rate = fading.from[k] + (rate - fading.from[k]) * faded;
-      shown[k] = rate;
-      most = Math.max(most, rate);
-    }
-  }
+    if (scan) {
+      const ahead = Math.min(Math.max(now - scan.time, 0), AHEAD) / 1000;
 
-  if (fresh || most > scale || most < scale * HOLD) scale = most;
-
-  for (let k = 0; k < shown.length; k++) {
-    data[k] = scale > 0 ? Math.round(Math.min(shown[k] / scale, 1) * 255) : 0;
-  }
-
-  field.needsUpdate = true;
-  rainField.hardest.value = scale;
-  carried = [dx, dz];
-  hardest = scale < MEASURED_THRESHOLD ? 0 : scale;
-
-  return hardest;
-}
-
-/**
- * Fills the field from `gauges` and what the `radar`'s seen, either or
- * both, or with 1 everywhere for neither. Returns the hardest rate anywhere
- * in it, mm/h: 0 if that's dry, null for neither. `wall` is the clock a new
- * scan's faded in by, ms.
- */
-export function setRainField(
-  gauges: PlacedGauge[] | null,
-  radar: RadarSeen | null = null,
-  wall = performance.now()
-): number | null {
-  const newest = radar?.scans.at(-1);
-
-  // The radar's scans and its newest, if that's new enough to go by.
-  const seen =
-    radar && newest && radar.now - newest.time < RADAR_STALE
-      ? { ...radar, newest }
-      : null;
-
-  if (!gauges?.length && !seen) {
-    data.fill(255);
-    field.needsUpdate = true;
-    rainField.hardest.value = 0;
-    scan = null;
-    fading = null;
-    scale = 0;
-    hardest = null;
-
-    return null;
-  }
-
-  const measured = gauges ?? [];
-
-  /** What's blended from each gauge: its rate, or what to add to the radar's. */
-  let values = measured.map(({ rate }) => rate);
-
-  if (seen) {
-    // A newer scan's faded to from the field as it was.
-    if (scan && scan.time !== seen.newest.time) {
-      fading = { from: shown.slice(), since: wall };
+      dx = scan.velocity[0] * ahead;
+      dz = scan.velocity[1] * ahead;
     }
 
-    // What the radar saw at each gauge over the half hour its rate's over.
-    const echoes = measured.map(
-      ({ x, z }) =>
-        seen.scans.reduce((sum, { rates }) => sum + radarAt(rates, x, z), 0) /
-        seen.scans.length
-    );
+    let faded = 1;
 
-    const caught = values.reduce((sum, rate) => sum + rate, 0);
-    const echoed = echoes.reduce((sum, rate) => sum + rate, 0);
+    if (fading) {
+      faded = smoothstepTo(0, FADE, wall - fading.since);
 
-    const bias =
-      measured.length >= 3 && caught >= BIAS_FROM && echoed >= BIAS_FROM
-        ? Math.min(Math.max(caught / echoed, 1 / BIAS_MOST), BIAS_MOST)
-        : 1;
+      if (faded >= 1) fading = null;
+    }
 
-    values = values.map((rate, g) => rate - bias * echoes[g]);
-
-    scan = {
-      time: seen.newest.time,
-      rates: seen.newest.rates,
-      bias,
-      // A dry scan has nothing to carry on, or to draw again for.
-      velocity: seen.newest.rates.some((rate) => rate > 0)
-        ? velocityOf(seen.scans, seen.drift ?? [0, 0])
-        : [0, 0],
-    };
-  } else {
-    scan = null;
-    fading = null;
-  }
-
-  if (!measured.length) gauged.fill(0);
-  else {
-    const count = measured.length;
-    const xs = Float64Array.from(measured, ({ x }) => x);
-    const zs = Float64Array.from(measured, ({ z }) => z);
-    const distances = new Float64Array(count);
+    let most = 0;
 
     for (let j = 0; j < SIZE; j++) {
       const z = -SPAN / 2 + ((j + 0.5) * SPAN) / SIZE;
 
       for (let i = 0; i < SIZE; i++) {
-        const x = -SPAN / 2 + ((i + 0.5) * SPAN) / SIZE;
-        let nearest = Infinity;
+        const k = j * SIZE + i;
+        let rate = gauged[k];
 
-        for (let g = 0; g < count; g++) {
-          const d = (xs[g] - x) ** 2 + (zs[g] - z) ** 2;
+        if (scan) {
+          const x = -SPAN / 2 + ((i + 0.5) * SPAN) / SIZE;
 
-          distances[g] = d;
-
-          if (d < nearest) nearest = d;
+          rate = Math.max(
+            rate + scan.bias * radarAt(scan.rates, x - dx, z - dz),
+            0
+          );
         }
 
-        // Weighed against the nearest, so far from them all, they don't all
-        // underflow to nothing.
-        let weights = 0;
-        let sum = 0;
-
-        for (let g = 0; g < count; g++) {
-          const beyond = (distances[g] - nearest) / (2 * BLEND * BLEND);
-
-          // Past a few widths further off than the nearest, a gauge weighs
-          // nothing: most of them, most places.
-          if (beyond > NEGLIGIBLE) continue;
-
-          const w = Math.exp(-beyond);
-
-          weights += w;
-          sum += w * values[g];
-        }
-
-        // With the radar, the gauges only speak for the ground near them.
-        gauged[j * SIZE + i] =
-          (sum / weights) *
-          (seen ? Math.exp(-nearest / (2 * REACH * REACH)) : 1);
+        if (fading) rate = fading.from[k] + (rate - fading.from[k]) * faded;
+        shown[k] = rate;
+        most = Math.max(most, rate);
       }
     }
+
+    if (fresh || most > scale || most < scale * HOLD) scale = most;
+
+    for (let k = 0; k < shown.length; k++) {
+      data[k] = scale > 0 ? Math.round(Math.min(shown[k] / scale, 1) * 255) : 0;
+    }
+
+    field.needsUpdate = true;
+    rainField.hardest.value = scale;
+    carried = [dx, dz];
+    hardest = scale < MEASURED_THRESHOLD ? 0 : scale;
+
+    return hardest;
   }
 
-  return draw(radar?.now ?? 0, wall, true);
+  /**
+   * Fills the field from `gauges` and what the `radar`'s seen, either or
+   * both, or with 1 everywhere for neither. Returns the hardest rate anywhere
+   * in it, mm/h: 0 if that's dry, null for neither. `wall` is the clock a new
+   * scan's faded in by, ms.
+   */
+  function setRainField(
+    gauges: PlacedGauge[] | null,
+    radar: RadarSeen | null = null,
+    wall = performance.now()
+  ): number | null {
+    const newest = radar?.scans.at(-1);
+
+    // The radar's scans and its newest, if that's new enough to go by.
+    const seen =
+      radar && newest && radar.now - newest.time < RADAR_STALE
+        ? { ...radar, newest }
+        : null;
+
+    if (!gauges?.length && !seen) {
+      data.fill(255);
+      field.needsUpdate = true;
+      rainField.hardest.value = 0;
+      scan = null;
+      fading = null;
+      scale = 0;
+      hardest = null;
+
+      return null;
+    }
+
+    const measured = gauges ?? [];
+
+    /** What's blended from each gauge: its rate, or what to add to the radar's. */
+    let values = measured.map(({ rate }) => rate);
+
+    if (seen) {
+      // A newer scan's faded to from the field as it was.
+      if (scan && scan.time !== seen.newest.time) {
+        fading = { from: shown.slice(), since: wall };
+      }
+
+      // What the radar saw at each gauge over the half hour its rate's over.
+      const echoes = measured.map(
+        ({ x, z }) =>
+          seen.scans.reduce((sum, { rates }) => sum + radarAt(rates, x, z), 0) /
+          seen.scans.length
+      );
+
+      const caught = values.reduce((sum, rate) => sum + rate, 0);
+      const echoed = echoes.reduce((sum, rate) => sum + rate, 0);
+
+      const bias =
+        measured.length >= 3 && caught >= BIAS_FROM && echoed >= BIAS_FROM
+          ? Math.min(Math.max(caught / echoed, 1 / BIAS_MOST), BIAS_MOST)
+          : 1;
+
+      values = values.map((rate, g) => rate - bias * echoes[g]);
+
+      scan = {
+        time: seen.newest.time,
+        rates: seen.newest.rates,
+        bias,
+        // A dry scan has nothing to carry on, or to draw again for.
+        velocity: seen.newest.rates.some((rate) => rate > 0)
+          ? velocityOf(seen.scans, seen.drift ?? [0, 0])
+          : [0, 0],
+      };
+    } else {
+      scan = null;
+      fading = null;
+    }
+
+    if (!measured.length) gauged.fill(0);
+    else {
+      const count = measured.length;
+      const xs = Float64Array.from(measured, ({ x }) => x);
+      const zs = Float64Array.from(measured, ({ z }) => z);
+      const distances = new Float64Array(count);
+
+      for (let j = 0; j < SIZE; j++) {
+        const z = -SPAN / 2 + ((j + 0.5) * SPAN) / SIZE;
+
+        for (let i = 0; i < SIZE; i++) {
+          const x = -SPAN / 2 + ((i + 0.5) * SPAN) / SIZE;
+          let nearest = Infinity;
+
+          for (let g = 0; g < count; g++) {
+            const d = (xs[g] - x) ** 2 + (zs[g] - z) ** 2;
+
+            distances[g] = d;
+
+            if (d < nearest) nearest = d;
+          }
+
+          // Weighed against the nearest, so far from them all, they don't all
+          // underflow to nothing.
+          let weights = 0;
+          let sum = 0;
+
+          for (let g = 0; g < count; g++) {
+            const beyond = (distances[g] - nearest) / (2 * BLEND * BLEND);
+
+            // Past a few widths further off than the nearest, a gauge weighs
+            // nothing: most of them, most places.
+            if (beyond > NEGLIGIBLE) continue;
+
+            const w = Math.exp(-beyond);
+
+            weights += w;
+            sum += w * values[g];
+          }
+
+          // With the radar, the gauges only speak for the ground near them.
+          gauged[j * SIZE + i] =
+            (sum / weights) *
+            (seen ? Math.exp(-nearest / (2 * REACH * REACH)) : 1);
+        }
+      }
+    }
+
+    return draw(radar?.now ?? 0, wall, true);
+  }
+
+  /**
+   * Carries the radar's showers on to `now` (the scene's time, epoch ms), if
+   * they've drifted far enough to see, or a new scan's still fading in.
+   * Returns the hardest rate, as setRainField does.
+   */
+  function stepRainField(now: number, wall = performance.now()) {
+    if (!scan) return hardest;
+
+    const ahead = Math.min(Math.max(now - scan.time, 0), AHEAD) / 1000;
+
+    const drifted = Math.hypot(
+      scan.velocity[0] * ahead - carried[0],
+      scan.velocity[1] * ahead - carried[1]
+    );
+
+    return fading || drifted >= NUDGE ? draw(now, wall, false) : hardest;
+  }
+
+  /** The field at x, z on the CPU, as the GPU samples it: bilinear, clamped. */
+  function fractionAt(x: number, z: number) {
+    const clamp = (v: number) => Math.min(Math.max(v, 0), SIZE - 1);
+    const u = ((x + SPAN / 2) / SPAN) * SIZE - 0.5;
+    const v = ((z + SPAN / 2) / SPAN) * SIZE - 0.5;
+    const i0 = Math.floor(u);
+    const j0 = Math.floor(v);
+    const fu = u - i0;
+    const fv = v - j0;
+
+    const at = (i: number, j: number) => data[clamp(j) * SIZE + clamp(i)] / 255;
+
+    const top = at(i0, j0) * (1 - fu) + at(i0 + 1, j0) * fu;
+    const bottom = at(i0, j0 + 1) * (1 - fu) + at(i0 + 1, j0 + 1) * fu;
+
+    return top * (1 - fv) + bottom * fv;
+  }
+
+  /** rainShare and rainDeck, worked out on the CPU at one point. */
+  function rainAt(x: number, z: number) {
+    const f = fractionAt(x, z);
+
+    return {
+      share: f ** SHARE_POWER,
+      deck:
+        smoothstepTo(DECK_FROM, DECK_TO, f * rainField.hardest.value) *
+        rainField.deck.value,
+    };
+  }
+
+  return { ...rainField, rainAt, setRainField, stepRainField };
 }
 
-/**
- * Carries the radar's showers on to `now` (the scene's time, epoch ms), if
- * they've drifted far enough to see, or a new scan's still fading in.
- * Returns the hardest rate, as setRainField does.
- */
-export function stepRainField(now: number, wall = performance.now()) {
-  if (!scan) return hardest;
+export const rainFieldFor = perRenderer(createRainField, ({ texture }) =>
+  texture.dispose()
+);
 
-  const ahead = Math.min(Math.max(now - scan.time, 0), AHEAD) / 1000;
+export const measuredDeck = rendererNode(
+  (renderer) => rainFieldFor(renderer).deck
+);
 
-  const drifted = Math.hypot(
-    scan.velocity[0] * ahead - carried[0],
-    scan.velocity[1] * ahead - carried[1]
-  );
-
-  return fading || drifted >= NUDGE ? draw(now, wall, false) : hardest;
-}
+const hardestRate = rendererNode((renderer) => rainFieldFor(renderer).hardest);
 
 const uvOf = (xz) => xz.add(SPAN / 2).div(SPAN);
 
 /** The field at xz (world): the rate there over the hardest, 0..1. */
-const fraction = (xz) => texture(field, uvOf(xz)).r;
+const fraction = (xz) =>
+  rendererNode(
+    (renderer) => texture(rainFieldFor(renderer).texture, uvOf(xz)).r
+  );
 
 /**
  * 0..1 at xz (world): how much of the hardest rain's extinction and drops
@@ -589,35 +637,5 @@ export const rainDeck = (xz) =>
   smoothstep(
     float(DECK_FROM),
     float(DECK_TO),
-    fraction(xz).mul(rainField.hardest)
-  ).mul(rainField.deck);
-
-/** The field at x, z on the CPU, as the GPU samples it: bilinear, clamped. */
-function fractionAt(x: number, z: number) {
-  const clamp = (v: number) => Math.min(Math.max(v, 0), SIZE - 1);
-  const u = ((x + SPAN / 2) / SPAN) * SIZE - 0.5;
-  const v = ((z + SPAN / 2) / SPAN) * SIZE - 0.5;
-  const i0 = Math.floor(u);
-  const j0 = Math.floor(v);
-  const fu = u - i0;
-  const fv = v - j0;
-
-  const at = (i: number, j: number) => data[clamp(j) * SIZE + clamp(i)] / 255;
-
-  const top = at(i0, j0) * (1 - fu) + at(i0 + 1, j0) * fu;
-  const bottom = at(i0, j0 + 1) * (1 - fu) + at(i0 + 1, j0 + 1) * fu;
-
-  return top * (1 - fv) + bottom * fv;
-}
-
-/** rainShare and rainDeck, worked out on the CPU at one point. */
-export function rainAt(x: number, z: number) {
-  const f = fractionAt(x, z);
-
-  return {
-    share: f ** SHARE_POWER,
-    deck:
-      smoothstepTo(DECK_FROM, DECK_TO, f * rainField.hardest.value) *
-      rainField.deck.value,
-  };
-}
+    fraction(xz).mul(hardestRate)
+  ).mul(measuredDeck);

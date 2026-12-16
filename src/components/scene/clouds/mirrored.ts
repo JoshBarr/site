@@ -15,13 +15,7 @@ import { skyOnCloud, sunThroughDeck } from "../sky/skyModel";
 import { cloudGlowAtNight } from "../skyglow";
 import { cloudShare } from "./cloudField";
 import { coverageMap, LOW_ANGLE } from "./coverage";
-import {
-  cloudLayers,
-  cloudNoise,
-  deckLid,
-  saturate,
-  skyThrough,
-} from "./density";
+import { layersFor, cloudNoise, saturate, skyThrough } from "./density";
 
 // The clouds are a pass over the finished frame, so the sea's mirror (a
 // render of the scene from under the water) never had them in it: under
@@ -50,9 +44,9 @@ const inMirror = cameraPosition.y.lessThan(seaLevel);
  * already the deck's flat grey there.
  */
 export const withMirroredCloud = (sky, direction) =>
-  Fn(() => {
+  Fn((builder) => {
     const shown = vec3(sky).toVar();
-    const { low, mid } = cloudLayers;
+    const { low, mid, deckLid } = layersFor(builder.renderer);
     const clouded = low.shape.z.greaterThan(0).or(deckLid.greaterThan(0));
 
     If(inMirror.and(direction.y.greaterThan(0.01)).and(clouded), () => {

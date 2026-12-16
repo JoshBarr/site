@@ -20,7 +20,7 @@ import { cloudShadowMap, moonlit, overcast, sunDirection } from "./environment";
 import { hazeGlowToward, hazeTransmittance, outsideClearing } from "./haze";
 import { sunUnderCloud } from "./cloudLight";
 import { hazeSunFull } from "./sky/skyModel";
-import { cloudLayers } from "./clouds/density";
+import type { CloudLayers } from "./clouds/density";
 import type { Keep } from "./owned";
 
 // The haze is worked out in one go along each ray, as though the sun lit
@@ -56,6 +56,7 @@ export function hazeShadow({
   cameraWorld,
   projectionInverse,
   resolutionScale,
+  layers,
   keep,
 }: {
   depth: any;
@@ -63,9 +64,10 @@ export function hazeShadow({
   cameraWorld: any;
   projectionInverse: any;
   resolutionScale: number;
+  layers: CloudLayers;
   keep: Keep;
 }) {
-  const { low, mid } = cloudLayers;
+  const { low, mid } = layers;
 
   // Whether there are shadows to find: some cloud, and not a full deck,
   // under which there's no sun for the haze to have more or less of.

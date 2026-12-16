@@ -59,8 +59,9 @@ import {
 import { createModelMaterial, isNear } from "../models/lod";
 import { MovingModels } from "../models/moving";
 import { LIVE_SHADOWS, SPLIT_CASTERS } from "../environment";
-import { castsLive } from "../landmarks/liveShadow";
-import { movingCaster } from "../landmarks/cascades";
+import { useRenderer } from "../renderer";
+import { castersFor } from "../landmarks/liveShadow";
+
 import { send } from "../upload";
 import { useTrains } from "./useTrains";
 import type { Watch } from "./crossingWatch";
@@ -489,6 +490,9 @@ export function Trains({
     [cars, trails, sprites, detailed]
   );
 
+  const renderer = useRenderer();
+  const { castsLive, nearShadowLight, movingCaster } = castersFor(renderer);
+
   useFrame(({ camera }, delta) => {
     const target = (sceneNow() - DELAY - epoch) / 1000;
     const { light, tint } = sprites;
@@ -595,10 +599,11 @@ export function Trains({
       }
     });
 
-    for (const model of Object.values(detailed.models)) model.end();
+    for (const model of Object.values(detailed.models))
+      model.end(nearShadowLight.shadow.needsUpdate);
     watch?.settle(target + DELAY / 1000);
 
-    cars.simple.end();
+    cars.simple.end(nearShadowLight.shadow.needsUpdate);
     send(cars.tints, cars.simple.size);
     sprites.sprite.count = lit;
     sprites.sprite.visible = lit > 0;

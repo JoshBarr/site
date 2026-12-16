@@ -1,3 +1,5 @@
+import { bindingsFor } from "../lighting/bindings";
+import { useRenderer } from "../renderer";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -30,7 +32,6 @@ import { type Satellite, type Sighting, sight } from "./orbits";
 import {
   createSkyGroup,
   createSkySprites,
-  limitingMagnitude,
   SKY_PRIORITY,
   SKY_RADIUS,
   visibility,
@@ -231,6 +232,7 @@ export function Satellites() {
     [sprite, lines]
   );
 
+  const { limitingMagnitude } = bindingsFor(useRenderer());
   const tracked = useRef(new Map<number, Tracked>());
 
   // A new time or new orbits: start the trails over.

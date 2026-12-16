@@ -21,6 +21,7 @@ import {
 import { VIEW_PRIORITY } from "../frameOrder";
 import { devicePixelAngle, focalPixels } from "../landmarks/common";
 import { canMultiDraw, InstanceRuns } from "../multiDraw";
+import { bindingsFor } from "../lighting/bindings";
 import { useRenderer } from "../renderer";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
@@ -161,6 +162,7 @@ export function Wires({
   const link = carrying?.link;
   const levels = carrying?.levels;
   const renderer = useRenderer();
+  const { sunIntensity } = bindingsFor(renderer);
   const camera = useThree((state) => state.camera);
 
   const { mesh, order, squares } = useMemo(() => {
@@ -287,7 +289,7 @@ export function Wires({
         gauge,
         focal,
         railway,
-        !railway && gridGlowing(hasLink)
+        !railway && gridGlowing(hasLink, sunIntensity.value)
       );
 
       if (cellSeen(cell, SQUARE_MARGIN, eye, reach)) {

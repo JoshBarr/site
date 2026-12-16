@@ -1,8 +1,14 @@
-import { Box3, type Camera, type Scene, Vector3 } from "three/webgpu";
+import {
+  WebGPURenderer,
+  Box3,
+  type Camera,
+  type Scene,
+  Vector3,
+} from "three/webgpu";
 import { type BuildingTile } from "../buildings/manifest";
 import { tileBounds } from "../buildings/tiles";
 import {
-  nearShadowLight,
+  lightsFor,
   REFLECTION_LAYER,
   NEAR_SHADOW_LAYER,
   seaLevel,
@@ -358,13 +364,14 @@ export function observeWaterfront(
   const after: Scene["onAfterRender"] = function (...args) {
     previous.call(scene, ...args);
 
-    if (precompiling()) return;
     const [renderer, , camera] = args;
+
+    if (!(renderer instanceof WebGPURenderer) || precompiling(renderer)) return;
 
     const pass =
       camera === eye
         ? "camera"
-        : camera === nearShadowLight.shadow.camera
+        : camera === lightsFor(renderer).nearShadowLight.shadow.camera
           ? "shadow"
           : camera.layers.mask === 1 << REFLECTION_LAYER
             ? "mirror"

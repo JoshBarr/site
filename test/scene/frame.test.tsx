@@ -15,12 +15,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as ao from "../../src/components/scene/ao";
 import { setSceneTime } from "../../src/components/scene/clock";
 import {
-  skyMarched,
+  skyMarchedFor,
   skyRest,
 } from "../../src/components/scene/clouds/clearSky";
 import { CLOUDS_MOBILE } from "../../src/components/scene/clouds/cloudNode";
 import {
-  cloudLayers,
+  layersFor,
   cloudNoise,
 } from "../../src/components/scene/clouds/density";
 import { createRainUniforms } from "../../src/components/scene/clouds/rain";
@@ -35,7 +35,7 @@ import {
 } from "../../src/components/scene/frame/viewHistory";
 import * as governor from "../../src/components/scene/governor";
 import * as depth from "../../src/components/scene/lastDepth";
-import { sceneDepthNode } from "../../src/components/scene/overClouds";
+import { overlaysFor } from "../../src/components/scene/overClouds";
 import { precompile } from "../../src/components/scene/pipelines";
 import { getSceneDepth } from "../../src/components/scene/sceneDepth";
 import { createRenderer } from "./render";
@@ -223,21 +223,21 @@ it("keeps borrowed depth across twilight but waits for the new scene pass before
   const continuity = createViewHistory(camera);
   const budget = governor.createGovernor();
   const weather = { hidden: false, precipitation: 0, drift() {} };
-  const release = depth.wantLastDepth();
+  const release = depth.lastDepthFor(renderer).want();
   vi.spyOn(renderer, "hasInitialized").mockReturnValue(true);
   vi.spyOn(renderer, "copyTextureToTexture").mockImplementation(() => {});
   const day = createFrameGraph(options);
 
   try {
     createFrameRunner(day, continuity)(weather, budget, delta, false);
-    expect(depth.lastDepth.valid.value).toBe(1);
+    expect(depth.lastDepthFor(renderer).valid.value).toBe(1);
     day.dispose();
     const night = createFrameGraph({ ...options, dark: true });
 
     if (!night.volume) throw new Error("missing haze pass");
     const update = vi.spyOn(night.volume, "update");
     vi.spyOn(night.pipeline, "render").mockImplementation(() => {
-      expect(depth.lastDepth.valid.value).toBe(1);
+      expect(depth.lastDepthFor(renderer).valid.value).toBe(1);
     });
     createFrameRunner(night, continuity)(weather, budget, delta, false);
     expect(update).toHaveBeenCalledWith(
@@ -304,7 +304,7 @@ it("rests the cloud history and sun map while the scene keeps drawing, then wake
   const invalidate = vi.spyOn(sunMap, "invalidate");
   const budget = governor.createGovernor();
   const weather = { hidden: false, precipitation: 0, drift() {} };
-  const cirrus = cloudLayers.cirrus.shape.value;
+  const cirrus = layersFor(graph.renderer).cirrus.shape.value;
   const coverage = cirrus.y;
   const { settle } = skyRest;
   skyRest.settle = 1;
@@ -315,13 +315,13 @@ it("rests the cloud history and sun map while the scene keeps drawing, then wake
     expect(history.resting).toBe(false);
     run(weather, budget, delta, false);
     expect(history.resting).toBe(true);
-    expect(skyMarched.value).toBe(0);
+    expect(skyMarchedFor(graph.renderer).value).toBe(0);
     expect(invalidate).toHaveBeenCalledOnce();
     expect(update).toHaveBeenCalledOnce();
     cirrus.y = 0.1;
     run(weather, budget, delta, false);
     expect(history.resting).toBe(false);
-    expect(skyMarched.value).toBe(1);
+    expect(skyMarchedFor(graph.renderer).value).toBe(1);
     expect(update).toHaveBeenCalledTimes(2);
     expect(submit).toHaveBeenCalledTimes(3);
   } finally {
@@ -333,6 +333,7 @@ it("rests the cloud history and sun map while the scene keeps drawing, then wake
 
 it("releases a rainy night graph once without retiring borrowed resources or the next overlay", () => {
   const options = view();
+  const { sceneDepthNode } = overlaysFor(options.renderer);
   const emptyDepth = sceneDepthNode.value;
   const mesh = new Mesh(undefined, new MeshBasicMaterial());
   options.scene.add(mesh);
@@ -404,8 +405,11 @@ it("keeps one governor through noise arrival, showers, twilight and the map", as
     );
   }
 
+  const renderer = view().renderer;
+  const { sceneDepthNode } = overlaysFor(renderer);
+
   const root = await ReactThreeTestRenderer.create(frame(false, 0, 0), {
-    gl: createRenderer,
+    gl: () => renderer,
   });
 
   const lifetime = created.mock.calls.length;
@@ -415,22 +419,22 @@ it("keeps one governor through noise arrival, showers, twilight and the map", as
     expect(lifetime).toBeGreaterThan(0);
     await root.advanceFrames(1, delta);
     expect(draw).toHaveBeenCalledOnce();
-    const initial = getSceneDepth();
+    const initial = getSceneDepth(renderer);
     expect(initial).not.toBeNull();
     await root.update(frame(true, 0, 0));
-    const day = getSceneDepth();
+    const day = getSceneDepth(renderer);
     expect(day).not.toBe(initial);
     await root.update(frame(true, 0.1, 0));
-    const dusk = getSceneDepth();
+    const dusk = getSceneDepth(renderer);
     expect(dusk).not.toBe(day);
     await root.update(frame(true, 0.2, 1));
-    const shower = getSceneDepth();
+    const shower = getSceneDepth(renderer);
     expect(shower).not.toBe(dusk);
     await root.update(frame(true, 0.8, 3));
-    expect(getSceneDepth()).toBe(shower);
+    expect(getSceneDepth(renderer)).toBe(shower);
     await root.update(frame(true, 0.8, 3, true));
-    expect(getSceneDepth()).not.toBe(shower);
-    expect(sceneDepthNode.value).toBe(getSceneDepth());
+    expect(getSceneDepth(renderer)).not.toBe(shower);
+    expect(sceneDepthNode.value).toBe(getSceneDepth(renderer));
     await root.advanceFrames(1, delta);
     expect(draw).toHaveBeenCalledTimes(2);
     expect(created).toHaveBeenCalledTimes(lifetime);
@@ -438,6 +442,6 @@ it("keeps one governor through noise arrival, showers, twilight and the map", as
     await root.unmount();
   }
 
-  expect(getSceneDepth()).toBeNull();
+  expect(getSceneDepth(renderer)).toBeNull();
   expect(retired).toHaveBeenCalledTimes(remounts + 5);
 });

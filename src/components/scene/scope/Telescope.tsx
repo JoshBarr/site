@@ -39,7 +39,7 @@ import {
 } from "three/tsl";
 import { useRenderer } from "../renderer";
 import { sight } from "../sky/orbits";
-import { limitingMagnitude } from "../sky/skySprites";
+import { bindingsFor } from "../lighting/bindings";
 import { sunDirection, sunPosition } from "../sun";
 import {
   type Craft,
@@ -314,7 +314,13 @@ export function Telescope() {
     const satellite = scope.satellite;
 
     if (!satellite || !(camera instanceof PerspectiveCamera)) return;
-    drawStars(t.stars, camera, size.height * viewport.dpr, delta);
+    drawStars(
+      t.stars,
+      camera,
+      size.height * viewport.dpr,
+      delta,
+      bindingsFor(renderer).limitingMagnitude.value
+    );
     // When the camera was aimed, to the millisecond.
     const now = scope.now;
     const seen = sight(satellite, now);
@@ -437,11 +443,11 @@ function drawStars(
   stars: Mesh,
   camera: PerspectiveCamera,
   height: number,
-  delta: number
+  delta: number,
+  limit: number
 ) {
   const shown =
-    smoothstep(0.35, 0.8, scope.zoom) *
-    (0.5 + 0.5 * smoothstep(-6, 3, limitingMagnitude.value));
+    smoothstep(0.35, 0.8, scope.zoom) * (0.5 + 0.5 * smoothstep(-6, 3, limit));
 
   stars.visible = shown > 0;
 

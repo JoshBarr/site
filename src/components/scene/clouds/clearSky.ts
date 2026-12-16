@@ -1,8 +1,8 @@
+import { perRenderer, rendererNode } from "../rendererResources";
 import { uniform } from "three/tsl";
 import { switchedOff } from "../stats";
-import { type CloudLayerUniforms, deckLid } from "./density";
+import type { CloudLayers } from "./density";
 import type { RainUniforms } from "./rain";
-import { rainField } from "./rainField";
 
 // Under a sky with no cloud in it and no rain, the march finds nothing, the
 // history keeps nothing and the blur softens nothing: three passes and the
@@ -34,7 +34,8 @@ export const skyRest = {
  * 1 while the clouds' passes are drawn, 0 while they rest: what lays their
  * picture over the frame reads it only at 1. The frame runner sets it.
  */
-export const skyMarched = uniform(1);
+export const skyMarchedFor = perRenderer(() => uniform(1));
+export const skyMarched = rendererNode(skyMarchedFor);
 
 /**
  * Whether there's nothing for the march to draw: no cloud in any layer, no
@@ -42,21 +43,14 @@ export const skyMarched = uniform(1);
  * rain falling. Each is a uniform the march itself leaves a part out by
  * (./cloudNode.ts), read here as it reads them.
  */
-export function skyEmpty(
-  layers: {
-    low: CloudLayerUniforms;
-    mid: CloudLayerUniforms;
-    cirrus: CloudLayerUniforms;
-  },
-  rain: RainUniforms
-) {
+export function skyEmpty(layers: CloudLayers, rain: RainUniforms) {
   return (
     // (base, top, coverage, density); the cirrus's (altitude, coverage).
     layers.low.shape.value.z <= 0 &&
     layers.mid.shape.value.z <= 0 &&
     layers.cirrus.shape.value.y <= 0 &&
-    deckLid.value <= 0 &&
-    rainField.deck.value <= 0 &&
+    layers.deckLid.value <= 0 &&
+    layers.measuredDeck.value <= 0 &&
     rain.extinction.value <= 0
   );
 }

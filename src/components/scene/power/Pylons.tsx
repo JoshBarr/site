@@ -11,6 +11,7 @@ import { towerReach } from "./lod";
 import { focalPixels } from "../landmarks/common";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { canMultiDraw, InstanceRuns, joinGeometries } from "../multiDraw";
+import { bindingsFor } from "../lighting/bindings";
 import { useRenderer } from "../renderer";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
@@ -86,6 +87,7 @@ export function Pylons({
   const levels = carrying?.levels;
 
   const renderer = useRenderer();
+  const { sunIntensity } = bindingsFor(renderer);
   const camera = useThree((state) => state.camera);
   const msaa = renderer.samples > 1;
 
@@ -220,7 +222,11 @@ export function Pylons({
     squares.list.begin();
 
     for (const { cell, start, count, height, hasLink } of squares.draws) {
-      const limit = towerReach(height, focal, gridGlowing(hasLink));
+      const limit = towerReach(
+        height,
+        focal,
+        gridGlowing(hasLink, sunIntensity.value)
+      );
 
       if (cellSeen(cell, SHADOW_REACH, eye, limit)) {
         squares.list.append(start, count, cell.first, cell.count);

@@ -1,9 +1,10 @@
 import { useEffect } from "react";
-import { useFrame } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
+import { exposeForCost } from "./cost";
 import { arrivals, ROOM, TIGHT } from "./arrivals";
 import { hasFirstViewLoaded } from "./loading";
 import { longFrames, watchLongAnimationFrames } from "./longFrames";
-import { stagger } from "./stagger";
+import { scheduleFor } from "./stagger";
 import { sceneShown } from "./visibility";
 
 /**
@@ -22,7 +23,10 @@ const FIRST = -100;
  * them (./longFrames.ts).
  */
 export function usePacing() {
+  const stagger = scheduleFor(useThree((state) => state.camera));
+
   useEffect(() => {
+    exposeForCost({ refresh: stagger.inspect });
     const driven = stagger.drive();
     const drained = arrivals.drain();
     const unwatched = watchLongAnimationFrames();
@@ -31,8 +35,9 @@ export function usePacing() {
       driven();
       drained();
       unwatched();
+      exposeForCost({ refresh: undefined });
     };
-  }, []);
+  }, [stagger]);
 
   useFrame(() => {
     const loading = !hasFirstViewLoaded();

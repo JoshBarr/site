@@ -266,12 +266,12 @@ describe("precompiling what's not been drawn", () => {
       ],
     ]);
     expect([a.frustumCulled, b.frustumCulled]).toEqual([true, true]);
-    expect(precompiling()).toBe(true);
+    expect(precompiling(renderer)).toBe(true);
 
     finish();
 
     expect(await done).toBe(2);
-    expect(precompiling()).toBe(false);
+    expect(precompiling(renderer)).toBe(false);
   });
 
   it("lists a requested hidden mesh once and preserves later camera changes", async () => {

@@ -1,16 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   radarMotion,
-  rainAt,
-  rainField,
-  setRainField,
-  stepRainField,
+  createRainField,
 } from "../../src/components/scene/clouds/rainField";
 import { RADAR_SIZE, RADAR_SPAN } from "../../src/lib/radarGrid";
 
 // The gauges' rates spread across the map: the share of the hardest rain
 // falling at each place, and where the cloud closes over it.
 
+const rainField = createRainField();
+const { rainAt, setRainField, stepRainField } = rainField;
 const shareAt = (x: number, z: number) => rainAt(x, z).share;
 
 describe("the rain field", () => {

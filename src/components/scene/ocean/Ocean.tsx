@@ -109,7 +109,7 @@ import {
 import { isWebGPU, useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { createStillView } from "../stillView";
-import { LAST_DEPTH, lastDepth, wantLastDepth } from "../lastDepth";
+import { LAST_DEPTH, lastDepthFor } from "../lastDepth";
 import { exposeForCost } from "../cost";
 import {
   loadSeaWind,
@@ -728,7 +728,8 @@ const LAST_PIXELS = [
  * in front of the sea or off the screen.
  */
 function thicknessLast(opaque) {
-  return Fn(() => {
+  return Fn((builder) => {
+    const lastDepth = lastDepthFor(builder.renderer);
     const was = lastDepth.into.mul(vec4(positionWorld, 1)).toVar();
     // Derivatives must see the whole quad, even at the edge of the branch.
     const slack = fwidth(was.w).mul(1.5).add(0.2).toVar();
@@ -737,14 +738,18 @@ function thicknessLast(opaque) {
     // Where the map already makes the water opaque and foam-free,
     // neither shoreline foam nor opacity depends on last frame's depth.
     If(lastDepth.valid.greaterThan(0).and(opaque.lessThan(1)), () => {
-      thickness.assign(reconstructThickness(was, slack));
+      thickness.assign(reconstructThickness(was, slack, lastDepth));
     });
 
     return thickness;
   })();
 }
 
-function reconstructThickness(was, slack) {
+function reconstructThickness(
+  was,
+  slack,
+  lastDepth: ReturnType<typeof lastDepthFor>
+) {
   const at = was.xy.div(was.w);
   const uv = vec2(at.x.mul(0.5).add(0.5), at.y.mul(-0.5).add(0.5));
 
@@ -1010,7 +1015,10 @@ export function Ocean({
   }, [index, quality, water, coast, supported, camera, renderer]);
 
   // The frame's depth kept for the next, while the sea reads it.
-  useEffect(() => (sheet ? wantLastDepth() : undefined), [sheet]);
+  useEffect(
+    () => (sheet ? lastDepthFor(renderer).want() : undefined),
+    [sheet, renderer]
+  );
 
   // What runs out into the sea is shaded as it is, where they meet.
   useEffect(() => {

@@ -21,12 +21,13 @@ import {
   sin,
   smoothstep,
   time,
-  uniform,
   uv,
   varying,
   vec3,
   vec4,
 } from "three/tsl";
+import { bindingsFor } from "../lighting/bindings";
+import { rendererNode } from "../rendererResources";
 import { overcast } from "../environment";
 import { hazeTransmittance } from "../haze";
 import { devicePixelAngle } from "../landmarks/common";
@@ -50,7 +51,9 @@ export const SKY_RADIUS = 10_000;
  * The faintest magnitude that shows: past -10 by day, nothing; ~6.5 on a
  * dark night: generous for under a city, so the sky reads as full. Set from the sun.
  */
-export const limitingMagnitude = uniform(-10);
+const limitingMagnitude = rendererNode(
+  (renderer) => bindingsFor(renderer).limitingMagnitude
+);
 
 /** Haze is reckoned along the line of sight this far, m, as the sky's. */
 const HAZE_REACH = 20_000;

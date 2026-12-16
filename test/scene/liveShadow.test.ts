@@ -1,3 +1,4 @@
+import { rendererKey } from "./rendererKey";
 import {
   BufferGeometry,
   InstancedMesh,
@@ -9,14 +10,10 @@ import { describe, expect, it } from "vitest";
 import {
   LIVE_SHADOW_LAYER,
   NEAR_SHADOW_LAYER,
-  liveBounds,
-  liveShadowLight,
-  nearShadowLight,
 } from "../../src/components/scene/environment";
 import {
   LiveRegion,
-  beginLiveFrame,
-  requestLiveShadow,
+  castersFor,
 } from "../../src/components/scene/landmarks/liveShadow";
 import { MovingModels } from "../../src/components/scene/models/moving";
 import {
@@ -24,6 +21,14 @@ import {
   createTurbineGeometry,
 } from "../../src/components/scene/landmarks/turbineGeometry";
 import { SWT_2_3_82 } from "../../src/components/scene/landmarks/turbineModels";
+
+const {
+  beginLiveFrame,
+  requestLiveShadow,
+  liveShadowLight,
+  liveBounds,
+  nearShadowLight,
+} = castersFor(rendererKey());
 
 describe("live foreground shadows", () => {
   it("hands over only on a near refresh, with a margin on re-entry", () => {
@@ -109,8 +114,8 @@ describe("live foreground shadows", () => {
       simple.begin();
       const models = detailed ? detail : simple;
       models.add(pose, live);
-      detail.end();
-      simple.end();
+      detail.end(refresh);
+      simple.end(refresh);
     };
 
     try {

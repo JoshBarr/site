@@ -23,7 +23,7 @@ import {
   vec2,
   vec4,
 } from "three/tsl";
-import { nearShadowLight as light } from "../environment";
+import { lightsFor } from "../environment";
 import {
   WORLD,
   SPLIT,
@@ -34,13 +34,14 @@ import {
   REACH,
   SIDE,
 } from "./pages";
-import { atlas } from "./receiver";
+import { atlasFor } from "./receiver";
 
 // Preserve Three's instancing, deformation, cutouts and shadow callbacks.
 // The attachment sets the raster grid only. All depth lives in the same
 // storage buffer as the indirect building draws.
 export function createCasters(renderer: WebGPURenderer) {
-  const { table, depth, grid, basis } = atlas!;
+  const { nearShadowLight: light } = lightsFor(renderer);
+  const { table, depth, grid, basis } = atlasFor(renderer);
   const size = SIDE * INNER;
 
   const target = new RenderTarget(size, size, {

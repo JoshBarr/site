@@ -12,7 +12,6 @@ import {
   LIVE_SHADOW_LAYER,
   LIVE_SHADOWS,
   NEAR_SHADOW_LAYER,
-  nearShadowLight,
 } from "../environment";
 import { send } from "../upload";
 import { NearModels } from "./lod";
@@ -92,14 +91,10 @@ export class MovingModels extends NearModels {
     return true;
   }
 
-  override end() {
+  override end(refresh = true) {
     super.end();
 
-    if (
-      this.mask &&
-      this.mesh.castShadow &&
-      nearShadowLight.shadow.needsUpdate
-    ) {
+    if (this.mask && this.mesh.castShadow && refresh) {
       // A followed aircraft is often the only one in its batch.
       if (this.moving?.count === this.size)
         this.mesh.layers.disable(NEAR_SHADOW_LAYER);

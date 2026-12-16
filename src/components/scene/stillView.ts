@@ -1,5 +1,5 @@
 import { Camera, Matrix4 } from "three/webgpu";
-import { stagger } from "./stagger";
+import { scheduleFor } from "./stagger";
 
 // Some of a frame's work is for the view and nothing else: the copy of the
 // scene's depth the sea reads, the sky in the sea's mirror, the haze's
@@ -17,6 +17,7 @@ import { stagger } from "./stagger";
  * the scene's counting them; where it isn't, `frames` after it last was.
  */
 export function createStillView(camera: Camera, frames: number, turn = 0) {
+  const stagger = scheduleFor(camera);
   const world = new Matrix4();
   const lens = new Matrix4();
   let width = 0;

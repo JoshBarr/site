@@ -9,8 +9,9 @@ import {
   Sphere,
   Vector3,
 } from "three/webgpu";
-import { CSM, sunDirection } from "../environment";
-import { nearActivity, SWAY_RANGE } from "../landmarks/cascades";
+import type { Casters } from "../landmarks/liveShadow";
+import { CSM } from "../environment";
+import { SWAY_RANGE } from "../landmarks/cascades";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
@@ -411,7 +412,11 @@ export class NearSpecies {
   private lastEye = new Vector3();
   private lastView = new Frustum();
 
-  constructor(material: Material, { encoding }: TreesManifest) {
+  constructor(
+    material: Material,
+    { encoding }: TreesManifest,
+    private readonly casters: Pick<Casters, "nearActivity" | "sunDirection">
+  ) {
     this.material = material;
     this.encoding = encoding;
     this.group.matrixAutoUpdate = false;
@@ -457,7 +462,7 @@ export class NearSpecies {
     view: Frustum
   ) {
     if (CSM && this.castsShadows && this.buckets.some((bucket) => bucket.sways))
-      nearActivity.request();
+      this.casters.nearActivity.request();
 
     const regather =
       this.stale ||
@@ -471,7 +476,7 @@ export class NearSpecies {
     // Down the light from the trees, as the near shadow map's aimed
     // (environment.ts's sunDirection, which is the moon's by night).
     const { shade } = this;
-    const toward = sunDirection.value;
+    const toward = this.casters.sunDirection.value;
 
     if (this.castsShadows && toward.y > 0.02) {
       const level = Math.hypot(toward.x, toward.z) || 1;

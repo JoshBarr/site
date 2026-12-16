@@ -27,13 +27,14 @@ import {
   select,
   smoothstep,
   step,
-  uniform,
   varying,
   vec2,
   vec3,
 } from "three/tsl";
 import { AO, AO_SHOWN, aoShown, skySeenAt } from "../ao";
-import { sunLight } from "../environment";
+import { rendererNode } from "../rendererResources";
+import { bindingsFor } from "../lighting/bindings";
+import { isSun } from "../environment";
 import { createVenueGlow } from "../events/glow";
 import { switchedOff } from "../stats";
 import { createFloodlights } from "./floodlights";
@@ -71,10 +72,14 @@ const STREET_SHADE = 10;
  * 0..1: how far through lighting-up, for night. Each window comes on at its
  * own moment in it, so the share lit climbs from none to windowsLit.
  */
-export const windowLights = uniform(0);
+export const windowLights = rendererNode(
+  (renderer) => bindingsFor(renderer).windowLights
+);
 
 /** Share of windows with a light on, by the hour (see windowsLitAt). */
-export const windowsLit = uniform(0.4);
+export const windowsLit = rendererNode(
+  (renderer) => bindingsFor(renderer).windowsLit
+);
 
 /** Storey height and window bay width, metres. */
 export const STOREY = 3.4;
@@ -245,9 +250,9 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
       light: Light;
       shadowColorNode: Node<"vec3">;
     }) {
-      if (light !== sunLight) return shadowColorNode;
+      if (!isSun(light)) return shadowColorNode;
 
-      return dot(normalView, lightTargetDirection(sunLight))
+      return dot(normalView, lightTargetDirection(light))
         .greaterThan(0)
         .select(shadowColorNode, vec3(0));
     },

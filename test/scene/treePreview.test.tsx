@@ -12,7 +12,7 @@ import * as atlas from "../../src/components/scene/trees/bakedAtlas";
 
 import { createRenderer } from "./render";
 import * as materials from "../../src/components/scene/trees/octMaterial";
-import { sunDirection } from "../../src/components/scene/environment";
+import { bindingsFor } from "../../src/components/scene/lighting/bindings";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -47,6 +47,12 @@ it.each([false, true])(
       .mockReturnValue(pending.promise);
 
     const leaves = vi.spyOn(materials, "createLeafyMaterial");
+
+    const renderer = createRenderer({
+      canvas: document.createElement("canvas"),
+    });
+
+    const { sunDirection } = bindingsFor(renderer);
     const original = sunDirection.value.clone();
     const map = new CompressedTexture([], 1, 1);
     const dispose = vi.spyOn(map, "dispose");
@@ -61,7 +67,7 @@ it.each([false, true])(
         {a.draw(false, 64, false, first, 184)}
         {b.draw(false, 64, false, second)}
       </>,
-      { gl: createRenderer }
+      { gl: () => renderer }
     );
 
     try {

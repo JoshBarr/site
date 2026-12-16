@@ -1,9 +1,11 @@
+import { lightsFor } from "../environment";
+import { useRenderer } from "../renderer";
 import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Box3, Frustum, Matrix4, Vector3 } from "three/webgpu";
 import { PooledShrubs, type Shrub } from "./shrubBatch";
 import { shrubAtlas } from "../assets/atlas";
-import { nearShadowFrustum } from "../landmarks/nearShadow";
+import { casterFrustum } from "../landmarks/nearShadow";
 import { pixelAngle } from "../landmarks/common";
 import { drawnAssets } from "../sceneInfo";
 import { PLANT_BYTES } from "../vegetation/cards";
@@ -359,6 +361,8 @@ function ShrubChunks({
   cache: TileCache;
   quality: ShrubsQuality;
 }) {
+  const renderer = useRenderer();
+  const { nearShadowLight } = lightsFor(renderer);
   const camera = useThree((state) => state.camera);
 
   const { chunks, draws } = useMemo(
@@ -402,7 +406,7 @@ function ShrubChunks({
     frustum.setFromProjectionMatrix(projScreen, camera.coordinateSystem);
     const shadows = quality.shadowDistance > 0;
 
-    if (shadows) nearShadowFrustum(shadowFrustum);
+    if (shadows) casterFrustum(nearShadowLight, shadowFrustum);
 
     const reach = quality.maxDistance;
 

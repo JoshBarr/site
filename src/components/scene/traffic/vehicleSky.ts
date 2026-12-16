@@ -1,3 +1,4 @@
+import { perRenderer } from "../rendererResources";
 import { CubeTexture, DataTexture, RedFormat, Vector3 } from "three/webgpu";
 import { overcastFor } from "../environment";
 import { BEARINGS, ELEVATIONS, radianceAt } from "../sky/atmosphere";
@@ -167,4 +168,6 @@ export function createVehicleSky() {
   return { texture, update, capture };
 }
 
-export const vehicleSky = createVehicleSky();
+export const vehicleSkyFor = perRenderer(createVehicleSky, (sky) =>
+  sky.texture.dispose()
+);

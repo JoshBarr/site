@@ -197,33 +197,22 @@ describe("the grid's light", () => {
   });
 });
 
-it("keeps distant linework for the lit grid, its fade and the night link", async () => {
-  const { sunIntensity } =
-    await import("../../src/components/scene/environment");
+it("keeps distant linework for the lit grid, its fade and the night link", () => {
+  grid.setLink({ heading: 1, transfer: 0.7 });
+  expect(grid.gridGlowing(true, 1)).toBe(false);
 
-  const day = sunIntensity.value;
+  expect(grid.gridGlowing(true, 0)).toBe(true);
+  expect(grid.gridGlowing(false, 0)).toBe(false);
+  grid.link.night.value = 0;
+  expect(grid.gridGlowing(true, 0)).toBe(false);
 
-  try {
-    grid.setLink({ heading: 1, transfer: 0.7 });
-    sunIntensity.value = 1;
-    expect(grid.gridGlowing(true)).toBe(false);
-
-    sunIntensity.value = 0;
-    expect(grid.gridGlowing(true)).toBe(true);
-    expect(grid.gridGlowing(false)).toBe(false);
-    grid.link.night.value = 0;
-    expect(grid.gridGlowing(true)).toBe(false);
-
-    const clicked = tower(0, -100);
-    grid.toggleGrid(clicked);
-    expect(grid.gridGlowing(false)).toBe(true);
-    grid.stepGrid(2);
-    grid.toggleGrid(clicked);
-    grid.stepGrid(0.25);
-    expect(grid.gridGlowing(false)).toBe(true);
-    grid.stepGrid(1);
-    expect(grid.gridGlowing(false)).toBe(false);
-  } finally {
-    sunIntensity.value = day;
-  }
+  const clicked = tower(0, -100);
+  grid.toggleGrid(clicked);
+  expect(grid.gridGlowing(false, 0)).toBe(true);
+  grid.stepGrid(2);
+  grid.toggleGrid(clicked);
+  grid.stepGrid(0.25);
+  expect(grid.gridGlowing(false, 0)).toBe(true);
+  grid.stepGrid(1);
+  expect(grid.gridGlowing(false, 0)).toBe(false);
 });

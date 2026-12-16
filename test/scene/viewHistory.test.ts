@@ -20,9 +20,7 @@ import {
 } from "../../src/components/scene/frame/viewHistory";
 import {
   keepLastDepth,
-  lastDepth,
-  prepareLastDepth,
-  wantLastDepth,
+  lastDepthFor,
 } from "../../src/components/scene/lastDepth";
 import { precompile } from "../../src/components/scene/pipelines";
 import { FollowRig } from "../../src/components/scene/follow/rig";
@@ -192,7 +190,8 @@ it("only publishes depth with a completed producer, its projection, clip planes 
     depthTexture: new DepthTexture(32, 16),
   });
 
-  const release = wantLastDepth();
+  const lastDepth = lastDepthFor(renderer);
+  const release = lastDepth.want();
 
   try {
     keepLastDepth(renderer, target, camera);
@@ -203,9 +202,9 @@ it("only publishes depth with a completed producer, its projection, clip planes 
     expect(lastDepth.into.value.equals(camera.projectionMatrix)).toBe(true);
     camera.translateY(10);
     camera.updateMatrixWorld();
-    prepareLastDepth(renderer, camera, false);
+    lastDepth.prepare(camera, false);
     expect(lastDepth.valid.value).toBe(1);
-    prepareLastDepth(renderer, camera, true);
+    lastDepth.prepare(camera, true);
     expect(lastDepth.valid.value).toBe(0);
 
     const compiling = precompile(
@@ -222,7 +221,7 @@ it("only publishes depth with a completed producer, its projection, clip planes 
     keepLastDepth(renderer, target, camera);
     expect(lastDepth.valid.value).toBe(1);
     expect(lastDepth.into.value.equals(camera.projectionMatrix)).toBe(false);
-    prepareLastDepth(renderer, new PerspectiveCamera(), false);
+    lastDepth.prepare(new PerspectiveCamera(), false);
     expect(lastDepth.valid.value).toBe(0);
     keepLastDepth(renderer, target, camera);
   } finally {

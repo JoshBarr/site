@@ -14,7 +14,7 @@ import {
 function flightMap() {
   const map = new DirectionalLight().shadow;
   map.mapSize.setScalar(map.camera.right - map.camera.left);
-  const shadows = new FlightShadows(map);
+  const shadows = new FlightShadows(map, new DirectionalLight().shadow);
 
   return {
     shadows,

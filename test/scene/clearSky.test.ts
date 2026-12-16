@@ -1,25 +1,23 @@
 // @vitest-environment happy-dom
 import { Color, Vector3, WebGPURenderer } from "three/webgpu";
-import { sunIntensity } from "../../src/components/scene/environment";
+import { bindingsFor } from "../../src/components/scene/lighting/bindings";
 import { createSunDepth } from "../../src/components/scene/clouds/sunDepth";
 import { uniform } from "three/tsl";
 import { createCloudShadowMap } from "../../src/components/scene/clouds/shadow";
+import { createStagger } from "../../src/components/scene/stagger";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSkyRest,
   SETTLE,
   skyEmpty,
 } from "../../src/components/scene/clouds/clearSky";
-import {
-  cloudLayers,
-  deckLid,
-} from "../../src/components/scene/clouds/density";
+import { layersFor } from "../../src/components/scene/clouds/density";
 import { shapesFor } from "../../src/components/scene/clouds/layers";
 import {
   applyRain,
   createRainUniforms,
 } from "../../src/components/scene/clouds/rain";
-import { rainField } from "../../src/components/scene/clouds/rainField";
+import { rainFieldFor } from "../../src/components/scene/clouds/rainField";
 import type { Conditions } from "../../src/components/scene/weather";
 
 // When the clouds' passes rest: under a sky with nothing in it for the
@@ -37,6 +35,10 @@ const sky = (cloudCover: number, precipitation = 0): Conditions => ({
   windAloft: { speed: 10, direction: 340 },
 });
 
+const renderer = new WebGPURenderer();
+const cloudLayers = layersFor(renderer);
+const { deckLid } = cloudLayers;
+const rainField = rainFieldFor(renderer);
 const rain = createRainUniforms();
 
 /** Sets the sky's uniforms as Clouds does, `shown` or hidden (the map). */
@@ -121,7 +123,6 @@ describe("createSkyRest", () => {
 
 describe("cloud shadow map", () => {
   it("clears once and wakes immediately for each shadow-casting layer", () => {
-    const renderer = new WebGPURenderer();
     renderer.setClearColor(0x123456, 0.5);
 
     const clear = vi.spyOn(renderer, "clearColor").mockImplementation(() => {
@@ -131,8 +132,19 @@ describe("cloud shadow map", () => {
 
     const render = vi.spyOn(renderer, "render").mockImplementation(() => {});
     vi.spyOn(renderer, "setRenderTarget").mockImplementation(() => {});
-    const map = createCloudShadowMap(uniform(new Vector3(0, 1, 0)));
-    const frame = (delta = 0.01) => map.update(renderer, 0, 0, delta);
+
+    const map = createCloudShadowMap(
+      uniform(new Vector3(0, 1, 0)),
+      cloudLayers
+    );
+
+    const schedule = createStagger({ on: true });
+    schedule.drive();
+
+    const frame = (delta = 0.01, jump: "cut" | "seek" | null = null) => {
+      schedule.begin();
+      map.update(renderer, 0, 0, delta, jump, schedule);
+    };
 
     set(sky(0));
     frame();
@@ -153,11 +165,18 @@ describe("cloud shadow map", () => {
       add();
       frame();
       expect(render).toHaveBeenCalledTimes(1);
+      frame(0.11);
+      expect(render).toHaveBeenCalledTimes(1);
+      frame(0.11);
+      expect(render).toHaveBeenCalledTimes(2);
+      frame(0.01, "cut");
+      frame(0.01, "seek");
+      expect(render).toHaveBeenCalledTimes(4);
       set(sky(0));
       rainField.deck.value = 0;
       frame();
       frame(1);
-      expect(render).toHaveBeenCalledTimes(1);
+      expect(render).toHaveBeenCalledTimes(4);
       expect(clear).toHaveBeenCalledTimes(1);
     }
   });
@@ -167,8 +186,9 @@ it("rebuilds the whole sun-depth volume when moonlight returns", async () => {
   const renderer = new WebGPURenderer();
   const compute = vi.spyOn(renderer, "compute").mockImplementation(() => {});
   vi.spyOn(renderer, "compileComputeAsync").mockResolvedValue(undefined);
-  const map = createSunDepth(4, false);
+  const map = createSunDepth(4, false, layersFor(renderer));
   const frame = () => map.update(renderer, 0, 0);
+  const { sunIntensity } = bindingsFor(renderer);
   const previous = sunIntensity.value;
 
   try {

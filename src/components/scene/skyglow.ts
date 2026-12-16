@@ -1,3 +1,4 @@
+import { perRenderer, rendererNode } from "./rendererResources";
 import {
   DataTexture,
   LinearFilter,
@@ -183,7 +184,8 @@ const cityLight = (p) => COLOUR.mul(cityLightAt(p));
  * sums the city's light along each of its rays and hands it to the frame as
  * it's put together: surfaces then leave it out of their fog.
  */
-export const glowInAir = uniform(0);
+export const glowInAirFor = perRenderer(() => uniform(0));
+export const glowInAir = rendererNode(glowInAirFor);
 
 /**
  * The haze's glow from the volume's sum along a pixel's ray: the city's

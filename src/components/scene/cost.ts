@@ -1,3 +1,5 @@
+import type { RefreshSchedule } from "./stagger";
+
 // What the cost table (scripts/perf/cost.mjs) needs from the page to switch
 // parts of the frame off one at a time: the renderer, the scene and the
 // passes that aren't objects in it (the cloud march, its blur, the haze's
@@ -19,6 +21,7 @@ interface CostParts {
   scenePass?: object;
   clouds?: object;
   history?: object | null;
+  refresh?: RefreshSchedule["inspect"];
   soft?: object;
   volume?: object | null;
   sunMap?: object | null;

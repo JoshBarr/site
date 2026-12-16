@@ -6,7 +6,8 @@ import {
   hazeGrey,
   hazeTransmittance,
 } from "../haze";
-import { cloudLayers, skyThrough } from "../clouds/density";
+import { rendererNode } from "../rendererResources";
+import { layersFor, skyThrough } from "../clouds/density";
 import { hazeGlowAtNight } from "../skyglow";
 import { switchedOff } from "../stats";
 import { nightSky, skyOnCloud, skyRadiance, sunThroughDeck } from "./skyModel";
@@ -61,19 +62,19 @@ export function skyAlong(direction) {
 
   // The deck's underside, lost in the haze toward the horizon: the open
   // sky's light on it as dim as the march has the low layer's base.
-  const shade = switchedOff("cloudshade")
-    ? float(1)
-    : skyThrough(cloudLayers.low, 0).mul(skyThrough(cloudLayers.mid, 0));
+  const deckTransmission = rendererNode((renderer) => {
+    const { low, mid } = layersFor(renderer);
+
+    return skyThrough(low, 0).mul(skyThrough(mid, 0));
+  });
+
+  const shade = switchedOff("cloudshade") ? float(1) : deckTransmission;
 
   const haze = hazeColor(direction);
 
   const deck = mix(
     haze,
-    skyOnCloud(0, 1.4, shade).add(
-      sunThroughDeck(
-        skyThrough(cloudLayers.low, 0).mul(skyThrough(cloudLayers.mid, 0))
-      )
-    ),
+    skyOnCloud(0, 1.4, shade).add(sunThroughDeck(deckTransmission)),
     hazeTransmittance(cameraPosition, far)
   );
 

@@ -150,14 +150,11 @@ export function toggleGrid(tower: PlacedTower) {
 export const gridLit = () => on;
 
 /** A pulse can be visible well after the steel itself becomes too small. */
-export function gridGlowing(hasLink: boolean) {
+export function gridGlowing(hasLink: boolean, intensity: number) {
   return (
     on ||
     light.level.value > 0 ||
-    (hasLink &&
-      sunIntensity.value < 0.2 &&
-      link.known.value > 0 &&
-      link.night.value > 0)
+    (hasLink && intensity < 0.2 && link.known.value > 0 && link.night.value > 0)
   );
 }
 

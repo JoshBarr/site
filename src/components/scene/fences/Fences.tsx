@@ -1,3 +1,4 @@
+import { lightsFor } from "../environment";
 import { outsidePortals } from "../tunnels/portals";
 import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -19,7 +20,7 @@ import {
 import type { TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { NEAR_SHADOW_LAYER } from "../environment";
-import { nearShadowFrustum } from "../landmarks/nearShadow";
+import { casterFrustum } from "../landmarks/nearShadow";
 import { GeometryPool, type PoolPiece, viewFrustum } from "../geometryPool";
 import { canMultiDraw } from "../multiDraw";
 import { precompileHidden } from "../pipelines";
@@ -128,6 +129,7 @@ export function Fences({
 }) {
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
+  const { nearShadowLight } = lightsFor(renderer);
   const [manifest, setManifest] = useState<FencesManifest | null>(null);
 
   useEffect(() => {
@@ -308,7 +310,7 @@ export function Fences({
 
     viewFrustum(camera, frustum);
 
-    if (shadows) nearShadowFrustum(shadowFrustum);
+    if (shadows) casterFrustum(nearShadowLight, shadowFrustum);
     pool.begin();
 
     for (const { piece, longest } of built) {

@@ -1,132 +1,190 @@
+import type { Camera } from "three/webgpu";
 import { switchedOff } from "./stats";
 
-// Some of a frame's work isn't every frame's: the shadow maps that follow
-// the view, the clouds' shadow, the land kept in the sea's mirror. Each is
-// set off by a clock or a change of its own (a tenth of a second gone, the
-// camera past a step, the sun moved, tiles in), and left to themselves
-// several land on one frame: when the scene's clock ticks, the near, mid and
-// far shadow maps all render at once. So each asks here first, and one is
-// let through a frame, whichever's waited longest. What's due stays due:
-// their clocks say whether, this says which frame.
-//
-// And what's made every few frames with the camera still (./stillView.ts)
-// takes its turn on a frame of its own, by `turn`, not all on the same one.
-//
-// ?off=stagger: everything's let through as it asks, and nothing takes
-// turns, as it was.
-
-/**
- * What asks, in the order ties go: the near shadow map, the land in the
- * sea's mirror, the mid and far shadow maps, the clouds' shadow.
- */
+// One ordinary refresh per frame. The previous frame's requests let pacing
+// reserve upload time before simulation. Owners recheck their inputs before
+// spending a turn, so a cancelled request never renders an obsolete view.
 const JOBS = ["near", "picture", "mid", "far", "cloudShadow"] as const;
 
 export type Job = (typeof JOBS)[number];
+
+type Jump = "cut" | "seek";
+
+type Shadow = "sun" | "casters";
+
+interface Reasons {
+  near: Jump | Shadow | "fit" | "activity" | "mode";
+  mid: Shadow | "fit";
+  far: Shadow;
+  picture:
+    | Jump
+    | "size"
+    | "lens"
+    | "age"
+    | "moved"
+    | "turned"
+    | "sun"
+    | "tide"
+    | "buildings";
+  cloudShadow: Jump | "drift";
+}
+
+type Reason = "first" | Reasons[Job];
+
+// A missing or incompatible image cannot wait behind a periodic refresh.
+// The mid and regional maps can still be sampled through a camera cut.
+function immediate(reason: Reason) {
+  return (
+    reason === "first" ||
+    reason === "cut" ||
+    reason === "seek" ||
+    reason === "size" ||
+    reason === "lens"
+  );
+}
+
+interface JobState {
+  dirty: boolean;
+  since: number;
+  requested: number;
+  pending: Reason | null;
+  last: number;
+  reason: Reason | null;
+  counts: Partial<Record<Reason, number>>;
+}
+
+function jobState(): JobState {
+  return {
+    dirty: false,
+    since: 0,
+    requested: -1,
+    pending: null,
+    last: 0,
+    reason: null,
+    counts: {},
+  };
+}
+
+function jobs() {
+  return {
+    near: jobState(),
+    picture: jobState(),
+    mid: jobState(),
+    far: jobState(),
+    cloudShadow: jobState(),
+  };
+}
 
 function staggered() {
   return typeof location === "undefined" || !switchedOff("stagger");
 }
 
-/**
- * Lets one job through a frame. `begin` starts each frame, and settles
- * which of the jobs that asked during the last one goes now: so a job waits
- * a frame at least, and what else the frame does (see ./arrivals.ts) can
- * know from its start whether one's in it. Until something's calling
- * `begin` (see `drive`), nothing waits.
- */
 export function createStagger({ on = staggered() }: { on?: boolean } = {}) {
   let frame = 0;
   let drivers = 0;
-  /** The job let through this frame, until it's asked and gone. */
+  let state = jobs();
   let granted: Job | null = null;
-  /** The job let through this frame, asked for yet or not. */
   let going: Job | null = null;
-  const asking = new Set<Job>();
-  /** The frame each waiting job first asked on. */
-  const since = new Map<Job, number>();
 
   return {
-    /** Counted as driven, `begin` called each frame, until the returned's called. */
     drive() {
       drivers++;
 
       return () => {
-        drivers--;
-
-        if (drivers > 0) return;
-        granted = null;
-        going = null;
-        asking.clear();
-        since.clear();
+        if (--drivers > 0) return;
+        frame = 0;
+        granted = going = null;
+        state = jobs();
       };
     },
 
-    /** A new frame: the job that's waited longest of those asking goes. */
+    /** Oldest request first. JOBS breaks ties independently of hook order. */
     begin() {
-      frame++;
       granted = null;
 
       for (const job of JOBS) {
-        // One that's stopped asking has lost its place.
-        if (!asking.has(job)) {
-          since.delete(job);
-        } else if (granted === null || since.get(job)! < since.get(granted)!) {
+        const slot = state[job];
+
+        if (slot.requested !== frame) slot.pending = null;
+
+        if (slot.pending && (!granted || slot.since < state[granted].since))
           granted = job;
-        }
       }
 
-      asking.clear();
+      frame++;
       going = granted;
     },
 
-    /**
-     * Asked by a job each frame it's due, until it's told yes: then it does
-     * its work, that frame.
-     */
-    ask(job: Job) {
-      if (!on || drivers === 0) return true;
-
-      if (granted === job) {
-        granted = null;
-        since.delete(job);
-
-        return true;
-      }
-
-      if (!since.has(job)) since.set(job, frame);
-      asking.add(job);
-
-      return false;
+    // A tile may arrive before its reader is visible or eligible. Coalesce
+    // changes until admission, without reserving a turn during the cooldown.
+    invalidate(job: Exclude<Job, "cloudShadow">) {
+      state[job].dirty = true;
     },
 
-    /**
-     * Whether this frame is the turn of what's made every `every` frames, on
-     * the `phase`th of them. Never, undriven or switched off: it keeps its
-     * own count then.
-     */
+    dirty(job: Exclude<Job, "cloudShadow">) {
+      return state[job].dirty;
+    },
+
+    /** Ask each frame while due. Only change the cached fit on admission. */
+    ask<K extends Job>(job: K, reason: Reasons[K] | "first") {
+      const slot = state[job];
+
+      if (on && drivers && granted !== job && !immediate(reason)) {
+        if (!slot.pending) slot.since = frame;
+        slot.requested = frame;
+        slot.pending = reason;
+
+        return false;
+      }
+
+      if (granted === job) granted = null;
+      slot.dirty = false;
+      slot.pending = null;
+      slot.last = frame;
+      slot.reason = reason;
+      slot.counts[reason] = (slot.counts[reason] ?? 0) + 1;
+
+      return true;
+    },
+
+    /** Still views fall back to their own age without an active driver. */
     turn(every: number, phase: number) {
       return on && drivers > 0 && frame % every === phase % every;
     },
 
-    /**
-     * Whether asking means waiting a frame or more: a job on a clock asks
-     * that much ahead of when it's due.
-     */
     get waits() {
       return on && drivers > 0;
     },
 
-    /** Whether a job was let through this frame. */
+    /** The reservation survives consumption for the whole upload budget. */
     get busy() {
       return going !== null;
     },
 
-    /** The job let through this frame, if one was. */
     get going() {
       return going;
+    },
+
+    /** Copy only on demand for ?cost. Admissions count CPU decisions, not GPU draws. */
+    inspect() {
+      return structuredClone({ frame, going, jobs: state });
     },
   };
 }
 
-/** The scene's. */
-export const stagger = createStagger();
+export type RefreshSchedule = ReturnType<typeof createStagger>;
+
+const schedules = new WeakMap<Camera, RefreshSchedule>();
+
+/** The main eye owns the queue across graph swaps. Secondary cameras are
+ * consumers of its budget. A standalone preview has no pacing driver. */
+export function scheduleFor(camera: Camera) {
+  let schedule = schedules.get(camera);
+
+  if (!schedule) {
+    schedule = createStagger();
+    schedules.set(camera, schedule);
+  }
+
+  return schedule;
+}

@@ -1,3 +1,4 @@
+import { PreviewResources } from "../renderer";
 import { useMemo, useCallback, useState, useEffect } from "react";
 import { Canvas } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
@@ -524,6 +525,7 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
                 dark ? (item.airborne ? "#535353" : "#212121") : "#d4d4d4",
               ]}
             />
+            <PreviewResources />
             <PreviewLights mode={mode} sky={sky} azimuth={azimuth} />
             <PreviewFrame
               primary={draw(first)}

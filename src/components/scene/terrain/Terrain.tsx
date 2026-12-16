@@ -63,7 +63,8 @@ import {
   selectNodes,
   SKIRT,
 } from "./quadtree";
-import { REFLECTION_LAYER, SHADOW_LAYER, shadowCasters } from "../environment";
+import { REFLECTION_LAYER, SHADOW_LAYER } from "../environment";
+import { scheduleFor } from "../stagger";
 import {
   DETAIL_SIZE,
   SurfaceMaps,
@@ -837,6 +838,7 @@ export function Terrain({
   onCache?: (cache: TileCache | null) => void;
 }) {
   const camera = useThree((state) => state.camera);
+  const schedule = scheduleFor(camera);
 
   const surface = useSurfaceMaps(index);
 
@@ -1076,7 +1078,7 @@ export function Terrain({
 
       if (!same) {
         casterSignature.current = out.flatMap((n) => [n.slot, n.uvScale]);
-        shadowCasters.version++;
+        schedule.invalidate("far");
       }
     });
     cache.update();

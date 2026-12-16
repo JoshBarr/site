@@ -10,7 +10,8 @@ import {
   useFollowSpots,
 } from "../follow/store";
 import { LIVE_SHADOWS } from "../environment";
-import { castsLive } from "../landmarks/liveShadow";
+import { useRenderer } from "../renderer";
+import { castersFor } from "../landmarks/liveShadow";
 import { MovingModels } from "../models/moving";
 import { createModelMaterial } from "../models/lod";
 import { switchedOff } from "../stats";
@@ -245,6 +246,9 @@ function Cars({
     [cars, trails]
   );
 
+  const renderer = useRenderer();
+  const { castsLive, nearShadowLight } = castersFor(renderer);
+
   useFrame(() => {
     const now = sceneNow();
     let day = today.current;
@@ -319,7 +323,7 @@ function Cars({
       });
     });
 
-    cars.models.end();
+    cars.models.end(nearShadowLight.shadow.needsUpdate);
   });
 
   return (

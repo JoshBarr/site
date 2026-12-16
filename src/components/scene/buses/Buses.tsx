@@ -32,8 +32,9 @@ import {
 import { createModelMaterial, isNear } from "../models/lod";
 import { MovingModels } from "../models/moving";
 import { LIVE_SHADOWS, SPLIT_CASTERS } from "../environment";
-import { castsLive } from "../landmarks/liveShadow";
-import { movingCaster } from "../landmarks/cascades";
+import { useRenderer } from "../renderer";
+import { castersFor } from "../landmarks/liveShadow";
+
 import { send } from "../upload";
 import { streetBuses } from "../traffic/streetQueue";
 import { highways } from "../traffic/shared";
@@ -424,6 +425,9 @@ function Fleet({
     [fleet, trails, sprites]
   );
 
+  const renderer = useRenderer();
+  const { castsLive, nearShadowLight, movingCaster } = castersFor(renderer);
+
   useFrame(({ camera }, delta) => {
     const target = (sceneNow() - DELAY - epoch) / 1000;
     const { light, tint } = sprites;
@@ -576,14 +580,14 @@ function Fleet({
       }
     });
 
-    fleet.detailed.end();
+    fleet.detailed.end(nearShadowLight.shadow.needsUpdate);
 
     if (fleet.signs.changed) {
       fleet.signs.changed = false;
       fleet.lampMap.needsUpdate = true;
     }
 
-    fleet.simple.end();
+    fleet.simple.end(nearShadowLight.shadow.needsUpdate);
     sprites.sprite.count = lit;
     sprites.sprite.visible = lit > 0;
     send(light, lit);

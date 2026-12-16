@@ -20,7 +20,9 @@ The first implementation separates these calculations while preserving the pictu
 | Local beam visibility                                                     | [environment](../../src/components/scene/environment.ts), cloud and geometry shadow maps | Spatial lookup in the material                             |
 | View metering and display                                                 | [frame runner](../../src/components/scene/frame/runFrame.ts) and the final shader        | Per view, per frame                                        |
 
-The snapshot is a value. Evaluating it must never change the live light, reflected sky or camera adaptation. Publication writes shared bindings in a layout effect. Existing previews can still call `skyFor` and `showSky` directly. The current uniforms and meter remain module-scoped. Running two independently lit canvases together will require allocating bindings and metering state per renderer.
+The snapshot is a value. Evaluating it leaves the live light, reflected sky and camera adaptation alone. A layout effect calls `applyLighting(renderer, snapshot)`. The [mutable inputs](../../src/components/scene/lighting/bindings.ts), Three lights, directional shadows, reflected vehicle sky, scattering table and meter belong to that renderer. The cloud preview publishes its own solar direction and calls `skyForRenderer(renderer).showSky(...)`.
+
+The main camera meters once per frame. Nested reflections see the same illumination without advancing the meter. [Shared shader expressions](frame.md#ownership-and-lifetime) select the renderer’s inputs at build time. A second canvas can adapt to a different sky without overwriting the first canvas’s table or exposure.
 
 ## Accounting for daylight
 

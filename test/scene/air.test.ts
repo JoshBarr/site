@@ -8,7 +8,6 @@ import {
   through,
 } from "../../src/components/scene/air/transport";
 import {
-  hazeDensity,
   hazeHeight,
   hazeTransmittanceBetween,
 } from "../../src/components/scene/haze";
@@ -195,7 +194,8 @@ it.each([
 ])("matches forward fog for a grey card from %im to %im", (start, end) => {
   const eye = new Vector3(0, start, 0);
   const point = new Vector3(0, end, -4000);
-  const t = hazeTransmittanceBetween(eye, point);
+  const density = 1e-4;
+  const t = hazeTransmittanceBetween(eye, point, density);
   const source = [0.9, 0.7, 0.6] as const;
   const length = eye.distanceTo(point);
   const step = length / 32;
@@ -204,7 +204,7 @@ it.each([
   for (let i = 0; i < 32; i++) {
     const u = (i + 0.5) / 32;
     const height = (1 - u) * Math.max(0, start) + u * Math.max(0, end);
-    const k = hazeDensity.value * Math.exp(-height / hazeHeight.value);
+    const k = density * Math.exp(-height / hazeHeight.value);
     path = join(
       path,
       segment(step, k, [source[0] * k, source[1] * k, source[2] * k])

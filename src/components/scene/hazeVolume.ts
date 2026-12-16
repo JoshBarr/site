@@ -32,7 +32,7 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
-import { cloudShadowMap, SHADOW_MAP_SIZE, sunLight } from "./environment";
+import { lightsFor, SHADOW_MAP_SIZE } from "./environment";
 import { windowLights } from "./buildings/material";
 import { clearRadius, hazeAlongRay, outsideClearing } from "./haze";
 import { cityLightAt } from "./skyglow";
@@ -98,7 +98,10 @@ interface Eye {
  * before the scene's drawn; `sample` reads it at a pixel, by the scene's
  * depth texture.
  */
-export function createHazeVolume(eye: Eye) {
+export function createHazeVolume(
+  eye: Eye,
+  { cloudShadowMap, sunLight }: ReturnType<typeof lightsFor>
+) {
   const { cameraPosition, cameraWorld, projectionInverse } = eye;
   const volume = new Storage3DTexture(WIDTH, HEIGHT, DEPTH);
 

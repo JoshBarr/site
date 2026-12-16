@@ -75,7 +75,7 @@ A future aggregate canopy experiment should start deep inside a mapped contiguou
 
 Keep [cached cascades](../../src/components/scene/landmarks/nearShadow.ts), moving casters and the regional terrain map on their current paths. A camera cut can demand fresh near coverage while the far map stays useful. Quantise light-space movement against each map's texels. Track geometry revisions spatially so a newly arrived stand invalidates the intersecting region. Prioritise the subject during a tracking shot. Leave virtual building shadows experimental until they beat the cached path on ordinary views and teleports.
 
-The [ocean](../../src/components/scene/ocean/Ocean.tsx) owns the reflected view and its cache. Validate reuse against the producer projection and overscan, plane, light and relevant geometry changes. The main frame borrows the result. For refraction or depth queries, state exactly which view and which frame produced the depth. A retained texture can survive a resize while its old projection has already become invalid.
+The [ocean](../../src/components/scene/ocean/Ocean.tsx) owns the reflected view and its cache. It checks the producer projection, overscan, plane, light and age. When a newly installed page contributes geometry or lit windows to the reflected draw list, buildings flag the kept picture for a [scheduled refresh](frame.md#scheduling-shadows-and-reflections). Existing pages crossing the edge during camera motion leave the overscan test in control. The main frame borrows the result. For refraction or depth queries, state exactly which view and which frame produced the depth. A retained texture can survive a resize while its old projection has already become invalid.
 
 ## First cross-family trial
 

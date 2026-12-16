@@ -23,14 +23,13 @@ import {
   smoothstep,
 } from "three/tsl";
 import { NearModels } from "../models/lod";
-import { sceneDepthNode } from "../overClouds";
+import { sceneDepthAt } from "../overClouds";
 import { visitors, type VisitorId } from "./visitors";
 import { isVisitor, isTrainer, type TrainerId, type DesignId } from "./fleet";
 import type { Shape } from "./airframes";
 
 // A signed displacement field, sampled alongside quakeWarp in the existing
 // composite. No framebuffer copy or interruption of the multisampled scene.
-export const exhaustScene = new Scene();
 
 // Half separation, height, aft station, radius and wake length, in body lengths.
 const outlets: Record<
@@ -115,7 +114,7 @@ export function createExhaust() {
   const edge = normalView.dot(positionViewDirection).saturate();
 
   const surface = perspectiveDepthToViewZ(
-    sceneDepthNode.sample(screenUV).r,
+    sceneDepthAt(screenUV),
     cameraNear,
     cameraFar
   );
@@ -137,7 +136,7 @@ export function createExhaust() {
     bounds = new Sphere();
 
   return {
-    mount() {
+    mount(exhaustScene: Scene) {
       exhaustScene.add(models.mesh);
 
       return () => {

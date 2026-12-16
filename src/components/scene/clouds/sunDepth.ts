@@ -26,14 +26,15 @@ import {
 } from "three/tsl";
 import {
   CloudLayerUniforms,
-  cloudLayers,
+  type CloudLayers,
   deckLid,
   layerDensity,
   LOW_STYLE,
   MID_STYLE,
 } from "./density";
-import { rainDeck, rainField } from "./rainField";
-import { sunDirection, sunIntensity } from "../environment";
+import { rainDeck, measuredDeck } from "./rainField";
+import { bindingsFor } from "../lighting/bindings";
+import { sunDirection } from "../environment";
 import { track } from "../loading";
 import { switchedOff } from "../stats";
 
@@ -109,7 +110,7 @@ function cloudIn(low: CloudLayerUniforms, mid: CloudLayerUniforms) {
     lowCloud: low.shape.z
       .greaterThan(0)
       .or(deckLid.greaterThan(0))
-      .or(rainField.deck.greaterThan(0)),
+      .or(measuredDeck.greaterThan(0)),
     midCloud: mid.shape.z.greaterThan(0),
     lid: (xz) => (share) => max(deckLid.mul(min(share, 1)), rainDeck(xz)),
   };
@@ -147,7 +148,11 @@ export function createSunward(
  * has the cloud toward the sun past the first of them (optical depth, in
  * density × m) at p, and whether p's in the map at all; `update` keeps it.
  */
-export function createSunDepth(lightSteps: number, filterable32: boolean) {
+export function createSunDepth(
+  lightSteps: number,
+  filterable32: boolean,
+  cloudLayers: CloudLayers
+) {
   const { low, mid } = cloudLayers;
   const volume = new Storage3DTexture(SIZE, SIZE, SLICES);
 
@@ -240,7 +245,7 @@ export function createSunDepth(lightSteps: number, filterable32: boolean) {
     },
 
     update(renderer: WebGPURenderer, x: number, z: number) {
-      if (sunIntensity.value <= 0) {
+      if (bindingsFor(renderer).sunIntensity.value <= 0) {
         this.invalidate();
 
         return;

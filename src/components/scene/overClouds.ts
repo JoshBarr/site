@@ -4,9 +4,10 @@ import {
   DepthTexture,
   type Object3D,
   Scene,
-  type Texture,
+  type Renderer,
 } from "three/webgpu";
 import { pass, texture, uniform, vec4 } from "three/tsl";
+import { perRenderer, rendererNode } from "./rendererResources";
 import type { Keep } from "./owned";
 
 // What's drawn over the clouds, in a pass of its own after them: things that
@@ -14,13 +15,31 @@ import type { Keep } from "./owned";
 // otherwise cover wherever there's sky behind them (a fountain's spray). They
 // hold themselves back behind what's in front by the scene's depth, here.
 
-const overClouds = new Scene();
+export const overlaysFor = perRenderer(
+  () => {
+    const overClouds = new Scene();
+    const exhaust = new Scene();
+    const empty = new DepthTexture(1, 1);
+    const sceneDepthNode = texture(empty);
+    const listeners = new Set<() => void>();
 
-/** The scene pass's depth, which the clouds' pipeline sets as it's built. */
-export const sceneDepthNode = texture(new DepthTexture(1, 1));
+    const subscribe = (listener: () => void) => {
+      listeners.add(listener);
 
-export function setOverCloudsDepth(depth: Texture) {
-  sceneDepthNode.value = depth;
+      return () => {
+        listeners.delete(listener);
+      };
+    };
+
+    return { overClouds, exhaust, empty, sceneDepthNode, listeners, subscribe };
+  },
+  ({ empty }) => empty.dispose()
+);
+
+export function sceneDepthAt(uv) {
+  return rendererNode(
+    (renderer) => overlaysFor(renderer).sceneDepthNode.sample(uv).r
+  );
 }
 
 /**
@@ -29,8 +48,8 @@ export function setOverCloudsDepth(depth: Texture) {
  * members hide themselves, and then the pass is skipped and lays nothing.
  * `keep` lists its render target to be freed with the pipeline.
  */
-export function overCloudsPass(camera: Camera, keep: Keep) {
-  return overlayPass(overClouds, camera, keep)();
+export function overCloudsPass(renderer: Renderer, camera: Camera, keep: Keep) {
+  return overlayPass(overlaysFor(renderer).overClouds, camera, keep)();
 }
 
 /** Sample a transparent layer only while it has something visible to draw. */
@@ -64,10 +83,9 @@ export function overlayPass(
     shown.greaterThan(0).select(at ? output.sample(at) : output, vec4(0));
 }
 
-const listeners = new Set<() => void>();
-
 /** Draws `object` over the clouds. Returns a function that takes it off. */
-export function addOverClouds(object: Object3D) {
+export function addOverClouds(renderer: Renderer, object: Object3D) {
+  const { overClouds, listeners } = overlaysFor(renderer);
   overClouds.add(object);
   listeners.forEach((listener) => listener());
 
@@ -77,18 +95,13 @@ export function addOverClouds(object: Object3D) {
   };
 }
 
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-
-  return () => {
-    listeners.delete(listener);
-  };
-};
-
 /** Whether anything's to be drawn over the clouds: no pass, if not. */
-export const useOverClouds = () =>
-  useSyncExternalStore(
+export function useOverClouds(renderer: Renderer) {
+  const { overClouds, subscribe } = overlaysFor(renderer);
+
+  return useSyncExternalStore(
     subscribe,
     () => overClouds.children.length > 0,
     () => false
   );
+}

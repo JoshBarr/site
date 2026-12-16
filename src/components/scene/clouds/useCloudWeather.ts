@@ -1,31 +1,21 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { overcast } from "../environment";
+import { bindingsFor } from "../lighting/bindings";
+import type { Renderer } from "three/webgpu";
 import { switchedOff } from "../stats";
 import { type Conditions, windVector } from "../weather";
 import { sceneNow } from "../clock";
-import {
-  cloudField,
-  pullFor,
-  type SeenClouds,
-  setCloudField,
-} from "./cloudField";
+import { cloudFieldFor, pullFor, type SeenClouds } from "./cloudField";
 import {
   CloudLayerUniforms,
-  cloudLayers as layers,
-  deckLid,
+  layersFor,
+  type CloudLayers,
   cloudNoise,
   NOISE_SIZE,
   WEATHER_SIZE,
 } from "./density";
 import { shapesFor } from "./layers";
 import { applyRain, createRainUniforms } from "./rain";
-import {
-  type PlacedGauge,
-  type RadarRates,
-  rainField,
-  setRainField,
-  stepRainField,
-} from "./rainField";
+import { type PlacedGauge, type RadarRates, rainFieldFor } from "./rainField";
 import { type CloudNoiseBytes, unpackCloudNoise } from "./noiseGen";
 import noiseBake from "./noiseBake.json";
 
@@ -120,21 +110,21 @@ function useCloudNoise() {
 function applyConditions(
   conditions: Conditions,
   shown: boolean,
-  low: CloudLayerUniforms,
-  mid: CloudLayerUniforms,
-  cirrus: CloudLayerUniforms
+  { low, mid, cirrus, deckLid }: CloudLayers
 ) {
   const shapes = shapesFor(conditions, shown);
 
-  overcast.value = shapes.overcast;
   deckLid.value = shown ? shapes.lid : 0;
   low.shape.value.set(...shapes.low);
   mid.shape.value.set(...shapes.mid);
   cirrus.shape.value.set(...shapes.cirrus);
+
+  return shapes.overcast;
 }
 
 /** Advance the shared decks at the wind speed for their height. */
 function driftClouds(
+  layers: CloudLayers,
   { speed, direction }: Conditions["windAloft"],
   delta: number
 ) {
@@ -161,46 +151,53 @@ export interface CloudWeather {
 /** Observations override forecast rain. The map hides the weather while
  * retaining the effect of overcast skies on the ground light.
  */
-export function useCloudWeather({
-  conditions: forecast,
-  gauges = null,
-  radar = null,
-  seen = null,
-  hidden = false,
-}: CloudWeather) {
+export function useCloudWeather(
+  renderer: Renderer,
+  {
+    conditions: forecast,
+    gauges = null,
+    radar = null,
+    seen = null,
+    hidden = false,
+  }: CloudWeather
+) {
+  const { overcast } = bindingsFor(renderer);
+  const layers = layersFor(renderer);
+  const cloudField = cloudFieldFor(renderer);
+  const rainField = rainFieldFor(renderer);
   const noiseReady = useCloudNoise();
   const rain = useMemo(createRainUniforms, []);
 
-  // A shared texture too; its pull fades as the scan ages.
+  // The pull of this canvas’s satellite field fades as its scan ages.
   useEffect(() => {
     if (!seen) {
-      setCloudField(null);
+      cloudField.setCloudField(null);
 
       return;
     }
 
-    setCloudField(seen, sceneNow() - seen.time);
+    cloudField.setCloudField(seen, sceneNow() - seen.time);
 
     const timer = setInterval(() => {
       cloudField.pull.value = pullFor(sceneNow() - seen.time);
     }, 60_000);
 
     return () => clearInterval(timer);
-  }, [seen]);
+  }, [seen, cloudField]);
 
-  // The field's a shared texture, filled as the gauges and the radar's
+  // The rain field changes as the gauges and the radar's
   // scans change. Showers with no scans to follow drift on the wind aloft.
   const { speed: aloft, direction: aloftFrom } = forecast.windAloft;
 
   const [measured, setMeasured] = useState<number | null>(null);
 
-  // Only a committed view may update the shared texture. Retire the old
+  // Only a committed view may update the rain texture. Retire the old
   // scan's timer in the same commit that installs the next observation.
   useLayoutEffect(() => {
     const [x, z] = windVector(aloft, aloftFrom);
 
     setMeasured(
-      setRainField(
+      rainField.setRainField(
         gauges,
         radar && { scans: radar, now: sceneNow(), drift: [x, z] }
       )
@@ -209,11 +206,11 @@ export function useCloudWeather({
     if (!radar) return;
 
     const timer = setInterval(() => {
-      setMeasured(stepRainField(sceneNow()));
+      setMeasured(rainField.stepRainField(sceneNow()));
     }, RAIN_STEP);
 
     return () => clearInterval(timer);
-  }, [gauges, radar, aloft, aloftFrom]);
+  }, [gauges, radar, aloft, aloftFrom, rainField]);
 
   const conditions = useMemo(
     () =>
@@ -222,16 +219,16 @@ export function useCloudWeather({
   );
 
   useLayoutEffect(() => {
-    applyConditions(conditions, !hidden, layers.low, layers.mid, layers.cirrus);
+    overcast.value = applyConditions(conditions, !hidden, layers);
     applyRain(hidden ? { ...conditions, precipitation: 0 } : conditions, rain);
     rainField.deck.value = !hidden && measured ? 1 : 0;
-  }, [conditions, rain, hidden, measured]);
+  }, [conditions, rain, hidden, measured, overcast, layers, rainField]);
 
   return {
     hidden,
     noiseReady,
     rain,
     precipitation: conditions.precipitation,
-    drift: (delta: number) => driftClouds(conditions.windAloft, delta),
+    drift: (delta: number) => driftClouds(layers, conditions.windAloft, delta),
   };
 }

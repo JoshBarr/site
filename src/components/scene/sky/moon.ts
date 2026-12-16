@@ -1,3 +1,6 @@
+import { useEffect } from "react";
+import { useRenderer } from "../renderer";
+import { perRenderer } from "../rendererResources";
 import { useFrame } from "@react-three/fiber";
 import { Matrix3, Vector3 } from "three/webgpu";
 import {
@@ -73,17 +76,21 @@ const MARIA: [number, number, number, number][] = [
   [-0.45, -0.45, 0.12, 0.3], // Humorum
 ];
 
-/** Unit vector toward the Moon from the viewer (x east, y up, z south). */
-const moonDirection = uniform(new Vector3(0, -1, 0));
+const moonFor = perRenderer(() => {
+  /** Unit vector toward the Moon from the viewer (x east, y up, z south). */
+  const moonDirection = uniform(new Vector3(0, -1, 0));
 
-/** Toward the Sun from the Moon: near enough, from the Earth. */
-const sunward = uniform(new Vector3(0, -1, 0));
+  /** Toward the Sun from the Moon: near enough, from the Earth. */
+  const sunward = uniform(new Vector3(0, -1, 0));
 
-/** The Moon's north pole, as a direction in the scene. */
-const north = uniform(new Vector3(0, 1, 0));
+  /** The Moon's north pole, as a direction in the scene. */
+  const north = uniform(new Vector3(0, 1, 0));
 
-/** The lit disc's radiance; 0 draws no Moon at all. */
-const radiance = uniform(0);
+  /** The lit disc's radiance; 0 draws no Moon at all. */
+  const radiance = uniform(0);
+
+  return { moonDirection, sunward, north, radiance };
+});
 
 /** The ecliptic's north pole, equatorial: near enough the Moon's axis. */
 const OBLIQUITY = 23.43928 * (Math.PI / 180);
@@ -97,6 +104,13 @@ const turn = new Matrix3();
  * bright as `night` (0 day to 1 night) says.
  */
 export function useMoon(sun: [number, number, number], night: number) {
+  const { moonDirection, sunward, north, radiance } = moonFor(useRenderer());
+  useEffect(
+    () => () => {
+      radiance.value = 0;
+    },
+    [radiance]
+  );
   useFrame(() => {
     const now = sceneNow();
 
@@ -107,18 +121,17 @@ export function useMoon(sun: [number, number, number], night: number) {
   });
 }
 
-/** Stops drawing the disc (the sky's switched off). */
-export function hideMoon() {
-  radiance.value = 0;
-}
-
 /**
  * The Moon's light along `direction` (unit, world): its disc, waxing or
  * waning, with its seas and the earthshine, dimmed by the haze and hidden
  * by a deck. Black away from it, and skipped there.
  */
 export const moonDisc = (direction) =>
-  Fn(() => {
+  Fn((builder) => {
+    const { moonDirection, sunward, north, radiance } = moonFor(
+      builder.renderer
+    );
+
     const light = vec3(0).toVar();
     const toward = dot(direction, moonDirection);
 

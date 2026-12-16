@@ -1,3 +1,4 @@
+import { rendererKey } from "./rendererKey";
 import {
   Frustum,
   InstancedBufferGeometry,
@@ -6,6 +7,7 @@ import {
   Vector3,
 } from "three/webgpu";
 import { expect, it, vi } from "vitest";
+import { castersFor } from "../../src/components/scene/landmarks/liveShadow";
 import { NearSpecies } from "../../src/components/scene/trees/nearSpecies";
 import { shaderHash } from "../../src/components/scene/shaderHash";
 import type { TreesManifest } from "../../src/components/scene/trees/manifest";
@@ -21,7 +23,11 @@ function treeScene() {
     encoding: { ground: { offset: 0, scale: 1 }, heightStep: 1, radiusStep: 1 },
   };
 
-  const models = new NearSpecies(new Material(), manifest);
+  const models = new NearSpecies(
+    new Material(),
+    manifest,
+    castersFor(rendererKey())
+  );
 
   const tile = {
     key: "0",

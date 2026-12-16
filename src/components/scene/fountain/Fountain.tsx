@@ -13,6 +13,7 @@ import { sceneNow } from "../clock";
 import { seaLevel } from "../environment";
 import { pixelAngle } from "../landmarks/common";
 import { castsNearShadow } from "../landmarks/nearShadow";
+import { useRenderer } from "../renderer";
 import { addOverClouds } from "../overClouds";
 import { addFocusSubjects } from "../lens";
 import type { Wind } from "../landmarks/WindTurbines";
@@ -135,7 +136,8 @@ export function Fountain({
   }, [spray, blowing]);
 
   // The spray's drawn over the clouds, in a pass of its own.
-  useEffect(() => addOverClouds(spray.mesh), [spray]);
+  const renderer = useRenderer();
+  useEffect(() => addOverClouds(renderer, spray.mesh), [renderer, spray]);
 
   useEffect(() => {
     spray.uniforms.lights.value = lights;
