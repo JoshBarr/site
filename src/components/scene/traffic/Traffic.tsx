@@ -31,6 +31,7 @@ import {
 } from "three/tsl";
 import type { TileCache } from "../terrain/TileCache";
 import { parkedCars } from "../waitangi/parking";
+import { drawnAssets } from "../sceneInfo";
 import { WATERFRONT_ORIGIN } from "../port/wharfPlan";
 import { vehicles } from "./vehicles";
 import { VERTICAL_SCALE } from "../terrain/scale";
@@ -807,6 +808,7 @@ function Vehicles({
       );
     });
     count = park(fleet, count);
+    drawnAssets.Cars = count;
     fleet.tunnel.fill(0, highwaysCount, count);
     const hasProbe = uploadFleet(fleet, count);
 

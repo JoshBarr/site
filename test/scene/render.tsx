@@ -278,5 +278,7 @@ export async function renderScene(
     return probe.state.get();
   };
 
-  return { scene, drawn, until, state, unmount };
+  const frame = (delta: number) => renderer.advanceFrames(1, delta);
+
+  return { scene, drawn, until, state, frame, unmount };
 }

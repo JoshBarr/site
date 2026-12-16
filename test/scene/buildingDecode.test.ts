@@ -138,6 +138,10 @@ describe("a building tile decoded", () => {
 
     expect(message.id).toBe(7);
     expect(message.data).not.toBeNull();
+    expect(message.buildingCount).toBeGreaterThan(0);
+    expect(message.buildingCount).toBeLessThan(
+      message.data!.position.length / 3
+    );
     expect(transfer).toContain(message.data!.position.buffer);
     expect(transfer).toContain(message.data!.index.buffer);
     expect(transfer).toHaveLength(lights > 0 ? 5 : 3);

@@ -22,6 +22,7 @@ it("loads the distant city once, behind visible tiles, and promotes a pending lo
   const [fine] = mid.children;
 
   const fetch = vi.spyOn(decode, "fetchTile").mockResolvedValue({
+    buildingCount: 0,
     data: null,
     lights: null,
   });
@@ -83,6 +84,7 @@ it("keeps daytime detail through dusk and backfills the skipped light tiles once
   const [child] = parent.children;
 
   const fetch = vi.spyOn(decode, "fetchTile").mockResolvedValue({
+    buildingCount: 0,
     data: null,
     lights: null,
   });
@@ -141,7 +143,11 @@ it("evicts idle intermediate houses before preloaded city tiles or visible detai
   const [houses] = city.children;
   const [detail] = houses.children;
 
-  vi.spyOn(decode, "fetchTile").mockResolvedValue({ data: null, lights: null });
+  vi.spyOn(decode, "fetchTile").mockResolvedValue({
+    buildingCount: 0,
+    data: null,
+    lights: null,
+  });
 
   const cache = new BuildingCache(
     index,

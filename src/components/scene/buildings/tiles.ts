@@ -122,6 +122,7 @@ function createTileMesh(
  * its buildings a mesh of its own, or where they are in the pool.
  */
 export interface TileObjects {
+  buildingCount: number;
   /** Only standalone meshes and lights need a scene object per tile. */
   object?: Object3D;
   mesh?: Mesh;
@@ -422,7 +423,7 @@ export class BuildingCache {
   /** A decoded tile into the scene: its buildings and its lights. */
   private place(
     tile: BuildingTile,
-    { data: buildings, lights: data }: Decoded
+    { buildingCount, data: buildings, lights: data }: Decoded
   ) {
     try {
       if (this.disposed) return;
@@ -452,7 +453,7 @@ export class BuildingCache {
         if (mesh) object.add(mesh);
 
         if (lights) object.add(lights);
-        this.setup({ object, mesh, lights });
+        this.setup({ object, mesh, lights, buildingCount });
 
         if (this.keepHidden) {
           object.visible = false;
@@ -461,6 +462,7 @@ export class BuildingCache {
       }
 
       this.resident.set(tile.key, {
+        buildingCount,
         object,
         mesh,
         range,

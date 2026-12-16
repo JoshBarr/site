@@ -30,6 +30,7 @@ import { exhaustScene } from "../flights/exhaust";
 import { quakeWarp } from "../quakes/glow";
 import { tvScreen } from "../time/tv";
 import { switchedOff } from "../stats";
+import { sampleFrame } from "../sceneInfo";
 import { Conditions, windVector } from "../weather";
 import { isFrozen, sceneNow } from "../clock";
 import {
@@ -774,7 +775,10 @@ export function Clouds({
     // scene's pass.
     if (precompiling()) renderer.setRenderTarget(null);
 
+    // CPU time submitting the draw. No GPU queries or readbacks.
+    const start = sampleFrame ? performance.now() : 0;
     pipeline.render();
+    sampleFrame?.(delta, performance.now() - start);
 
     // For what reads the frame's depth in the next one (the sea).
     keepLastDepth(renderer, scenePass.renderTarget, camera);

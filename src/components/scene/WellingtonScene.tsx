@@ -145,6 +145,7 @@ import {
 } from "./follow/store";
 import { DEPTH_POINTS, sceneDepthsAt } from "./sceneDepth";
 import { connectCamera, shotFromUrl } from "./shots/shots";
+import { shareCamera } from "./shots/share";
 import { useRenderer } from "./renderer";
 import { sceneShown, useInView } from "./visibility";
 import { typing, Walk } from "./walk";
@@ -167,6 +168,7 @@ import { attachInspector, showStats, Stats, switchedOff } from "./stats";
 import { exposeForCost } from "./cost";
 import { applyToneMapping } from "./tone";
 import { useFrameReport } from "./frames";
+import { clearAssetCounts } from "./sceneInfo";
 
 // Over the harbour, looking west across Te Aro to Kelburn.
 const START_POSITION: [number, number] = [1752500, 5429000];
@@ -512,7 +514,9 @@ function Controls({
   const { manifest } = index;
   const half = manifest.rootSize / 2;
 
-  const [position, target] = useMemo(() => {
+  const share = useMemo(shareCamera, []);
+
+  const [position, target, shared] = useMemo(() => {
     // ?cam=E,N,alt,targetE,targetN,targetAlt (NZTM metres) for sharing views,
     // or ?shot=<id> for one of the set ones.
     const cam = new URLSearchParams(location.search)
@@ -520,20 +524,25 @@ function Controls({
       ?.split(",")
       .map(Number);
 
-    const [pe, pn, pAlt, te, tn, tAlt] =
-      cam?.length === 6 && cam.every(Number.isFinite)
-        ? cam
-        : (shotFromUrl()?.view ?? [
-            ...START_POSITION,
-            startAltitude(deck),
-            ...START_TARGET,
-            TARGET_ALTITUDE,
-          ]);
+    const shared = cam?.length === 6 && cam.every(Number.isFinite);
+
+    const [pe, pn, pAlt, te, tn, tAlt] = shared
+      ? cam
+      : (shotFromUrl()?.view ?? [
+          ...START_POSITION,
+          startAltitude(deck),
+          ...START_TARGET,
+          TARGET_ALTITUDE,
+        ]);
 
     const [px, pz] = nztmToWorld(manifest, pe, pn);
     const [tx, tz] = nztmToWorld(manifest, te, tn);
 
-    return [new Vector3(px, pAlt, pz), new Vector3(tx, tAlt, tz)];
+    return [
+      new Vector3(px, pAlt, pz),
+      new Vector3(tx, tAlt, tz),
+      shared,
+    ] as const;
   }, [manifest, deck]);
 
   const boundary = useMemo(
@@ -1295,7 +1304,7 @@ function Controls({
           if (!c) return null;
           const [oe, on] = manifest.origin;
           const { x, y, z } = c.camera.position;
-          const t = c.getTarget(new Vector3());
+          const t = c.getTarget(new Vector3(), false);
 
           return [x + oe, on - z, y, t.x + oe, on - t.z, t.y];
         },
@@ -1347,15 +1356,15 @@ function Controls({
 
     if (touched.current || followingRef.current) return;
 
-    // ?map starts in the map view, over the same ground.
+    // A shared map already has its camera position, including zoom.
     const map = getMapView();
     panOnly(c, map);
     c.minDistance = map ? MAP_ZOOM[0] : MIN_DISTANCE;
     c.maxDistance = map ? MAP_ZOOM[1] : MAX_DISTANCE;
-    const [p, t] = map ? mapView(target) : [position, target];
+    const [p, t] = map && !shared ? mapView(target) : [position, target];
     c.setLookAt(p.x, p.y, p.z, t.x, t.y, t.z, placed.current);
     placed.current = true;
-  }, [boundary, position, target]);
+  }, [boundary, position, target, shared]);
 
   // Jumping in time, what's followed is gone (or somewhere else), and the
   // rig would hold the camera on nothing until it gave up. Let it go, and
@@ -1384,8 +1393,14 @@ function Controls({
     // In map view what it's aimed at rides over the ground: zoomed in close,
     // the camera keeps clear of the hills, and zooming to the mouse (which
     // slides the aim across the view, up or down too) leaves it on the land.
-    // Eased there by the controls.
-    if (map && !flight.current && !followingRef.current) {
+    // Eased there by the controls. Leave a shared focus where it was
+    // while the terrain loads under it, until the map's touched.
+    if (
+      map &&
+      (!shared || touched.current) &&
+      !flight.current &&
+      !followingRef.current
+    ) {
       const t = c.getTarget(onGround);
       const under = Math.max(heightAt.current?.(t.x, t.z) ?? 0, 0);
 
@@ -1792,6 +1807,8 @@ function Controls({
       camera.updateProjectionMatrix();
     }
 
+    share(camera.position, c.getTarget(orbit, false), touched.current, delta);
+
     // What the camera's aimed at: the rig's, unless the controls have it.
     const aim = shot && !around ? shot.target : c.getTarget(orbit);
     const ground = heightAt.current(camera.position.x, camera.position.z);
@@ -2176,6 +2193,7 @@ export function Scene({
   useTide();
   usePacing();
   useFrameReport(mobile ? "mobile" : "desktop");
+  useEffect(() => clearAssetCounts, []);
 
   const placed = useMemo(
     () =>

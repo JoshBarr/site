@@ -22,6 +22,7 @@ import {
   subscribe,
 } from "../follow/store";
 import { sceneNow, useSeek } from "../clock";
+import { drawnAssets, useSceneInfo } from "../sceneInfo";
 import { goTo, SHOTS } from "../shots/shots";
 import { jump } from "../time/jump";
 import { toggleMapView, useMapView } from "../mapView";
@@ -328,6 +329,49 @@ const CameraPanel: React.FC = () => {
   );
 };
 
+const countFormat = new Intl.NumberFormat("en-NZ");
+
+/** Stays up while the camera moves, with pointer events going through it. */
+function SceneInfo() {
+  const reading = useSceneInfo();
+
+  return (
+    <section className={cx(styles.Glass, styles.Info)} aria-label="Scene info">
+      <dl className={styles.Metrics}>
+        <div>
+          <dt>FPS</dt>
+          <dd>{reading ? Math.round(reading.fps) : "—"}</dd>
+        </div>
+        <div>
+          <dt>Frame</dt>
+          <dd>
+            {reading ? reading.frame.toFixed(1) : "—"} <small>ms</small>
+          </dd>
+        </div>
+        <div>
+          <dt>CPU draw</dt>
+          <dd>
+            {reading ? reading.draw.toFixed(1) : "—"} <small>ms</small>
+          </dd>
+        </div>
+      </dl>
+      <div className={styles.InfoHeading}>
+        In view <span>Estimated</span>
+      </div>
+      <dl className={styles.Assets}>
+        {Object.entries(reading?.assets ?? drawnAssets).map(
+          ([label, count]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{countFormat.format(count)}</dd>
+            </div>
+          )
+        )}
+      </dl>
+    </section>
+  );
+}
+
 const replayed = new Intl.DateTimeFormat("en-NZ", {
   timeZone: "Pacific/Auckland",
   weekday: "short",
@@ -383,6 +427,7 @@ export const SceneControls: React.FC<{
   const map = useMapView();
   const [shot, setShot] = useState<string | null>(null);
   const [travelling, setTravelling] = useState(false);
+  const [info, setInfo] = useState(false);
   const height = useVisibleHeight();
   const toolbar = useRef<HTMLDivElement>(null);
   // The room above the toolbar, measured as a panel opens, for the panels'
@@ -424,6 +469,7 @@ export const SceneControls: React.FC<{
       <div ref={frame} className={styles.Frame} style={{ height }}>
         <TimeTravel open={travelling}>
           <div className={cx(styles.Theme, styles.Bar)}>
+            {info && <SceneInfo />}
             <Replaying />
             {following && (
               <div
@@ -518,6 +564,20 @@ export const SceneControls: React.FC<{
                 icon="commute"
               />
               <PanelButton panel="camera" label="Camera" icon="camera" />
+              <Tip
+                label={info ? "Hide scene info" : "Show scene info"}
+                trigger={
+                  <button
+                    type="button"
+                    aria-label="Scene info"
+                    aria-pressed={info}
+                    className={styles.ToolButton}
+                    onClick={() => setInfo((on) => !on)}
+                  >
+                    <Icon name="info" />
+                  </button>
+                }
+              />
               <Tip
                 label="Time travel"
                 trigger={

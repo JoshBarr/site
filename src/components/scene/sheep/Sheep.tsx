@@ -10,6 +10,7 @@ import {
 } from "three/webgpu";
 import { fleeceGeometry, headGeometry, legGeometry } from "./model";
 import { sceneNow } from "../clock";
+import { drawnAssets } from "../sceneInfo";
 import { VIEW_PRIORITY } from "../frameOrder";
 import type { TileIndex } from "../terrain/manifest";
 import type { HeightQuery } from "../terrain/Terrain";
@@ -87,6 +88,7 @@ export function Sheep({
       return;
 
     if (!ground) {
+      drawnAssets.Sheep = 0;
       update(body.current, 0);
       update(distant.current, 0);
       update(head.current, 0);
@@ -174,6 +176,7 @@ export function Sheep({
       }
     }
 
+    drawnAssets.Sheep = bodies + far;
     update(shadow.current, shadows);
     update(body.current, bodies);
     update(distant.current, far);

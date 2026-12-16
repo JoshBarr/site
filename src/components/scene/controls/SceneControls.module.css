@@ -59,6 +59,7 @@
    what's on it takes the pointer, not the gap. */
 
 .Bar {
+  position: relative;
   display: flex;
   /* Short of room, the pills go above the toolbar. */
   flex-wrap: wrap;
@@ -116,6 +117,68 @@
     background: var(--surface-active);
     color: var(--ink);
   }
+}
+
+.Info {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  box-sizing: border-box;
+  width: min(268px, 100%);
+  padding: 12px 14px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-small);
+  font-variant-numeric: tabular-nums;
+  animation: arrive var(--duration) var(--ease);
+
+  & dl,
+  & dd {
+    margin: 0;
+  }
+
+  & dt,
+  & small,
+  & .InfoHeading span {
+    color: var(--label);
+    font-size: 12px;
+  }
+}
+
+/* Leave the space to the toolbar's popover while it's open. */
+.Bar:has(.ToolButton[data-popup-open]) .Info {
+  visibility: hidden;
+}
+
+.Metrics,
+.InfoHeading,
+.Assets > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.Metrics {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+
+  & dd {
+    margin-top: 3px;
+    font-size: 16px;
+  }
+}
+
+.InfoHeading {
+  margin: 10px 0 6px;
+  font-weight: 600;
+
+  & span {
+    font-weight: 400;
+  }
+}
+
+.Assets {
+  display: grid;
+  gap: 4px;
 }
 
 /* What's followed, or the time replayed, and the way out. */

@@ -31,6 +31,7 @@ import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { exposeForCost } from "../cost";
 import { switchedOff } from "../stats";
+import { drawnAssets } from "../sceneInfo";
 import { addLoadingSource, countLoaded, track } from "../loading";
 import { cardRange, corners, indices, QUAD } from "./cards";
 import { joinBands, TreeRecords } from "./treeRecords";
@@ -467,6 +468,7 @@ function TreeTiles({
 
     const wanted: { tile: TreeTile; band: number; priority: number }[] = [];
     let loadedTrees = 0;
+    let visibleTrees = 0;
     draws.begin();
 
     for (const tile of index.tiles) {
@@ -510,6 +512,8 @@ function TreeTiles({
         if (!casts && horizon?.hidesBox(box, cameraPosition)) continue;
         const drawn = Math.min(count, loaded);
 
+        if (entry.mesh || entry.start !== undefined) visibleTrees += drawn;
+
         if (casts && drawn) cards?.add(tile.key, entry.data, drawn, box);
         draws.draw(
           entry,
@@ -522,6 +526,7 @@ function TreeTiles({
     }
 
     draws.end();
+    drawnAssets.Trees = visibleTrees;
     cards?.end();
 
     wanted.sort((a, b) => a.priority - b.priority);

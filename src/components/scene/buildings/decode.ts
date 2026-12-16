@@ -51,6 +51,7 @@ export interface LightData {
 
 /** A tile's file decoded: either may be missing. */
 export interface Decoded {
+  buildingCount: number;
   data: BuildingData | null;
   lights: LightData | null;
 }
@@ -149,7 +150,7 @@ export async function decodeTile(
     }
   }
 
-  if (!indexCount) return { data: null, lights };
+  if (!indexCount) return { buildingCount: 0, data: null, lights };
 
   const vertices = new Uint16Array(vertexCount * (VERTEX_BYTES / 2));
   MeshoptDecoder.decodeVertexBuffer(
@@ -184,8 +185,21 @@ export async function decodeTile(
       65535
     );
 
+  // The tile merges all its models into one mesh. Estimate their number
+  // here in the worker from the ground height and seed shared by a model's
+  // vertices. Two neighbours can occasionally have the same pair.
+  const buildings = new Set<number>();
+  let previous = -1;
+
   for (let v = 0; v < vertexCount; v++) {
     const q = v * 6;
+    const key = vertices[q + 4] * 65536 + vertices[q + 5];
+
+    if (key !== previous) {
+      buildings.add(key);
+      previous = key;
+    }
+
     const height = vertices[q + 2] * rel + encoding.rel.min;
     const drop = vertices[q + 3] * rel + encoding.rel.min;
     position[v * 3] = tile.minX + vertices[q] * across;
@@ -200,7 +214,11 @@ export async function decodeTile(
     extra[v * EXTRA_SIZE + 2] = kept(height);
   }
 
-  return { data: { position, extra, index: indices }, lights };
+  return {
+    buildingCount: buildings.size,
+    data: { position, extra, index: indices },
+    lights,
+  };
 }
 
 /** A tile to fetch and decode, asked of the worker. */
@@ -234,7 +252,7 @@ export async function answer({ id, url, tile }: TileRequest): Promise<{
   transfer: ArrayBuffer[];
 }> {
   try {
-    const { data, lights } = await fetchTile(url, tile);
+    const { buildingCount, data, lights } = await fetchTile(url, tile);
 
     const arrays = [
       data?.position,
@@ -245,7 +263,7 @@ export async function answer({ id, url, tile }: TileRequest): Promise<{
     ];
 
     return {
-      message: { id, data, lights },
+      message: { id, buildingCount, data, lights },
       transfer: arrays.flatMap((array) =>
         array?.buffer instanceof ArrayBuffer ? [array.buffer] : []
       ),

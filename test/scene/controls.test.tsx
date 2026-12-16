@@ -12,6 +12,7 @@ import React, { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSceneTime } from "../../src/components/scene/clock";
 import { SceneControls } from "../../src/components/scene/controls/SceneControls";
+import { drawnAssets, sampleFrame } from "../../src/components/scene/sceneInfo";
 import {
   type Candidate,
   type Category,
@@ -111,7 +112,7 @@ afterEach(() => {
 });
 
 describe("the scene's controls", () => {
-  it("have a toolbar of map view, clouds, wind, places, following, camera and time travel", () => {
+  it("have the map toolbar with time travel and scene info", () => {
     setup();
 
     const toolbar = screen.getByRole("toolbar", { name: "Map" });
@@ -127,8 +128,35 @@ describe("the scene's controls", () => {
       "Places",
       "Follow transport",
       "Camera",
+      "Scene info",
       "Time travel",
     ]);
+  });
+
+  it("samples frame times and asset counts only while info is on", async () => {
+    const { user } = setup();
+    const info = screen.getByRole("button", { name: "Scene info" });
+    expect(sampleFrame).toBeNull();
+    await user.click(info);
+    const panel = screen.getByRole("region", { name: "Scene info" });
+    expect(info.getAttribute("aria-pressed")).toBe("true");
+
+    act(() => {
+      drawnAssets.Trees = 12345;
+      sampleFrame?.(2, 50);
+
+      for (let i = 0; i < 11; i++) sampleFrame?.(0.05, 4);
+      drawnAssets.Trees = 0;
+    });
+
+    expect(panel.textContent).toContain("FPS20");
+    expect(panel.textContent).toContain("Frame50.0 ms");
+    expect(panel.textContent).toContain("CPU draw4.0 ms");
+    expect(panel.textContent).toContain("Trees12,345");
+    await user.click(info);
+    expect(info.getAttribute("aria-pressed")).toBe("false");
+    expect(panel.isConnected).toBe(false);
+    expect(sampleFrame).toBeNull();
   });
 
   it("turn the clouds and rain off and on from the toolbar", async () => {

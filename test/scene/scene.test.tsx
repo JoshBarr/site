@@ -11,6 +11,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Aircraft } from "../../src/lib/flights";
 import type { Train } from "../../src/lib/trains";
 import { LIVE_SHADOW_LAYER } from "../../src/components/scene/environment";
+import { drawnAssets } from "../../src/components/scene/sceneInfo";
+import {
+  currentView,
+  goTo,
+  SHOTS,
+} from "../../src/components/scene/shots/shots";
 import {
   follow,
   followVehicle,
@@ -105,6 +111,7 @@ afterEach(async () => {
   setMapView(false);
   await scene?.unmount();
   scene = undefined;
+  history.replaceState(null, "", "/");
 });
 
 /** The scene, once its tiles and networks have loaded. */
@@ -162,6 +169,8 @@ function lit(drawn: (name: string) => unknown[], name: string) {
 describe("the scene", { timeout: 30_000 }, () => {
   it("draws every layer", async () => {
     const { scene: root, drawn } = await settled(NOON);
+    expect(drawnAssets.Buildings).toBeGreaterThan(0);
+    expect(drawnAssets.Trees).toBeGreaterThan(0);
 
     for (const name of [
       "sun",
@@ -487,6 +496,47 @@ describe("the scene", { timeout: 30_000 }, () => {
     expect(finger / mouse).toBeCloseTo(2, 1);
   });
 
+  it("shares the camera and focus after both have held still for five seconds", async () => {
+    history.replaceState({ key: "scene" }, "", "/?wind=8,340#city");
+    const length = history.length;
+    scene = await renderScene(NOON);
+    const { frame, state } = scene;
+    const { camera, controls: c } = state();
+
+    if (!(c instanceof CameraControlsImpl)) throw new Error("no controls");
+    const start = camera.position.clone();
+    const focus = c.getTarget(new Vector3());
+    const cam = () => new URL(location.href).searchParams.get("cam");
+
+    await frame(6);
+    expect(cam()).toBeNull();
+
+    setCut(true);
+    goTo(SHOTS[1]);
+    await frames(2);
+    await frame(4);
+    expect(cam()).toBeNull();
+
+    // Just the focus moves, restarting the wait.
+    const p = camera.position.clone();
+    const t = c.getTarget(new Vector3());
+    c.setLookAt(p.x, p.y, p.z, t.x + 10, t.y, t.z, false);
+    await frames(2);
+    await frame(4);
+    expect(cam()).toBeNull();
+    await frame(1);
+    expect(cam()).toBe("1753400,5423500,450,1756250,5430925,30");
+    expect(history.length).toBe(length);
+    expect(history.state).toEqual({ key: "scene" });
+    expect(new URL(location.href).searchParams.get("wind")).toBe("8,340");
+    expect(location.hash).toBe("#city");
+
+    c.setLookAt(start.x, start.y, start.z, focus.x, focus.y, focus.z, false);
+    await frames(2);
+    await frame(5);
+    expect(cam()).toBeNull();
+  });
+
   it("walks the way it faces from the keyboard, and turns", async () => {
     scene = await renderScene(NOON);
     await frames(5);
@@ -544,6 +594,18 @@ describe("the scene", { timeout: 30_000 }, () => {
     input.remove();
 
     expect(camera.position.distanceTo(from)).toBeLessThan(1e-6);
+  });
+
+  it("opens a shared map at its saved position and focus", async () => {
+    const view = [
+      1746479.39, 5428525.29, 387.24, 1746415.32, 5428735.07, 182.58,
+    ];
+
+    history.replaceState(null, "", "/?map&cam=" + view.join(","));
+    setMapView(true);
+    scene = await renderScene(NOON);
+    await frames(5);
+    expect(currentView()?.map((n) => Number(n.toFixed(2)))).toEqual(view);
   });
 
   it("goes up to the map view and back, panned by the mouse at the edge", async () => {
@@ -640,6 +702,14 @@ describe("the scene", { timeout: 30_000 }, () => {
     // Toward the right of the view: east.
     expect(zoomed.x).toBeGreaterThan(stopped.x + 100);
 
+    await frames(80);
+    await scene.frame(5);
+    const params = new URL(location.href).searchParams;
+    expect(params.has("map")).toBe(true);
+    expect(params.get("cam")?.split(",").map(Number)).toEqual(
+      currentView()?.map((n) => Number(n.toFixed(2)))
+    );
+
     // Again, and it's back down to orbiting.
     await key("KeyM");
     await frames(5);
@@ -649,5 +719,7 @@ describe("the scene", { timeout: 30_000 }, () => {
     expect(camera.position.y).toBeLessThan(UNDER_DECK + 0.01);
     expect(c.mouseButtons.left).toBe(ACTION.ROTATE);
     expect(c.maxDistance).toBe(14000);
+    await scene.frame(5);
+    expect(new URL(location.href).searchParams.has("map")).toBe(false);
   });
 });

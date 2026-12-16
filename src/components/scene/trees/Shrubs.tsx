@@ -4,6 +4,7 @@ import { Box3, Frustum, Matrix4, Vector3 } from "three/webgpu";
 import { PooledShrubs, type Shrub } from "./shrubBatch";
 import { nearShadowFrustum } from "../landmarks/nearShadow";
 import { pixelAngle } from "../landmarks/common";
+import { drawnAssets } from "../sceneInfo";
 import { PLANT_BYTES } from "../vegetation/cards";
 import { shrubs } from "../vegetation/shrubs";
 import type { TileIndex } from "../terrain/manifest";
@@ -411,6 +412,7 @@ function ShrubChunks({
     const above = Math.max(cameraPosition.y - ground, 0);
 
     if (above >= reach) {
+      drawnAssets.Shrubs = 0;
       draws.end();
 
       return;
@@ -422,6 +424,7 @@ function ShrubChunks({
     const r0 = Math.floor((cameraPosition.z - flat) / CHUNK);
     const r1 = Math.floor((cameraPosition.z + flat) / CHUNK);
     const wanted: { cx: number; cz: number; distance: number }[] = [];
+    let visible = 0;
 
     for (let cz = r0; cz <= r1; cz++) {
       for (let cx = c0; cx <= c1; cx++) {
@@ -448,10 +451,12 @@ function ShrubChunks({
         }
 
         if (!chunk.count) continue;
+        const count = Math.ceil(chunk.count * share);
+        visible += count;
 
         draws.draw(
           chunk.plants,
-          Math.ceil(chunk.count * share),
+          count,
           cameraPosition,
           pixelAngle.value,
           shadows &&
@@ -462,6 +467,7 @@ function ShrubChunks({
       }
     }
 
+    drawnAssets.Shrubs = visible;
     draws.end();
 
     // New chunks, nearest first, then chunks whose terrain has sharpened.

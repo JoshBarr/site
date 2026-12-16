@@ -23,6 +23,7 @@ import { MIRROR_WIDE } from "../ocean/keptMirror";
 import { useRenderer } from "../renderer";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
+import { drawnAssets } from "../sceneInfo";
 import { wantLastDepth } from "../lastDepth";
 import { precompiling } from "../pipelines";
 import { VIRTUAL } from "../vsm/receiver";
@@ -356,6 +357,7 @@ function BuildingTiles({
 
     if (midOn) midShadowFrustum(midFrustum);
     let sum = 0;
+    let buildingCount = 0;
 
     // How near the nearest tile is that leaves buildings out: one of a
     // coarser level, or one not in yet. Nearer than it, every building's a
@@ -387,6 +389,8 @@ function BuildingTiles({
 
       const only = beside.current.has(tile);
       const seen = !only && !horizon?.hidesBox(bounds, eye);
+
+      if (seen) buildingCount += objects.buildingCount;
 
       if (lit && objects.lightRange) lightPool?.draw(objects.lightRange, seen);
 
@@ -430,6 +434,7 @@ function BuildingTiles({
       }
     }
 
+    drawnAssets.Buildings = buildingCount;
     lightPool?.end();
 
     if (

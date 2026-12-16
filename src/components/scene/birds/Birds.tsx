@@ -14,6 +14,7 @@ import {
 import { loadBuildingIndex } from "../buildings/manifest";
 import { pixelAngle } from "../landmarks/common";
 import { switchedOff } from "../stats";
+import { drawnAssets } from "../sceneInfo";
 import { loadTreeIndex } from "../trees/manifest";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
 import type { HeightQuery } from "../terrain/Terrain";
@@ -568,9 +569,12 @@ export function Birds({
       if (!flown.has(id)) sims.current.delete(id);
     }
 
+    let visible = 0;
+
     for (let k = -1; k < shaped.length; k++) {
       const birds = k < 0 ? flight : shaped[k];
       const count = k < 0 ? drawn : counts[k];
+      visible += count;
       birds.mesh.count = count;
       birds.mesh.visible = count > 0;
 
@@ -581,6 +585,7 @@ export function Birds({
       }
     }
 
+    drawnAssets.Birds = visible;
     trails.segments.clearUpdateRanges();
     trails.segments.addUpdateRange(0, laid * 6);
     trails.segments.needsUpdate = true;
