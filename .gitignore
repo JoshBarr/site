@@ -74,6 +74,7 @@ yarn-error.log
 # terrain pipeline
 .venv-terrain/
 public/terrain-baked/
+public/trees/pages/
 .cache/
 tsconfig.tsbuildinfo
 .neon

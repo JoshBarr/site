@@ -88,6 +88,8 @@ export class OceanSimulation {
   readonly time = uniform(0);
   /** Horizontal displacement scale; higher is sharper crests. */
   readonly choppiness = uniform(1);
+  /** Maximum excursion if every mode in every cascade peaks together. */
+  excursion = 0;
   /**
    * The spread of each cascade's jacobian about 1, as the spectrum has it
    * (./spectrum.ts `folding`).
@@ -134,6 +136,16 @@ export class OceanSimulation {
   /** Builds the sea for `conditions`; gives back what it's made of. */
   setConditions(conditions: OceanConditions) {
     const spectrum = buildSpectrum(this.size, this.cascades, conditions);
+
+    // Each complex coefficient contributes twice, once as its conjugate.
+    // |real| + |imaginary| bounds the amplitude in any phase. Horizontal
+    // displacement uses the same amplitudes along unit wave directions.
+    const { h0 } = spectrum;
+    let sum = 0;
+
+    for (let i = 0; i < h0.length; i += 4)
+      sum += Math.abs(h0[i]) + Math.abs(h0[i + 1]);
+    this.excursion = 2 * sum;
 
     this.folding.value.fromArray(spectrum.folding);
 

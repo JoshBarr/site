@@ -155,7 +155,7 @@ export function vehicleLod(capacity: number) {
   function batch(
     geometry: BufferGeometry,
     level: "close" | "medium" | "far",
-    maximum = capacity
+    maximum = 2048
   ) {
     const detail = level === "close";
     const limit = Math.min(capacity, maximum);
@@ -195,12 +195,27 @@ export function vehicleLod(capacity: number) {
     return { tones, mesh, shadow, spin, retained: 0, retainedShadows: 0 };
   }
 
-  // Reserve full capacity only for the coarsest level. Dense views
-  // can spill into the next batch without dropping any vehicles.
-  const batches = vehicles.map(({ name }, i) => [
+  // The last level for each model used to reserve room for the entire
+  // fleet, nine times over. Grow only the batches that actually fill.
+  // Replace the mesh so Three binds the new instance buffers on first use.
+  function growFar(target: ReturnType<typeof batch>) {
+    const { mesh, tones } = target;
+    const next = batch(mesh.geometry, "far", tones.count * 2);
+    next.mesh.instanceMatrix.array.set(mesh.instanceMatrix.array);
+    next.tones.array.set(tones.array);
+    next.mesh.count = mesh.count;
+    group.remove(mesh);
+    mesh.dispose();
+    tones.dispose();
+    // Keep the distant prefix and its count for subsequent near passes.
+    target.mesh = next.mesh;
+    target.tones = next.tones;
+  }
+
+  const batches = vehicles.map((_, i) => [
     batch(vehicleGeometry(i, true), "close", 192),
-    batch(vehicleGeometry(i, false), "medium", 2048),
-    batch(farVehicleGeometry(i), "far", profiles[name] ? 2048 : capacity),
+    batch(vehicleGeometry(i, false), "medium"),
+    batch(farVehicleGeometry(i), "far"),
   ]);
 
   const tiny = [
@@ -345,6 +360,9 @@ export function vehicleLod(capacity: number) {
               ? smallest
               : far;
 
+      // Close and medium overflow still use the original LOD rules.
+      // The only possible full batch here is a truck or a tiny car.
+      if (batch.mesh.count === batch.tones.count) growFar(batch);
       const { mesh, tones, spin } = batch;
 
       if (batch === smallest)

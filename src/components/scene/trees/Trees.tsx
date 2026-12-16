@@ -38,6 +38,8 @@ import {
   track,
 } from "../loading";
 import { cardRange, corners, indices, QUAD, shadowCards } from "./cards";
+import { sendRange } from "../upload";
+import { treeReader } from "./pages";
 import { joinBands, TreeRecords } from "./treeRecords";
 import { NearSpecies } from "./nearSpecies";
 import { loadBakedAtlas } from "./bakedAtlas";
@@ -54,10 +56,8 @@ import { surroundings } from "../traffic/skyline";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import {
   groundOf,
-  bandEnd,
   clearRoads,
   loadTreeIndex,
-  TREE_BYTES,
   TreeIndex,
   TreeTile,
 } from "./manifest";
@@ -315,7 +315,9 @@ function TreeTiles({
 
   const state = useMemo(
     () => ({
+      read: treeReader(index),
       resident: new Map<string, Resident>(),
+      loadedTrees: 0,
       inFlight: new Set<string>(),
       failed: new Set<string>(),
       /** Bands wanted last frame but not started. */
@@ -382,6 +384,7 @@ function TreeTiles({
       draws.dispose();
 
       state.resident.clear();
+      state.loadedTrees = 0;
       group.clear();
       material.dispose();
       near.dispose();
@@ -451,14 +454,10 @@ function TreeTiles({
     }
 
     const wanted: { tile: TreeTile; band: number; priority: number }[] = [];
-    let loadedTrees = 0;
     let visibleTrees = 0;
     draws.begin();
 
     for (const tile of index.tiles) {
-      const entry = resident.get(tile.key);
-
-      if (entry) loadedTrees += entry.data.length / 4;
       const distance = setBox(tile).distanceToPoint(cameraPosition);
       const share = drawnShare(distance);
       const inView = share > 0 && frustum.intersectsBox(box);
@@ -466,6 +465,7 @@ function TreeTiles({
 
       if (!count) continue;
 
+      const entry = resident.get(tile.key);
       const loaded = entry ? entry.data.length / 4 : 0;
       const bandsLoaded = entry?.bands ?? 0;
 
@@ -538,7 +538,7 @@ function TreeTiles({
     state.queued = wanted.length - started;
 
     // Over budget: drop the tiles unused longest, whole.
-    if (loadedTrees > limits.cap) {
+    if (state.loadedTrees > limits.cap) {
       const idle = [...resident].filter(
         ([key, entry]) => entry.lastUsed < state.frame && !inFlight.has(key)
       );
@@ -546,10 +546,10 @@ function TreeTiles({
       idle.sort(([, a], [, b]) => a.lastUsed - b.lastUsed);
 
       for (const [key, entry] of idle) {
-        if (loadedTrees <= limits.cap) break;
-        loadedTrees -= entry.data.length / 4;
+        if (state.loadedTrees <= limits.cap) break;
+        state.loadedTrees -= entry.data.length / 4;
         draws.remove(entry);
-        near.invalidate();
+        near.invalidate(key);
         resident.delete(key);
       }
     }
@@ -558,7 +558,7 @@ function TreeTiles({
 
     state.frame++;
     last.settled =
-      !inFlight.size && !wanted.length && loadedTrees <= limits.cap;
+      !inFlight.size && !wanted.length && state.loadedTrees <= limits.cap;
 
     if (last.settled) {
       last.horizonVersion = horizon?.version ?? 0;
@@ -573,7 +573,6 @@ function TreeTiles({
 
   async function load(tile: TreeTile, band: number, priority: number) {
     const { resident, inFlight, failed } = state;
-    const { bands } = index.manifest;
     inFlight.add(tile.key);
 
     const landed = () => {
@@ -587,13 +586,13 @@ function TreeTiles({
     };
 
     /** The band into the scene, after the tile's bands so far. */
-    const place = (added: Uint16Array) => {
+    const place = (added: Uint16Array, bandsLoaded: number) => {
       if (state.disposed) return;
 
       const previous = resident.get(tile.key);
 
       if (previous && !added.length) {
-        previous.bands = band + 1;
+        previous.bands = bandsLoaded;
         previous.lastUsed = state.frame;
 
         return;
@@ -603,35 +602,18 @@ function TreeTiles({
 
       const entry: Resident = {
         data: added,
-        bands: band + 1,
+        bands: bandsLoaded,
         lastUsed: state.frame,
       };
 
       if (added.length) draws.add(tile, entry, quality.shadows, previous?.data);
-      near.invalidate();
+      state.loadedTrees += added.length / 4;
+      near.invalidate(tile.key);
       resident.set(tile.key, entry);
     };
 
     try {
-      const start = band ? bandEnd(tile.count, bands[band - 1]) : 0;
-      const end = bandEnd(tile.count, bands[band]);
-      let added = new Uint16Array(0);
-
-      // Small tiles can have an empty band, with no file.
-      if (end > start) {
-        // The manifest's version hashes the band contents. Reuse even a
-        // stale response for that exact version without a round trip.
-        const response = await fetch(index.url(tile, band), {
-          cache: index.manifest.version ? "force-cache" : "default",
-        });
-
-        if (!response.ok) throw new Error(`${response.status}`);
-        added = new Uint16Array(await response.arrayBuffer());
-
-        if (added.length * 2 !== (end - start) * TREE_BYTES) {
-          throw new Error("unexpected size");
-        }
-      }
+      const { added, start, bandsLoaded } = await state.read(tile, band);
 
       // Fetched, and put in the scene on a frame with room for it: on its
       // way until then (and so not dropped, nor its next band asked for).
@@ -648,7 +630,8 @@ function TreeTiles({
                 added,
                 start,
                 index.manifest.roadExclusions?.[tile.key]
-              )
+              ),
+              bandsLoaded
             );
           } catch (e) {
             fail(String(e));
@@ -969,8 +952,7 @@ class PooledTiles implements TileDraws {
 
     const first = start * SLOT;
     const kept = this.records.place(entry, first, previous);
-    this.treeAttribute!.addUpdateRange(first * 4 + kept, count * 4 - kept);
-    this.treeAttribute!.needsUpdate = true;
+    sendRange(this.treeAttribute!, first * 4 + kept, count * 4 - kept);
 
     const table = this.tableArray;
 
@@ -981,8 +963,7 @@ class PooledTiles implements TileDraws {
       table[s * 4 + 3] = first;
     }
 
-    this.table.addUpdateRange(start * 4, slots * 4);
-    this.table.needsUpdate = true;
+    sendRange(this.table, start * 4, slots * 4);
     this.world?.add(
       first,
       count,

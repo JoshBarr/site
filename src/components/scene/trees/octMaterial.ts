@@ -10,6 +10,7 @@ import {
   LinearMipmapLinearFilter,
   MeshLambertNodeMaterial,
   NoColorSpace,
+  NodeUpdateType,
   PerspectiveCamera,
   RepeatWrapping,
   RGFormat,
@@ -51,6 +52,7 @@ import {
   transformNormalToView,
   uniform,
   uniformArray,
+  uniformGroup,
   vertexIndex,
   varying,
   vec2,
@@ -67,7 +69,13 @@ import {
   foliageBytes,
   SHADE_SCALE,
 } from "./foliage";
-import { type AtlasLayout, TREE_ATLAS, FRAMES } from "./impostor";
+import {
+  type AtlasLayout,
+  TREE_ATLAS,
+  FRAMES,
+  frameDirection,
+  frameAxes,
+} from "./impostor";
 import type { TreesManifest } from "./manifest";
 import { CLOSE_TO_MID, MID_TO_FAR } from "./lod";
 import { decodeTree, treeNearDistance, treeViewer, treeWind } from "./material";
@@ -164,6 +172,35 @@ export function setAtlas(atlas: AtlasNode, map: Texture) {
   was.dispose();
 }
 
+// Static uniforms. The atlas and its camera and shadow shaders all use
+// the same 8 × 8 directions, regardless of the plant or its rotation.
+const atlasGroup = uniformGroup("atlasFrames");
+
+function atlasTable(rows: Vector4[]) {
+  const table = uniformArray<"vec4">(rows, "vec4").setGroup(atlasGroup);
+  // setup() fills the buffer. The baked rows never change between renders.
+  table.updateType = NodeUpdateType.NONE;
+
+  return table;
+}
+
+const shapes = atlasTable(
+  SPECIES.map(({ aspect, girth }, i) => new Vector4(aspect, girth, i, 0))
+);
+
+const axesTable = atlasTable(
+  Array.from({ length: FRAMES ** 2 }, (_, i) => {
+    const toward = frameDirection(i % FRAMES, Math.floor(i / FRAMES));
+    const { right, up, half } = frameAxes(toward, 0);
+
+    // right.y is zero and up.y is the horizontal length (twice half).
+    return [
+      new Vector4(...toward, half),
+      new Vector4(right[0], right[2], up[0], up[2]),
+    ];
+  }).flat()
+);
+
 /** Select the aspect, girth and atlas kind together, once per vertex. */
 function treeShape(slim: any, kind: any, baked: boolean) {
   const shape = (index: number) => {
@@ -182,13 +219,10 @@ function treeShape(slim: any, kind: any, baked: boolean) {
     );
   }
 
-  let picked: Node<"vec3"> = shape(0);
-
-  for (let k = 1; k < SPECIES.length; k++) {
-    picked = select(kind.equal(k), shape(k), picked);
-  }
-
-  return picked;
+  // Unknown codes in the spare high bits still fall back to māhoe.
+  return shapes
+    .element(int(select(kind.lessThan(SPECIES.length), kind, float(0))))
+    .toVar().xyz;
 }
 
 /**
@@ -451,20 +485,17 @@ export function octCard({
   };
 
   // Each frame's own picture: where it was taken from, and its axes.
-  const frameAxes = (frame: any) => {
-    const unfolded = frame
-      .div(FRAMES - 1)
-      .mul(2)
-      .sub(1);
+  const pictureAxes = (frame: any) => {
+    const index = int(frame.y.mul(FRAMES).add(frame.x)).mul(2);
+    const direction = axesTable.element(index).toVar();
+    const axes = axesTable.element(index.add(1)).toVar();
 
-    const x = unfolded.x.add(unfolded.y).mul(0.5);
-    const z = unfolded.x.sub(unfolded.y).mul(0.5);
-
-    const toward = normalize(
-      vec3(x, max(float(1).sub(abs(x)).sub(abs(z)), 0), z)
-    );
-
-    return { toward, ...axes(toward) };
+    return {
+      toward: direction.xyz,
+      right: vec3(axes.x, 0, axes.y),
+      up: vec3(axes.z, direction.w.mul(2), axes.w),
+      half: direction.w.add(girth.mul(direction.y)),
+    };
   };
 
   // The three corners of the half-cell the view is in.
@@ -541,7 +572,7 @@ export function octCard({
   // picture as a card through the tree's middle, facing where it was taken
   // from.
   const pictures = frames.map(({ frame, weight }) => {
-    const { toward, right, up, half } = frameAxes(frame);
+    const { toward, right, up, half } = pictureAxes(frame);
 
     const met = place.sub(
       view.mul(dot(place, toward).div(max(dot(view, toward), 0.2)))
@@ -637,7 +668,7 @@ export function octCard({
   // Cast the silhouette the sun sees. A single frame on its own plane
   // keeps the gaps between branches and needs just one atlas read.
   const sunFrame = floor(gridFor(toModel(sunDirection)).add(0.5));
-  const shadowCard = card(frameAxes(sunFrame), original);
+  const shadowCard = card(pictureAxes(sunFrame), original);
 
   const shadowUV: any = varying(
     vec4(block.add(sunFrame), original.mul(0.5).add(0.5))

@@ -1,8 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import {
-  BufferAttribute,
-  BufferGeometry,
   Camera,
   LinearFilter,
   Mesh,
@@ -101,12 +99,20 @@ import { switchedOff } from "../stats";
 import { createStillView } from "../stillView";
 import { LAST_DEPTH, lastDepth, wantLastDepth } from "../lastDepth";
 import { exposeForCost } from "../cost";
-import { loadSeaWind, openWhitecaps, openWind, seaWindiness } from "./seaWind";
+import {
+  loadSeaWind,
+  MAX_WAVE_GAIN,
+  openWhitecaps,
+  openWind,
+  seaWindiness,
+} from "./seaWind";
 import { readDepths, seaStanding, seaWithin, setIncoming } from "./shelterMap";
 import { windVector } from "../weather";
 import { hasFirstViewLoaded } from "../loading";
 import { VIEW_PRIORITY } from "../frameOrder";
-import { seaInView, seaWedge, wedgeSlices } from "./seaWedge";
+import { canMultiDraw } from "../multiDraw";
+import { createSurfaceGeometry, FAR_RADIUS } from "./surfaceGeometry";
+import { hiddenRadius, seaInView, seaWedge, wedgeSlices } from "./seaWedge";
 
 export interface OceanQuality {
   /** FFT resolution per cascade. */
@@ -137,18 +143,6 @@ export const OCEAN_MOBILE: OceanQuality = {
 
 const CASCADE_SIZES = [503, 89, 13];
 
-/**
- * The sea's drawn this far from the camera, m: to RADIUS in rings fine
- * enough for its waves, and on to FAR_RADIUS, past the terrain's root and
- * out around the South Island (../farland) to the horizon, in rings each
- * FAR_STEP of its radius wider than the last. Out there it's a flat sheet
- * (no wave's drawn past a few kilometres), bent over the Earth's curve.
- * Inside the camera's far plane.
- */
-const RADIUS = 45000;
-const FAR_RADIUS = 240000;
-const FAR_STEP = 0.08;
-
 /** How much of the mirror the far sea shows, past the map (see ./calm.ts). */
 const FAR_MIRROR = 0.3;
 
@@ -162,71 +156,6 @@ const RIM = 0.25;
  */
 const DEEP = 300;
 const OPEN_OVER = 0.1;
-
-/**
- * Disc of rings around the origin. Ring spacing grows with radius so cells
- * stay roughly square, which keeps vertex density matched to screen size.
- * Its triangles are kept a slice of the disc at a time, each from the
- * middle out, `perSlice` indices to a slice: a run of slices is a wedge of
- * it. `twice` has them all a second time after the first, so a wedge that
- * runs on past the last slice is one run still.
- */
-function createSurfaceGeometry(segments: number, twice = false) {
-  const radii = [0];
-  const minStep = 1.5;
-
-  while (radii[radii.length - 1] < FAR_RADIUS) {
-    const r = radii[radii.length - 1];
-
-    radii.push(
-      r < RADIUS
-        ? r + Math.max(minStep, (r * 2 * Math.PI) / segments)
-        : Math.min(r * (1 + FAR_STEP), FAR_RADIUS)
-    );
-  }
-
-  const positions = [0, 0, 0];
-
-  for (let ring = 1; ring < radii.length; ring++) {
-    for (let s = 0; s < segments; s++) {
-      const angle = (s / segments) * Math.PI * 2;
-      positions.push(
-        Math.cos(angle) * radii[ring],
-        0,
-        Math.sin(angle) * radii[ring]
-      );
-    }
-  }
-
-  const indices: number[] = [];
-
-  const vertex = (ring: number, s: number) =>
-    1 + (ring - 1) * segments + (s % segments);
-
-  for (let s = 0; s < segments; s++) {
-    indices.push(0, vertex(1, s + 1), vertex(1, s));
-
-    for (let ring = 1; ring < radii.length - 1; ring++) {
-      const a = vertex(ring, s);
-      const b = vertex(ring, s + 1);
-      const c = vertex(ring + 1, s);
-      const d = vertex(ring + 1, s + 1);
-      indices.push(a, b, c, b, d, c);
-    }
-  }
-
-  const once = indices.length;
-
-  const geometry = new BufferGeometry();
-  geometry.setAttribute(
-    "position",
-    new BufferAttribute(new Float32Array(positions), 3)
-  );
-  geometry.setIndex(twice ? indices.concat(indices) : indices);
-  geometry.setDrawRange(0, once);
-
-  return { geometry, perSlice: once / segments };
-}
 
 /**
  * How much of the sea a view's given (./seaWedge.ts), each for the cost
@@ -1005,7 +934,13 @@ export function Ocean({
         : null;
 
     const { segments } = quality;
-    const { geometry, perSlice } = createSurfaceGeometry(segments, true);
+    const indirect = canMultiDraw(renderer);
+
+    const { geometry, draw } = createSurfaceGeometry(
+      segments,
+      indirect ? "indirect" : "direct"
+    );
+
     const mesh = new Mesh(geometry, material);
 
     // The slices the camera it's drawn for can see, and no more.
@@ -1014,7 +949,23 @@ export function Ocean({
         ? wedgeSlices(seaWedge(viewer, seaLevel.value), segments)
         : { start: 0, count: segments };
 
-      geometry.setDrawRange(start * perSlice, count * perSlice);
+      // Allow for the strongest local gust, both displacement scales
+      // and rounding in the FFT and its half-float storage.
+      const travel = simulation
+        ? simulation.excursion *
+            MAX_WAVE_GAIN *
+            Math.max(VERTICAL_SCALE, Math.abs(simulation.choppiness.value)) *
+            1.05 +
+          1
+        : 0;
+
+      draw(
+        start,
+        count,
+        indirect && seaView.wedge
+          ? hiddenRadius(viewer, seaLevel.value, travel)
+          : 0
+      );
     };
 
     mirror.reflector.getVirtualCamera(camera).layers.set(REFLECTION_LAYER);
@@ -1033,7 +984,7 @@ export function Ocean({
     exposeForCost({ sea: { simulation, mirror: mirror.reflector, seaView } });
 
     return { simulation, mesh, mirror, calm, kept, sheet };
-  }, [index, quality, water, coast, supported, camera]);
+  }, [index, quality, water, coast, supported, camera, renderer]);
 
   // The frame's depth kept for the next, while the sea reads it.
   useEffect(() => (sheet ? wantLastDepth() : undefined), [sheet]);

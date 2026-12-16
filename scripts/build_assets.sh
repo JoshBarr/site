@@ -171,6 +171,7 @@ wants trees && run scrub "$PY" -I scripts/trees/build_trees.py scrub
 wants trees && run species-fetch "$PY" -I scripts/trees/build_species.py fetch
 wants trees && run shrubs "$PY" -I scripts/trees/build_shrubs.py
 wants trees && run species "$PY" -I scripts/trees/build_species.py
+wants trees && run tree-pages npx jiti scripts/trees/pack.ts
 wants impostors && run impostors npx jiti scripts/trees/bake_atlas.ts
 wants impostors && run shrub-impostors npx jiti scripts/trees/bake_shrubs.ts
 wants impostors && run cards npx jiti scripts/trees/fitCards.ts

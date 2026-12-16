@@ -810,3 +810,63 @@ it("rechecks a missed green after a bus delay, then releases the car on green", 
 
   expect(ms).toBeGreaterThan(4000);
 });
+
+it("grows the last vehicle batch without losing retained transforms or paint", () => {
+  const capacity = 4100;
+  const fleet = vehicleLod(capacity);
+  const place = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
+  const shape = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
+  const grade = new InstancedBufferAttribute(new Float32Array(capacity), 1);
+  const models = new Uint8Array(capacity);
+  const zero = new Float32Array(capacity);
+  const eye = new Vector3(0, 50000, 0);
+
+  const draw = (pass: "near" | "distant", start: number, n: number) =>
+    fleet.draw(
+      n,
+      eye,
+      place,
+      shape,
+      grade,
+      models,
+      zero,
+      zero,
+      undefined,
+      undefined,
+      undefined,
+      pass,
+      start
+    );
+
+  for (const model of [freightModel(0.7), passengerModel(0)]) {
+    models.fill(model);
+
+    for (let i = 0; i < capacity; i++) {
+      place.setXYZW(i, i, 0, 0, 0);
+      shape.setXYZW(i, vehicles[model].length, 0, 0, i === 0 ? 0.5 : 1);
+    }
+
+    draw("distant", 0, 2048);
+    draw("near", 2048, 2048);
+    // The next frame reuses the prefix and overflows twice.
+    place.setX(0, -1);
+    draw("near", 2048, capacity);
+
+    const visible = fleet.group.children.filter(
+      (o): o is InstancedMesh =>
+        o instanceof InstancedMesh && o.visible && !o.castShadow
+    );
+
+    expect(visible).toHaveLength(1);
+    const [mesh] = visible;
+    expect(mesh.count).toBe(capacity);
+    expect(mesh.geometry.getAttribute("paint").getX(0)).toBeCloseTo(0.5 ** 2.2);
+
+    for (const i of [0, 2047, 2048, 4096, 4099])
+      expect(mesh.instanceMatrix.getComponent(i, 12)).toBe(i);
+    draw("near", 2048, 2049);
+    expect(mesh.count).toBe(2049);
+  }
+
+  fleet.dispose();
+});

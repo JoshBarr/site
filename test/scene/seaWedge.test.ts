@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { createSurfaceGeometry } from "../../src/components/scene/ocean/surfaceGeometry";
 import { PerspectiveCamera, Vector3 } from "three/webgpu";
 import {
+  hiddenRadius,
   seaInView,
   seaWedge,
   wedgeSlices,
@@ -103,6 +105,7 @@ describe("seaWedge", () => {
       );
 
       const slices = wedgeSlices(seaWedge(camera, LEVEL), SEGMENTS);
+      const hidden = hiddenRadius(camera, LEVEL, CARRIED);
 
       for (let j = 0; j < 60; j++) {
         // Through a point of the screen, down to the sea.
@@ -123,6 +126,11 @@ describe("seaWedge", () => {
         const x = ray.x * t + Math.cos(way) * CARRIED;
         const z = ray.z * t + Math.sin(way) * CARRIED;
         const turn = Math.atan2(z, x) / ((2 * Math.PI) / SEGMENTS);
+
+        // At the crest the ray hits the sea closer to the eye. Even
+        // with the full horizontal drift it cannot hit a culled ring.
+        const crest = (along * (height - LEVEL - CARRIED)) / (height - LEVEL);
+        expect(hidden).toBeLessThanOrEqual(Math.max(0, crest - CARRIED) + 1e-6);
 
         seen++;
         expect(drawn(slices, Math.floor(turn))).toBe(true);
@@ -215,4 +223,72 @@ describe("wedgeSlices", () => {
       count: SEGMENTS,
     });
   });
+});
+
+it("draws the same oriented triangles across the seam, skipping only fully hidden rings", () => {
+  const segments = 48;
+  const direct = createSurfaceGeometry(segments, "direct");
+  const indirect = createSurfaceGeometry(segments, "indirect");
+  const g = indirect.geometry;
+  const positions = g.getAttribute("position");
+  const rings = positions.count / (segments + 1);
+  expect(positions.array).toEqual(direct.geometry.attributes.position.array);
+  expect(Array.from(positions.array.slice(-rings * 3))).toEqual(
+    Array.from(positions.array.slice(0, rings * 3))
+  );
+  expect(g.index!.count).toBeLessThan(direct.geometry.index!.count / 8);
+  const distances = Array.from({ length: rings }, (_, i) => positions.getX(i));
+
+  for (const [start, count, hidden] of [
+    [0, 48, 0],
+    [44, 24, 0],
+    [33, 38, 113],
+    [47, 2, 0],
+    [1, 1, FAR + 1],
+    [0, 0, 0],
+  ]) {
+    direct.draw(start, count);
+    indirect.draw(start, count, hidden);
+    const { drawRange, index } = direct.geometry;
+    const triangles = new Set<string>();
+
+    for (
+      let i = drawRange.start;
+      i < drawRange.start + drawRange.count;
+      i += 3
+    ) {
+      const a = index!.getX(i),
+        b = index!.getX(i + 1),
+        c = index!.getX(i + 2);
+
+      if (distances[c % rings] >= hidden) triangles.add([a, b, c].join());
+    }
+
+    if (!Array.isArray(g.indirectOffset)) throw new Error("Expected draw list");
+    const args = g.indirect!.array;
+
+    for (const offset of g.indirectOffset) {
+      const [size, copies, first, base] = args.slice(
+        offset / 4,
+        offset / 4 + 4
+      );
+
+      expect(copies).toBe(1);
+
+      for (let i = first; i < first + size; i += 3) {
+        const triangle = [0, 1, 2]
+          .map((k) => g.index!.getX(i + k) + base)
+          .join();
+
+        if (!triangles.delete(triangle))
+          throw new Error("Unexpected triangle " + triangle);
+      }
+    }
+
+    expect(triangles.size).toBe(0);
+  }
+
+  const high = view([0, 554, 0], [1100, 150, 750]);
+  expect(hiddenRadius(high, LEVEL, 50)).toBeGreaterThan(500);
+  expect(hiddenRadius(high, LEVEL, 600)).toBe(0);
 });

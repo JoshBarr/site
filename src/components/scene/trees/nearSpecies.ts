@@ -348,6 +348,7 @@ export class NearSpecies {
   private buckets: Bucket[] = [];
   private gatheredDistance = -1;
   private gatheredAt = new Vector3(Infinity, 0, 0);
+  private gatheredTiles = new Set<string>();
   private stale = true;
   private encoding: TreesManifest["encoding"];
   private castsShadows = false;
@@ -386,8 +387,8 @@ export class NearSpecies {
     for (const bucket of this.buckets) bucket.shadows(on);
   }
 
-  invalidate() {
-    this.stale = true;
+  invalidate(key?: string) {
+    if (key === undefined || this.gatheredTiles.has(key)) this.stale = true;
   }
 
   /**
@@ -465,10 +466,16 @@ export class NearSpecies {
 
     for (const bucket of this.buckets) bucket.count = 0;
 
+    // Include pending tiles inside the margin. An arrival or eviction
+    // outside it cannot change a model until the camera gathers again.
+    this.gatheredTiles.clear();
+
     for (const tile of tiles) {
+      if (distanceTo(tile) > reach) continue;
+      this.gatheredTiles.add(tile.key);
       const data = dataOf(tile);
 
-      if (!data || distanceTo(tile) > reach) continue;
+      if (!data) continue;
       const unit = tile.size / 65535;
 
       for (let i = 0; i < data.length; i += 4) {

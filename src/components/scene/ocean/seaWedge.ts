@@ -1,4 +1,4 @@
-import { type Camera, PerspectiveCamera, Vector3 } from "three/webgpu";
+import { type Camera, Matrix4, PerspectiveCamera, Vector3 } from "three/webgpu";
 
 // The sea's mesh is a disc of rings about the camera, out past the horizon
 // every way: wherever the camera turns there's sea under the view. But a
@@ -52,6 +52,36 @@ const CORNERS = [
 const rays = CORNERS.map(() => new Vector3());
 const forward = new Vector3();
 const nadir = new Vector3();
+const clip = new Matrix4();
+
+/**
+ * The disc below the eye that cannot reach the bottom of the frame.
+ * The lower clip plane (w + y >= 0) passes through the eye. Even a crest
+ * lifted and carried toward that plane by the full displacement must
+ * still be below it. Earth curvature can only lower the water further.
+ */
+export function hiddenRadius(
+  camera: Camera,
+  level: number,
+  displacement: number
+) {
+  if (!(camera instanceof PerspectiveCamera)) return 0;
+  const height = camera.matrixWorld.elements[13] - level - displacement;
+
+  if (height <= 0) return 0;
+
+  const { elements: e } = clip.multiplyMatrices(
+    camera.projectionMatrix,
+    camera.matrixWorldInverse
+  );
+
+  const up = e[7] + e[5];
+
+  if (up <= 0) return 0;
+  const across = Math.hypot(e[3] + e[1], e[11] + e[9]);
+
+  return Math.max(0, (height * up) / Math.max(across, 1e-6) - displacement);
+}
 
 /** How far the origin is from the segment a–b, in the plane. */
 function fromSegment(ax: number, az: number, bx: number, bz: number) {

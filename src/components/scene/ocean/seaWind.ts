@@ -58,7 +58,7 @@ const GUST_CHANGE = 0.02;
 
 /** No stretch of water lies quite still, nor gets more than this. */
 const LEAST = 0.08;
-const MOST = 1.4;
+export const MAX_WAVE_GAIN = 1.4;
 
 function byteTexture(data: Uint8Array, format: PixelFormat) {
   const map = new DataTexture(data, SIZE, SIZE, format, UnsignedByteType);
@@ -169,7 +169,7 @@ export function seaWindiness(xz, rootSize: number) {
   const speed = open.mul(ratio).mul(gust);
 
   return {
-    built: clamp(grown.mul(ratio.mul(ratio)).mul(gust), LEAST, MOST),
+    built: clamp(grown.mul(ratio.mul(ratio)).mul(gust), LEAST, MAX_WAVE_GAIN),
     // Short of its fetch, a sea breaks in smaller and fewer crests.
     whitecaps: whitecapped(speed).mul(grown.x),
     /** The wind here, m/s. */

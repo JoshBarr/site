@@ -10,6 +10,8 @@
 
 Run `npm run build:assets -- trees landcover` after building the terrain. The tree build prepares building footprints and 1 m heights and reuses the LINZ aerial photos cached for roof tones. It also refreshes the road exclusions in the tree manifest.
 
+The tree build, `npm run dev` and `npm run build` group the first two bands of neighbouring tiles into files under `public/trees/pages`. If you serve trees from `NEXT_PUBLIC_TREES_URL`, include that directory to reduce requests. The scene can also read the individual band files.
+
 Across the region the builder measures gaps between crowns against the 2 m LiDAR canopy. Mapped woodland admits patchier stands along its edges. Near house-sized buildings, 1 m heights and green pixels in the aerial photos pick up smaller trees and hedges. These are estimates. Shadows, changes between surveys and gaps in the imagery can hide planting. The photos are only used offline.
 
 ## Local streets

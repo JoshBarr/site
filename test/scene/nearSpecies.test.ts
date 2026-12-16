@@ -125,3 +125,15 @@ it("crosses each model overlap in both directions between gathers", () => {
   expect(levels(102, 100)).toEqual([]);
   models.dispose();
 });
+
+it("regathers only for tiles inside the previous near margin", () => {
+  const { models, data, update } = treeScene();
+  update(0);
+  models.invalidate("distant");
+  update(0);
+  expect(data).toHaveBeenCalledTimes(1);
+  models.invalidate("0");
+  update(0);
+  expect(data).toHaveBeenCalledTimes(2);
+  models.dispose();
+});

@@ -229,11 +229,19 @@ function createPatchGeometry(n: number) {
     }
   }
 
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const a = j * row + i;
-      triangle(a, a + row, a + 1);
-      triangle(a + 1, a + row, a + row + 1);
+  // Keep adjacent rows close enough in the index stream for the GPU to
+  // reuse transformed vertices, including their height and slope samples.
+  const strip = 8;
+
+  for (let x = 0; x < n; x += strip) {
+    const end = Math.min(x + strip, n);
+
+    for (let j = 0; j < n; j++) {
+      for (let i = x; i < end; i++) {
+        const a = j * row + i;
+        triangle(a, a + row, a + 1);
+        triangle(a + 1, a + row, a + row + 1);
+      }
     }
   }
 
