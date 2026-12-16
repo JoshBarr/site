@@ -1,17 +1,41 @@
-// Finish the blends at the original 60 m and 120 m cutoffs so high-detail
-// geometry doesn't reach farther. ?treeclose= sets the first cutoff.
-const close = Number(
-  (typeof location !== "undefined" &&
-    new URLSearchParams(location.search).get("treeclose")) ||
-    60
+import { compileTransitions } from "../assets/transitions";
+
+// Finish the blends at the original cutoffs so high-detail geometry
+// doesn't reach farther. The card fade follows the runtime mesh limit.
+export function treeTransitions(close: number) {
+  return compileTransitions(
+    [
+      { id: "close" },
+      { id: "mid", fadeIn: [close * 0.8, close] },
+      { id: "far", fadeIn: [close * 1.8, close * 2] },
+    ],
+    { id: "card", startFraction: 0.84 }
+  );
+}
+
+const params = new URLSearchParams(
+  typeof location === "undefined" ? "" : location.search
 );
 
-export const CLOSE_TO_MID = [close * 0.8, close] as const;
-export const MID_TO_FAR = [close * 1.8, close * 2] as const;
+function positive(value: string | null, fallback: number) {
+  const n = Number(value);
 
-/** Distances at which a model can contribute to the picture, in metres. */
-export const MODEL_RANGES = [
-  [0, CLOSE_TO_MID[1]],
-  [CLOSE_TO_MID[0], MID_TO_FAR[1]],
-  [MID_TO_FAR[0], Infinity],
-] as const;
+  return n >= 0.001 && Number.isFinite(Math.fround(n)) ? n : fallback;
+}
+
+/** Query overrides apply to the desktop inspection lens and scene alike. */
+export function treeDistances(
+  query: URLSearchParams,
+  quality: { nearDistance: number; fullDistance: number }
+) {
+  const full = positive(query.get("treefull"), quality.fullDistance);
+  const near = positive(query.get("treenear"), quality.nearDistance);
+
+  return { full, near: Math.min(near, full) };
+}
+
+const close = positive(params.get("treeclose"), 60);
+
+export const treeLOD = treeTransitions(
+  Number.isFinite(Math.fround(close * 2)) ? close : 60
+);

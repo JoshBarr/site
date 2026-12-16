@@ -1,4 +1,11 @@
-import { useEffect, useMemo } from "react";
+import {
+  type RefObject,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+} from "react";
+import { WorldQuery } from "../world/sources";
 import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import {
   Camera,
@@ -59,9 +66,9 @@ import {
 import { TERRAIN_URL, TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import {
+  levelLambert,
   REFLECTION_LAYER,
   seaLevel,
-  skylight,
   sunDirection,
   sunIntensity,
   sunlit,
@@ -85,7 +92,12 @@ import {
   sparkle as sunSparkle,
   sunScatter,
 } from "./calm";
-import { keepMirror, MIRROR_KEEP } from "./keptMirror";
+import {
+  keepMirror,
+  MIRROR_KEEP,
+  MIRROR_WIDE,
+  placeMirror,
+} from "./keptMirror";
 import { OceanSimulation } from "./OceanSimulation";
 import { quakeGlow } from "../quakes/glow";
 import { hazeGlowAtNight } from "../skyglow";
@@ -583,12 +595,7 @@ function createMaterial(
   // Lit like the land: sun on a level surface plus the sky (the scene's
   // ambient light), over π as for a Lambertian albedo. Keeps the water darker
   // than the shore whatever the light.
-  const irradiance = sunIntensity
-    .mul(3)
-    .mul(max(sunDirection.y, 0))
-    .mul(lit)
-    .add(skylight)
-    .div(Math.PI);
+  const irradiance = levelLambert;
 
   // Light that enters and scatters back out: less of it the deeper the
   // water, and brighter on crests facing the sun (./calm.ts).
@@ -729,7 +736,7 @@ function thicknessLast(opaque) {
 
     // Where the map already makes the water opaque and foam-free,
     // neither shoreline foam nor opacity depends on last frame's depth.
-    If(opaque.lessThan(1), () => {
+    If(lastDepth.valid.greaterThan(0).and(opaque.lessThan(1)), () => {
       thickness.assign(reconstructThickness(was, slack));
     });
 
@@ -889,15 +896,31 @@ function holdDepth(
 export function Ocean({
   index,
   quality,
+  reflection,
   conditions = DEFAULT_CONDITIONS,
 }: {
   index: TileIndex;
   quality: OceanQuality;
+  reflection?: RefObject<Camera | null>;
   conditions?: OceanConditions;
 }) {
   const renderer = useRenderer();
   const camera = useThree((state) => state.camera);
+  const world = useContext(WorldQuery);
   const supported = isWebGPU(renderer);
+
+  const reflected = useMemo(
+    () => (reflection && !switchedOff("reflection") ? new Camera() : null),
+    [reflection]
+  );
+
+  useLayoutEffect(
+    () => () => {
+      if (reflection && reflection.current === reflected)
+        reflection.current = null;
+    },
+    [reflection, reflected]
+  );
   const water = useLoader(TextureLoader, `${TERRAIN_URL}/water.png`);
   const coast = useLoader(TextureLoader, COAST_URL);
 
@@ -1061,7 +1084,17 @@ export function Ocean({
 
     const seen = !skipped;
 
+    // The consumer runs after this frame's tide, sea visibility and camera
+    // are final. Prepare the view without touching the renderer's camera.
+    if (reflection && reflected) {
+      if (seen)
+        placeMirror(reflected, camera, seaLevel.value, kept ? MIRROR_WIDE : 1);
+      reflection.current = seen ? reflected : null;
+    }
+
     mesh.visible = seen;
+
+    if (world) world.sea = seen;
 
     if (sheet) sheet.visible = seen;
 

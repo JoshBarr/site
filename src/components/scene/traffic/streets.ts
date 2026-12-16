@@ -550,6 +550,9 @@ export function placeCars(
 }
 
 const RANGE = 2000;
+
+export { RANGE as STREET_RANGE };
+
 const SIGN_RANGE = 640;
 const ROOT = (process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads") + "/streets";
 
@@ -660,6 +663,11 @@ export class StreetTiles {
     } finally {
       if (tile.pending === controller) tile.pending = undefined;
     }
+  }
+
+  /** Read-only sample for the waterfront query, including unloaded pages. */
+  inspect(cell: Box3) {
+    return this.tiles.filter((tile) => cell.intersectsBox(tile.box));
   }
 
   private drop(tile: Tile) {

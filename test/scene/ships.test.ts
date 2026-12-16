@@ -27,11 +27,22 @@ import {
   harbourShip,
 } from "../../src/components/scene/vessels/harbourShips";
 import { hullFor } from "../../src/components/scene/vessels/hulls";
-import { createShipModel } from "../../src/components/scene/vessels/models";
+import {
+  createShipModel,
+  shipLevel,
+  shipThresholds,
+} from "../../src/components/scene/vessels/models";
 
 const paint = await loadPaint();
 
 describe("Wellington ships", () => {
+  it("keeps the coarser hull at each model browser threshold", () => {
+    expect(shipThresholds).toEqual([50, 100, 260]);
+    expect(
+      shipThresholds.flatMap((px) => [shipLevel(px), shipLevel(px + 0.01)])
+    ).toEqual(["Far", "Low", "Low", "Medium", "Medium", "Close"]);
+  });
+
   it.each(fleet)(
     "builds four ranges for $name without AIS dimensions",
     ({ name, length, beam }) => {

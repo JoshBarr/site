@@ -1,3 +1,4 @@
+import { modelLOD } from "../assets/modelLOD";
 import { random } from "../random";
 import type { Vec } from "../models/builder";
 import {
@@ -966,10 +967,14 @@ export function createShipModel(spec: ShipSpec, low = false) {
   return { geometry: b.build(skin), lights, mediumCount };
 }
 
-// Projected ship length in CSS pixels, independent of display density.
-export const LOW_PIXELS = 50;
-export const MEDIUM_PIXELS = 100;
-export const CLOSE_PIXELS = 260;
+export const shipLOD = modelLOD({
+  close: 260,
+  medium: 100,
+  low: 50,
+  far: "impostor",
+});
+
+export const { thresholds: shipThresholds, selectPixels: shipLevel } = shipLOD;
 
 /** Inputs affecting geometry, unchanged as new positions come in. */
 export function modelKey(s: ShipSpec) {

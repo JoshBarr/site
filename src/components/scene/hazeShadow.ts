@@ -155,6 +155,19 @@ export function shadedHaze(
   const view = getViewPosition(screenUV, float(0.5), projectionInverse);
   const direction = normalize(cameraWorld.mul(vec4(view, 0)).xyz);
 
+  // Reuse the volume's depth test. The fallback march has its own resolution.
+  const background = sky ?? depth.sample(screenUV).r.greaterThanEqual(0.99999);
+
+  return lightHaze(color, direction, { lost, lit, rays }, background);
+}
+
+/** Apply the sun correction once, after accumulating the visible air. */
+export function lightHaze(
+  color,
+  direction,
+  { lost, lit, rays }: { lost: any; lit: any; rays?: any },
+  background?: any
+) {
   // The sun's share of the haze's glow, as the fog on every material has
   // it (hazeColor): the sky model's by day, the moon's lobe by night.
   const lobe = hazeGlowToward(dot(direction, sunDirection), 0.6);
@@ -169,13 +182,10 @@ export function shadedHaze(
   const all = lit.add(lost);
 
   // The sky's haze is drawn with that share too, but it's only ever
-  // darkened here, never brightened: the cloud laid over it after has
-  // nothing put back, and a brighter sky behind shows along every ridge,
-  // where the cloud's soft edge lets it by.
-  // Reuse the volume's depth test. The fallback march has its own resolution.
-  const background = sky ?? depth.sample(screenUV).r.greaterThanEqual(0.99999);
+  // darkened here, never brightened. A brighter sky behind shows along
+  // every ridge, where the cloud's soft edge lets it by.
   const beam = sunUnderCloud.mul(all);
-  const drawn = background.select(max(beam, lit), beam);
+  const drawn = background ? background.select(max(beam, lit), beam) : beam;
   const change = sunned.sub(drawn);
 
   // Where the lighting already matches, skip the atmosphere lookup and lobes.

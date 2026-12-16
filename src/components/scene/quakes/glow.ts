@@ -23,7 +23,7 @@ import { sunIntensity } from "../environment";
 // the shaking's front is, rolling outward from the epicentre with nothing
 // drawn. Quakes.tsx fills the slots each frame; the terrain's and the
 // water's materials add quakeGlow to what they show, and the frame's
-// pipeline (../clouds/Clouds.tsx) reads the scene through quakeWarp.
+// pipeline (../frame/graph.ts) reads the scene through quakeWarp.
 
 /** As many as are shown at once: the newest few, most often none. */
 export const SLOTS = 6;

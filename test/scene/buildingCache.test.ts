@@ -39,6 +39,7 @@ it("loads the distant city once, behind visible tiles, and promotes a pending lo
 
   cache.request(fine, 10);
   cache.update(true);
+  expect(cache.inspect(fine).pending).toBe(true);
   expect(cache.loading).toBe(1);
   expect(cache.queued).toBe(0);
   await vi.waitFor(() => expect(cache.ready(fine)).toBe(true));
@@ -169,10 +170,81 @@ it("evicts idle intermediate houses before preloaded city tiles or visible detai
   cache.use(detail);
   cache.update(true);
   expect(cache.ready(houses)).toBe(true);
+  // Sampling the waterfront must leave this idle tile eligible for eviction.
+  expect(cache.inspect(houses).objects).toBeDefined();
   cache.use(detail);
   cache.update(true);
   expect(cache.ready(city)).toBe(true);
   expect(cache.ready(houses)).toBe(false);
   expect(cache.ready(detail)).toBe(true);
   cache.dispose();
+});
+
+it("reserves a camera slot, promotes a stalled page and keeps a failed page from replacing its parent", async () => {
+  const index = new BuildingIndex({
+    origin: [0, 0],
+    rootSize: 2048,
+    attribution: "",
+    encoding: { rel: { min: 0, range: 1 }, ground: { min: 0, range: 1 } },
+    levels: [
+      {
+        level: 6,
+        error: 0,
+        tiles: [0, 1, 2].map((x) => [x, 0, 0, 0, 1, 1, 0, 0, 1, 10]),
+      },
+    ],
+  });
+
+  const [side, deferred, main] = index.roots;
+  const held = Promise.withResolvers<decode.Decoded>();
+
+  const fetch = vi
+    .spyOn(decode, "fetchTile")
+    .mockReturnValueOnce(held.promise)
+    .mockRejectedValueOnce(new Error("failed tile"));
+
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  const cache = new BuildingCache(
+    index,
+    new MeshBasicNodeMaterial(),
+    new SpriteNodeMaterial(),
+    { maxTriangles: 100, maxInFlight: 2 }
+  );
+
+  try {
+    cache.beginViews();
+    cache.request(side, 1, true);
+    cache.request(deferred, 2, true);
+    cache.update(false, true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(cache.inspect(side).pending).toBe(true);
+    expect(cache.loading).toBe(0);
+    expect(cache.queued).toBe(0);
+
+    // A cut has a spare request even though the side view hasn't finished.
+    cache.beginViews();
+    cache.request(main, 10);
+    cache.request(side, 20);
+    cache.update(false, true);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      index.url(side),
+      index.url(main),
+    ]);
+    expect(cache.loading).toBe(2);
+    await vi.waitFor(() => expect(cache.inspect(main).failed).toBe(true));
+    expect(cache.ready(main)).toBe(true);
+    expect(cache.ready(main, false)).toBe(false);
+    expect(warning).toHaveBeenCalledOnce();
+
+    cache.beginViews();
+    cache.update(false, true);
+    expect(cache.loading).toBe(0);
+    held.resolve({ buildingCount: 0, data: null, lights: null });
+    await vi.waitFor(() => expect(cache.ready(side, false)).toBe(true));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    warning.mockRestore();
+    cache.dispose();
+  }
 });

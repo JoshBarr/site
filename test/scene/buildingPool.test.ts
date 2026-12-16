@@ -189,6 +189,9 @@ describe("pooled buildings", () => {
     pool.draw(b, { seen: false, mirrored: true, near: false, mid: true });
     pool.end();
 
+    expect(pool.selected(b, 0)).toBe(false);
+    expect(pool.selected(b, REFLECTION_LAYER)).toBe(true);
+    expect(pool.selected(a, NEAR_SHADOW_LAYER)).toBe(true);
     expect(draws(on(pool, 0))).toEqual([[0, 6]]);
     expect(draws(on(pool, NEAR_SHADOW_LAYER))).toEqual([[0, 6]]);
     expect(draws(on(pool, MID_SHADOW_LAYER))).toEqual([
@@ -204,6 +207,8 @@ describe("pooled buildings", () => {
     pool.begin();
     pool.draw(a, { seen: true, mirrored: true, near: false, mid: true });
     pool.end();
+    expect(pool.selected(b, REFLECTION_LAYER)).toBe(false);
+    expect(pool.selected(a, NEAR_SHADOW_LAYER)).toBe(false);
     expect(on(pool, NEAR_SHADOW_LAYER).visible).toBe(false);
 
     // Not mirrored (at night), and nothing past the sides: no mirror draw,
@@ -318,6 +323,13 @@ describe("pooled window lights", () => {
     expect(mirror.list.attribute.array.slice(0, 5)).toEqual(
       new Uint32Array([6, 3, 0, 0, 0])
     );
+
+    pool.begin();
+    pool.draw(front, true, false);
+    pool.draw(side, false, false);
+    pool.end();
+    expect(main.sprite.visible).toBe(true);
+    expect(mirror.sprite.visible).toBe(false);
 
     pool.begin();
     pool.end();

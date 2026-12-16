@@ -32,6 +32,7 @@ import {
   vec4,
 } from "three/tsl";
 import { switchedOff } from "../stats";
+import { precompiling } from "../pipelines";
 
 // Far off, the march's steps are hundreds of metres long, so how much cloud a
 // pixel finds depends on just where its few samples land. As the view moves
@@ -116,6 +117,8 @@ const NEAREST = 10;
 const FARTHEST = 60000;
 
 let rendererState: any;
+
+type ResetReason = "cut" | "seek" | "resize" | "projection" | "first" | "rest";
 
 /**
  * `map` at `uv`, between its pixels along a Catmull-Rom curve rather than
@@ -215,7 +218,7 @@ class CloudHistoryNode extends Node {
   private previousProjection = uniform(new Matrix4());
   /** One pixel of the march, in uv. */
   private texel = uniform(new Vector2());
-  /** 1 when there's no history to blend: the first frame, or a resize. */
+  /** 1 until a complete coarse frame covers every pixel again. */
   private reset = uniform(1);
   private stationary = uniform(0);
   /** 0..1, how still the camera's been (see STILL). */
@@ -223,7 +226,21 @@ class CloudHistoryNode extends Node {
   private previousWorld = new Matrix4();
   private size = new Vector2();
   private frame = 0;
-  private rested = false;
+  private asleep = false;
+
+  /** Inspect the last reset and completed fresh resolves with ?cost. */
+  lastReset: ResetReason = "first";
+  resetCount = 0;
+
+  /** Run before the march so both shaders see the same subpixel. */
+  invalidate(reason: ResetReason) {
+    this.lastReset = reason;
+    this.reset.value = 1;
+    this.stationary.value = this.still.value = 0;
+    this.frame = 0;
+    this.offset.value = 0;
+    this.sub?.value.set(...ORDER[0]);
+  }
 
   /**
    * Set while there's nothing for the march to draw (./clearSky.ts): the
@@ -231,7 +248,14 @@ class CloudHistoryNode extends Node {
    * takes the march's as it finds it, as a first frame does: where the
    * camera was when it last drew is long gone.
    */
-  resting = false;
+  set resting(clear: boolean) {
+    if (clear && !this.asleep) this.invalidate("rest");
+    this.asleep = clear;
+  }
+
+  get resting() {
+    return this.asleep;
+  }
 
   constructor(
     private march: any,
@@ -378,18 +402,7 @@ class CloudHistoryNode extends Node {
   }
 
   updateBefore({ renderer }: NodeFrame): undefined {
-    if (!renderer) return;
-
-    if (this.resting) {
-      this.rested = true;
-
-      return;
-    }
-
-    if (this.rested) {
-      this.rested = false;
-      this.reset.value = 1;
-    }
+    if (!renderer || this.resting) return;
 
     const { width, height } = this.march.value.image;
 
@@ -401,17 +414,22 @@ class CloudHistoryNode extends Node {
       this.current.setSize(width * scale, height * scale);
       this.previous.setSize(width * scale, height * scale);
       this.texel.value.set(1 / width, 1 / height);
+
+      // If Three resized the march independently it has already drawn.
+      // Keep its subpixel phase for this resolve.
+      if (!this.reset.value) this.lastReset = "resize";
       this.reset.value = 1;
     }
 
     // The stillness score also accepts small movements. Those still
     // require reprojection, including subpixel pans and lens changes.
     this.stationary.value = Number(
-      this.camera instanceof PerspectiveCamera &&
+      !this.reset.value &&
+        this.camera instanceof PerspectiveCamera &&
         this.camera.matrixWorld.equals(this.previousWorld) &&
         this.camera.projectionMatrix.equals(this.previousProjection.value)
     );
-    this.still.value = this.stillness();
+    this.still.value = this.reset.value ? 0 : this.stillness();
 
     rendererState = RendererUtils.resetRendererState(renderer, rendererState);
 
@@ -422,10 +440,16 @@ class CloudHistoryNode extends Node {
 
     RendererUtils.restoreRendererState(renderer, rendererState);
 
+    // A sweep can suppress nested draws. Present a real render if one
+    // happened, but never promote this target to feedback during a sweep.
+    if (precompiling()) return;
+
     [this.current, this.previous] = [this.previous, this.current];
     this.previousView.value.copy(this.camera.matrixWorldInverse);
     this.previousProjection.value.copy(this.camera.projectionMatrix);
     this.previousWorld.copy(this.camera.matrixWorld);
+
+    if (this.reset.value) this.resetCount++;
     this.reset.value = 0;
     this.offset.value = (this.offset.value + GOLDEN) % 1;
 

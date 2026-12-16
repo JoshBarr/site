@@ -35,11 +35,13 @@ import {
   vec3,
   viewZToPerspectiveDepth,
 } from "three/tsl";
+import { shipAtlas } from "../assets/atlas";
 import { precompileHidden } from "../pipelines";
 import { send } from "../upload";
 import type { Lights, Point, ShipSpec } from "./models";
 import { designForCard } from "./shipDesigns";
 import {
+  FRAME_SIZES,
   type FrameSize,
   frameSize,
   layerBytes,
@@ -268,7 +270,7 @@ export function createShipCards(capacity: number, invalidate?: () => void) {
   const packs = new Map<string, ReturnType<typeof loadPack>>();
   const slots = new Map<number, Slot>();
 
-  for (const size of [64, 128, 256] as const) {
+  for (const size of FRAME_SIZES) {
     const batch = createBatch(size, capacity);
     batches.set(size, batch);
     group.add(batch.mesh);
@@ -290,7 +292,7 @@ export function createShipCards(capacity: number, invalidate?: () => void) {
   async function request(slot: Slot, size: FrameSize, wanted: number[]) {
     slot.pending = true;
     const { design, spec, scale } = slot;
-    const url = `/ships/${design.id}-${size}.bin`;
+    const url = shipAtlas(design.id, size);
 
     try {
       let pack = packs.get(url);
@@ -526,5 +528,16 @@ export function createShipCards(capacity: number, invalidate?: () => void) {
     group.clear();
   }
 
-  return { group, begin, add, end, dispose, keep };
+  // The preview reports the frame that is actually on screen. An older
+  // frame can remain drawable during a resolution change or failed load.
+  function residency(mmsi: number) {
+    const slot = slots.get(mmsi);
+
+    return {
+      state: slot?.failed ? "error" : slot?.pending ? "loading" : "ready",
+      frame: slot?.view?.size,
+    } as const;
+  }
+
+  return { group, begin, add, end, dispose, keep, residency };
 }

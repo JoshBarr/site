@@ -252,7 +252,11 @@ function whileLit(glow: () => any) {
  * look: there it's as without one. (?off=airglow for no volume,
  * ?off=vertexglow for surfaces by the pixel.)
  */
-export function hazeGlowAtNight(from, to, seen?: "surface" | "sky") {
+export function hazeGlowAtNight(
+  from,
+  to,
+  seen?: "surface" | "sky" | "weather"
+) {
   const glow = () => hazeGlow(from, to);
 
   if (!seen || (seen === "sky" && switchedOff("airsky"))) return whileLit(glow);
@@ -272,7 +276,7 @@ export function hazeGlowAtNight(from, to, seen?: "surface" | "sky") {
     return lit;
   })();
 
-  return seen === "sky" || switchedOff("vertexglow") ? lit : varying(lit);
+  return seen === "surface" && !switchedOff("vertexglow") ? varying(lit) : lit;
 }
 
 /** cloudGlow, skipped while the lights are off. */

@@ -1,4 +1,5 @@
-import { useEffect, useMemo } from "react";
+import { useContext, useEffect, useMemo } from "react";
+import { WorldQuery } from "../world/sources";
 import { useFrame } from "@react-three/fiber";
 import {
   type Box3,
@@ -9,6 +10,7 @@ import {
   Mesh,
   MeshStandardNodeMaterial,
 } from "three/webgpu";
+import { wetlandAtlas } from "../assets/atlas";
 import { precompileHidden } from "../pipelines";
 import { viewFrustum } from "../geometryPool";
 import { castsNearShadow } from "../landmarks/nearShadow";
@@ -32,7 +34,7 @@ import {
 import { parkBounds, parkPaving } from "./surface";
 
 async function loadGrass() {
-  const response = await fetch(TREES_URL + "/shrubs/wetland.bin");
+  const response = await fetch(TREES_URL + wetlandAtlas);
 
   if (!response.ok) throw new Error("Wetland atlas HTTP " + response.status);
   const data = new Uint8Array(await response.arrayBuffer());
@@ -164,6 +166,8 @@ export function WaitangiPark({
   index: TileIndex;
   cache: TileCache;
 }) {
+  const world = useContext(WorldQuery);
+
   const park = useMemo<{
     group: Group;
     bounds: Box3;
@@ -232,8 +236,10 @@ export function WaitangiPark({
       park.group.clear();
       park.model?.dispose();
       park.model = null;
+
+      if (world) world.wetland = undefined;
     };
-  }, [park, vegetation, cache]);
+  }, [park, vegetation, cache, world]);
 
   useFrame(({ camera }) => {
     const { x, z, group } = park;
@@ -261,6 +267,8 @@ export function WaitangiPark({
       const worker = new Worker(new URL("./parkWorker.ts", import.meta.url));
       park.pending = worker;
 
+      if (world && vegetation) world.wetland = "pending";
+
       const atlas = vegetation
         ? loadGrass().catch((error) => {
             console.error(
@@ -281,6 +289,8 @@ export function WaitangiPark({
           }
 
           park.model = build(input, data, grass, group.position, vegetation);
+
+          if (world && vegetation) world.wetland = grass ? "ready" : "failed";
           park.pending = null;
           const { paving, recreation } = park.model;
 
@@ -292,6 +302,8 @@ export function WaitangiPark({
           if (park.pending !== worker) return;
           park.pending = null;
           park.failed = true;
+
+          if (world && vegetation) world.wetland = "failed";
           console.error("[Waitangi Park] Could not prepare park", error);
         });
 

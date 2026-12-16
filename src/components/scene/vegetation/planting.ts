@@ -1,4 +1,5 @@
 import type { BufferGeometry } from "three/webgpu";
+import type { MetricLOD } from "../assets/lod";
 
 // East and south from a planting's origin, in metres. The last value
 // stretches a plant vertically without changing its footprint.
@@ -12,12 +13,12 @@ export interface Species {
   height: number;
   root: number;
   radius: number;
-  /** Model and card cutoffs in metres per screen pixel. */
-  meshPixel: number;
-  cardPixel: number;
-  meshDistance: number;
+  /** Both draws share the model bounds, root, wind and site pose. */
+  lod: MetricLOD<"mesh" | "card" | "hidden">;
   /** Alpha cuts in the finest and coarsest atlas levels. */
   cut: [number, number];
+  /** Both sides share an upward normal. Keep partial coverage at the tips. */
+  thinBlades?: boolean;
   cardTone: number;
   /** Tip displacement per m/s of wind, in metres. */
   sway: number;

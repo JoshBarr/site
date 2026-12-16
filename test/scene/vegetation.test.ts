@@ -4,20 +4,110 @@ import {
   InstancedMesh,
   InstancedBufferGeometry,
   Mesh,
+  MeshLambertNodeMaterial,
   PerspectiveCamera,
   Vector3,
 } from "three/webgpu";
+import { normalViewGeometry } from "three/tsl";
 import { it, expect } from "vitest";
-import { VegetationLayer } from "../../src/components/scene/vegetation/layer";
+import {
+  createModel,
+  VegetationLayer,
+} from "../../src/components/scene/vegetation/layer";
 import { wetlandGrass } from "../../src/components/scene/vegetation/wetlandGrass";
 import { scatter } from "../../src/components/scene/vegetation/planting";
 
 const atlas = readFileSync("public/trees/shrubs/wetland.bin");
 
+it("lights both sides of each grass blade with the same smooth normals the atlas stores", () => {
+  const model = createModel(wetlandGrass, atlas);
+  const { position, normal } = model.geometry.attributes;
+  const directions = new Map<string, Vector3>();
+
+  try {
+    expect(model.material).toBeInstanceOf(MeshLambertNodeMaterial);
+    expect(model.cards.material).toBeInstanceOf(MeshLambertNodeMaterial);
+    expect(model.material.normalNode).toBe(normalViewGeometry);
+    expect(model.cards.material.alphaToCoverage).toBe(true);
+    expect(model.cards.material.maskNode).not.toBeNull();
+
+    for (let i = 0; i < position.count; i++) {
+      const p = new Vector3().fromBufferAttribute(position, i);
+      const n = new Vector3().fromBufferAttribute(normal, i);
+      const key = p.toArray().join(",");
+      const previous = directions.get(key);
+
+      expect(n.length()).toBeCloseTo(1, 6);
+      expect(n.y).toBeGreaterThan(0);
+      expect(n.x * p.x + n.z * p.z).toBeGreaterThan(0);
+
+      if (previous) expect(n).toEqual(previous);
+      directions.set(key, n);
+    }
+
+    expect(directions.size).toBeLessThan(position.count);
+  } finally {
+    model.dispose();
+  }
+});
+
 it("ships the wetland grass atlas baked from the current geometry", () => {
   const mesh = wetlandGrass.geometry();
   expect(atlas.equals(bakePlant(mesh, wetlandGrass))).toBe(true);
   mesh.dispose();
+});
+
+it("selects whole patches at strict cutoffs and retains uploads outside the bed", () => {
+  const camera = new PerspectiveCamera(55, 1, 0.1, 1000);
+  const layer = new VegetationLayer();
+
+  const release = layer.plant(
+    {
+      origin: new Vector3(0, 0, -30),
+      ground: () => 0,
+      species: wetlandGrass,
+      sites: [[0, 0, 1.75]],
+    },
+    atlas
+  );
+
+  const bed = layer.group.children[0];
+  const [mesh, card] = bed.children;
+
+  if (!(mesh instanceof InstancedMesh && card instanceof Mesh))
+    throw Error("Missing plant batches");
+
+  function visit(distance: number, angle = 0.001) {
+    camera.position.z = distance - 30;
+    camera.updateMatrixWorld();
+    layer.update(camera, angle);
+  }
+
+  visit(29.99);
+  expect(mesh.visible).toBe(true);
+  const matrix = mesh.instanceMatrix.array;
+  visit(30);
+  expect(mesh.visible).toBe(false);
+  expect(card.visible).toBe(true);
+  const site = card.geometry.getAttribute("site");
+  const shape = card.geometry.getAttribute("shape");
+  expect(matrix[0]).toBeCloseTo(site.getW(0) * shape.getY(0));
+  expect(matrix[2]).toBeCloseTo(site.getW(0) * shape.getZ(0));
+  expect(matrix[5]).toBe(shape.getX(0));
+  expect(mesh.instanceColor!.getX(0)).toBe(shape.getW(0));
+  visit(31.99, 0.0005);
+  expect(mesh.visible).toBe(true);
+  visit(32, 0.0005);
+  expect(card.visible).toBe(true);
+  const version = site.version;
+  visit(400);
+  expect(bed.visible).toBe(false);
+  visit(239.99);
+  expect(bed.visible).toBe(true);
+  expect(site.version).toBe(version);
+  visit(240);
+  expect(bed.visible).toBe(false);
+  release();
 });
 
 it("draws each visible clump once and reuses unchanged batches", () => {

@@ -90,7 +90,11 @@ export function createCache(renderer: WebGPURenderer, pool: PooledBuildings) {
       camera: Vector3,
       scene: Scene
     ) {
-      if (casters && !nearShadowLight.shadow.needsUpdate) return;
+      if (
+        !lastDepth.valid.value ||
+        (casters && !nearShadowLight.shadow.needsUpdate)
+      )
+        return;
       const source = backend.get(lastDepth.map).texture;
       const target = backend.get(depth).buffer;
       const table = backend.get(tags).buffer;

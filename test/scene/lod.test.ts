@@ -1,0 +1,95 @@
+import { expect, it } from "vitest";
+import { compileLOD } from "../../src/components/scene/assets/lod";
+
+it("falls through to cheaper representations at equality in CSS pixels", () => {
+  const { selectPixels } = compileLOD([
+    { kind: "mesh", id: "detailed", minPixels: 100 },
+    { kind: "mesh", id: "simple", minPixels: 25 },
+    { kind: "impostor", id: "card", minPixels: 1 },
+    { kind: "cull", id: "hidden" },
+  ]);
+
+  expect(selectPixels(100.01)).toBe("detailed");
+  expect(selectPixels(100)).toBe("simple");
+  expect(selectPixels(25)).toBe("card");
+  expect(selectPixels(1)).toBe("hidden");
+});
+
+it("supports ordered mesh cuts with a terminal mesh or a cull", () => {
+  const single = compileLOD([{ kind: "mesh", id: "only" }]);
+  expect(single.selectPixels(0)).toBe("only");
+  expect(single.select(2_000, 0.01)).toBe("only");
+  expect(single.meshReach).toBe(Infinity);
+
+  const allMeshes = compileLOD([
+    { kind: "mesh", id: "near", minPixels: 25 },
+    { kind: "mesh", id: "far" },
+  ]);
+
+  expect(allMeshes.selectPixels(0)).toBe("far");
+
+  const lod = compileLOD([
+    { kind: "mesh", id: "near", maxMetresPerPixel: 0.05, maxDistance: 20 },
+    { kind: "mesh", id: "far", maxDistance: 50 },
+    { kind: "cull", id: "hidden" },
+  ]);
+
+  expect(lod.meshReach).toBe(50);
+  expect(lod.select(19, 0.001)).toBe("near");
+  expect(lod.select(19, 0.01)).toBe("far");
+  expect(lod.selectSquared(20 ** 2, 0.001, 2)).toBe("far");
+  expect(lod.selectSquared(50 ** 2, 0.001, 2)).toBe("hidden");
+});
+
+it("holds the previous view's request through projected size jitter", () => {
+  const lod = compileLOD([
+    { kind: "mesh", id: "close", minPixels: 100 },
+    { kind: "mesh", id: "low", minPixels: 50 },
+    { kind: "impostor", id: "card" },
+  ]);
+
+  const stable = lod.withHysteresis(2);
+  expect(stable(50)).toBe("card");
+  expect(stable(51)).toBe("low");
+  expect(stable(52, "card")).toBe("card");
+  expect(stable(52.01, "card")).toBe("low");
+  expect(stable(49, "low")).toBe("low");
+  expect(stable(48, "low")).toBe("card");
+  expect(stable(100, "close")).toBe("close");
+  expect(stable(100, "card")).toBe("low");
+  expect(stable(104, "card")).toBe("close");
+  expect(stable(20, "close")).toBe("card");
+  expect(stable(100)).toBe("low");
+  expect(lod.withHysteresis(0)(50, "low")).toBe(lod.selectPixels(50));
+
+  for (const margin of [-1, 50, Infinity, NaN])
+    expect(() => lod.withHysteresis(margin)).toThrow(RangeError);
+});
+
+it("rejects missing, unreachable or ambiguous cuts at definition time", () => {
+  const near = { kind: "mesh", id: "near", minPixels: 100 } as const;
+  const card = { kind: "impostor", id: "card", minPixels: 5 } as const;
+  const far = { kind: "mesh", id: "far" } as const;
+  const hidden = { kind: "cull", id: "hidden" } as const;
+
+  expect(() => compileLOD([])).toThrow(RangeError);
+  expect(() => compileLOD([card, hidden])).toThrow(RangeError);
+  expect(() => compileLOD([near, card, far])).toThrow(RangeError);
+  expect(() => compileLOD([near, hidden, far])).toThrow(RangeError);
+  expect(() => compileLOD([near, card])).toThrow(RangeError);
+  expect(() => compileLOD([far, hidden])).toThrow(RangeError);
+  expect(() => compileLOD([near, { ...far, id: near.id }])).toThrow(RangeError);
+
+  for (const minPixels of [0, -1, NaN, Infinity, 100, 101])
+    expect(() => compileLOD([near, { ...card, minPixels }, hidden])).toThrow(
+      RangeError
+    );
+
+  expect(() =>
+    compileLOD([
+      { kind: "mesh", id: "near", maxDistance: 50 },
+      { kind: "mesh", id: "far", maxDistance: 20 },
+      hidden,
+    ])
+  ).toThrow(RangeError);
+});

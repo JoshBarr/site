@@ -32,7 +32,7 @@ export const skyRest = {
 
 /**
  * 1 while the clouds' passes are drawn, 0 while they rest: what lays their
- * picture over the frame reads it only at 1. Clouds sets it each frame.
+ * picture over the frame reads it only at 1. The frame runner sets it.
  */
 export const skyMarched = uniform(1);
 

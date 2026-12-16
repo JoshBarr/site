@@ -398,7 +398,7 @@ export function skySeenAt(position) {
 
     // Nothing's read while there's no picture, so switched off it costs
     // the buildings a branch.
-    If(aoShown.greaterThan(0), () => {
+    If(lastDepth.valid.greaterThan(0).and(aoShown.greaterThan(0)), () => {
       // Gather at the shared corner of the four texels. Clamp-to-edge
       // handles the picture boundary. Reorder WebGPU's lanes into rows
       // (top left, top right, bottom left, bottom right).
@@ -464,7 +464,7 @@ export function updateAO(
   const { x: width, y: height } = lastDepth.size.value;
 
   // Nothing kept yet.
-  if (width < 2 || height < 2) {
+  if (!lastDepth.valid.value || width < 2 || height < 2) {
     aoShown.value = 0;
 
     return;

@@ -157,7 +157,10 @@ export class BuildingCache {
 
   private resident = new Map<string, Resident>();
   private residentTriangles = 0;
-  private wanted = new Map<string, { tile: BuildingTile; priority: number }>();
+  private wanted = new Map<
+    string,
+    { tile: BuildingTile; priority: number; background: boolean }
+  >();
   private readonly preload: BuildingTile[] = [];
   private readonly lightPreload: BuildingTile[] = [];
   private readonly preloadLevel: number;
@@ -166,8 +169,11 @@ export class BuildingCache {
   /** Branches already refined through an empty daytime parent must stay
    * refined when the clock jumps to night and its lights are still loading. */
   private readonly skippedLights = new Set<BuildingTile>();
-  /** Keys on their way, and whether each is a background load. */
-  private inFlight = new Map<string, boolean>();
+  /** Also used by a queued upload if a cut changes its priority. */
+  private inFlight = new Map<
+    string,
+    { background: boolean; priority: number }
+  >();
   /** For the view, asked for last frame but not started. */
   private waiting = 0;
   private failed = new Set<string>();
@@ -241,7 +247,7 @@ export class BuildingCache {
   get loading() {
     let count = 0;
 
-    for (const background of this.inFlight.values()) {
+    for (const { background } of this.inFlight.values()) {
       if (!background) count++;
     }
 
@@ -253,18 +259,27 @@ export class BuildingCache {
     return this.waiting;
   }
 
-  /** True when the tile can be drawn: loaded, empty, or given up on. */
-  ready(tile: BuildingTile) {
+  /** Reclaim pages from all views each frame. A late decode after a cut
+   * can still warm the cache without holding up the new view's reveal. */
+  beginViews() {
+    for (const flight of this.inFlight.values()) {
+      flight.background = true;
+      flight.priority = PRELOAD_PRIORITY;
+    }
+  }
+
+  /** A failed download can finish loading without being fit to replace a parent. */
+  ready(tile: BuildingTile, acceptFailure = true) {
     return (
       (tile.triangles === 0 &&
         (!tile.lights || !this.loadLights || this.skippedLights.has(tile))) ||
       this.resident.has(tile.key) ||
-      this.failed.has(tile.key)
+      (acceptFailure && this.failed.has(tile.key))
     );
   }
 
   /** Request a tile in view. Lower priority numbers load first. */
-  request(tile: BuildingTile, priority: number) {
+  request(tile: BuildingTile, priority: number, background = false) {
     // Loaded but waiting on its siblings to be drawn: don't evict it, or
     // a view over budget would never finish loading.
     const entry = this.resident.get(tile.key);
@@ -288,16 +303,23 @@ export class BuildingCache {
     }
 
     // Loading in the background, and now the view's waiting on it too.
-    if (this.inFlight.has(tile.key)) {
-      this.inFlight.set(tile.key, false);
+    const flight = this.inFlight.get(tile.key);
+
+    if (flight) {
+      if (!background) flight.background = false;
+      flight.priority = Math.min(flight.priority, priority);
 
       return;
     }
 
     const pending = this.wanted.get(tile.key);
 
-    if (!pending || priority < pending.priority) {
-      this.wanted.set(tile.key, { tile, priority });
+    if (
+      !pending ||
+      (pending.background && !background) ||
+      (pending.background === background && priority < pending.priority)
+    ) {
+      this.wanted.set(tile.key, { tile, priority, background });
     }
   }
 
@@ -308,6 +330,15 @@ export class BuildingCache {
     if (entry) entry.lastUsed = this.frame;
 
     return entry;
+  }
+
+  /** Read the cache without pinning a page or treating a failure as ready. */
+  inspect({ key }: BuildingTile) {
+    return {
+      objects: this.resident.get(key),
+      pending: this.inFlight.has(key),
+      failed: this.failed.has(key),
+    };
   }
 
   /**
@@ -332,25 +363,39 @@ export class BuildingCache {
   }
 
   /** Starts the most wanted loads and evicts. Call once per frame. */
-  update(preload: boolean) {
+  update(preload: boolean, reserveCameraSlot = false) {
+    // A turn must be able to start a visible load while every background
+    // request is stalled. A single-slot cache still has to make progress.
+    const backgroundLimit = reserveCameraSlot
+      ? Math.max(1, this.maxInFlight - 1)
+      : this.maxInFlight;
+
     // With all workers busy there is no reason to sort a list that
     // the next selection will replace.
-    this.waiting = this.wanted.size;
+    this.waiting = 0;
 
-    if (this.waiting && this.inFlight.size < this.maxInFlight) {
+    for (const item of this.wanted.values()) {
+      if (!item.background) this.waiting++;
+    }
+
+    if (this.wanted.size && this.inFlight.size < this.maxInFlight) {
       const queue = [...this.wanted.values()].sort(
-        (a, b) => a.priority - b.priority
+        (a, b) =>
+          Number(a.background) - Number(b.background) || a.priority - b.priority
       );
 
-      for (const { tile, priority } of queue) {
+      for (const { tile, priority, background } of queue) {
         if (this.inFlight.size >= this.maxInFlight) break;
-        this.load(tile, false, priority);
-        this.waiting--;
+
+        if (background && this.inFlight.size >= backgroundLimit) break;
+        this.load(tile, background, priority);
+
+        if (!background) this.waiting--;
       }
     }
 
     // After the first view, use only spare slots for the distant city.
-    while (preload && this.inFlight.size < this.maxInFlight) {
+    while (preload && this.inFlight.size < backgroundLimit) {
       const light = this.loadLights && this.lightPreload.at(-1);
 
       const queue =
@@ -381,7 +426,8 @@ export class BuildingCache {
     background: boolean,
     priority: number
   ) {
-    this.inFlight.set(tile.key, background);
+    const flight = { background, priority };
+    this.inFlight.set(tile.key, flight);
 
     try {
       const { minX, minZ, maxX, maxZ } = tile;
@@ -398,7 +444,9 @@ export class BuildingCache {
       // way until then, so it's neither asked for again nor counted loaded.
       arrivals.arrived({
         rank: ARRIVAL_RANK,
-        priority,
+        get priority() {
+          return flight.priority;
+        },
         bytes: decoded.data ? PooledBuildings.bytes(decoded.data) : 0,
         apply: () => this.place(tile, decoded),
       });
@@ -415,7 +463,7 @@ export class BuildingCache {
 
   /** No longer on its way, whether it worked or not. */
   private landed(tile: BuildingTile) {
-    if (!this.inFlight.get(tile.key)) countLoaded();
+    if (!this.inFlight.get(tile.key)?.background) countLoaded();
     this.inFlight.delete(tile.key);
     this.skippedLights.delete(tile);
   }

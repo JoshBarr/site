@@ -223,11 +223,12 @@ export class PooledLights {
     }
   }
 
-  draw(range: LightRange, seen: boolean) {
+  draw(range: LightRange, seen: boolean, reflected = true) {
     const { views } = range.chunk;
 
     if (seen) views[0].ranges.push(range);
-    views[1]?.ranges.push(range);
+
+    if (reflected) views[1]?.ranges.push(range);
   }
 
   end() {

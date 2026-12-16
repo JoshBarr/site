@@ -1,45 +1,30 @@
-import { useMemo, useRef, useState, useEffect, type ReactNode } from "react";
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { useMemo, useCallback, useState, useEffect } from "react";
+import { Canvas } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
-import { WebGPURenderer, type Group } from "three/webgpu";
+import { WebGPURenderer } from "three/webgpu";
 import { aircraftPreviews } from "../flights/AircraftPreview";
 import { vehiclePreviews, VehicleFloor } from "../traffic/VehiclePreview";
 import { shipPreviews } from "../vessels/ShipPreview";
+import { kanukaPreview } from "../trees/TreePreview";
+import { grassPreview } from "../vegetation/PlantPreview";
+import {
+  PreviewLights,
+  PreviewFacade,
+  type PreviewLightMode,
+  type PreviewSky,
+} from "../lighting/PreviewLights";
+import { PreviewFrame } from "./PreviewFrame";
+import {
+  adjacent,
+  detailName,
+  levelsFor,
+  previewAngle,
+  previewFov,
+  type Detail,
+  type PreviewModel,
+  type Residency,
+} from "./preview";
 import styles from "./ModelBrowser.module.css";
-
-const levels = ["Close", "Medium", "Low", "Far"] as const;
-
-type Level = (typeof levels)[number];
-
-export interface PreviewModel {
-  name: string;
-  reference: string;
-  search?: string;
-  code?: string;
-  length: number;
-  width: number;
-  centre: number;
-  planCentre?: number;
-  scale: number;
-  thresholds: [number, number] | [number, number, number];
-  bakeInfo?: (renderedPixels: number) => { size: number; views: number };
-  airborne?: boolean;
-  retracts?: boolean;
-  wheels?: boolean;
-  registrations?: string[];
-  variants?: PreviewModel[];
-  sharedWith?: string;
-  drawing?: { name: string; url: string };
-  build: (
-    level: Level,
-    gear: boolean,
-    registration: number
-  ) => {
-    triangles: number;
-    draw: (wire: boolean, pixels?: number, rolling?: boolean) => ReactNode;
-    dispose?: () => void;
-  };
-}
 
 const normalize = (s: string) =>
   s
@@ -59,50 +44,126 @@ const categories = [
   { name: "Aircraft", items: aircraftPreviews },
   { name: "Ships", items: shipPreviews },
   { name: "Vehicles", items: vehiclePreviews },
+  { name: "Plants", items: [grassPreview, kanukaPreview] },
 ];
 
-// The model spans one unit along its length. In actual-size mode invert
-// the same centre-of-view projection used by the scene's LOD selection.
-// Looking down the bow still foreshortens it naturally.
-function Frame({
-  children,
+function useDrawing(
+  item: PreviewModel,
+  level: Detail | undefined,
+  gear: boolean,
+  registration: number
+) {
+  const model = useMemo(
+    () =>
+      level && level !== "Hidden"
+        ? item.build(level, gear, registration)
+        : null,
+    [item, level, gear, registration]
+  );
+
+  useEffect(() => () => model?.dispose?.(), [model]);
+
+  const [last, setLast] = useState<{
+    model: typeof model;
+    status: Residency;
+  }>();
+
+  const report = useCallback(
+    (status: Residency) => {
+      setLast((previous) => {
+        if (
+          previous?.model === model &&
+          previous.status.drawn === status.drawn &&
+          previous.status.state === status.state &&
+          previous.status.frame === status.frame &&
+          previous.status.triangles === status.triangles &&
+          previous.status.layers?.join() === status.layers?.join()
+        )
+          return previous;
+
+        return { model, status };
+      });
+    },
+    [model]
+  );
+
+  return {
+    model,
+    report,
+    status: last?.model === model ? last.status : undefined,
+  };
+}
+
+function Readout({
+  item,
+  level,
+  drawing,
+  requested = [level],
   pixels,
-  fit,
+  dpr,
 }: {
-  children: ReactNode;
-  pixels?: number;
-  fit: number;
+  item: PreviewModel;
+  level: Detail;
+  drawing: ReturnType<typeof useDrawing>;
+  requested?: readonly Detail[];
+  pixels: number;
+  dpr: number;
 }) {
-  const frame = useRef<Group>(null);
-  const camera = useThree((state) => state.camera);
-  const height = useThree((state) => state.size.height);
-  useEffect(() => {
-    if ("isOrthographicCamera" in camera && camera.isOrthographicCamera) {
-      camera.zoom = height * 1.15;
-      camera.updateProjectionMatrix();
-    }
-  }, [camera, height]);
-  const invalidate = useThree((state) => state.invalidate);
-  // The scale is applied in useFrame, so changing the slider alone would
-  // otherwise leave a demand-driven canvas asleep.
-  useEffect(() => invalidate(), [invalidate, pixels, fit]);
-  useFrame(({ camera, size }) => {
-    const pixelsPerUnit =
-      (size.height * camera.projectionMatrix.elements[5]) /
-      ("isOrthographicCamera" in camera && camera.isOrthographicCamera
-        ? 2
-        : 2 * camera.position.length());
+  const names = (levels: readonly Detail[]) =>
+    levels.map((id) => detailName(item, id)).join(" + ");
 
-    const fitScale = fit * Math.min(1, (size.width / size.height) * 0.8);
-    frame.current?.scale.setScalar(pixels ? pixels / pixelsPerUnit : fitScale);
-  }, -0.5);
+  const bake = requested.includes("Far")
+    ? item.bakeInfo?.(pixels * dpr)
+    : undefined;
 
-  return <group ref={frame}>{children}</group>;
+  const { model, status } = drawing;
+  const triangles = status?.triangles ?? model?.triangles ?? 0;
+  const wanted = names(requested);
+  const drawn = status ? names(status.layers ?? [status.drawn]) : undefined;
+
+  return (
+    <small>
+      Requested {wanted}
+      {bake && " · " + bake.size + " px atlas"}
+      <br />
+      Drawn {drawn ?? (bake ? "…" : wanted)}
+      {status?.frame && " · " + status.frame + " px"}
+      {drawn && drawn !== wanted && " fallback"}
+      {(!bake || status) &&
+        " · " + triangles.toLocaleString("en-NZ") + " triangles"}
+      {bake && (
+        <>
+          <br />
+          {status?.state === "error"
+            ? "Atlas unavailable"
+            : status?.state !== "ready"
+              ? "Loading atlas…"
+              : bake.views + " baked views"}
+        </>
+      )}
+      {!bake && status && status.state !== "ready" && (
+        <>
+          <br />
+          {status.state === "loading"
+            ? "Loading paint…"
+            : "Paint unavailable · vertex colours"}
+        </>
+      )}
+    </small>
+  );
 }
 
 export default function ModelBrowser({ photos }: { photos: string[] }) {
   const [selected, setSelected] = useState(categories[0].items[0]);
-  const [level, setLevel] = useState<Level>("Close");
+  const [manual, setManual] = useState<Detail>("Close");
+  const [automatic, setAutomatic] = useState(false);
+  const [compare, setCompare] = useState(false);
+  const [mode, setMode] = useState<PreviewLightMode>("directional");
+  const [sky, setSky] = useState<PreviewSky>("low");
+  const [azimuth, setAzimuth] = useState(300);
+  const [facade, setFacade] = useState(false);
+  const [ratio, setRatio] = useState(0);
+  const [measurement, measure] = useState({ height: 800, pixels: 300, dpr: 1 });
   const [registration, setRegistration] = useState(0);
   const item = selected.variants?.[registration] ?? selected;
 
@@ -124,22 +185,28 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
   }
 
   const [actual, setActual] = useState(false);
-  const [requestedLength, setRequestedLength] = useState(item.thresholds[0]);
-  const maxLength = Math.max(...item.thresholds) + 40;
-  const lengthPx = Math.min(requestedLength, maxLength);
+  const [requestedLength, setRequestedLength] = useState(32);
+  const { height, dpr } = measurement;
+  const angle = previewAngle(height);
 
-  const availableLevels =
-    item.thresholds.length === 2
-      ? levels.filter((mode) => mode !== "Low")
-      : levels;
+  const thresholds = Array.isArray(item.thresholds)
+    ? item.thresholds
+    : item.thresholds(angle);
 
-  const [dpr, setDpr] = useState(1);
-  const pixels = actual ? lengthPx : undefined;
+  const maxLength = Math.max(120, ...thresholds.map(Math.ceil)) + 40;
+  const minLength = item.plant ? 2 : 8;
+  const lengthPx = Math.max(minLength, Math.min(requestedLength, maxLength));
+  const pixels = actual ? lengthPx : measurement.pixels;
+  const availableLevels = levelsFor(item);
+  const distance = item.length / (pixels * angle);
+  const requested = automatic ? item.overlap?.(distance) : undefined;
 
-  const bake =
-    level === "Far"
-      ? item.bakeInfo?.((pixels ?? item.thresholds[0]) * dpr)
-      : undefined;
+  const level =
+    requested?.[0] ??
+    (automatic && item.select ? item.select(pixels, angle) : manual);
+
+  const neighbour = compare ? adjacent(availableLevels, level) : undefined;
+  const showFacade = item.plant && facade;
 
   const [dark, setDark] = useState(
     () => matchMedia("(prefers-color-scheme: dark)").matches
@@ -153,12 +220,56 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
     return () => theme.removeEventListener("change", update);
   }, []);
 
-  const model = useMemo(
-    () => item.build(level, gear, registration),
-    [item, level, gear, registration]
+  // The same pair can trade sides as the slider crosses a cut. Keep the
+  // draws in detail order so resident cards, paint and meshes stay mounted.
+  const reverse =
+    !item.overlap &&
+    neighbour !== undefined &&
+    availableLevels.indexOf(neighbour) < availableLevels.indexOf(level);
+
+  const first = useDrawing(
+    item,
+    reverse ? neighbour : level,
+    gear,
+    registration
   );
 
-  useEffect(() => () => model.dispose?.(), [model]);
+  const second = useDrawing(
+    item,
+    reverse ? level : neighbour,
+    gear,
+    registration
+  );
+
+  const origin: [number, number, number] = [
+    0,
+    -item.centre,
+    showFacade ? -0.35 : view === "top" ? -(item.planCentre ?? 0) : 0,
+  ];
+
+  const fit = showFacade
+    ? 0.35
+    : view === "top"
+      ? Math.min(
+          item.scale,
+          item.planCentre ? 0.56 : 0.7,
+          (0.71 * item.length) / item.width
+        )
+      : item.scale;
+
+  function draw(drawing: ReturnType<typeof useDrawing>) {
+    return (
+      <group scale={1 / item.length} position={origin}>
+        {drawing.model?.draw(
+          wire,
+          pixels,
+          rolling,
+          drawing.report,
+          requested && drawing === first ? distance : undefined
+        )}
+      </group>
+    );
+  }
 
   const slug = item.reference
     .normalize("NFD")
@@ -211,8 +322,12 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
                   onClick={() => {
                     setSelected(entry);
 
-                    if (level === "Low" && entry.thresholds.length === 2)
-                      setLevel("Medium");
+                    if (!levelsFor(entry).includes(manual))
+                      setManual(
+                        manual === "Low" && entry.wheels ? "Medium" : "Close"
+                      );
+
+                    if (!entry.select && !entry.overlap) setAutomatic(false);
                     setPhoto(0);
                     setGear(false);
 
@@ -274,8 +389,8 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
           <div>
             <h2>{item.name}</h2>
             <small>
-              {item.length} × {item.width} m ·{" "}
-              {model.triangles.toLocaleString("en-NZ")} triangles
+              {item.length} × {item.width} m · {dpr}× DPR
+              {item.plant && actual && " · " + distance.toFixed(1) + " m away"}
             </small>
             {item.sharedWith && <small>Shared with {item.sharedWith}</small>}
             {item.drawing && (
@@ -289,23 +404,46 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
                 </a>
               </small>
             )}
-            {bake && (
-              <small>
-                {bake.size} × {bake.size} · {bake.views} baked views
-              </small>
-            )}
           </div>
           <div className={styles.controls}>
+            {(item.select || item.overlap) && (
+              <button
+                aria-pressed={automatic}
+                onClick={() => {
+                  setManual(level);
+                  setAutomatic(!automatic);
+                  setActual(true);
+                }}
+              >
+                Auto
+              </button>
+            )}
             {availableLevels.map((mode) => (
               <button
                 key={mode}
-                aria-pressed={level === mode}
-                onClick={() => setLevel(mode)}
+                aria-pressed={!automatic && level === mode}
+                onClick={() => {
+                  setManual(mode);
+                  setAutomatic(false);
+                }}
               >
-                {mode}
+                {detailName(item, mode)}
               </button>
             ))}
-            <button aria-pressed={actual} onClick={() => setActual(!actual)}>
+            <button aria-pressed={compare} onClick={() => setCompare(!compare)}>
+              Compare
+            </button>
+            <button
+              aria-pressed={actual}
+              onClick={() => {
+                if (actual) {
+                  setManual(level);
+                  setAutomatic(false);
+                }
+
+                setActual(!actual);
+              }}
+            >
               Actual size
             </button>
             {actual && (
@@ -313,7 +451,7 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
                 <input
                   type="range"
                   aria-label="Projected length in CSS pixels"
-                  min="8"
+                  min={minLength}
                   max={maxLength}
                   value={lengthPx}
                   onChange={(e) =>
@@ -325,97 +463,178 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
             )}
           </div>
         </header>
-        <Canvas
-          key={reset}
-          frameloop="demand"
-          dpr={[1, 1.5]}
-          onCreated={({ viewport }) => setDpr(viewport.dpr)}
-          orthographic={view !== "orbit"}
-          camera={{
-            position:
-              view === "side"
-                ? [-3.6, 0, 0]
-                : view === "top"
-                  ? [0, 3.6, 0.0001]
-                  : [-1.22, 0.41, -0.64],
-            fov: 35,
-            near: 0.005,
-            far: 100,
-          }}
-          gl={async (props) => {
-            const renderer = new WebGPURenderer({
-              // SAFETY: R3F and WebGPU accept the same canvas options,
-              // though they declare OffscreenCanvas against different types.
-              ...(props as any),
-              antialias: true,
-              forceWebGL: new URLSearchParams(location.search).has("webgl"),
-            });
-
-            await renderer.init();
-
-            return renderer;
-          }}
-        >
-          <color
-            attach="background"
-            args={[dark ? (item.airborne ? "#535353" : "#212121") : "#d4d4d4"]}
-          />
-          <hemisphereLight intensity={1.65} groundColor="#ababab" />
-          <directionalLight position={[-3, 6, -4]} intensity={2.2} />
-          <Frame
-            fit={
-              view === "top"
-                ? Math.min(
-                    item.scale,
-                    item.planCentre ? 0.56 : 0.7,
-                    (0.71 * item.length) / item.width
-                  )
-                : item.scale
-            }
+        <div className={styles.readouts} aria-live="polite">
+          <Readout
+            item={item}
+            level={level}
+            requested={requested}
+            drawing={reverse ? second : first}
             pixels={pixels}
-          >
-            <group
-              scale={1 / item.length}
-              position={[
-                0,
-                -item.centre,
-                view === "top" ? -(item.planCentre ?? 0) : 0,
-              ]}
-            >
-              {model.draw(wire, pixels, rolling)}
-              {!item.airborne && (
-                <mesh rotation={[-Math.PI / 2, 0, 0]}>
-                  <planeGeometry
-                    args={[item.length * 500, item.length * 500]}
-                  />
-                  {item.wheels && !wire ? (
-                    <VehicleFloor item={item} dark={dark} />
-                  ) : (
-                    <meshStandardMaterial
-                      color={dark ? "#323232" : "#8d8d8d"}
-                    />
-                  )}
-                </mesh>
-              )}
-            </group>
-          </Frame>
-          <OrbitControls
-            makeDefault
-            enableZoom={!actual}
-            enablePan={!actual}
-            minDistance={0.1}
-            maxDistance={10}
-            minZoom={1}
-            maxPolarAngle={item.airborne ? Math.PI : Math.PI * 0.5}
+            dpr={dpr}
           />
-        </Canvas>
+          {neighbour && (
+            <Readout
+              item={item}
+              level={neighbour}
+              drawing={reverse ? first : second}
+              pixels={pixels}
+              dpr={dpr}
+            />
+          )}
+        </div>
+        <div className={styles.stage}>
+          {neighbour && <div className={styles.divider} />}
+          <Canvas
+            key={reset}
+            frameloop="demand"
+            dpr={ratio || [1, 1.5]}
+            orthographic={view !== "orbit"}
+            camera={{
+              position:
+                view === "side"
+                  ? [-3.6, 0, 0]
+                  : view === "top"
+                    ? [0, 3.6, 0.0001]
+                    : [-1.22, 0.41, -0.64],
+              fov: previewFov,
+              near: 0.005,
+              far: 100,
+            }}
+            gl={async (props) => {
+              const renderer = new WebGPURenderer({
+                // SAFETY: R3F and WebGPU accept the same canvas options,
+                // though they declare OffscreenCanvas against different types.
+                ...(props as any),
+                // Coverage belongs to the samples within the opaque stage.
+                // The page behind the canvas must not show through leaves.
+                alpha: false,
+                antialias: true,
+                forceWebGL: new URLSearchParams(location.search).has("webgl"),
+              });
+
+              await renderer.init();
+
+              return renderer;
+            }}
+          >
+            <color
+              attach="background"
+              args={[
+                dark ? (item.airborne ? "#535353" : "#212121") : "#d4d4d4",
+              ]}
+            />
+            <PreviewLights mode={mode} sky={sky} azimuth={azimuth} />
+            <PreviewFrame
+              primary={draw(first)}
+              comparison={neighbour && draw(second)}
+              reverse={reverse}
+              measure={measure}
+              fit={fit}
+              pixels={actual ? pixels : undefined}
+            >
+              <group scale={1 / item.length} position={origin}>
+                {showFacade && (
+                  <group
+                    position={[0, 0, item.length * 1.1]}
+                    scale={item.length}
+                  >
+                    <PreviewFacade />
+                  </group>
+                )}
+                {!item.airborne && (
+                  <mesh rotation={[-Math.PI / 2, 0, 0]}>
+                    <planeGeometry
+                      args={[item.length * 500, item.length * 500]}
+                    />
+                    {item.wheels && !wire ? (
+                      <VehicleFloor item={item} dark={dark} />
+                    ) : (
+                      <meshStandardMaterial
+                        color={dark ? "#323232" : "#8d8d8d"}
+                      />
+                    )}
+                  </mesh>
+                )}
+              </group>
+            </PreviewFrame>
+            <OrbitControls
+              makeDefault
+              enableZoom={!actual}
+              enablePan={!actual}
+              minDistance={0.1}
+              maxDistance={10}
+              minZoom={1}
+              maxPolarAngle={item.airborne ? Math.PI : Math.PI * 0.5}
+            />
+          </Canvas>
+        </div>
         <footer>
           <small>
             Drag to orbit ·{" "}
             {actual ? "Slider adjusts length" : "Scroll to zoom"} · LODs at{" "}
-            {item.thresholds.join(" / ")} px
+            {thresholds.map((v) => Number(v.toFixed(2))).join(" / ")} px
           </small>
           <div>
+            <select
+              aria-label="Lighting"
+              value={mode}
+              onChange={(e) => {
+                const next = e.target.value;
+
+                if (
+                  next === "studio" ||
+                  next === "hemisphere" ||
+                  next === "directional"
+                )
+                  setMode(next);
+              }}
+            >
+              <option value="studio">Studio</option>
+              <option value="hemisphere">Hemisphere</option>
+              <option value="directional">Directional</option>
+            </select>
+            {mode !== "studio" && (
+              <>
+                <select
+                  aria-label="Sky"
+                  value={sky}
+                  onChange={(e) => {
+                    const next = e.target.value;
+
+                    if (
+                      next === "low" ||
+                      next === "noon" ||
+                      next === "overcast"
+                    )
+                      setSky(next);
+                  }}
+                >
+                  <option value="low">Low sun</option>
+                  <option value="noon">Noon</option>
+                  <option value="overcast">Overcast</option>
+                </select>
+                {sky !== "overcast" && (
+                  <button onClick={() => setAzimuth((azimuth + 90) % 360)}>
+                    Sun {azimuth}° ↻
+                  </button>
+                )}
+              </>
+            )}
+            {item.plant && (
+              <button aria-pressed={facade} onClick={() => setFacade(!facade)}>
+                Façade
+              </button>
+            )}
+            <select
+              aria-label="Pixel ratio"
+              value={ratio}
+              onChange={(e) => setRatio(Number(e.target.value))}
+            >
+              <option value={0}>Auto DPR</option>
+              <option value={1}>1× DPR</option>
+              <option value={1.5}>1.5× DPR</option>
+              <option value={2}>2× DPR</option>
+            </select>
             {choices && (
               <select
                 aria-label={selected.variants ? "Variant" : "Registration"}
@@ -464,6 +683,9 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
               onClick={() => {
                 setView("orbit");
                 setActual(false);
+                setAutomatic(false);
+                setManual("Close");
+                setCompare(false);
                 setReset(reset + 1);
               }}
             >

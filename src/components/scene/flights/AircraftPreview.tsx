@@ -1,13 +1,9 @@
 import { useMemo, useEffect } from "react";
-import { useLoader } from "@react-three/fiber";
-import {
-  MeshStandardMaterial,
-  TextureLoader,
-  type BufferGeometry,
-} from "three/webgpu";
+import { MeshStandardMaterial, type BufferGeometry } from "three/webgpu";
 import { createAircraft } from "./aircraftModels";
 import { aircraftMaterial, PAINT_URL } from "./aircraftMaterial";
 import {
+  aircraftLevel,
   aircraftThresholds,
   designIds,
   trainerFamily,
@@ -20,21 +16,33 @@ import {
 import { examples } from "./visitorDrawings";
 import { visitors, exemplars } from "./visitors";
 import { createRotorGeometry, type Rotor } from "./geometry";
-import type { PreviewModel } from "../models/ModelBrowser";
+import type { Detail, PreviewModel, Report } from "../models/preview";
+import { previewPaint } from "../models/previewPaint";
+
+const usePaint = previewPaint(PAINT_URL);
 
 function Body({
   geometry,
   wire,
   neutral,
+  level,
+  triangles,
+  report,
 }: {
   geometry: BufferGeometry;
   wire: boolean;
   neutral: boolean;
+  level: Detail;
+  triangles: number;
+  report: Report;
 }) {
-  const map = useLoader(TextureLoader, PAINT_URL);
+  const map = usePaint(level, triangles, report);
 
   const material = useMemo(
-    () => aircraftMaterial(map, undefined, neutral ? "neutral" : "reference"),
+    () =>
+      map
+        ? aircraftMaterial(map, undefined, neutral ? "neutral" : "reference")
+        : new MeshStandardMaterial({ vertexColors: true }),
     [map, neutral]
   );
 
@@ -120,6 +128,7 @@ function preview(id: DesignId, neutral = false): PreviewModel {
       ? 0.65
       : Math.min(0.79, ((isVisitor(id) ? 0.98 : 1.05) * length) / span),
     thresholds: aircraftThresholds,
+    select: aircraftLevel,
     retracts,
     airborne: true,
     registrations: registrations[id],
@@ -155,10 +164,17 @@ function preview(id: DesignId, neutral = false): PreviewModel {
           for (const m of moving) m.geometry.dispose();
           blade.dispose();
         },
-        draw(wire) {
+        draw(wire, _pixels, _rolling, report) {
           return (
             <group scale={length}>
-              <Body geometry={body} wire={wire} neutral={neutral} />
+              <Body
+                geometry={body}
+                wire={wire}
+                neutral={neutral}
+                level={level}
+                triangles={triangles}
+                report={report}
+              />
               {moving.map(({ rotor, geometry }) =>
                 rotor.hubs.map((hub, i) => (
                   <mesh

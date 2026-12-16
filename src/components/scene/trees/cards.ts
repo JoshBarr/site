@@ -1,3 +1,5 @@
+import { BufferAttribute, InstancedBufferGeometry } from "three/webgpu";
+
 // One indexed buffer for the camera. Each indirect draw picks a range.
 // Shadows and non-pooled meshes keep the original quad.
 export const QUAD = { first: 0, count: 6 };
@@ -64,4 +66,20 @@ export function shadowCards(
   if (distance <= reach) return drawn;
 
   return Math.min(drawn, Math.ceil(total * (reach / distance) ** 2));
+}
+
+export function cardGeometry(experimental = false) {
+  const geometry = new InstancedBufferGeometry();
+  geometry.setAttribute(
+    "corner",
+    new BufferAttribute(experimental ? corners : corners.subarray(0, 8), 2)
+  );
+  geometry.setIndex(
+    new BufferAttribute(
+      experimental ? indices : indices.subarray(0, QUAD.count),
+      1
+    )
+  );
+
+  return geometry;
 }

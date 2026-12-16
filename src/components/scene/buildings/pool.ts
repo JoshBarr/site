@@ -270,6 +270,14 @@ export class PooledBuildings {
     return this.chunks[range.chunk];
   }
 
+  /** Each range has a unique first index within its chunk. */
+  selected({ chunk, index }: PoolRange, layer: number) {
+    return this.chunks[chunk].views.some(
+      ({ mesh, list }) =>
+        mesh.visible && mesh.layers.isEnabled(layer) && list.hasFirst(index)
+    );
+  }
+
   remove({ chunk, vertex, vertices, index, indices }: PoolRange) {
     this.chunks[chunk].vertices.release(vertex, vertices);
     this.chunks[chunk].indices.release(index, indices);

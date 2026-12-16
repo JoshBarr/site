@@ -18,6 +18,7 @@ const PER_RADIAN = SAMPLES / (2 * Math.PI);
 // The longer rings reach across the harbour approaches to the next ridge.
 // Their samples are farther apart, so require proportionally more cover.
 const RADII = [120, 240, 480, 960, 1600, 2400, 3200];
+const MOVE = 6;
 
 export class TerrainHorizon {
   // Settled views can reuse their draw lists until the height field changes.
@@ -49,7 +50,7 @@ export class TerrainHorizon {
 
     if (
       time < this.refresh &&
-      (eye.x - this.x) ** 2 + (eye.z - this.z) ** 2 < 36
+      (eye.x - this.x) ** 2 + (eye.z - this.z) ** 2 < MOVE * MOVE
     )
       return;
     this.x = eye.x;
@@ -81,6 +82,11 @@ export class TerrainHorizon {
   }
 
   hidesBox({ min, max }: Box3, eye: Vector3) {
+    // A cut after the rings were sampled can put this pass at a different
+    // eye. Only the six metres of motion allowed by update() are padded.
+    if ((eye.x - this.x) ** 2 + (eye.z - this.z) ** 2 >= MOVE * MOVE)
+      return false;
+
     const width = max.x - min.x,
       depth = max.z - min.z;
 
@@ -106,15 +112,15 @@ export class TerrainHorizon {
     const slope = Math.max(0, (top - eyeY) / (distance - radius));
 
     for (let j = 0; j < RADII.length; j++) {
-      if (RADII[j] + 6 >= distance - radius) break;
+      if (RADII[j] + MOVE >= distance - radius) break;
       const margin = Math.max(9, Math.min(30, RADII[j] / 16), RADII[j] / 28);
-      const limit = eyeY + margin + slope * (RADII[j] + 6);
+      const limit = eyeY + margin + slope * (RADII[j] + MOVE);
       const heights = this.heights[j];
 
       if (heights[Math.round(centre) & (SAMPLES - 1)] <= limit) continue;
 
       const span =
-        (Math.asin(radius / distance) + 6 / RADII[j]) * PER_RADIAN + 1;
+        (Math.asin(radius / distance) + MOVE / RADII[j]) * PER_RADIAN + 1;
 
       let k = Math.floor(centre - span);
       const end = Math.ceil(centre + span);

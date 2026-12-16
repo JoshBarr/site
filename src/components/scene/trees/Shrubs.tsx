@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Box3, Frustum, Matrix4, Vector3 } from "three/webgpu";
 import { PooledShrubs, type Shrub } from "./shrubBatch";
+import { shrubAtlas } from "../assets/atlas";
 import { nearShadowFrustum } from "../landmarks/nearShadow";
 import { pixelAngle } from "../landmarks/common";
 import { drawnAssets } from "../sceneInfo";
@@ -126,7 +127,7 @@ async function loadChannel(url: string) {
 async function loadCover(terrain: TileIndex) {
   const [response, baked] = await Promise.all([
     fetch(TREES_URL + "/shrubs/index.json"),
-    fetch(TREES_URL + "/shrubs/atlas.bin"),
+    fetch(TREES_URL + shrubAtlas),
   ]);
 
   const atlas = new Uint8Array(await baked.arrayBuffer());

@@ -1,24 +1,25 @@
-import { Color, Group, InstancedMesh, Matrix4, Vector3 } from "three/webgpu";
+import { Color, Group, InstancedMesh, type Vector3 } from "three/webgpu";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { precompileHidden } from "../pipelines";
 import { send } from "../upload";
 import { plantCards, PLANT_BYTES } from "../vegetation/cards";
 import { createModel } from "../vegetation/layer";
+import {
+  type PlantPose,
+  writeCardPose,
+  writeMeshPose,
+} from "../vegetation/pose";
 import { shrubs } from "../vegetation/shrubs";
 import type { Species } from "../vegetation/planting";
 
-const meshReach = Math.max(...shrubs.map((s) => s.meshDistance));
+const meshReach = Math.max(...shrubs.map((s) => s.lod.meshReach));
 
-export interface Shrub {
-  x: number;
-  y: number;
-  z: number;
+if (!Number.isFinite(meshReach))
+  throw new RangeError("Pooled shrubs need a finite mesh distance");
+
+export interface Shrub extends PlantPose {
   kind: number;
-  width: number;
-  height: number;
-  turn: number;
-  tone: number;
 }
 
 // Keep the previous order so a stationary camera doesn't upload again.
@@ -59,11 +60,8 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
 
   const rest: Shrub[] = [];
 
-  const matrix = new Matrix4(),
-    scale = new Vector3();
-
   // One site per 4 m cell. Even a full square around the eye fits.
-  const side = Math.ceil((species.meshDistance * 2) / 4) + 2;
+  const side = Math.ceil((species.lod.meshReach * 2) / 4) + 2;
   const mesh = new InstancedMesh(model.geometry, model.material, side * side);
   mesh.setColorAt(0, new Color());
   mesh.frustumCulled = false;
@@ -99,6 +97,30 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
   precompileHidden(cards.mesh);
   let casters = 0;
 
+  function writeMesh(p: Shrub, i: number) {
+    writeMeshPose(p, i, mesh.instanceMatrix.array, mesh.instanceColor!.array);
+  }
+
+  function uploadMesh(count: number, start: number) {
+    mesh.count = count;
+    mesh.visible = count > 0;
+    send(mesh.instanceMatrix, count, start);
+    send(mesh.instanceColor!, count, start);
+  }
+
+  function writeCard(p: Shrub, i: number) {
+    writeCardPose(p, i, cards.sites.array, cards.shapes.array);
+  }
+
+  function uploadCards(count: number, start: number) {
+    cards.mesh.visible = count > 0;
+    cards.mesh.geometry.instanceCount = count;
+    cards.shadow.visible = casters > 0;
+    cards.shadow.geometry.instanceCount = casters;
+    send(cards.sites, count, start);
+    send(cards.shapes, count, start);
+  }
+
   return {
     group,
     add(plant: Shrub, close: boolean, cast: boolean) {
@@ -109,21 +131,7 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
       } else rest.push(plant);
     },
     finish() {
-      near.finish(
-        (p, i) => {
-          matrix.makeRotationY(p.turn);
-          matrix.scale(scale.set(p.width, p.height, p.width));
-          matrix.setPosition(p.x, p.y, p.z);
-          mesh.setMatrixAt(i, matrix);
-          mesh.instanceColor!.setXYZ(i, p.tone, p.tone, p.tone);
-        },
-        (count, start) => {
-          mesh.count = count;
-          mesh.visible = count > 0;
-          send(mesh.instanceMatrix, count, start);
-          send(mesh.instanceColor!, count, start);
-        }
-      );
+      near.finish(writeMesh, uploadMesh);
 
       const total = casters + rest.length;
       const grow = total > cards.sites.count;
@@ -135,27 +143,7 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
       }
 
       for (const plant of rest) far.add(plant);
-      far.finish(
-        (p, i) => {
-          cards.sites.setXYZW(i, p.x, p.y, p.z, p.width);
-          cards.shapes.setXYZW(
-            i,
-            p.height,
-            Math.cos(p.turn),
-            -Math.sin(p.turn),
-            p.tone
-          );
-        },
-        (count, start) => {
-          cards.mesh.visible = count > 0;
-          cards.mesh.geometry.instanceCount = count;
-          cards.shadow.visible = casters > 0;
-          cards.shadow.geometry.instanceCount = casters;
-          send(cards.sites, count, start);
-          send(cards.shapes, count, start);
-        },
-        grow
-      );
+      far.finish(writeCard, uploadCards, grow);
       casters = rest.length = 0;
     },
     dispose() {
@@ -204,17 +192,17 @@ export class PooledShrubs {
 
     for (let i = 0; i < count; i++) {
       const p = plants[i];
-      const species = shrubs[p.kind];
 
-      const range = Math.min(
-        species.meshDistance,
-        (species.meshPixel * p.height) / pixelAngle
-      );
-
-      const distance =
+      const distanceSquared =
         (p.x - eye.x) ** 2 + (p.y - eye.y) ** 2 + (p.z - eye.z) ** 2;
 
-      this.pools[p.kind].add(p, distance < range * range, cast);
+      const level = shrubs[p.kind].lod.selectSquared(
+        distanceSquared,
+        pixelAngle,
+        p.height
+      );
+
+      this.pools[p.kind].add(p, level === "mesh", cast);
     }
   }
   end() {

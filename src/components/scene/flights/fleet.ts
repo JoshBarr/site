@@ -1,24 +1,14 @@
+import { modelLOD } from "../assets/modelLOD";
 import { visitors, visitorPanel, type VisitorId } from "./visitors";
 import type { Shape } from "./airframes";
 import type { Aircraft } from "../../../lib/flights";
 import type { Rotor } from "./geometry";
 import type { Vec } from "../models/builder";
 
-export type AircraftLevel = "Close" | "Medium" | "Low" | "Far";
+export const { thresholds: aircraftThresholds, selectPixels: aircraftLevel } =
+  modelLOD({ close: 240, medium: 90, low: 32, far: "mesh" });
 
-export const aircraftThresholds: [number, number, number] = [32, 90, 240];
-
-export function aircraftLevel(px: number): AircraftLevel {
-  const [low, medium, close] = aircraftThresholds;
-
-  return px > close
-    ? "Close"
-    : px > medium
-      ? "Medium"
-      : px > low
-        ? "Low"
-        : "Far";
-}
+export type AircraftLevel = ReturnType<typeof aircraftLevel>;
 
 function props(
   x: number,

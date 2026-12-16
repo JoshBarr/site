@@ -23,7 +23,7 @@ import {
 } from "./manifest";
 import { shaderHash } from "../shaderHash";
 import { leafyModels } from "./leafy";
-import { MODEL_RANGES } from "./lod";
+import { treeLOD } from "./lod";
 import { SPECIES, type TreeModel, VARIANTS } from "./species";
 import { bakedKinds, speciesOf } from "./speciesOf";
 
@@ -38,7 +38,7 @@ const SINK = 1.5;
 /** Gathered this far past the near distance; again after half of it, m. */
 const SLACK = 40;
 
-const DRAWN = ["close", "mid", "far"] as const;
+const DRAWN = treeLOD.meshes;
 
 /**
  * Each model's trees drawn nearest first, so the ones behind fail the depth
@@ -111,8 +111,7 @@ class Bucket {
   private model: TreeModel;
   private castsShadows = false;
 
-  private readonly min2: number;
-  private readonly max2: number;
+  private readonly range: (typeof treeLOD.ranges)[number];
 
   constructor(
     model: TreeModel,
@@ -120,9 +119,7 @@ class Bucket {
     aspect: number,
     detail: number
   ) {
-    const [start, end] = MODEL_RANGES[detail];
-    this.min2 = start ** 2;
-    this.max2 = end ** 2;
+    this.range = treeLOD.ranges[detail];
     this.model = model;
     this.mesh = new Mesh(this.allocate(32), material);
     this.mesh.matrixAutoUpdate = false;
@@ -201,8 +198,7 @@ class Bucket {
    * no `view`. Nothing's sent to the GPU while the same trees are in view.
    */
   show(view: Frustum | null, shade: Vector3, camera: Vector3, limit2: number) {
-    const { count, bounds, drawn, min2 } = this;
-    const max2 = Math.min(this.max2, limit2);
+    const { count, bounds, drawn, range } = this;
 
     if (seen.length < count) seen = new Uint32Array(this.capacity);
 
@@ -220,7 +216,7 @@ class Bucket {
 
       const distance2 = dx * dx + dy * dy + dz * dz;
 
-      if ((min2 > 0 && distance2 <= min2) || distance2 >= max2) continue;
+      if (!range.admitsSquared(distance2, limit2)) continue;
 
       if (view) {
         const reach = Math.min(bounds[at + 4] * shade.y, SHADOW_REACH) / 2;
@@ -258,22 +254,10 @@ class Bucket {
         this.drawnTrees[start + j] = this.trees[from * 4 + j];
       }
 
-      // Replace the CPU key with the sine in the uploaded tile. Together
-      // with the cosine this rotates both positions and normals, including
-      // the shadow draw, without trigonometry per vertex.
-      const angle = Math.fround(
-        shaderHash(Math.fround(key + 3)) * Math.fround(Math.PI * 2)
-      );
-
       this.drawnTiles[start] = this.tiles[from * 4];
       this.drawnTiles[start + 1] = this.tiles[from * 4 + 1];
       this.drawnTiles[start + 2] = this.tiles[from * 4 + 2];
-      this.drawnTiles[start + 3] = Math.sin(angle);
-      this.random[start] = Math.cos(angle);
-
-      for (let j = 1; j < 4; j++) {
-        this.random[start + j] = shaderHash(Math.fround(key + (3 + j)));
-      }
+      setTreeRandom(key, this.drawnTiles, this.random, start);
     }
 
     this.shown = shown;
@@ -315,30 +299,99 @@ class Bucket {
     this.stale = true;
     this.capacity = capacity;
 
-    const { at, facing, paint, skin, index } = this.model;
-    const geometry = new InstancedBufferGeometry();
-    geometry.setAttribute("at", new BufferAttribute(at, 3));
-    geometry.setAttribute("facing", new BufferAttribute(facing, 3));
-    geometry.setAttribute("paint", new BufferAttribute(paint, 3));
-    geometry.setAttribute("skin", new BufferAttribute(skin, 3));
-    geometry.setIndex(
-      new BufferAttribute(
-        at.length / 3 < 65535 ? new Uint16Array(index) : index,
-        1
-      )
-    );
     this.attributes = [
       new InstancedBufferAttribute(this.drawnTrees, 4, true),
       new InstancedBufferAttribute(this.drawnTiles, 4),
       new InstancedBufferAttribute(this.random, 4),
     ];
-    geometry.setAttribute("tree", this.attributes[0]);
-    geometry.setAttribute("treeTile", this.attributes[1]);
-    geometry.setAttribute("treeRandom", this.attributes[2]);
-    geometry.instanceCount = 0;
 
-    return geometry;
+    return modelGeometry(this.model, this.attributes, 0);
   }
+}
+
+function setTreeRandom(
+  key: number,
+  tiles: Float32Array,
+  random: Float32Array,
+  start: number
+) {
+  // Replace the CPU key with the sine in the uploaded tile. Together
+  // with the cosine this rotates both positions and normals, including
+  // the shadow draw, without trigonometry per vertex.
+  const angle = Math.fround(
+    shaderHash(Math.fround(key + 3)) * Math.fround(Math.PI * 2)
+  );
+
+  tiles[start + 3] = Math.sin(angle);
+  random[start] = Math.cos(angle);
+
+  for (let j = 1; j < 4; j++) {
+    random[start + j] = shaderHash(Math.fround(key + (3 + j)));
+  }
+}
+
+function modelGeometry(
+  model: TreeModel,
+  attributes: InstancedBufferAttribute[],
+  count: number
+) {
+  const { at, facing, paint, skin, index } = model;
+  const geometry = new InstancedBufferGeometry();
+  geometry.setAttribute("at", new BufferAttribute(at, 3));
+  geometry.setAttribute("facing", new BufferAttribute(facing, 3));
+  geometry.setAttribute("paint", new BufferAttribute(paint, 3));
+  geometry.setAttribute("skin", new BufferAttribute(skin, 3));
+  geometry.setIndex(
+    new BufferAttribute(
+      at.length / 3 < 65535 ? new Uint16Array(index) : index,
+      1
+    )
+  );
+  geometry.setAttribute("tree", attributes[0]);
+  geometry.setAttribute("treeTile", attributes[1]);
+  geometry.setAttribute("treeRandom", attributes[2]);
+  geometry.instanceCount = count;
+
+  return geometry;
+}
+
+/** One packed tree at the origin for the model browser. Use the same
+ * per-instance random values, geometry and object uniforms as a tile. */
+export function treeSample<T extends Material>(
+  material: T,
+  data: Uint16Array,
+  encoding: TreesManifest["encoding"]
+) {
+  const height = (data[3] >> 8) * encoding.heightStep;
+  const radius = (data[3] & 255) * encoding.radiusStep;
+
+  const kind = kindOf(data[2], encoding);
+
+  if (kind === null) throw new Error("Tree preview requires a species");
+  const { variant, key } = speciesOf(data[0], data[1], height, radius, kind);
+
+  const tile = new Float32Array(4);
+  const random = new Float32Array(4);
+  setTreeRandom(key, tile, random, 0);
+
+  return leafyModels(kind, variant, DRAWN).map((model, detail) => {
+    const geometry = modelGeometry(
+      model,
+      [
+        new InstancedBufferAttribute(data, 4, true),
+        new InstancedBufferAttribute(tile, 4),
+        new InstancedBufferAttribute(random, 4),
+      ],
+      1
+    );
+
+    const mesh = new Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    mesh.userData.aspect = SPECIES[kind].aspect;
+    mesh.userData.detail = detail;
+
+    return mesh;
+  });
 }
 
 export class NearSpecies {
@@ -506,7 +559,7 @@ export class NearSpecies {
         // every model it could need on the CPU. show() narrows this to
         // the current overlap before uploading instances.
         for (let detail = 0; detail < DRAWN.length; detail++) {
-          const [start, end] = MODEL_RANGES[detail];
+          const { start, end } = treeLOD.ranges[detail];
 
           if (distance + SLACK / 2 < start || distance - SLACK / 2 >= end)
             continue;

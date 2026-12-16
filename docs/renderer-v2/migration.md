@@ -1,0 +1,72 @@
+# Migration and verification
+
+[Design index](README.md)
+
+## What is running
+
+The starting point is the shipped optimisation pass at `f4c61d12`. The public asset formats, render targets and resolution settings are unchanged. Wetland grass has a new mesh and matching atlas. Directional skylight is the default. Use `?off=directionalsky` for a comparison with the original hemisphere. No frame-rate change is assumed.
+
+| Work                          | Running now                                                                                                                                                                                                   | Still to prove                                                                  |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [Assets](assets.md)           | Compiled LODs for grass, shrubs, aircraft and ships. Tree transitions share ranges with the GPU masks. The model browser compares adjacent levels, including kānuka.                                          | Automatic screen-error measurement, vehicles and infrastructure.                |
+| [Frame](frame.md)             | Both canvas roots use `SceneFrame`. One priority-1 callback submits and retains depth before AO. Camera cuts, time seeks and grid changes invalidate affected histories. Precompile skips feedback promotion. | Independent simultaneous depth histories and secondary-view scheduling.         |
+| [Lighting](lighting.md)       | Physical and calibrated daylight, a published snapshot and one diffuse expression for level water. Wellington and the model browser use a directional probe for meshes and cards.                             | Renderer-local bindings and directional lighting on distant terrain.            |
+| [Composition](composition.md) | Weather accounts for haze at each contributing sample. WebGPU shares the volume with the forward image. Five card views check haze and overlap. Use `?off=airtransport` for comparison.                       | A new air and geometry boundary and signed foreground blur.                     |
+| [World](world.md)             | Buildings select independently for camera, near and mid shadows and mirror. They share page demand and triangle budgets. Compare with `?off=buildingviews`.                                                   | Apply the coverage walk to other families and verify cross-cell build metadata. |
+
+## Before changing production behaviour
+
+- Keep the current forest distances until a moving camera and grazing shadows support a different cut. Check the mobile handover separately.
+- Keep the relative haze correction until a known surface agrees through cloud, water and reflection paths. The current card checks forward fog and synthetic sheets. Evaluate foreground blur separately.
+- Review missing pages, coarser fallbacks and offscreen casters before moving another family to shared selection. Check camera cuts and delayed loads as well as a settled view.
+
+## How to review the foundation
+
+Run `npm run check` at the repository root. It includes lint, formatting, type checking, unused code checks, Vitest and the road audit. For faster iteration, run the relevant subset.
+
+```sh
+npm test -- test/scene/lod.test.ts test/scene/atlasRecipes.test.ts test/scene/modelPreview.test.tsx test/scene/vegetation.test.ts test/scene/vegetationStreaming.test.ts test/scene/impostorBake.test.ts test/scene/ships.test.ts test/scene/aircraft.test.ts
+npm test -- test/scene/viewHistory.test.ts test/scene/clock.test.ts test/scene/frame.test.tsx test/scene/cloudWeather.test.ts test/scene/scene.test.tsx
+npm test -- test/scene/lighting.test.ts test/scene/diffuse.test.tsx
+npm test -- test/scene/treeTransitions.test.ts test/scene/treePreview.test.tsx test/scene/nearSpecies.test.ts test/scene/air.test.ts test/scene/worldQuery.test.ts
+npm run bake:impostors -- --check --report .cache/atlas-report.json
+```
+
+The browser checks drive Chrome on macOS against a local development server. The [model script](../../scripts/shots/models.mjs) checks the [cutoffs](assets.md#inspecting-a-cut), compares grass brightness at 57 CSS pixels under low sun, exercises desktop and mobile tree transitions, counts ship requests across a side swap and simulates truncated assets. It saves lighting comparisons under `.cache/shots/models-webgpu` and `.cache/shots/models-webgl` for visual review.
+
+The [diagnostic script](../../scripts/shots/diagnostics.mjs) measures both forward and two-layer errors against the independent depth mask. It saves the five air views and two waterfront reports under `.cache/shots/diagnostics-webgpu` or `.cache/shots/diagnostics-webgl`. Use `--air` or `--world` to run one part. The [building check](../../scripts/shots/buildings.mjs) holds a shadow-only request open, verifies independent fallback and refinement, then cuts to the harbour.
+
+The [history script](../../scripts/shots/history.mjs) freezes a cloudy overview, moves the camera, cuts to another place, resizes, returns to live time and rests then reactivates the cloud pass. It replays available responses from `.cache/shots/api` and rejects uncached API requests locally.
+
+```sh
+PORT=3000 node scripts/shots/models.mjs
+PORT=3000 node scripts/shots/models.mjs --webgl
+PORT=3000 node scripts/shots/diagnostics.mjs
+PORT=3000 node scripts/shots/diagnostics.mjs --webgl
+PORT=3000 node scripts/shots/history.mjs
+PORT=3000 node scripts/shots/history.mjs --webgl
+PORT=3000 node scripts/shots/buildings.mjs
+PORT=3000 node scripts/shots/buildings.mjs --webgl
+```
+
+Use the same checkout of [the capture scripts](../../scripts/shots/shoot.mjs) against each revision's local server so both runs include the new grass and scrub cameras. Keep the viewport, device scale and cached API replies fixed. The capture script records missing replies from the live site. Use separate output names and preserve both sets.
+
+```sh
+views=overview-noon-half,mt-victoria-noon-overcast,mt-victoria-evening-fine,overview-twilight-fine,harbour-noon-rain,waterfront-noon-clear,waterfront-night-clear,airport-dusk-overcast,moon-night-half,trees-kanuka,wetland-close,scrub-close,scrub-hill
+node scripts/shots/shoot.mjs before --base http://localhost:3100 --only "$views"
+node scripts/shots/shoot.mjs after --base http://localhost:3000 --only "$views"
+node scripts/shots/compare.mjs before after
+node scripts/shots/shoot.mjs fallback --base http://localhost:3000 --only overview-noon-half,wetland-close --params webgl
+```
+
+Open the generated comparison under `.cache/shots/`. Check the number of matched names, camera framing and completion of the opening reveal first. The comparison highlights pixels differing by more than eight channel levels. Waves, cloud jitter, moving vehicles and foliage can differ on repeated captures. Compare an outlier to a second capture of the same revision and inspect the location and structure of differences. A whole missing ship is important even if it accounts for very few pixels.
+
+| Exercise                           | Look for                                                                                                                                         |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Morning to twilight to night       | The sun, the moon and the twilight sky agree. No jump in water brightness, reflected sky, streetlights or window glow.                           |
+| Clear, rain, map, return, dry lens | A resting sky resumes cleanly. Lens water dries after rain. No stale precipitation or repeated graph allocation while the rain rate changes.     |
+| Close plants and moving zoom       | Roots and bearings stay fixed. Mesh and card cross at the same scale. No extra visible shrubs past chunk rejection.                              |
+| Loading and repeated graph changes | Verify the cloud preview, the opening reveal and the no-noise path. No use of disposed textures, growth in live targets or loss of the governor. |
+| Secondary views and follow         | Check coastlines, low sun, a moving subject, offscreen casters, dropping an atlas request and a cold camera cut.                                 |
+
+For later performance decisions compare the same quality, coverage, viewport, DPR, scale and moving path on the target machine. Record frame-time tails, resource residency, bytes transferred, first usable frame and shader compilation separately. CPU submission and GPU execution can overlap. Preserve the shipped tree paging, traffic and ocean reductions as the baseline. A mostly 60 FPS display can hide both lost headroom and small improvements.

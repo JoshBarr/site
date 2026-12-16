@@ -1,6 +1,6 @@
-import { useEffect, useMemo } from "react";
-import { useFrame, useLoader, useThree } from "@react-three/fiber";
-import { Matrix4, Vector3, TextureLoader } from "three/webgpu";
+import { useEffect, useMemo, useRef } from "react";
+import { useFrame, useThree } from "@react-three/fiber";
+import { Matrix4, Vector3, type Mesh } from "three/webgpu";
 import { frameSize, views } from "./shipBake";
 import { FERRY_PAINT } from "./ferryPaint";
 import { shipMaterial } from "./shipMaterial";
@@ -8,17 +8,29 @@ import { fleet } from "./harbourShips";
 import { createShipCards } from "./shipCards";
 import {
   createShipModel,
-  LOW_PIXELS,
-  MEDIUM_PIXELS,
-  CLOSE_PIXELS,
+  shipLevel,
+  shipThresholds,
   type ShipSpec,
 } from "./models";
-import type { PreviewModel } from "../models/ModelBrowser";
+import type { Detail, PreviewModel, Report } from "../models/preview";
+import { previewPaint } from "../models/previewPaint";
 
 const identity = new Matrix4();
+const usePaint = previewPaint(FERRY_PAINT);
 
-function FerryFinish({ wire, close }: { wire: boolean; close: boolean }) {
-  const map = useLoader(TextureLoader, FERRY_PAINT);
+function FerryFinish({
+  wire,
+  level,
+  triangles,
+  report,
+}: {
+  wire: boolean;
+  level: Detail;
+  triangles: number;
+  report: Report;
+}) {
+  const map = usePaint(level, triangles, report);
+  const close = level === "Close";
 
   const material = useMemo(
     () => shipMaterial(undefined, map, close),
@@ -34,24 +46,51 @@ function FarShip({
   spec,
   wire,
   pixels,
+  report,
 }: {
   spec: ShipSpec;
   wire: boolean;
   pixels: number;
+  report: Report;
 }) {
   const invalidate = useThree((s) => s.invalidate);
   const cards = useMemo(() => createShipCards(1, invalidate), [invalidate]);
   const eye = useMemo(() => new Vector3(), []);
+  const hull = useRef<Mesh>(null);
+  const fallback = useMemo(() => createShipModel(spec, true).geometry, [spec]);
+  const material = useMemo(() => shipMaterial(undefined, undefined, false), []);
+  useEffect(() => () => fallback.dispose(), [fallback]);
+  useEffect(() => () => material.dispose(), [material]);
   useEffect(() => () => cards.dispose(), [cards]);
-  useEffect(() => invalidate(), [invalidate, spec, wire]);
+  useEffect(() => invalidate(), [invalidate, spec, wire, pixels]);
   useFrame(({ camera, viewport }) => {
-    cards.group.worldToLocal(eye.copy(camera.position));
+    // A fixed side or plan view has parallel rays even when the model
+    // origin is offset from the centre of the picture.
+    if ("isOrthographicCamera" in camera && camera.isOrthographicCamera)
+      camera.getWorldDirection(eye).negate();
+    else cards.group.worldToLocal(eye.copy(camera.position));
     cards.begin(0, wire);
-    cards.add(spec, identity, eye, pixels * viewport.dpr);
+    const ready = !!cards.add(spec, identity, eye, pixels * viewport.dpr);
     cards.end();
+
+    if (hull.current) hull.current.visible = !ready;
+    const { state, frame } = cards.residency(spec.mmsi);
+    report({
+      drawn: ready ? "Far" : "Low",
+      triangles: ready ? 2 : fallback.attributes.position.count / 3,
+      state,
+      frame: ready ? frame : undefined,
+    });
   });
 
-  return <primitive object={cards.group} />;
+  return (
+    <>
+      <primitive object={cards.group} />
+      <mesh ref={hull} geometry={fallback}>
+        <primitive object={material} attach="material" wireframe={wire} />
+      </mesh>
+    </>
+  );
 }
 
 export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
@@ -72,7 +111,8 @@ export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
             ? 0.215
             : 0.16,
     scale: name === "Hikitia" ? 0.78 : ship.kind === "tug" ? 0.86 : 1,
-    thresholds: [LOW_PIXELS, MEDIUM_PIXELS, CLOSE_PIXELS],
+    thresholds: shipThresholds,
+    select: shipLevel,
     bakeInfo(pixels) {
       const size = frameSize(pixels);
 
@@ -82,8 +122,8 @@ export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
       if (level === "Far")
         return {
           triangles: 2,
-          draw: (wire, pixels) => (
-            <FarShip spec={spec} wire={wire} pixels={pixels ?? LOW_PIXELS} />
+          draw: (wire, pixels, _rolling, report) => (
+            <FarShip spec={spec} wire={wire} pixels={pixels} report={report} />
           ),
         };
       const { geometry, mediumCount } = createShipModel(spec, level === "Low");
@@ -105,12 +145,17 @@ export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
           geometry.dispose();
           material?.dispose();
         },
-        draw: (wire) => (
+        draw: (wire, _pixels, _rolling, report) => (
           <mesh castShadow receiveShadow geometry={geometry}>
             {material ? (
               <primitive object={material} attach="material" wireframe={wire} />
             ) : (
-              <FerryFinish wire={wire} close={close} />
+              <FerryFinish
+                wire={wire}
+                level={level}
+                triangles={count / 3}
+                report={report}
+              />
             )}
           </mesh>
         ),

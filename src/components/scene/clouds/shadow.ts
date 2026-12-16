@@ -285,7 +285,13 @@ export function createCloudShadowMap(toSun) {
       return mix(map.g, 1, past);
     },
 
-    update(renderer: WebGPURenderer, x: number, z: number, delta: number) {
+    update(
+      renderer: WebGPURenderer,
+      x: number,
+      z: number,
+      delta: number,
+      jump = false
+    ) {
       const clear =
         low.shape.value.z <= 0 &&
         mid.shape.value.z <= 0 &&
@@ -318,7 +324,9 @@ export function createCloudShadowMap(toSun) {
       }
 
       cleared = undefined;
-      sinceDrawn += delta;
+      // The distant fallback or another moment's light can otherwise
+      // linger across a cut while the map waits its turn.
+      sinceDrawn = jump ? Infinity : sinceDrawn + delta;
 
       // It takes its turn among the frame's occasional work (../stagger.ts),
       // which is a frame coming at least, so it's asked for a frame ahead.

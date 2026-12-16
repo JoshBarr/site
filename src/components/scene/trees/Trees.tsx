@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   Box3,
-  BufferAttribute,
   Frustum,
   Group,
   InstancedBufferAttribute,
@@ -37,10 +36,11 @@ import {
   hasFirstViewLoaded,
   track,
 } from "../loading";
-import { cardRange, corners, indices, QUAD, shadowCards } from "./cards";
+import { cardGeometry, cardRange, QUAD, shadowCards } from "./cards";
 import { sendRange } from "../upload";
 import { treeReader } from "./pages";
 import { joinBands, TreeRecords } from "./treeRecords";
+import { treeDistances } from "./lod";
 import { NearSpecies } from "./nearSpecies";
 import { loadBakedAtlas } from "./bakedAtlas";
 import {
@@ -63,6 +63,7 @@ import {
 } from "./manifest";
 import {
   DESKTOP_FULL_DISTANCE,
+  DESKTOP_NEAR_DISTANCE,
   drawnShare,
   treeFullDistance,
   treeMaxDistance,
@@ -88,7 +89,7 @@ export const TREES_DESKTOP: TreesQuality = {
   maxDistance: 20_000,
   shadows: true,
   maxTrees: 2_500_000,
-  nearDistance: 200,
+  nearDistance: DESKTOP_NEAR_DISTANCE,
 };
 
 export const TREES_MOBILE: TreesQuality = {
@@ -298,9 +299,8 @@ function TreeTiles({
     const given = (name: string) => Number(params.get(name)) || undefined;
 
     return {
-      full: given("treefull") ?? quality.fullDistance,
+      ...treeDistances(params, quality),
       most: given("treemax") ?? quality.maxDistance,
-      near: given("treenear") ?? quality.nearDistance,
       cap: given("treecap") ?? quality.maxTrees,
     };
   }, [quality]);
@@ -309,7 +309,7 @@ function TreeTiles({
     treeFullDistance.value = limits.full;
     exposeForCost({ trees: { full: treeFullDistance } });
     treeMaxDistance.value = limits.most;
-    treeNearDistance.value = Math.min(limits.near, limits.full);
+    treeNearDistance.value = limits.near;
     near.shadows(quality.shadows && !world);
   }, [quality, limits, near, world]);
 
@@ -1029,20 +1029,4 @@ class PooledTiles implements TileDraws {
 
     this.object.clear();
   }
-}
-
-function cardGeometry(experimental = false) {
-  const geometry = new InstancedBufferGeometry();
-  geometry.setAttribute(
-    "corner",
-    new BufferAttribute(experimental ? corners : corners.subarray(0, 8), 2)
-  );
-  geometry.setIndex(
-    new BufferAttribute(
-      experimental ? indices : indices.subarray(0, QUAD.count),
-      1
-    )
-  );
-
-  return geometry;
 }

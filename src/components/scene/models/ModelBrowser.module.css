@@ -70,25 +70,55 @@
   position: relative;
   min-width: 0;
   min-height: 0;
+  display: grid;
+  grid-template-rows: auto auto minmax(150px, 1fr) auto;
+  overflow: auto;
 }
 .viewer header,
 .viewer footer {
-  position: absolute;
-  left: 3%;
-  right: 3%;
+  padding: 16px 3%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
+}
+.stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+/* Three's WebGL fallback always requests an alpha canvas. Its resolved
+   colour already includes the floor underneath a partially covered blade.
+   Compositing premultiplied RGB over black leaves that colour intact. */
+.stage canvas {
+  background: black;
+}
+.divider {
+  position: absolute;
   z-index: 1;
+  top: 0;
+  bottom: 0;
+  left: 50%;
   pointer-events: none;
+  width: 1px;
+  background: color-mix(in srgb, var(--ink) 35%, transparent);
 }
-.viewer header {
-  top: 4%;
+.readouts {
+  display: flex;
+  border-top: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
 }
-.viewer footer {
-  bottom: 4%;
+.readouts small {
+  flex: 1;
+  min-width: 0;
+  box-sizing: content-box;
+  min-height: 4.2em;
+  line-height: 1.4;
+  padding: 8px 0;
+  text-align: center;
+}
+.readouts small + small {
+  border-left: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
 }
 .viewer header div,
 .viewer footer div,
@@ -96,7 +126,6 @@
   display: flex;
   gap: 4px;
   align-items: center;
-  pointer-events: auto;
 }
 .viewer header div:first-child {
   flex-direction: column;
@@ -199,7 +228,7 @@
   }
 }
 .viewer .controls {
-  max-width: 415px;
+  max-width: 540px;
   flex-wrap: wrap;
   justify-content: end;
 }
@@ -223,14 +252,26 @@
   width: min(240px, 56vw);
 }
 @media (max-width: 760px) {
+  .viewer header,
+  .viewer footer {
+    padding: 8px 10px;
+    gap: 5px;
+  }
+  .viewer h2 {
+    font-size: 19px;
+  }
+  .viewer .readouts small {
+    font-size: 10px;
+  }
   .viewer .controls,
   .length {
     justify-content: start;
   }
   .viewer .controls button,
-  .viewer footer button {
-    font-size: 13px;
-    padding: 8px;
+  .viewer footer button,
+  .viewer footer select {
+    font-size: 12px;
+    padding: 6px;
   }
 }
 

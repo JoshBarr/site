@@ -1,0 +1,151 @@
+import { OrthographicCamera, WebGPUCoordinateSystem } from "three/webgpu";
+import { expect, it, vi } from "vitest";
+import {
+  BuildingIndex,
+  type BuildingTile,
+} from "../../src/components/scene/buildings/manifest";
+import { createBuildingViews } from "../../src/components/scene/buildings/views";
+import { viewFrustum } from "../../src/components/scene/world/coverage";
+
+function setup(maxTriangles = 100) {
+  const index = new BuildingIndex({
+    attribution: "",
+    origin: [0, 0],
+    rootSize: 8192,
+    encoding: { rel: { min: 0, range: 1 }, ground: { min: 0, range: 1 } },
+    levels: [
+      { level: 5, error: 1, tiles: [[0, 0, -24, -105, 24, -95, 0, 0, 10, 5]] },
+      {
+        level: 6,
+        error: 0,
+        tiles: [
+          [0, 0, -24, -105, -16, -95, 0, 0, 10, 10],
+          [1, 0, 16, -105, 24, -95, 0, 0, 10, 20],
+        ],
+      },
+    ],
+  });
+
+  const [parent] = index.roots;
+  const [left, right] = parent.children;
+  const loaded = new Set([parent, left]);
+
+  const reader = {
+    loadLights: false,
+    ready: (tile: BuildingTile) => loaded.has(tile),
+    request:
+      vi.fn<
+        (tile: BuildingTile, priority: number, background?: boolean) => void
+      >(),
+  };
+
+  const plan = createBuildingViews(index, {
+    maxTriangles,
+    preloadLevel: 5,
+    lodFactor: 1,
+  });
+
+  const camera = new OrthographicCamera(-8, 8, 10, -10, 1, 200);
+  camera.position.x = -20;
+  const mirror = camera.clone();
+  mirror.coordinateSystem = WebGPUCoordinateSystem;
+  mirror.position.x = 20;
+  mirror.updateProjectionMatrix();
+  mirror.updateMatrixWorld();
+  const shadow = new OrthographicCamera(-30, 30, 10, -10, 1, 200);
+  const near = viewFrustum()(shadow);
+  const views = { camera, mirror, near, mid: near };
+
+  return { plan, views, parent, left, right, reader, loaded };
+}
+
+it("keeps independent camera, mirror and shadow cuts while coalescing their requests", () => {
+  const { plan, views, parent, left, right, reader, loaded } = setup();
+  const initial = plan(reader, views);
+  expect([...initial.main]).toEqual([left]);
+  expect([...initial.mirror]).toEqual([parent]);
+  expect([...initial.near]).toEqual([parent]);
+  expect([...initial.mid]).toEqual([parent]);
+  expect(initial.triangles).toBe(35);
+  expect(initial.fallback).toBe(3);
+  expect(initial.missing).toBe(0);
+  expect(
+    reader.request.mock.calls.map(([tile, , background]) => [
+      tile.key,
+      background,
+    ])
+  ).toEqual([
+    [left.key, false],
+    [right.key, true],
+    [parent.key, true],
+  ]);
+  expect(plan(reader, views).nearChanged).toBe(false);
+  loaded.add(right);
+  const next = plan(reader, views);
+  expect([...next.main]).toEqual([left]);
+  expect([...next.mirror]).toEqual([right]);
+  expect([...next.near]).toEqual([left, right]);
+  expect([...next.mid]).toEqual([left, right]);
+  expect(next.all.has(parent)).toBe(false);
+  expect(next.midChanged && next.nearChanged).toBe(true);
+  expect(plan(reader, views).midChanged).toBe(false);
+});
+
+it("stays coarse when the complete extra sibling group would exceed the budget", () => {
+  const { plan, views, reader, loaded, left, right, parent } = setup(34);
+  loaded.add(right);
+  const result = plan(reader, views);
+  expect([...result.main]).toEqual([left]);
+  expect([...result.near]).toEqual([parent]);
+  expect([...result.mirror]).toEqual([parent]);
+  expect(result.triangles).toBe(15);
+  expect(result.limited).toBe(3);
+  expect(result.demand.has(right)).toBe(false);
+});
+
+it("never hides ready children behind an empty placeholder", () => {
+  const { plan, views, parent, left, reader } = setup();
+  parent.triangles = 0;
+  const result = plan(reader, views);
+  expect([...result.near]).toEqual([left]);
+  expect(result.missing).toBeGreaterThan(0);
+  expect(result.all.has(parent)).toBe(false);
+});
+
+it("drops old demand on a cut, promotes a new camera page and ignores a late arrival", () => {
+  const { plan, views, left, right, reader, loaded, parent } = setup();
+  plan(reader, views);
+  loaded.delete(parent);
+  views.camera.position.x = 20;
+  reader.request.mockClear();
+
+  const mainOnly = {
+    camera: views.camera,
+    near: null,
+    mid: null,
+    mirror: null,
+  };
+
+  const cold = plan(reader, mainOnly);
+  expect(cold.cameraMissing).toBe(true);
+  expect(cold.main.size).toBe(0);
+  expect(cold.demand.has(left)).toBe(false);
+  expect(reader.request).toHaveBeenCalledWith(right, expect.any(Number), false);
+  views.camera.position.x = -20;
+  loaded.add(right);
+  const back = plan(reader, mainOnly);
+  expect([...back.all]).toEqual([left]);
+  expect([...back.demand.keys()]).toEqual([left]);
+  expect(back.cameraMissing).toBe(false);
+});
+
+it("keeps an offscreen caster out of the camera and ignores light-only shadow pages", () => {
+  const { plan, views, left, right, reader, loaded } = setup();
+  right.triangles = 0;
+  right.lights = 4;
+  loaded.add(right);
+  const result = plan(reader, { ...views, mirror: null });
+  expect([...result.main]).toEqual([left]);
+  expect([...result.near]).toEqual([left]);
+  expect(result.demand.has(right)).toBe(false);
+});

@@ -1,0 +1,194 @@
+import { PerspectiveCamera, Vector2, Vector3 } from "three/webgpu";
+import { cloudShadowMap } from "../environment";
+import { switchedOff } from "../stats";
+import { sampleFrame } from "../sceneInfo";
+import { isFrozen } from "../clock";
+import { cloudLayers as layers, cloudNoise } from "../clouds/density";
+import { DROP_REACH } from "../clouds/drops";
+import { rainfallAt } from "../clouds/rain";
+import { createSkyRest, skyEmpty, skyMarched } from "../clouds/clearSky";
+import { lensRain } from "../clouds/lensWater";
+import { dryLens, updateWetLens } from "../clouds/wetLens";
+import type { createGovernor } from "../governor";
+import { glowInAir } from "../skyglow";
+import { meterSky } from "../sky/skyModel";
+import { hasFirstViewLoaded } from "../loading";
+import { precompiling } from "../pipelines";
+import { sceneShown } from "../visibility";
+import { createStillView } from "../stillView";
+import { keepLastDepth, prepareLastDepth } from "../lastDepth";
+import { updateAO } from "../ao";
+import type { FrameGraph } from "./graph";
+import { createViewHistory } from "./viewHistory";
+
+/**
+ * With the camera still the haze's volume is filled this often, in frames:
+ * it's a grid over the view, and what changes in a still one is the clouds'
+ * shadow, which drifts slowly and is soft. Filling it is a quarter to half
+ * a millisecond of a frame on an M1. ?off=stillhaze fills it every frame.
+ */
+const HAZE_HELD = switchedOff("stillhaze") ? 1 : 4;
+
+/** Which of those frames is its turn (see ../stillView.ts). */
+const HAZE_TURN = 1;
+
+export interface FrameWeather {
+  hidden: boolean;
+  precipitation: number;
+  drift(delta: number): void;
+}
+
+/** A fresh graph starts with active cloud passes and an empty haze volume. */
+export function createFrameRunner(
+  graph: FrameGraph,
+  view = createViewHistory(graph.camera)
+) {
+  const {
+    renderer,
+    camera,
+    scenePass,
+    pipeline,
+    tv,
+    history,
+    drops,
+    volume,
+    sunMap,
+    rain,
+    inAir,
+  } = graph;
+
+  const facing = new Vector3();
+  const resting = createSkyRest();
+  const backing = new Vector2();
+
+  const haze = {
+    view: createStillView(camera, HAZE_HELD, HAZE_TURN),
+    filled: false,
+    hasDepth: false,
+  };
+
+  return function runFrame(
+    weather: FrameWeather,
+    governor: ReturnType<typeof createGovernor>,
+    delta: number,
+    flatOut: boolean
+  ) {
+    const held = isFrozen();
+
+    if (!held) weather.drift(delta);
+
+    // Far enough above the cloud base there are no drops to see.
+    if (drops) {
+      drops.visible = camera.position.y - DROP_REACH < layers.low.shape.value.x;
+    }
+
+    // How hard it's raining on the lens. With the clouds hidden (the map)
+    // there's no lens to wet.
+    if (weather.hidden) {
+      dryLens();
+    } else {
+      const onCamera = drops
+        ? rainfallAt(cloudNoise.weather, layers.low, rain, camera.position) *
+          lensRain(weather.precipitation)
+        : 0;
+
+      updateWetLens(renderer, camera, onCamera, rain, delta, held);
+    }
+
+    const jump = view.jump();
+    cloudShadowMap.update(
+      renderer,
+      camera.position.x,
+      camera.position.z,
+      delta,
+      jump !== null
+    );
+
+    // With nothing in the sky for the march to draw, it and what follows it
+    // rest (../clouds/clearSky.ts), and the sun's map with them.
+    const clear = resting(skyEmpty(layers, rain));
+
+    skyMarched.value = clear ? 0 : 1;
+
+    if (history) history.resting = clear;
+
+    if (clear || jump === "seek") sunMap?.invalidate();
+
+    if (!clear) sunMap?.update(renderer, camera.position.x, camera.position.z);
+
+    tv.update(delta);
+    meterSky(camera.getWorldDirection(facing), delta);
+
+    // The scene's own pass, smaller when frames run late (see governor).
+    // The clouds, the lens and the dither keep the canvas's size: they read
+    // it by where on screen, not by pixel.
+    const scale = governor.frame(
+      delta,
+      flatOut && sceneShown() && hasFirstViewLoaded()
+    );
+
+    if (scale !== scenePass.getResolutionScale()) {
+      scenePass.setResolutionScale(scale);
+    }
+
+    // Three resizes the scene pass inside render. Check the incoming
+    // backing size now, before the march selects this frame's subpixel.
+    renderer.getDrawingBufferSize(backing);
+    const change = jump ?? view.gridChange(backing.x, backing.y, scale);
+    prepareLastDepth(renderer, camera, change !== null);
+
+    if (change && change !== "scale") history?.invalidate(change);
+
+    // The haze's volume, for the camera as this frame draws it: three
+    // doesn't work its matrix out until the scene's drawn.
+    if (volume) {
+      camera.updateMatrixWorld();
+
+      const { width, height } = scenePass.renderTarget;
+      const useDepth = haze.hasDepth && !change && view.sameProjection();
+
+      // Kept while the camera's still: it's the view's, and all that moves
+      // in it is the clouds' shadow.
+      if (!useDepth || !haze.filled || !haze.view.stands(width, height)) {
+        haze.filled = volume.update(
+          renderer,
+          scenePass.getTexture("depth"),
+          useDepth ? width : 0,
+          useDepth ? height : 0
+        );
+
+        // Refresh again once the new view has supplied its ground limit.
+        if (haze.filled)
+          haze.view.made(useDepth ? width : 0, useDepth ? height : 0);
+      }
+
+      glowInAir.value = haze.filled && inAir ? 1 : 0;
+    } else {
+      glowInAir.value = 0;
+    }
+
+    // A precompile leaves the scene pass bound and can suppress the draw.
+    // Keep the previous real depth and its producer on every backend.
+    const compiling = precompiling();
+
+    if (compiling) renderer.setRenderTarget(null);
+
+    // CPU time submitting the draw. No GPU queries or readbacks.
+    const start = sampleFrame ? performance.now() : 0;
+    pipeline.render();
+    sampleFrame?.(delta, performance.now() - start);
+
+    if (compiling) return;
+    haze.hasDepth = true;
+    view.accept(backing.x, backing.y, scale);
+
+    // For what reads the frame's depth in the next one (the sea).
+    keepLastDepth(renderer, scenePass.renderTarget, camera);
+
+    // And what the buildings' sky is shut off by, from it, while the frames
+    // have time for it.
+    if (camera instanceof PerspectiveCamera) {
+      updateAO(renderer, camera, delta, governor.extras());
+    }
+  };
+}

@@ -64,9 +64,8 @@ import { withHikitia } from "./harbourShips";
 import {
   createShipModel,
   Point,
-  CLOSE_PIXELS,
-  LOW_PIXELS,
-  MEDIUM_PIXELS,
+  shipLevel,
+  shipThresholds,
   modelKey,
   type ShipSpec,
 } from "./models";
@@ -319,7 +318,7 @@ function createDetailed() {
   const get = (
     spec: ShipSpec,
     budget: { builds: number } | null,
-    pixels: number
+    level: ReturnType<typeof shipLevel>
   ) => {
     const key = modelKey(spec);
     let model = models.get(spec.mmsi);
@@ -329,7 +328,7 @@ function createDetailed() {
       model = undefined;
     }
 
-    const tier = pixels > MEDIUM_PIXELS ? "full" : "low";
+    const tier = level === "Close" || level === "Medium" ? "full" : "low";
     let shape = model?.[tier];
 
     // Keep a loaded mesh on screen while the next tier is queued.
@@ -354,7 +353,7 @@ function createDetailed() {
     shape ??= model?.low ?? model?.full;
 
     if (!model || !shape) return null;
-    const close = pixels > CLOSE_PIXELS && shape === model.full;
+    const close = level === "Close" && shape === model.full;
     model.mesh.geometry = shape.geometry;
     model.mesh.material = shape.geometry.attributes.uv
       ? ferryMaterial(close)
@@ -791,7 +790,7 @@ export function Vessels({
     let fallback = false;
     const budget = { builds: BUILDS_PER_FRAME };
     let prepare: ShipSpec | undefined;
-    let largest = LOW_PIXELS * 0.7;
+    let largest = shipThresholds[0] * 0.7;
     const shown = new Set<number>();
 
     const show = (at: Point, tone: Color, intensity: number) => {
@@ -945,16 +944,19 @@ export function Vessels({
       const distance = camera.position.distanceTo(position);
 
       const pixels = length / (distance * pixelAngle.value);
+      const level = shipLevel(pixels);
 
       // Leave room for masts and start fetching a little before the hull
       // enters the frame. Offscreen contacts still update trails and wakes.
       bounds.set(position, Math.max(length * 1.6, beam));
 
       const inRange =
-        pixels > MEDIUM_PIXELS || frustum.intersectsSphere(bounds);
+        level === "Close" ||
+        level === "Medium" ||
+        frustum.intersectsSphere(bounds);
 
       const card =
-        inRange && pixels <= LOW_PIXELS
+        inRange && level === "Far"
           ? cards.add(spec, ship, camera.position, pixels * viewport.dpr)
           : null;
 
@@ -967,7 +969,7 @@ export function Vessels({
 
       const model =
         inRange && !card
-          ? detailed.get(spec, pixels > LOW_PIXELS ? budget : null, pixels)
+          ? detailed.get(spec, level === "Far" ? null : budget, level)
           : null;
 
       const simple = inRange && !card && !model;
@@ -1076,7 +1078,7 @@ export function Vessels({
     });
 
     if (prepare && budget.builds) {
-      const model = detailed.get(prepare, budget, largest);
+      const model = detailed.get(prepare, budget, "Low");
 
       if (model) precompileHidden(model.mesh);
     }

@@ -1,3 +1,4 @@
+import { compileLOD } from "../assets/lod";
 import { ModelBuilder, type Vec } from "../models/builder";
 import { random } from "../random";
 import type { PlantSite, Species } from "./planting";
@@ -8,20 +9,22 @@ export const wetlandGrass: Species = {
   height: 1.7,
   root: 0.2,
   radius: 1.2,
-  meshPixel: 0.03,
-  cardPixel: 0.24,
-  meshDistance: 32,
-  cut: [0.32, 0.16],
-  // Filtering the normals of upright blades tips them towards the sky.
-  // Compensate for the extra light and loss of shade within a clump.
-  cardTone: 0.69,
+  lod: compileLOD([
+    { kind: "mesh", id: "mesh", maxMetresPerPixel: 0.03, maxDistance: 32 },
+    { kind: "impostor", id: "card", maxMetresPerPixel: 0.24 },
+    { kind: "cull", id: "hidden" },
+  ]),
+  cut: [0.3, 0.16],
+  thinBlades: true,
+  cardTone: 1,
   sway: 0.008,
 };
 
 function blades() {
   const clump = new ModelBuilder();
 
-  // Curved blades, some upright in the centre and others bending out.
+  // A spiral of upright inner blades and longer arching outer ones. The
+  // bend and the twist vary separately so adjacent tips don't form a ring.
   for (let j = 0; j < 12; j++) {
     const angle = j * 2.4,
       dx = Math.cos(angle),
@@ -33,18 +36,40 @@ function blades() {
       r * dz + w * dx,
     ];
 
-    const reach = 0.35 + random(7 * j) * 0.79;
-    const mid = 1.16 - reach * 0.56;
+    const reach = 0.18 + (j + random(7 * j)) * 0.08;
+    const mid = 1.02 - 0.39 * reach;
+    const tip = mid + 0.7 - reach + (random(7 * j + 1) - 0.5) * 0.24;
+    const twist = (random(7 * j + 2) - 0.5) * 0.35;
 
-    const a = at(reach * 0.45, mid, -0.069),
-      b = at(reach * 0.45, mid, 0.069);
+    const a = at(reach * 0.5, mid, -0.059),
+      b = at(reach * 0.5, mid, 0.059);
 
-    clump.use([0x858585, 0x999999, 0x676767][j % 3]);
-    clump.quad([0, 0, 0], at(0.1, -0.18, -0.06), a, b, at(0.1, -0.18, 0.06));
-    clump.triangle([0, 0, 0], a, b, at(reach, mid + 0.73 - reach, 0));
+    clump.use([0x6c6c6c, 0x858585, 0x585858][j % 3]);
+    clump.quad([0, 0, 0], at(0.08, -0.18, -0.07), a, b, at(0.08, -0.18, 0.07));
+    clump.triangle([0, 0, 0], a, b, at(reach, tip, twist));
   }
 
-  return clump.build();
+  const mesh = clump.build();
+  const { position, normal, color } = mesh.attributes;
+
+  // The clump intercepts light as a whole. Bend its normals out from the
+  // centre and up towards the tips. Shared corners on a blade get the same
+  // direction even at the fold. The bake reads these exact normals.
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i);
+    const y = position.getY(i);
+    const z = position.getZ(i);
+    const up = 0.35 + 0.6 * y;
+    const length = Math.hypot(x, up, z);
+    normal.setXYZ(i, x / length, up / length, z / length);
+
+    // The buried ends and tightly packed centre see less light.
+    const exposed = Math.min(1, Math.hypot(x, y + wetlandGrass.root, z) / 1.3);
+    const shade = color.getX(i) * (0.32 + 0.68 * exposed);
+    color.setXYZ(i, shade, shade, shade);
+  }
+
+  return mesh;
 }
 
 export function paintGrass(

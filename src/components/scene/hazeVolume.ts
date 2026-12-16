@@ -138,14 +138,20 @@ export function createHazeVolume(eye: Eye) {
       const ground = float(1e9).toVar();
 
       if (sceneDepth) {
-        const at = ivec2(uv.mul(depthSize).min(depthSize.sub(1)));
-        const depth = textureLoad(sceneDepth, at).r;
+        // Zero size disables only the ground limit on a new view.
+        If(depthSize.x.greaterThan(0), () => {
+          const at = ivec2(uv.mul(depthSize).min(depthSize.sub(1)));
+          const depth = textureLoad(sceneDepth, at).r;
 
-        ground.assign(
-          depth
-            .greaterThanEqual(0.99999)
-            .select(1e9, getViewPosition(uv, depth, projectionInverse).length())
-        );
+          ground.assign(
+            depth
+              .greaterThanEqual(0.99999)
+              .select(
+                1e9,
+                getViewPosition(uv, depth, projectionInverse).length()
+              )
+          );
+        });
       }
 
       // Transform the ray once. Each of its 128 shadow tests then needs
@@ -238,7 +244,21 @@ export function createHazeVolume(eye: Eye) {
   let compiled: Promise<void> | null = null;
   let ready = false;
 
+  // Accumulated shadow, sun and city light between the eye and a point on
+  // this ray. The cloud march uses the same prefix as the opaque scene, but
+  // at its own subpixel and distance. There are no mipmaps in the volume.
+  function prefix(uv: Node<"vec2">, distance: Node<"float">) {
+    const w = sqrt(min(distance, REACH).div(REACH));
+
+    // A cell holds the sum to its far side. Before the first such boundary
+    // the sum grows from nothing at the eye.
+    return texture3D(volume, vec3(uv, w.sub(0.5 / DEPTH)))
+      .level(float(0))
+      .rgb.mul(min(w.mul(DEPTH), 1));
+  }
+
   return {
+    prefix,
     /** The sun's glow in lit haze, of its own: 1 as it is, more for shafts. */
     rays: uniform(askedRays()),
 
@@ -251,15 +271,7 @@ export function createHazeVolume(eye: Eye) {
       const sceneDepth = depth.sample(screenUV).r;
       const view = getViewPosition(screenUV, sceneDepth, projectionInverse);
       const sky = sceneDepth.greaterThanEqual(0.99999);
-      const t = sky.select(float(REACH), min(view.length(), REACH));
-      const w = sqrt(t.div(REACH));
-
-      // A cell holds the sum to its far side, so its centre stands for
-      // half a cell further than it lies; nearer than the first, the sum
-      // grows from nothing at the eye.
-      const read = texture3D(volume, vec3(screenUV, w.sub(0.5 / DEPTH))).mul(
-        min(w.mul(DEPTH), 1)
-      );
+      const read = prefix(screenUV, sky.select(float(REACH), view.length()));
 
       // No haze is drawn around a followed vehicle; none to take back.
       const world = cameraWorld.mul(vec4(view, 1)).xyz;

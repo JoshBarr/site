@@ -2,8 +2,9 @@ import { Matrix4, Quaternion, Vector3 } from "three/webgpu";
 import type { Lights, Point } from "./models";
 
 export const FRAME = 256;
+export const FRAME_SIZES = [64, 128, FRAME] as const;
 
-export type FrameSize = 64 | 128 | 256;
+export type FrameSize = (typeof FRAME_SIZES)[number];
 
 /** Geometry changes at CSS-pixel thresholds. Textures follow the drawing buffer. */
 export function frameSize(renderedPixels: number): FrameSize {

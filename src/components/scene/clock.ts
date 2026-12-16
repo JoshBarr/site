@@ -78,6 +78,9 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
+/** The same setting read by useSeek, available inside a frame callback. */
+export { current as currentSeek };
+
 const LIVE: Seek = { epoch: 0, replaying: false };
 
 /** The clock's last setting; a new one each time it's set. */

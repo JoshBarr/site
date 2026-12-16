@@ -20,9 +20,9 @@ import {
   vec3,
 } from "three/tsl";
 import {
+  levelLambert,
   seaLevel,
   skyBrightness,
-  skylight,
   skyZenith,
   sunDirection,
   sunIntensity,
@@ -187,12 +187,7 @@ function createWaterMaterial({
   const lit = sunlit;
 
   // Lit like the land, as the sea is.
-  const irradiance = sunIntensity
-    .mul(3)
-    .mul(max(sunDirection.y, 0))
-    .mul(lit)
-    .add(skylight)
-    .div(Math.PI);
+  const irradiance = levelLambert;
 
   const sky = mix(
     hazeColor(reflected),

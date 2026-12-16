@@ -1,4 +1,4 @@
-import { Vector2, Vector3 } from "three/webgpu";
+import { type Node, Vector2, Vector3 } from "three/webgpu";
 import {
   clamp,
   float,
@@ -14,6 +14,7 @@ import {
   vec3,
 } from "three/tsl";
 import { VERTICAL_SCALE } from "../terrain/scale";
+import { treeLOD } from "./lod";
 import type { TreesManifest } from "./manifest";
 
 /** Where the camera is; the LOD follows it in the shadow pass too. */
@@ -28,7 +29,8 @@ export const treeFullDistance = uniform(DESKTOP_FULL_DISTANCE);
 export const treeMaxDistance = uniform(20_000);
 
 /** The 3D models finish fading into the impostors at this distance. */
-export const treeNearDistance = uniform(200);
+export const DESKTOP_NEAR_DISTANCE = 200;
+export const treeNearDistance = uniform(DESKTOP_NEAR_DISTANCE);
 
 /** Wind, m/s, x east and z south. */
 export const treeWind = uniform(new Vector2());
@@ -44,6 +46,17 @@ export function drawnShare(distance: number) {
   return Math.min(ratio * ratio, 1);
 }
 
+/** Model browser draws have a local eye and a virtual projection.
+ * The live scene always uses the camera's distance to the packed root. */
+export interface TreeInspection {
+  eye: Node<"vec3">;
+  sun: Node<"vec3">;
+  distance: Node<"float">;
+  mipDistance: Node<"float">;
+  share: Node<"float">;
+  forced: boolean;
+}
+
 /**
  * One tree from its packed record: where it stands, how big, its random
  * numbers and its crown's proportions. `tile` is (minX, minZ, size, count)
@@ -52,12 +65,13 @@ export function drawnShare(distance: number) {
  * distance (near trees are all inside the full distance).
  */
 export function decodeTree(
-  { encoding }: TreesManifest,
+  { encoding }: Pick<TreesManifest, "encoding">,
   tile: any,
   tree: any,
   rank: any,
   near: boolean,
-  fixed = false
+  fixed = false,
+  inspection?: TreeInspection
 ) {
   const x = tile.x.add(tree.x.mul(tile.z));
   const z = tile.y.add(tree.y.mul(tile.z));
@@ -89,7 +103,7 @@ export function decodeTree(
   // Thin out with distance: this tree's rank in its tile's order against the
   // share drawn where it stands; the last of them shrink away, not pop.
   const base = vec3(x, ground.mul(VERTICAL_SCALE), z);
-  const distance = base.sub(treeViewer).length();
+  const distance = inspection?.distance ?? base.sub(treeViewer).length();
   const ratio = treeFullDistance.div(max(distance, 1));
   const density = ratio.mul(ratio);
 
@@ -100,11 +114,8 @@ export function decodeTree(
   // Keep both representations at their true size during the handover.
   // Fully hidden cards collapse before rasterisation. The CPU culls
   // the models beyond the far end of the overlap.
-  const cardShare = smoothstep(
-    treeNearDistance.mul(0.84),
-    max(treeNearDistance, 0.001),
-    distance
-  );
+  const cardShare =
+    inspection?.share ?? treeLOD.cardShare(distance, treeNearDistance);
 
   // Where every tree's drawn, none of them shrink: the edge they shrink
   // under is past the last of them by the time the thinning's a little way
@@ -117,7 +128,7 @@ export function decodeTree(
 
   // The world shadow cache gives a resident tree one silhouette
   // regardless of the current camera representation or thinning rank.
-  if (!fixed) {
+  if (!fixed && !inspection) {
     const size = near ? fill : select(cardShare.greaterThan(0), fill, float(0));
     radius = radius.mul(size);
     height = height.mul(size);

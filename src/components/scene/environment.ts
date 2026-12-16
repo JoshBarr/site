@@ -2,6 +2,7 @@ import {
   Color,
   DirectionalLight,
   HemisphereLight,
+  LightProbe,
   Matrix4,
   RedFormat,
   type RenderTarget,
@@ -22,13 +23,15 @@ import {
   uniform,
   vec4,
 } from "three/tsl";
+import { GROUND_BOUNCE, REFERENCE_SUN } from "./lighting/daylight";
 import { canMultiDraw } from "./multiDraw";
+import { switchedOff } from "./stats";
 import { FULL } from "./vsm/pages";
 import { atlas, VIRTUAL } from "./vsm/receiver";
 import { createCloudShadowMap } from "./clouds/shadow";
 
 // Scene-wide lighting state, shared by materials that shade themselves
-// (water, later sky and clouds). The Sun component keeps these current.
+// (water, sky and clouds). See ./lighting/apply.ts for the main scene.
 
 /**
  * Unit vector toward the sun (x east, y up, z south), and its light, 1 for
@@ -93,8 +96,8 @@ export function overcastFor(cloudCover: number) {
 const CLEAR_SKY = 0.25;
 
 /**
- * The sky's even light: the ambient light's intensity, for materials that
- * shade themselves.
+ * Diffuse irradiance on level ground. This is the upward value of the
+ * probe, also used by level surfaces that shade themselves.
  */
 export const skylight = uniform(CLEAR_SKY);
 
@@ -123,22 +126,16 @@ export function skylightFor(
   );
 }
 
-/**
- * Of the sky's light, what comes back up off the ground: onto walls it's
- * half and half, onto undersides all there is.
- */
-const GROUND_BOUNCE = 0.35;
-
-/**
- * The sky as a light, at skylight's intensity: all of it on what faces up,
- * less on walls, and only the ground's bounce on what faces down. Lit evenly
- * from every side, an overcast city (when the sky is most of the light) had
- * no faces to it at all.
- */
-export const skyDome = new HemisphereLight(
-  new Color().setScalar(1),
-  new Color().setScalar(GROUND_BOUNCE)
-);
+// Use one stable light across the main view and its reflections, including
+// at night and under a closed deck. ?off=directionalsky restores the old
+// hemisphere for comparison without adding a second source of diffuse light.
+export const skyDome =
+  typeof location !== "undefined" && switchedOff("directionalsky")
+    ? new HemisphereLight(
+        new Color(1, 1, 1),
+        new Color().setScalar(GROUND_BOUNCE)
+      )
+    : new LightProbe();
 
 /**
  * Objects on this layer are seen only by the water's reflection camera, which
@@ -417,6 +414,18 @@ export const sunlit = Fn(() => {
 
   return cloudShadow.greaterThan(0).select(ground.mul(cloudShadow), 0);
 })();
+
+/**
+ * Radiance of a level white Lambertian surface. The direct light is in
+ * units of full sun and sunlit already includes the local cloud shadow.
+ * The sky supplies the diffuse light under the clouds.
+ */
+export const levelLambert = sunIntensity
+  .mul(REFERENCE_SUN)
+  .mul(max(sunDirection.y, 0))
+  .mul(sunlit)
+  .add(skylight)
+  .div(Math.PI);
 
 // When both lights are below the horizon, the direct light is zero.
 // Keep the water's separate use of sunlit intact. It also dims reflections.

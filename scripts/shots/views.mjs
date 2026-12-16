@@ -163,6 +163,22 @@ const LIST = [
   ["waterfront-noon-clear", "waterfront", NOON, CLEAR],
   ["waterfront-evening-half", "waterfront", EVENING, HALF],
   ["waterfront-night-clear", "waterfront", NIGHT, CLEAR],
+  // Look east with the low sun behind the camera. Buildings to the west
+  // cast onto the foreground façade, outside the main camera's selection.
+  [
+    "park-sunset",
+    "cam=1749080,5427450,85,1749320,5427510,4",
+    EVENING,
+    FINE,
+    "wind=0,340",
+  ],
+  [
+    "park-morning",
+    "cam=1749510,5427170,55,1749330,5427200,10",
+    "2026-11-09T18:11:00Z",
+    FINE,
+    "wind=0,340",
+  ],
   ["oriental-bay-noon-half", "oriental-bay", NOON, HALF],
   ["mt-victoria-noon-overcast", "mt-victoria", NOON, OVERCAST],
   ["airport-dusk-overcast", "airport", DUSK, OVERCAST],
@@ -174,6 +190,19 @@ const LIST = [
   ["mt-victoria-evening-fine", "mt-victoria", EVENING, FINE],
   // A hazy morning, for the haze's thickness and glare.
   ["overview-morning-hazy", "overview", MORNING, HAZY],
+  // Same broken deck viewed from within it and above it, looking west.
+  [
+    "air-inside",
+    "cam=1752500,5429000,980,1747500,5428700,900",
+    MORNING,
+    "cloud=65&base=750&rain=0&vis=12000",
+  ],
+  [
+    "air-above",
+    "cam=1752500,5429000,3700,1747500,5428700,150",
+    MORNING,
+    "cloud=65&base=750&rain=0&vis=12000",
+  ],
   ["kaukau-morning-hazy", "kaukau", MORNING, HAZY],
   ["west-wind-morning-hazy", "west-wind", MORNING, HAZY],
   ["petone-morning-hazy", "petone", MORNING, HAZY],
@@ -231,6 +260,10 @@ const LIST = [
   ["trees-kanuka-belmont-noon-fine", TREES_KANUKA, NOON, FINE],
   ["trees-fern-karori-noon-fine", TREES_FERN, NOON, FINE],
   ["trees-orongorongo-noon-fine", TREES_ORONGORONGO, NOON, FINE],
+  // Look along Waitangi Park's western beds, then check surveyed scrub.
+  ["wetland-close", "cam=1749397,5427344,9,1749370,5427400,4", NOON, FINE],
+  ["scrub-close", "cam=1749478,5427265,5.6,1749472,5427262,4.5", NOON, FINE],
+  ["scrub-hill", "cam=1755670,5445460,95,1755569,5445569,48", NOON, FINE],
 ];
 
 export const VIEWS = LIST.map(([name, shot, t, weather, wind = WIND]) => ({

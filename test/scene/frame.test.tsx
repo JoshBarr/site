@@ -1,0 +1,443 @@
+// @vitest-environment happy-dom
+import { StrictMode } from "react";
+import ReactThreeTestRenderer from "@react-three/test-renderer";
+import {
+  Mesh,
+  MeshBasicMaterial,
+  OrthographicCamera,
+  PerspectiveCamera,
+  RenderPipeline,
+  Scene,
+  Vector2,
+  WebGPURenderer,
+} from "three/webgpu";
+import { afterEach, expect, it, vi } from "vitest";
+import * as ao from "../../src/components/scene/ao";
+import { setSceneTime } from "../../src/components/scene/clock";
+import {
+  skyMarched,
+  skyRest,
+} from "../../src/components/scene/clouds/clearSky";
+import { CLOUDS_MOBILE } from "../../src/components/scene/clouds/cloudNode";
+import {
+  cloudLayers,
+  cloudNoise,
+} from "../../src/components/scene/clouds/density";
+import { createRainUniforms } from "../../src/components/scene/clouds/rain";
+import * as wetLens from "../../src/components/scene/clouds/wetLens";
+import { REFLECTION_LAYER } from "../../src/components/scene/environment";
+import { FrameRenderer } from "../../src/components/scene/frame/FrameRenderer";
+import { createFrameGraph } from "../../src/components/scene/frame/graph";
+import { createFrameRunner } from "../../src/components/scene/frame/runFrame";
+import {
+  createViewHistory,
+  markCameraCut,
+} from "../../src/components/scene/frame/viewHistory";
+import * as governor from "../../src/components/scene/governor";
+import * as depth from "../../src/components/scene/lastDepth";
+import { sceneDepthNode } from "../../src/components/scene/overClouds";
+import { precompile } from "../../src/components/scene/pipelines";
+import { getSceneDepth } from "../../src/components/scene/sceneDepth";
+import { createRenderer } from "./render";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const delta = 1 / 60;
+
+function view(
+  renderer = createRenderer({ canvas: document.createElement("canvas") })
+) {
+  vi.spyOn(renderer, "hasFeature").mockReturnValue(false);
+
+  return {
+    renderer,
+    camera: new PerspectiveCamera(),
+    scene: new Scene(),
+    quality: CLOUDS_MOBILE,
+    rain: createRainUniforms(),
+    noiseReady: false,
+    dark: false,
+    raining: false,
+    overlaid: false,
+  };
+}
+
+it.each(["transmission", "light", "depth", "error", "overlap"])(
+  "owns the fog card only in the forward diagnostic for ?air=%s",
+  (mode) => {
+    vi.stubGlobal("location", new URL(`https://example.test/?air=${mode}`));
+    const options = { ...view(), noiseReady: true, raining: true };
+    const graph = createFrameGraph(options);
+    const [card] = options.scene.children;
+
+    if (!(card instanceof Mesh)) throw Error("Missing diagnostic surface");
+
+    const geometry = vi.spyOn(card.geometry, "dispose");
+    const material = vi.spyOn(card.material, "dispose");
+
+    try {
+      expect(card.material.fog).toBe(true);
+      expect(card.material.depthWrite).toBe(true);
+      expect(card.castShadow).toBe(false);
+      expect(card.layers.isEnabled(REFLECTION_LAYER)).toBe(false);
+      expect(graph.volume).toBeNull();
+      expect(graph.history).toBeNull();
+      expect(graph.drops).toBeNull();
+    } finally {
+      graph.dispose();
+    }
+
+    expect(options.scene.children).toHaveLength(0);
+    expect(geometry).toHaveBeenCalledOnce();
+    expect(material).toHaveBeenCalledOnce();
+  }
+);
+
+it("sizes and submits once, then retains the producing camera's depth before AO", async () => {
+  const options = view();
+  const { camera, renderer, scene } = options;
+  const graph = createFrameGraph(options);
+  const { scenePass, pipeline } = graph;
+  const run = createFrameRunner(graph);
+  const weather = { hidden: false, precipitation: 0, drift: vi.fn() };
+  const budget = { frame: vi.fn(() => 0.7), extras: () => false };
+  const submit = vi.spyOn(pipeline, "render");
+  const retain = vi.spyOn(depth, "keepLastDepth");
+  const shade = vi.spyOn(ao, "updateAO");
+
+  try {
+    run(weather, budget, delta, false);
+    expect(weather.drift).toHaveBeenCalledBefore(budget.frame);
+    expect(budget.frame).toHaveBeenCalledExactlyOnceWith(delta, false);
+    expect(scenePass.getResolutionScale()).toBe(0.7);
+    expect(budget.frame).toHaveBeenCalledBefore(submit);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledBefore(retain);
+    expect(retain).toHaveBeenCalledExactlyOnceWith(
+      renderer,
+      scenePass.renderTarget,
+      camera
+    );
+    expect(retain).toHaveBeenCalledBefore(shade);
+    expect(shade).toHaveBeenCalledExactlyOnceWith(
+      renderer,
+      camera,
+      delta,
+      false
+    );
+
+    // PassNode.compileAsync leaves its own target bound while pending.
+    scene.add(new Mesh());
+
+    const compiling = precompile(
+      renderer,
+      {
+        async compileAsync() {
+          renderer.setRenderTarget(scenePass.renderTarget);
+        },
+      },
+      scene,
+      new WeakMap()
+    );
+
+    submit.mockImplementationOnce(() => {
+      expect(renderer.getRenderTarget()).toBeNull();
+    });
+    run(weather, budget, delta, false);
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(retain).toHaveBeenCalledOnce();
+    expect(shade).toHaveBeenCalledOnce();
+    await compiling;
+
+    run(weather, budget, delta, false);
+    expect(retain).toHaveBeenCalledTimes(2);
+    expect(shade).toHaveBeenCalledTimes(2);
+  } finally {
+    graph.dispose();
+  }
+});
+
+it("rejects incompatible history before drawing while scene scale alone preserves the cloud grid", () => {
+  const graph = createFrameGraph({ ...view(), noiseReady: true });
+  const { camera, history, volume, scenePass, pipeline, renderer } = graph;
+
+  if (!history || !volume) throw new Error("missing weather passes");
+
+  const run = createFrameRunner(graph);
+  const weather = { hidden: false, precipitation: 0, drift() {} };
+  const size = new Vector2(800, 400);
+  vi.spyOn(renderer, "getDrawingBufferSize").mockImplementation((out) =>
+    out.copy(size)
+  );
+  const invalidate = vi.spyOn(history, "invalidate");
+  const haze = vi.spyOn(volume, "update").mockReturnValue(true);
+  const budget = { frame: vi.fn(() => 1), extras: () => true };
+  const render = () => run(weather, budget, delta, false);
+
+  try {
+    render();
+    invalidate.mockClear();
+    scenePass.renderTarget.setSize(800, 400);
+    camera.translateX(7);
+    render();
+    expect(haze).toHaveBeenLastCalledWith(
+      renderer,
+      scenePass.getTexture("depth"),
+      800,
+      400
+    );
+    budget.frame.mockReturnValue(0.7);
+    render();
+    expect(haze).toHaveBeenLastCalledWith(
+      renderer,
+      scenePass.getTexture("depth"),
+      0,
+      0
+    );
+    expect(invalidate).not.toHaveBeenCalled();
+
+    markCameraCut(camera);
+    const draw = vi.spyOn(pipeline, "render");
+    render();
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith("cut");
+    expect(invalidate).toHaveBeenCalledBefore(draw);
+    setSceneTime(1234);
+    render();
+    expect(invalidate).toHaveBeenLastCalledWith("seek");
+    size.set(1600, 800);
+    render();
+    expect(invalidate).toHaveBeenLastCalledWith("resize");
+    render();
+    expect(invalidate).toHaveBeenCalledTimes(3);
+  } finally {
+    setSceneTime(null);
+    graph.dispose();
+  }
+});
+
+it("keeps borrowed depth across twilight but waits for the new scene pass before limiting haze", () => {
+  const options = { ...view(), noiseReady: true };
+  const { camera, renderer } = options;
+  const continuity = createViewHistory(camera);
+  const budget = governor.createGovernor();
+  const weather = { hidden: false, precipitation: 0, drift() {} };
+  const release = depth.wantLastDepth();
+  vi.spyOn(renderer, "hasInitialized").mockReturnValue(true);
+  vi.spyOn(renderer, "copyTextureToTexture").mockImplementation(() => {});
+  const day = createFrameGraph(options);
+
+  try {
+    createFrameRunner(day, continuity)(weather, budget, delta, false);
+    expect(depth.lastDepth.valid.value).toBe(1);
+    day.dispose();
+    const night = createFrameGraph({ ...options, dark: true });
+
+    if (!night.volume) throw new Error("missing haze pass");
+    const update = vi.spyOn(night.volume, "update");
+    vi.spyOn(night.pipeline, "render").mockImplementation(() => {
+      expect(depth.lastDepth.valid.value).toBe(1);
+    });
+    createFrameRunner(night, continuity)(weather, budget, delta, false);
+    expect(update).toHaveBeenCalledWith(
+      renderer,
+      night.scenePass.getTexture("depth"),
+      0,
+      0
+    );
+    night.dispose();
+  } finally {
+    release();
+  }
+});
+
+it("uses the fallback march on WebGL, retaining depth without perspective AO", () => {
+  const renderer = new WebGPURenderer({ forceWebGL: true });
+  vi.spyOn(renderer, "clearColor").mockImplementation(() => {});
+  vi.spyOn(renderer, "render").mockImplementation(() => {});
+
+  const graph = createFrameGraph({
+    ...view(renderer),
+    camera: new OrthographicCamera(),
+    noiseReady: true,
+    overlaid: true,
+  });
+
+  const submit = vi.spyOn(graph.pipeline, "render");
+
+  const retain = vi.spyOn(depth, "keepLastDepth");
+  const shade = vi.spyOn(ao, "updateAO");
+  const dry = vi.spyOn(wetLens, "dryLens");
+
+  try {
+    expect(graph.history).not.toBeNull();
+    expect(graph.sunMap).toBeNull();
+    expect(graph.volume).toBeNull();
+    expect(graph.scenePass.renderTarget.storeMultisampledColorBuffer).toBe(
+      true
+    );
+
+    createFrameRunner(graph)(
+      { hidden: true, precipitation: 0, drift() {} },
+      governor.createGovernor(),
+      delta,
+      false
+    );
+    expect(dry).toHaveBeenCalledBefore(submit);
+    expect(submit).toHaveBeenCalledBefore(retain);
+    expect(shade).not.toHaveBeenCalled();
+  } finally {
+    graph.dispose();
+  }
+});
+
+it("rests the cloud history and sun map while the scene keeps drawing, then wakes them together", () => {
+  const graph = createFrameGraph({ ...view(), noiseReady: true });
+  const { history, sunMap } = graph;
+
+  if (!history || !sunMap) throw new Error("missing weather passes");
+
+  const run = createFrameRunner(graph);
+  const submit = vi.spyOn(graph.pipeline, "render");
+  const update = vi.spyOn(sunMap, "update");
+  const invalidate = vi.spyOn(sunMap, "invalidate");
+  const budget = governor.createGovernor();
+  const weather = { hidden: false, precipitation: 0, drift() {} };
+  const cirrus = cloudLayers.cirrus.shape.value;
+  const coverage = cirrus.y;
+  const { settle } = skyRest;
+  skyRest.settle = 1;
+  cirrus.y = 0;
+
+  try {
+    run(weather, budget, delta, false);
+    expect(history.resting).toBe(false);
+    run(weather, budget, delta, false);
+    expect(history.resting).toBe(true);
+    expect(skyMarched.value).toBe(0);
+    expect(invalidate).toHaveBeenCalledOnce();
+    expect(update).toHaveBeenCalledOnce();
+    cirrus.y = 0.1;
+    run(weather, budget, delta, false);
+    expect(history.resting).toBe(false);
+    expect(skyMarched.value).toBe(1);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(submit).toHaveBeenCalledTimes(3);
+  } finally {
+    cirrus.y = coverage;
+    skyRest.settle = settle;
+    graph.dispose();
+  }
+});
+
+it("releases a rainy night graph once without retiring borrowed resources or the next overlay", () => {
+  const options = view();
+  const emptyDepth = sceneDepthNode.value;
+  const mesh = new Mesh(undefined, new MeshBasicMaterial());
+  options.scene.add(mesh);
+  const material = vi.spyOn(mesh.material, "dispose");
+  const texture = vi.spyOn(cloudNoise.weather, "dispose");
+
+  const graph = createFrameGraph({
+    ...options,
+    noiseReady: true,
+    raining: true,
+    dark: true,
+    overlaid: true,
+  });
+
+  const { pipeline, scenePass, tv, drops, volume, sunMap, history } = graph;
+
+  if (!drops || !volume || !sunMap || !history)
+    throw new Error("missing weather passes");
+
+  const disposed = [
+    pipeline,
+    scenePass.renderTarget,
+    tv,
+    drops.geometry,
+    drops.material,
+    volume,
+    sunMap,
+    history,
+  ].map((part) => vi.spyOn(part, "dispose"));
+
+  const next = createFrameGraph(options);
+  graph.dispose();
+  graph.dispose();
+
+  for (const dispose of disposed) expect(dispose).toHaveBeenCalledOnce();
+  expect(material).not.toHaveBeenCalled();
+  expect(texture).not.toHaveBeenCalled();
+  expect(sceneDepthNode.value).toBe(next.scenePass.getTexture("depth"));
+  next.dispose();
+  expect(sceneDepthNode.value).toBe(emptyDepth);
+});
+
+it("keeps one governor through noise arrival, showers, twilight and the map", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const created = vi.spyOn(governor, "createGovernor");
+  const retired = vi.spyOn(RenderPipeline.prototype, "dispose");
+  const draw = vi.spyOn(RenderPipeline.prototype, "render");
+  const rain = createRainUniforms();
+  vi.spyOn(WebGPURenderer.prototype, "hasFeature").mockReturnValue(false);
+
+  function frame(
+    noiseReady: boolean,
+    night: number,
+    precipitation: number,
+    hidden = false
+  ) {
+    return (
+      <StrictMode>
+        <FrameRenderer
+          rain={rain}
+          quality={CLOUDS_MOBILE}
+          drift={() => {}}
+          noiseReady={noiseReady}
+          night={night}
+          precipitation={precipitation}
+          hidden={hidden}
+        />
+      </StrictMode>
+    );
+  }
+
+  const root = await ReactThreeTestRenderer.create(frame(false, 0, 0), {
+    gl: createRenderer,
+  });
+
+  const lifetime = created.mock.calls.length;
+  const remounts = retired.mock.calls.length;
+
+  try {
+    expect(lifetime).toBeGreaterThan(0);
+    await root.advanceFrames(1, delta);
+    expect(draw).toHaveBeenCalledOnce();
+    const initial = getSceneDepth();
+    expect(initial).not.toBeNull();
+    await root.update(frame(true, 0, 0));
+    const day = getSceneDepth();
+    expect(day).not.toBe(initial);
+    await root.update(frame(true, 0.1, 0));
+    const dusk = getSceneDepth();
+    expect(dusk).not.toBe(day);
+    await root.update(frame(true, 0.2, 1));
+    const shower = getSceneDepth();
+    expect(shower).not.toBe(dusk);
+    await root.update(frame(true, 0.8, 3));
+    expect(getSceneDepth()).toBe(shower);
+    await root.update(frame(true, 0.8, 3, true));
+    expect(getSceneDepth()).not.toBe(shower);
+    expect(sceneDepthNode.value).toBe(getSceneDepth());
+    await root.advanceFrames(1, delta);
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(created).toHaveBeenCalledTimes(lifetime);
+  } finally {
+    await root.unmount();
+  }
+
+  expect(getSceneDepth()).toBeNull();
+  expect(retired).toHaveBeenCalledTimes(remounts + 5);
+});

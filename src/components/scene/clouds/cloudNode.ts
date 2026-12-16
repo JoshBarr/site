@@ -1,4 +1,4 @@
-import { DataTexture } from "three/webgpu";
+import { DataTexture, type Node } from "three/webgpu";
 import {
   Break,
   Fn,
@@ -27,6 +27,7 @@ import {
   vec4,
 } from "three/tsl";
 import { cloudShadowMap, sunDirection, sunIntensity } from "../environment";
+import { type AirVolume, weatherAir } from "../air/composition";
 import { skyOnCloud, sunThroughDeck } from "../sky/skyModel";
 import { hazeColor, hazeTransmittance, phase } from "../haze";
 import { cloudGlowAtNight, hazeGlowAtNight } from "../skyglow";
@@ -111,6 +112,9 @@ const RAIN_DISTANCE = 25000;
  */
 const RAIN_SHADE = 0.75;
 
+// Even above the boundary layer, distant cloud melts into the horizon.
+const horizon = (at) => float(1).sub(smoothstep(15000, 85000, at).mul(0.8));
+
 /**
  * Light scattered more than once, as octaves (Wrenninge 2013; Hillaire,
  * Frostbite 2016): each sees the sun through DEPTH^i of the optical depth,
@@ -170,11 +174,12 @@ export function createCloudNode({
   offset = float(0),
   sub = null,
   sunMap = null,
+  volume,
 }: {
   depth: any;
-  cameraPosition: any;
-  cameraWorld: any;
-  projectionInverse: any;
+  cameraPosition: Node<"vec3">;
+  cameraWorld: Node<"mat4">;
+  projectionInverse: Node<"mat4">;
   weather: DataTexture;
   low: CloudLayerUniforms;
   mid: CloudLayerUniforms;
@@ -194,12 +199,13 @@ export function createCloudNode({
    * and this (a vec2 uniform of 0s and 1s) is which of the block's pixels the
    * ray goes through this frame. Null marches every pixel.
    */
-  sub?: any;
+  sub?: Node<"vec2"> | null;
   /**
    * The cloud toward the sun worked out ahead (./sunDepth.ts), for all but
    * the first of the march's steps toward it. Null marches them all.
    */
   sunMap?: SunDepth | null;
+  volume: AirVolume | null;
 }) {
   // Whether there's any cloud in each layer at all. Uniforms, so under a
   // clear sky the march, which otherwise steps through both reading the
@@ -218,6 +224,7 @@ export function createCloudNode({
   // layer's shadow on the low: each off for the look before it.
   const skyShaded = !switchedOff("cloudshade");
   const midShadows = !switchedOff("cloudmidshade");
+  const transport = !switchedOff("airtransport");
 
   /**
    * Both layers' density at p, toward the sun from a sample of a march whose
@@ -281,10 +288,10 @@ export function createCloudNode({
   /** Both layers' density at p, of their columns. */
   const densityOf = (p, columns: LayerColumn[]) =>
     layers
-      .map(([layer, style, , lidded], i) =>
+      .map<Node<"float">>(([layer, style, , lidded], i) =>
         columnDensity(p, layer, style, columns[i], lidded)
       )
-      .reduce((sum: any, each) => sum.add(each));
+      .reduce((sum, each) => sum.add(each));
 
   /** How far up a layer p is: 0 at its base, 1 at its top. */
   const heightIn = ({ shape }: CloudLayerUniforms, p) =>
@@ -332,7 +339,8 @@ export function createCloudNode({
 
     const scattered = vec3(0).toVar();
     const transmittance = float(1).toVar();
-    const firstHit = float(-1).toVar();
+    const air = transport && weatherAir(cameraPosition, direction, at, volume);
+    const firstHit = !transport && float(-1).toVar();
     // Distance into the cloud, weighted by how much each step shows.
     const depthSum = float(0).toVar();
 
@@ -469,7 +477,11 @@ export function createCloudNode({
       const weight = float(0).toVar();
 
       /** A sample at `at` along the ray, standing for `length` of it. */
-      const sample = (at, length, columns: LayerColumn[]) => {
+      const sample = (
+        at: Node<"float">,
+        length: Node<"float">,
+        columns: LayerColumn[]
+      ) => {
         const p = cameraPosition.add(direction.mul(at));
 
         // Thin out right around the camera so it never sits in a white wall,
@@ -518,9 +530,14 @@ export function createCloudNode({
           const sigma = d.mul(EXTINCTION);
           const step = exp(sigma.mul(length).negate());
           // Energy-conserving: light scattered over the step, attenuated.
-          const shown = float(1).sub(step).mul(transmittance);
-          weight.addAssign(shown);
-          scattered.addAssign(luminance.mul(shown));
+          const shown = float(1).sub(step).mul(transmittance).toVar();
+
+          const visible = air ? air.contribute(at, shown, horizon(at)) : shown;
+
+          // Haze dims the shared sunlight and the ambient equally. Keep
+          // the geometric coverage for reprojection and the next sample.
+          weight.addAssign(visible);
+          scattered.addAssign(luminance.mul(visible));
           depthSum.addAssign(at.mul(shown));
           transmittance.mulAssign(step);
         });
@@ -578,9 +595,11 @@ export function createCloudNode({
           );
         }
 
-        If(firstHit.lessThan(0), () => {
-          firstHit.assign(first);
-        });
+        if (firstHit) {
+          If(firstHit.lessThan(0), () => {
+            firstHit.assign(first);
+          });
+        }
 
         // Neighbouring rays hit cloud on different subsamples. Do the
         // sun march together after the loop, weighted by the sum of
@@ -602,7 +621,10 @@ export function createCloudNode({
     // Cirrus: a thin textured sheet high above, behind everything else.
     const cirrusHeight = cirrus.shape.x;
     If(
-      sky.and(direction.y.greaterThan(0.01)).and(cirrus.shape.y.greaterThan(0)),
+      sky
+        .and(direction.y.greaterThan(0.01))
+        .and(cirrusHeight.greaterThan(cameraPosition.y))
+        .and(cirrus.shape.y.greaterThan(0)),
       () => {
         const tc = cirrusHeight.sub(cameraPosition.y).div(direction.y);
         const pc = cameraPosition.add(direction.mul(tc));
@@ -634,31 +656,37 @@ export function createCloudNode({
         // Fade toward the horizon, where the sheet is very far away.
         const fadeOut = smoothstep(0.01, 0.15, direction.y);
         const alpha = amount.mul(fadeOut);
-        scattered.addAssign(lum.mul(alpha).mul(transmittance));
+        const shown = alpha.mul(transmittance);
+
+        const visible = air ? air.contribute(tc, shown) : shown;
+
+        scattered.addAssign(lum.mul(visible));
         transmittance.mulAssign(float(1).sub(alpha));
       }
     );
 
-    // Haze between the camera and the clouds.
-    If(firstHit.greaterThan(0), () => {
-      const hit = cameraPosition.add(direction.mul(firstHit));
+    if (air) {
+      scattered.addAssign(air.light());
+    } else if (firstHit) {
+      // ?off=airtransport compares against the old single cloud distance.
+      If(firstHit.greaterThan(0), () => {
+        const hit = cameraPosition.add(direction.mul(firstHit));
 
-      // The boundary-layer haze is thin at cloud height, but distant cloud
-      // still melts into the horizon glow, softening the deck's eye-level edge.
-      const clear = hazeTransmittance(cameraPosition, hit).mul(
-        float(1).sub(smoothstep(15000, 85000, firstHit).mul(0.8))
-      );
+        const clear = hazeTransmittance(cameraPosition, hit).mul(
+          horizon(firstHit)
+        );
 
-      const haze = hazeColor(direction).add(
-        hazeGlowAtNight(cameraPosition, hit)
-      );
+        const haze = hazeColor(direction).add(
+          hazeGlowAtNight(cameraPosition, hit)
+        );
 
-      scattered.assign(
-        scattered
-          .mul(clear)
-          .add(haze.mul(float(1).sub(clear)).mul(float(1).sub(transmittance)))
-      );
-    });
+        scattered.assign(
+          scattered
+            .mul(clear)
+            .add(haze.mul(clear.oneMinus()).mul(transmittance.oneMinus()))
+        );
+      });
+    }
 
     // Rain shafts, from the low cloud's base down to the sea or the ground.
     // Samples bunch toward the camera, where the shafts are big on screen.
@@ -670,41 +698,58 @@ export function createCloudNode({
 
       If(r1.greaterThan(r0), () => {
         const span = r1.sub(r0);
-        const depth = float(0).toVar();
+
+        const shaftAir =
+          transport && weatherAir(cameraPosition, direction, at, volume);
+
+        const rainThrough = float(1).toVar();
+        const rainLight = float(0).toVar();
+        const depth = !transport && float(0).toVar();
+
         Loop(quality.rainSteps, ({ i }) => {
           // t = r0 + span·u², so dt = 2·span·u·du.
           const u = float(i).add(jitter).div(quality.rainSteps);
-
-          const p = cameraPosition.add(
-            direction.mul(r0.add(span.mul(u.mul(u))))
-          );
-
+          const t = r0.add(span.mul(u.mul(u)));
+          const p = cameraPosition.add(direction.mul(t));
           const dt = span.mul(u).mul(2 / quality.rainSteps);
-          // Haze hides far-off rain: count what shows through it.
-          depth.addAssign(
-            rainfall(weather, low, rain, p, dt)
-              .mul(hazeTransmittance(cameraPosition, p))
-              .mul(dt)
-          );
+          const amount = rainfall(weather, low, rain, p, dt).mul(dt);
+
+          if (shaftAir) {
+            // Extinction belongs to the rain. Air changes how much light
+            // reaches us from each drop, independently of that extinction.
+            If(amount.greaterThan(0), () => {
+              const step = exp(amount.mul(rain.extinction).negate());
+              const shown = step.oneMinus().mul(rainThrough);
+              rainLight.addAssign(shaftAir.contribute(t, shown));
+              rainThrough.mulAssign(step);
+            });
+          } else if (depth) {
+            depth.addAssign(amount.mul(hazeTransmittance(cameraPosition, p)));
+          }
         });
-        const through = exp(depth.mul(rain.extinction).negate());
+
+        if (depth) {
+          rainThrough.assign(exp(depth.mul(rain.extinction).negate()));
+          rainLight.assign(rainThrough.oneMinus());
+        }
 
         const light = hazeColor(direction).add(
           hazeGlowAtNight(cameraPosition, cameraPosition.add(direction.mul(r1)))
         );
 
-        const shaft = light.mul(RAIN_SHADE).mul(float(1).sub(through));
+        const body = light.mul(RAIN_SHADE).mul(rainLight);
+        const shaft = shaftAir ? body.add(shaftAir.light()) : body;
 
         // From under the cloud the rain is in front of it; from above,
         // behind.
         const under = cameraPosition.y.lessThan(low.shape.x);
         scattered.assign(
           under.select(
-            shaft.add(scattered.mul(through)),
+            shaft.add(scattered.mul(rainThrough)),
             scattered.add(shaft.mul(transmittance))
           )
         );
-        transmittance.mulAssign(through);
+        transmittance.mulAssign(rainThrough);
       });
     });
 

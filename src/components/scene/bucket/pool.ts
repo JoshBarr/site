@@ -23,7 +23,12 @@ import {
   vec2,
   vec3,
 } from "three/tsl";
-import { skylight, sunDirection, sunIntensity, sunlit } from "../environment";
+import {
+  levelLambert,
+  sunDirection,
+  sunIntensity,
+  sunlit,
+} from "../environment";
 import { hazeColor } from "../haze";
 import { WATER_LEVEL } from "./layout";
 import { MALL_BEARING, POOL, toLocal } from "./site";
@@ -139,12 +144,7 @@ export function createPoolMaterial({
 
   const lit = sunlit;
 
-  const irradiance = sunIntensity
-    .mul(3)
-    .mul(max(sunDirection.y, 0))
-    .mul(lit)
-    .add(skylight)
-    .div(Math.PI);
+  const irradiance = levelLambert;
 
   const floor = vec3(irradiance.mul(FLOOR)).add(
     lights.mul(LAMPS).mul(near.mul(0.8).add(0.2))

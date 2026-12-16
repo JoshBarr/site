@@ -2,6 +2,7 @@ import React, {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,6 +12,7 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { CameraControls, CameraControlsImpl } from "@react-three/drei";
 import {
   Box3,
+  type Camera,
   DirectionalLight,
   PerspectiveCamera,
   Vector3,
@@ -32,8 +34,6 @@ import {
   clearRadius,
   edgeFade,
   hazeColor,
-  hazeDensity,
-  hazeDensityForVisibility,
   hazeHeight,
   hazeTransmittance,
   hazeTransmittanceBetween,
@@ -47,6 +47,7 @@ import { usePacing } from "./pacing";
 import { stagger } from "./stagger";
 import { SceneReveal, type Reveal } from "./SceneReveal";
 import { SceneLoading } from "./SceneLoading";
+import { WorldQuery, useWorldQuery } from "./world/sources";
 import { CompileInBackground } from "./pipelines";
 import { Travelling } from "./time/Travelling";
 import {
@@ -55,7 +56,8 @@ import {
   TERRAIN_DESKTOP,
   TERRAIN_MOBILE,
 } from "./terrain/Terrain";
-import { SunPosition, sunDirection, sunPosition } from "./sun";
+import { applyLighting } from "./lighting/apply";
+import { lightingAt } from "./lighting/snapshot";
 import * as environment from "./environment";
 import { Lakes } from "./lakes/Lakes";
 import { Rivers } from "./rivers/Rivers";
@@ -67,8 +69,8 @@ import type { RadarRates } from "./clouds/rainField";
 import { Quakes } from "./quakes/Quakes";
 import { OceanConditions, openHeight } from "./ocean/spectrum";
 import { seaConditions, useSwell } from "./ocean/swell";
-import { Clouds } from "./clouds/Clouds";
-import { cloudsOver } from "./clouds/layers";
+import { markCameraCut } from "./frame/viewHistory";
+import { SceneFrame } from "./frame/FrameRenderer";
 import { useMeasuredWind } from "./wind/stations";
 import type { SeenClouds } from "./clouds/cloudField";
 import { useSeenClouds } from "./clouds/seenClouds";
@@ -102,7 +104,6 @@ import { Sheep } from "./sheep/Sheep";
 import { CableCar } from "./cablecar/CableCar";
 import { Buses } from "./buses/Buses";
 import { Traffic } from "./traffic/Traffic";
-import { vehicleSky } from "./traffic/vehicleSky";
 import { StreetLights } from "./traffic/StreetLights";
 import { Signs } from "./traffic/signs/Signs";
 import { underground } from "./tunnels/bores";
@@ -112,8 +113,7 @@ import { Tunnels } from "./tunnels/Tunnels";
 import { AirfieldLights } from "./airport/AirfieldLights";
 import { Sky } from "./sky/Sky";
 import { skyAlong } from "./sky/backdrop";
-import { showSky, skyFor, type Sky as SkyModel } from "./sky/skyModel";
-import { moonAt, moonDisc, moonlight } from "./sky/moon";
+import { moonDisc } from "./sky/moon";
 import { sight } from "./sky/orbits";
 import { Telescope } from "./scope/Telescope";
 import { vantage } from "./scope/vantage";
@@ -192,18 +192,8 @@ const startAltitude = (deck: number | null) => ceilingFor(deck, START_ALTITUDE);
  * At night the city lights it from below. The sea has its own (./ocean): it
  * doesn't end there.
  */
-function Atmosphere({
-  rootSize,
-  conditions,
-}: {
-  rootSize: number;
-  conditions: Conditions;
-}) {
+function Atmosphere({ rootSize }: { rootSize: number }) {
   const scene = useThree((state) => state.scene);
-
-  useEffect(() => {
-    hazeDensity.value = hazeDensityForVisibility(conditions.visibility);
-  }, [conditions.visibility]);
 
   useEffect(() => {
     const haze = float(1).sub(hazeTransmittance(cameraPosition, positionWorld));
@@ -724,6 +714,7 @@ function Controls({
     c.setLookAt(x, y, z, orbit.x, orbit.y, orbit.z, false);
 
     if (getSnapshot().cut) {
+      markCameraCut(camera);
       c.setLookAt(to.x, to.y, to.z, target.x, target.y, target.z, false);
       c.setBoundary(boundary);
 
@@ -847,6 +838,7 @@ function Controls({
       const [p, t] = to;
 
       if (!fly || getSnapshot().cut) {
+        markCameraCut(c.camera);
         c.setLookAt(p.x, p.y, p.z, t.x, t.y, t.z, false);
         settle();
 
@@ -1007,6 +999,7 @@ function Controls({
       };
 
       if (getSnapshot().cut) {
+        markCameraCut(c.camera);
         const [p, t] = to;
         c.setLookAt(p.x, p.y, p.z, t.x, t.y, t.z, false);
 
@@ -1039,6 +1032,7 @@ function Controls({
       if (!turning) return;
 
       if (f) land();
+      markCameraCut(c.camera);
       c.setLookAt(p.x, p.y, p.z, t.x, t.y, t.z, false);
     };
 
@@ -1325,6 +1319,7 @@ function Controls({
           underDeck(to, aim, true);
 
           if (getSnapshot().cut) {
+            markCameraCut(c.camera);
             flight.current = null;
             c.setLookAt(to.x, to.y, to.z, aim.x, aim.y, aim.z, false);
 
@@ -1872,24 +1867,6 @@ const SHADOW_EXTENT = 32000;
 const SHADOW_CENTRE: [number, number] = [1745500, 5429000];
 
 /**
- * Night falls through civil twilight, from the sun going behind the hills:
- * sun altitude, degrees. The lights come on one by one through it, and the
- * city's glow in the haze and clouds grows with them.
- */
-const DUSK = [4, -6];
-
-/**
- * 0 by day to 1 at night: how far through lighting-up. Each window and lamp
- * has its own moment in it to switch on.
- */
-function nightFor(altitude: number) {
-  const [start, end] = DUSK;
-  const t = Math.min(Math.max((altitude - start) / (end - start), 0), 1);
-
-  return t * t * (3 - 2 * t);
-}
-
-/**
  * How often the scene's clock moves on, ms. The sun creeps under a tenth of
  * a degree between ticks, and each re-renders its shadow map.
  */
@@ -1922,41 +1899,13 @@ function useSceneTime() {
   return time;
 }
 
-/** The scene's directional light: the sun, or while it's down the moon. */
-interface SceneLight {
-  direction: [number, number, number];
-  /** As the light's intensity: 3 for the full sun. */
-  intensity: number;
-  moon: boolean;
-}
-
-/**
- * The sun at its real position over Wellington, at `time`; while it's down,
- * the moon at its, by its phase, once twilight's over. The sun's as strong
- * as `sky`, the sky model, has it.
- */
-function lightAt(sun: SunPosition, time: Date, sky: SkyModel): SceneLight {
-  if (sun.altitude < 0) {
-    const { body, direction, altitude } = moonAt(time.getTime());
-
-    return {
-      direction,
-      intensity: moonlight(body, altitude, sun.altitude),
-      moon: true,
-    };
-  }
-
-  // As strong as the air it comes through leaves it (./sky/skyModel.ts).
-  return { direction: sunDirection(sun), intensity: sky.sun, moon: false };
-}
-
-/** The sun, or the moon (see lightAt), shining and casting its shadows. */
+/** Aim the directional light and update its shadows when it moves. */
 function Sun({
   index,
-  light: { direction, intensity, moon },
+  direction,
 }: {
   index: TileIndex;
-  light: SceneLight;
+  direction: [number, number, number];
 }) {
   const light = useRef<DirectionalLight>(environment.sunLight);
 
@@ -1966,21 +1915,12 @@ function Sun({
     return new Vector3(x, 0, z);
   }, [index]);
 
-  // The light's the sun above the clouds: under a deck it barely gets
-  // through and the light goes flat, which is the clouds' shadow, deck and
-  // all (./cloudLight.ts).
-  useEffect(() => {
-    environment.sunDirection.value.set(...direction);
-    environment.sunIntensity.value = intensity / 3;
-    environment.moonlit.value = moon ? 1 : 0;
-  }, [direction, intensity, moon]);
-
   // The sun moves as the scene's clock runs; its shadows follow, on the
   // frame that's their turn (./stagger.ts): the near and mid maps want
   // rendering for the same move.
   const stale = useRef(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     stale.current = true;
   }, [direction]);
 
@@ -2032,7 +1972,6 @@ function Sun({
       object={environment.sunLight}
       name="sun"
       position={[sunX, sunY, sunZ]}
-      intensity={intensity}
     />
   );
 }
@@ -2140,7 +2079,7 @@ export function Scene({
   useEffect(() => {
     if (wind) setWindShown(true);
   }, [wind]);
-  const sun = useMemo(() => sunPosition(time), [time]);
+
   // The open sea as the wave buoy has it, over the wind's guess at it.
   const swell = useSwell();
 
@@ -2149,53 +2088,17 @@ export function Scene({
     [conditions.wind, swell]
   );
 
-  // The day's light from the sky model, and under the cloud what it leaves
-  // of that (./cloudLight.ts).
-  const clouds = useMemo(() => cloudsOver(conditions), [conditions]);
-
-  const sky = useMemo(
-    () =>
-      skyFor(
-        sun.altitude,
-        hazeDensityForVisibility(conditions.visibility),
-        hazeHeight.value,
-        clouds
-      ),
-    [sun.altitude, conditions.visibility, clouds]
+  const lighting = useMemo(
+    () => lightingAt(time, conditions, hazeHeight.value),
+    [time, conditions]
   );
 
-  const light = useMemo(() => lightAt(sun, time, sky), [sun, time, sky]);
-
-  const lights = nightFor(sun.altitude);
+  const { sun, night: lights } = lighting;
   const deck = conditions.cloudCover > 0 ? lowCloudBase(conditions) : null;
 
-  const skylight = environment.skylightFor(
-    conditions.cloudCover,
-    1 - lights,
-    sky.under
-  );
-
-  useEffect(() => {
-    environment.skylight.value = skylight;
-  }, [skylight]);
-
-  useEffect(() => {
-    showSky(
-      sky,
-      sunDirection(sun),
-      lights,
-      light.moon ? light.intensity : 0,
-      conditions.cloudCover
-    );
-    vehicleSky.update(sky, sun, lights, conditions.cloudCover);
-  }, [sky, sun, lights, light, conditions.cloudCover]);
-
-  useEffect(() => {
-    environment.skyBrightness.value = environment.skyBrightnessFor(
-      lights,
-      light.moon ? light.intensity : 0
-    );
-  }, [lights, light]);
+  useLayoutEffect(() => {
+    applyLighting(lighting);
+  }, [lighting]);
 
   useTide();
   usePacing();
@@ -2229,6 +2132,9 @@ export function Scene({
   const shown = useLayers();
   const plants = useMemo(() => new VegetationLayer(), []);
   const vegetation = shown("vegetation") ? plants : null;
+  const world = useWorldQuery(index, plants);
+  const reflection = useRef<Camera | null>(null);
+  const buildingViews = !switchedOff("buildingviews");
 
   // Both tree crowns and low vegetation use this wind, even if one
   // layer has been switched off for inspection.
@@ -2268,11 +2174,11 @@ export function Scene({
       );
   });
 
-  return (
+  const layers = (
     <TerrainHorizonContext.Provider value={horizon}>
-      <primitive object={environment.skyDome} intensity={skylight} />
-      <Atmosphere rootSize={index.manifest.rootSize} conditions={conditions} />
-      <Sun index={index} light={light} />
+      <primitive object={environment.skyDome} />
+      <Atmosphere rootSize={index.manifest.rootSize} />
+      <Sun index={index} direction={lighting.light.direction} />
       {shown("sky") && (
         <Sky time={time} sunAltitude={sun.altitude} night={lights} />
       )}
@@ -2288,6 +2194,11 @@ export function Scene({
       {shown("ocean") && (
         <Suspense fallback={null}>
           <Ocean
+            reflection={
+              buildingViews && !mobile && shown("buildings")
+                ? reflection
+                : undefined
+            }
             conditions={sea}
             index={index}
             quality={mobile ? OCEAN_MOBILE : OCEAN_DESKTOP}
@@ -2308,10 +2219,13 @@ export function Scene({
       {shown("events") && <Events index={index} />}
       {shown("buildings") && (
         <Buildings
+          views={buildingViews}
+          reflection={reflection}
+          shadows={shown("landmarks")}
           terrain={index}
           quality={mobile ? BUILDINGS_MOBILE : BUILDINGS_DESKTOP}
           lights={lights}
-          preloadLights={sun.altitude < DUSK[0] + 1}
+          preloadLights={lighting.preloadLights}
           occupancy={windowsLitAt(time)}
         />
       )}
@@ -2380,7 +2294,7 @@ export function Scene({
           farLand={farLand}
         />
       )}
-      <Clouds
+      <SceneFrame
         conditions={conditions}
         gauges={placed}
         radar={radar}
@@ -2397,6 +2311,12 @@ export function Scene({
         deck={deck}
       />
     </TerrainHorizonContext.Provider>
+  );
+
+  return world ? (
+    <WorldQuery.Provider value={world}>{layers}</WorldQuery.Provider>
+  ) : (
+    layers
   );
 }
 
@@ -2477,7 +2397,7 @@ export const WellingtonScene: React.FC<{
   const conditions = useMemo(() => {
     const now = { ...forecast, wind: blowing };
 
-    // The airport's observed layers too, or Clouds builds its decks from them.
+    // Clear the airport observations too, or they will still define the decks.
     return clouds
       ? now
       : { ...now, cloudCover: 0, precipitation: 0, layers: null };

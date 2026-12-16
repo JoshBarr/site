@@ -1,4 +1,5 @@
 import { PerspectiveCamera, Vector3 } from "three/webgpu";
+import { markCameraCut } from "../frame/viewHistory";
 import { RUNWAY } from "../airport/airfield";
 import { arcUnder } from "../underDeck";
 import { Category, getSnapshot, next, subject } from "./store";
@@ -395,7 +396,14 @@ export class FollowRig {
     // Flying in from where the camera was, over the top, unless cutting.
     const out = this.shot;
 
-    if (!cut && this.flight < this.duration) {
+    // The subject may only become available several frames after a pick.
+    // Commit the cut once, when the camera actually lands on it.
+    if (cut && this.flight < this.duration) {
+      markCameraCut(camera);
+      this.flight = this.duration;
+    }
+
+    if (this.flight < this.duration) {
       this.flight += delta;
       const u = Math.min(this.flight / this.duration, 1);
       const s = smootherstep(u);

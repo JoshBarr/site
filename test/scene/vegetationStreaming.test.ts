@@ -31,6 +31,57 @@ it("keeps CPU tree views on the current instance buffer through appends, moves a
   expect(b.data.buffer).toBe(initial.buffer);
 });
 
+it("scales shrub detail by height, caps mesh reach and defers hiding to chunks", () => {
+  const pool = new PooledShrubs(
+    false,
+    readFileSync("public/trees/shrubs/atlas.bin")
+  );
+
+  const eye = new Vector3();
+
+  const plant = {
+    x: 22.5,
+    y: 0,
+    z: 0,
+    kind: 0,
+    width: 3,
+    height: 1,
+    turn: 0.5,
+    tone: 0.8,
+  };
+
+  const plants = [
+    plant,
+    { ...plant, height: 2 },
+    { ...plant, height: 3, x: 45 },
+    { ...plant, x: 1_200 },
+  ];
+
+  pool.draw(plants, plants.length, eye, 0.002, false);
+  pool.end();
+  const [mesh, card, shadow] = pool.object.children[0].children;
+
+  if (!(mesh instanceof InstancedMesh && card instanceof Mesh))
+    throw Error("missing passes");
+  expect(mesh.count).toBe(1);
+  expect(mesh.instanceMatrix.array[5]).toBe(2);
+  expect(mesh.instanceMatrix.count).toBe(25 ** 2);
+  expect(mesh.castShadow).toBe(false);
+  expect(shadow.visible).toBe(false);
+  expect(card.geometry.instanceCount).toBe(3);
+  const sites = card.geometry.getAttribute("site");
+  expect(sites.getX(0)).toBe(22.5);
+  expect(sites.getX(1)).toBe(45);
+  expect(sites.getX(2)).toBe(1_200);
+
+  // At mesh reach the fast path doesn't inspect individual distances.
+  pool.draw(plants, plants.length, eye, 0.002, false, 45);
+  pool.end();
+  expect(mesh.count).toBe(0);
+  expect(card.geometry.instanceCount).toBe(4);
+  pool.dispose();
+});
+
 it("switches shrubs to cards at the same site and keeps a shared shadow prefix", () => {
   const pool = new PooledShrubs(
     true,

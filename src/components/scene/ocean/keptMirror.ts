@@ -20,6 +20,7 @@ import {
   Vector2,
   Vector3,
   Vector4,
+  WebGPUCoordinateSystem,
 } from "three/webgpu";
 import {
   Break,
@@ -49,6 +50,7 @@ import {
 } from "../environment";
 import { switchedOff } from "../stats";
 import { stagger } from "../stagger";
+import { watchView } from "../frame/viewHistory";
 import { createStillView } from "../stillView";
 
 /**
@@ -128,7 +130,7 @@ const MIRROR_HELD = switchedOff("stillmirror") ? 1 : 4;
 const MIRROR_TURN = 2;
 
 /** Why the kept picture's drawn again without waiting its turn. */
-const URGENT = new Set(["size", "lens"]);
+const URGENT = new Set(["size", "lens", "cut", "seek"]);
 
 /** Steps toward what each ray meets: two find it where the depth's smooth. */
 const STEPS = 3;
@@ -172,7 +174,13 @@ const EDGES = [
  * each side, and nothing below the water: three's reflector's own camera
  * (ReflectorNode.updateBefore), widened.
  */
-function place(eye: Camera, camera: Camera, level: number, wide: number) {
+export function placeMirror(
+  eye: Camera,
+  camera: Camera,
+  level: number,
+  wide: number
+) {
+  eye.coordinateSystem = camera.coordinateSystem;
   camera.getWorldPosition(position);
   camera.getWorldQuaternion(turn);
   forward.set(0, 0, -1).applyQuaternion(turn).add(position);
@@ -209,7 +217,8 @@ function place(eye: Camera, camera: Camera, level: number, wide: number) {
 
   e[2] = clip.x;
   e[6] = clip.y;
-  e[10] = clip.z;
+  e[10] =
+    camera.coordinateSystem === WebGPUCoordinateSystem ? clip.z : clip.z + 1;
   e[14] = clip.w;
 
   eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
@@ -418,6 +427,7 @@ export function keepMirror(
 
   const draw = node.updateBefore.bind(node);
   const still = createStillView(camera, MIRROR_HELD, MIRROR_TURN);
+  const view = watchView(camera);
 
   node.updateBefore = (frame) => {
     const { renderer, scene, camera: main, object, material: drawing } = frame;
@@ -439,11 +449,12 @@ export function keepMirror(
 
     const wanted = held
       ? null
-      : now - then.at >= MIRROR_KEEP
-        ? "age"
-        : frames - then.frame >= WAIT
-          ? outgrown(main, width, height)
-          : null;
+      : (view.change() ??
+        (now - then.at >= MIRROR_KEEP
+          ? "age"
+          : frames - then.frame >= WAIT
+            ? outgrown(main, width, height)
+            : null));
 
     // Drawn when it's its turn among the frame's occasional work
     // (../stagger.ts), a frame on at the soonest: the picture's wider than
@@ -457,7 +468,7 @@ export function keepMirror(
       tally.why[why] = (tally.why[why] ?? 0) + 1;
 
       picture.setSize(width, height);
-      place(eye, main, seaLevel.value, MIRROR_WIDE);
+      placeMirror(eye, main, seaLevel.value, MIRROR_WIDE);
       into.value.multiplyMatrices(eye.projectionMatrix, eye.matrixWorldInverse);
       outOf.value.copy(into.value).invert();
 
@@ -489,6 +500,7 @@ export function keepMirror(
       scene.backgroundNode = null;
 
       renderer.render(scene, eye);
+      view.accept();
 
       scene.backgroundNode = sky;
       renderer.setClearColor(colour, alpha);

@@ -173,11 +173,11 @@ wants trees && run shrubs "$PY" -I scripts/trees/build_shrubs.py
 wants trees && run species "$PY" -I scripts/trees/build_species.py
 wants trees && run tree-pages npx jiti scripts/trees/pack.ts
 wants impostors && run impostors npx jiti scripts/trees/bake_atlas.ts
-wants impostors && run shrub-impostors npx jiti scripts/trees/bake_shrubs.ts
+wants impostors && run shrub-impostors npx jiti scripts/assets/bake.ts plants
 wants impostors && run cards npx jiti scripts/trees/fitCards.ts
 wants aircraft && run aircraft npx jiti scripts/flights/liveries.ts
 wants ships && run liveries npx jiti scripts/vessels/liveries.ts
-wants ships && run ships npx jiti scripts/vessels/bake.ts
+wants ships && run ships npx jiti scripts/assets/bake.ts ships
 wants clouds && run clouds npx jiti scripts/clouds/bake_noise.ts
 wants landcover && run landcover "$PY" -I scripts/terrain/build_tiles.py landcover
 wants farland && run farland "$PY" -I scripts/farland/build_farland.py

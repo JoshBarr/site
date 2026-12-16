@@ -8,11 +8,13 @@ import {
   Matrix4,
   Vector3,
   DoubleSide,
+  MeshLambertNodeMaterial,
   MeshStandardNodeMaterial,
   Group,
 } from "three/webgpu";
 import {
   attribute,
+  normalViewGeometry,
   texture,
   varying,
   positionGeometry,
@@ -24,6 +26,7 @@ import { send } from "../upload";
 import { random } from "../random";
 import { cardMaterial, plantCards } from "./cards";
 import type { PlantSite, Species } from "./planting";
+import { writeCardPose, writeMeshPose } from "./pose";
 import { bend, MAX_WIND } from "./wind";
 
 interface Planting {
@@ -58,9 +61,8 @@ function patches({ ground, sites, species, lift = 0 }: Planting) {
     else cells.set(key, [i]);
   });
 
-  const matrix = new Matrix4(),
-    color = new Color(),
-    scale = new Vector3();
+  const position = new Vector3();
+  const pose = { x: 0, y: 0, z: 0, width: 0, height: 0, turn: 0, tone: 0 };
 
   return Array.from(cells.values(), (indices) => {
     const matrices = new Float32Array(16 * indices.length);
@@ -68,24 +70,23 @@ function patches({ ground, sites, species, lift = 0 }: Planting) {
     const plants = new Float32Array(4 * indices.length);
     const shapes = new Float32Array(4 * indices.length);
     const bounds = new Sphere();
-    const position = new Vector3();
     let extent = 0;
     indices.forEach((i, j) => {
       const [x, z, h] = sites[i];
-      position.set(x, ground(x, z) + lift, z);
-      bounds.expandByPoint(position);
-      const size = 0.95 + random(i + 308) * 0.55;
-      extent = Math.max(extent, size * Math.hypot(species.radius, h * top));
-      const turn = random(i) * Math.PI * 2;
-      matrix.makeRotationY(turn);
-      matrix.scale(scale.set(size, h * size, size));
-      matrix.setPosition(position);
-      matrix.toArray(matrices, 16 * j);
-      color.setScalar(0.45 + random(2 * i) * 0.63).toArray(colours, 3 * j);
-      position.toArray(plants, j * 4);
-      plants[j * 4 + 3] = size;
-      // Tree cards rotate in the x,z plane, opposite to makeRotationY.
-      shapes.set([h * size, Math.cos(turn), -Math.sin(turn), color.r], j * 4);
+      pose.x = x;
+      pose.y = ground(x, z) + lift;
+      pose.z = z;
+      pose.width = 0.95 + random(i + 308) * 0.55;
+      pose.height = h * pose.width;
+      pose.turn = random(i) * Math.PI * 2;
+      pose.tone = 0.45 + random(2 * i) * 0.63;
+      bounds.expandByPoint(position.set(x, pose.y, z));
+      extent = Math.max(
+        extent,
+        pose.width * Math.hypot(species.radius, h * top)
+      );
+      writeMeshPose(pose, j, matrices, colours);
+      writeCardPose(pose, j, plants, shapes);
     });
     bounds.radius += extent + species.sway * MAX_WIND * Math.SQRT2;
 
@@ -109,6 +110,7 @@ function batch(
     retained = 0;
 
   return {
+    previous,
     add(patch: Patch) {
       if (count === retained && previous[index] === patch) {
         retained += patch.count;
@@ -130,14 +132,19 @@ function batch(
   };
 }
 
-export function createModel(species: Species, baked: Uint8Array) {
+export function createPlantMesh(species: Species) {
   const geometry = species.geometry();
 
-  const material = new MeshStandardNodeMaterial({
-    vertexColors: true,
-    side: DoubleSide,
-    roughness: 0.93,
-  });
+  const material = species.thinBlades
+    ? new MeshLambertNodeMaterial()
+    : new MeshStandardNodeMaterial({ roughness: 0.93 });
+
+  material.vertexColors = true;
+  material.side = DoubleSide;
+
+  // The atlas shades both sides of a thin blade with the same normal.
+  // Keep Three's instance transform and skip its camera-facing reversal.
+  if (species.thinBlades) material.normalNode = normalViewGeometry;
 
   material.positionNode = bend(positionLocal, positionGeometry.y, species);
 
@@ -150,6 +157,11 @@ export function createModel(species: Species, baked: Uint8Array) {
     material.maskShadowNode = picture.g.greaterThan(0.3);
   }
 
+  return { geometry, material };
+}
+
+export function createModel(species: Species, baked: Uint8Array) {
+  const { geometry, material } = createPlantMesh(species);
   const cards = cardMaterial(species, baked);
 
   return {
@@ -214,11 +226,15 @@ function createPlanting(plan: Planting, model: ReturnType<typeof createModel>) {
 
   return {
     group,
+    cells,
+    species,
+    meshes: near.previous,
+    cards: mid.previous,
     update(view: Frustum, eye: Vector3, pixelAngle: number) {
       // Keep the previous instance buffers while the whole area is hidden.
       if (
         !view.intersectsSphere(bounds) ||
-        bounds.distanceToPoint(eye) * pixelAngle >= species.cardPixel
+        species.lod.select(bounds.distanceToPoint(eye), pixelAngle) === "hidden"
       ) {
         group.visible = false;
 
@@ -228,11 +244,10 @@ function createPlanting(plan: Planting, model: ReturnType<typeof createModel>) {
       for (const cell of cells) {
         if (!view.intersectsSphere(cell.bounds)) continue;
         const distance = eye.distanceTo(cell.bounds.center);
-        const metres = distance * pixelAngle;
+        const level = species.lod.select(distance, pixelAngle);
 
-        if (metres < species.meshPixel && distance < species.meshDistance)
-          near.add(cell);
-        else if (metres < species.cardPixel) mid.add(cell);
+        if (level === "mesh") near.add(cell);
+        else if (level === "card") mid.add(cell);
       }
 
       near.finish();
@@ -257,6 +272,11 @@ export class VegetationLayer {
 
   constructor() {
     this.group.name = "Vegetation";
+  }
+
+  /** Patches retained in the batches are authoritative only while visible. */
+  inspect() {
+    return this.areas.values();
   }
 
   plant(plan: Planting, baked: Uint8Array) {

@@ -2,6 +2,14 @@
 
 > Website
 
+## Rendering the Wellington scene
+
+The [renderer design and migration notes](docs/renderer-v2/README.md) describe how to declare mesh and impostor levels, where frame passes run, how daylight is calibrated, and how to check changes against fixed views.
+
+The scene and model browser use directional skylight by default. Use `/scene?off=directionalsky` to compare the old hemisphere at the same time and weather.
+
+Open `/models` in development to compare adjacent levels of detail at the same size and light. Use `npm run bake:impostors -- --list` to see the supported plant sheets and ship designs. Run `npm run bake:impostors -- --check wetland kaitaki` to reproduce both atlas formats and compare them with the published files. See [asset authoring](docs/renderer-v2/assets.md) for the full workflow.
+
 ## Rebuilding the scene's assets
 
 `npm run build:assets` rebuilds everything the Wellington scene is generated from (terrain tiles, trees, land cover, buildings, airport, bus routes, landmarks, port, roads, rail), in dependency order. Pass step names to rebuild only those, e.g. `npm run build:assets -- buses trains`; [scripts/build_assets.sh](scripts/build_assets.sh) lists them. The Python steps set up `.venv-terrain` on first run, and downloads are cached in `.cache/`.

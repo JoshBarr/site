@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { WorldQuery } from "../world/sources";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   AdditiveBlending,
@@ -698,6 +699,7 @@ function Vehicles({
   const fleet = useMemo(() => createFleet(limit + 1500), [limit]);
   const park = useMemo(() => waterfrontParking(index, cache), [index, cache]);
   const streets = useStreets(manifest, merges);
+  const world = useContext(WorldQuery);
 
   const override = useMemo(overrideFromUrl, []);
   // The time of day, to the quarter hour: how busy it should be.
@@ -808,6 +810,14 @@ function Vehicles({
       );
     });
     count = park(fleet, count);
+
+    if (world)
+      world.traffic = {
+        streets,
+        places: fleet.place.array,
+        first: highwaysCount,
+        end: count,
+      };
     drawnAssets.Cars = count;
     fleet.tunnel.fill(0, highwaysCount, count);
     const hasProbe = uploadFleet(fleet, count);

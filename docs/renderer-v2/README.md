@@ -1,0 +1,72 @@
+# Wellington renderer, second generation
+
+Design baseline `f4c61d12`, 17 December 2026. The goal is to let a new asset or effect reuse the work already invested in Wellington while keeping the moving image and the current WebGPU and WebGL paths intact.
+
+## Decisions
+
+1. The world owns identity, placement and simulation. An asset describes the ways to draw that identity. Each view selects an available representation. A camera cut must never reseed a forest, move a wheel contact or retire a ferry's trail.
+2. The frame has one owner. React mounts the world. A small explicit schedule drives existing Three passes. Keep the forward render and let TSL fuse expressions within a pass. An edge in the design diagram does not imply an extra texture or a new GPU submission.
+3. Lighting describes the world at one time and weather sample. The camera owns view-dependent exposure, focus and display. Preserve the calibrated daylight scale until every consumer can change units together.
+4. Share decisions and data formats where they agree. Preserve the specialised loops that exploit the shape of each population. No JavaScript object per surveyed tree, universal material, unconditional depth prepass or new full-size buffer.
+5. Keep a working vertical slice at each step. Move code and verify parity before changing the image. If an experiment fails, keep the useful interface and remove its unhelpful implementation.
+
+```text
+survey + generated models ──► asset definitions + data pages
+                                       │
+clock + observations ──► lighting      │       simulation + controls
+                            │          │               │
+                            │      instances ◄─────────┘
+                            │          │
+                            │      view selection ──► camera / shadow / mirror lists
+                            ▼                          │
+                       forward shading ◄───────────────┘
+                            │
+                  surface + air + transparency
+                            │
+                     optics → display
+```
+
+## Reading order
+
+- [Asset representations](assets.md) covers authoring, LOD selection, baking, instancing and the model browser.
+- [Frame graph](frame.md) defines ordering, resource ownership, invalidation and the boundary with Three.
+- [Lighting](lighting.md) describes scene units, the sky, cloud transfer and directionality.
+- [Atmosphere and camera](composition.md) traces the image from forward haze through weather, optics and output.
+- [World data](world.md) covers compilation, visibility, shadows and reflections.
+- [Migration and verification](migration.md) records which pieces are implemented, how to review them, and which changes remain experimental.
+
+## First implementation agreement
+
+Start with independent changes against the same scene. Keep the capture set, shaders, generated survey data and default picture stable.
+
+| Area     | First working slice                                                                                                                                                       | Must remain invariant                                                                                                                                                            |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Assets   | Compile one typed sequence of representations per family. Use it in grass, shrubs, ships and aircraft. Share the pose convention between plant meshes and cards.          | Equality at cutoffs, bed culling, shrub height scaling and no individual shrub hide cutoff. Preserve shadow prefixes, unchanged uploads, baked bytes and resident hull fallback. |
+| Frame    | Extract scene construction and frame execution from the cloud component. Make render, depth retention and AO a single ordered operation.                                  | Same R3F priority, precompile behaviour, preview canvas, map, rain, clear sky, night, reveal and fallback branches.                                                              |
+| Lighting | Compute the physical daylight inputs, calibrated daylight response and selected scene light in testable functions. Publish one coherent result to the existing consumers. | Same twilight thresholds, solar and lunar directions, hemisphere intensity, under-cloud values, reflected sky and final stop-down.                                               |
+
+The renderer consumes lighting through the existing published nodes during this stage. Keep the `meterSky` and `stopDown` imports stable. The scene and cloud preview now both mount [SceneFrame](../../src/components/scene/frame/FrameRenderer.tsx). Pass-specific LOD decisions stay out of the global lighting calculation.
+
+## Second implementation
+
+- [Asset authoring](assets.md#authoring-and-baking) now connects two offline bakers to the runtime declarations. The development model browser shows the requested and drawn representations side by side with their neighbours.
+- [View history](frame.md#temporal-correctness) follows the camera and clock. A discontinuity now reaches the cloud resolve, depth readers, haze and the mirror. The canvas can keep a compatible history through normal motion.
+- [Directional diffuse light](lighting.md#directional-diffuse-light) is now the default in Wellington and the model browser. The wetland mesh and its rebaked card share a lighting normal on both sides of each blade.
+
+## Third implementation
+
+- [Overlapping tree levels](assets.md#overlapping-tree-levels) now supply both the CPU draw ranges and shader coverage rules. Inspect kānuka in `/models` with desktop or mobile distances. Projected-size selectors also support opt-in hysteresis for persistent subjects.
+- [Reference rays](composition.md#reference-rays) model the light added and transmitted through overlapping media. The `?air=` views check the forward fog and two overlapping layers on a known surface.
+- [World visibility](world.md) compares selections for a cell at Waitangi Park. With `?worldQuery`, inspect `window.__worldQuery()` after the scene has settled. The candidate only records what it would request and draw.
+
+## Atmospheric composition
+
+[Weather over a fogged image](composition.md#weather-over-a-fogged-image) is now the default. Cloud, cirrus and rain samples each account for the air in front of them. WebGPU shares the existing haze volume between weather and the scene. Use `?off=airtransport` to compare the previous march.
+
+## Building visibility
+
+[Building selection and residency](world.md#building-selection-and-residency) now uses independent draw sets for the main camera, sea reflection and two shadow views. One cache services their combined demand. Use `?off=buildingviews` to compare with the original camera-driven selection.
+
+## What would justify more machinery?
+
+A second use must demonstrate an actual common decision before extending a shared interface. A new temporal cache must name the artifact it prevents, its invalidation rule, its fallback and its memory owner. A new image pass must state what information cannot be obtained from the existing passes. Every replacement should be removable independently until its visual and runtime cost is understood.

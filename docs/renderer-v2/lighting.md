@@ -1,0 +1,78 @@
+# Light at one moment in Wellington
+
+[Design index](README.md) · [Atmosphere and camera](composition.md)
+
+## Three quantities to keep separate
+
+1. The [atmosphere](../../src/components/scene/sky/atmosphere.ts) gives a directional sky and a direct beam in shares of sunlight above the atmosphere. It has no knowledge of the viewer.
+2. [Calibrated daylight](../../src/components/scene/lighting/daylight.ts) preserves the scale on which the city, materials, water, clouds and night lights were authored. This includes a common response to diminishing light. Every view sees that same scale.
+3. The camera adapts to the brightness ahead. [meterSky](../../src/components/scene/sky/skyModel.ts) updates a separate multiplier for presentation. A camera turning into glare cannot change an object's lighting, a reflection texture, or the contents of a cloud history.
+
+The first implementation separates these calculations while preserving the picture. The working units are relative. A physical description in lux would also require recalibration of every emitter, reflection, bloom threshold and output curve.
+
+## Where to change things
+
+| Work                                                                      | Owner                                                                                    | Frequency                                                  |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Solar and lunar positions, air, deck transfer, twilight and active source | [lightingAt](../../src/components/scene/lighting/snapshot.ts)                            | On clock, seek or conditions change in the scene           |
+| Current Three lights and TSL inputs, half-float sky table and vehicle sky | [applyLighting](../../src/components/scene/lighting/apply.ts)                            | When a new snapshot commits                                |
+| Aim, bounds and invalidation of the directional shadows                   | [Sun](../../src/components/scene/WellingtonScene.tsx) and the shadow caches              | On light and caster changes, refreshed by their schedulers |
+| Local beam visibility                                                     | [environment](../../src/components/scene/environment.ts), cloud and geometry shadow maps | Spatial lookup in the material                             |
+| View metering and display                                                 | [frame runner](../../src/components/scene/frame/runFrame.ts) and the final shader        | Per view, per frame                                        |
+
+The snapshot is a value. Evaluating it must never change the live light, reflected sky or camera adaptation. Publication writes shared bindings in a layout effect. Existing previews can still call `skyFor` and `showSky` directly. The current uniforms and meter remain module-scoped. Running two independently lit canvases together will require allocating bindings and metering state per renderer.
+
+## Accounting for daylight
+
+Use the sun's altitude in degrees at the API boundary. For altitude `a` converted to radians, let `S` be clear direct irradiance perpendicular to the ray and `D` the clear diffuse irradiance on level ground. The direct contribution to level ground is `B = S × max(sin(a), 0)`. Begin with open fraction `g = 1`. Visit cloud decks highest first. For cover `c` and diffuse transmission `p` use the previous value of `g` in both equations.
+
+```text
+D' = (1 − c) × D + c × p × (D + g × B)
+g' = (1 − c) × g
+E  = g_final × B + D_final
+```
+
+This is the mean illumination used for calibration. Under a particular gap a surface can still see the full direct beam. Multiplying the directional light by the mean gap fraction and then looking up the local shadow would count cloud cover twice.
+
+The reference sky uses 60° sun, haze density `3.912 / 30000` and 900 m haze height. Keep this historical calibration distinct from the runtime visibility conversion `log(20) / max(visibility, 200)`. With reference direct strength `S₀` and level illumination `E₀`, use
+
+```text
+gain  = min((E₀ / max(E, 1e−9))^0.8, 400)
+scale = (3 / S₀) × gain
+```
+
+The reference sky's direct light is 3 and its level direct contribution is approximately 2.598. The legacy field `Sky.beam` is a **fraction**. `Sky.level` is scaled direct light on level ground **before** local shadows. `Sky.under` is scaled **diffuse** light below the decks. Preserve these distinctions in call sites. The shader's normalized `sunIntensity` is directional intensity divided by 3.
+
+The active source switches to the moon below 0°. The scattering table stays oriented to the sun. The city lights transition smoothly from +4° to −6°, with preloading one degree before the start. Artificial light and lunar light have their own calibrated night response. Preserve the hemisphere's 0.35 ground bounce.
+
+## Material agreement
+
+The sea, lakes and pool now use one `levelLambert` expression for a level, white, diffuse surface. In the same scene units it evaluates
+
+```text
+(directionalIntensity × max(towardsLight.y, 0) × sunlit + skylight) / π
+```
+
+`sunlit` already includes local cloud and geometric visibility. Reflection, specular, foam, absorption and depth still belong to the individual water surfaces. Keep visibility for the reflected sky separate from visibility of the direct highlight. Albedo, normals and coverage stored in an impostor should be lit with the same incident illumination as its corresponding geometry.
+
+## Directional diffuse light
+
+Wellington and [the model browser](../../src/components/scene/lighting/PreviewLights.tsx) default to a Three `LightProbe`. The scene updates its nine coefficients when the lighting snapshot commits. They already include the calibrated intensity. The probe stays mounted through clock changes and is shared with the water and pool reflection layers. The sun or moon still supplies a separate direct beam. In the scene the cloud shadow map occludes it locally. The preview blocks it under a closed deck.
+
+Meshes and relightable cards evaluate the probe at their respective world normals. Buildings keep their existing ambient occlusion. The flat water calculation uses the matching upward value. Distant land beyond the terrain tiles keeps its approximate haze-weighted sky fill. For comparison, reload the same scene with `?off=directionalsky` or select **Hemisphere** in `/models`. The browser also retains **Studio**.
+
+[The reference integral](../../src/components/scene/lighting/diffuse.ts) mirrors the scattering table about the solar bearing, counting the two shared edge columns once. It integrates in bearing and sine of elevation, using the table's nonuniform elevations. The direct disk stays out. The clear fraction is normalised to the existing level diffuse scale. Cloud and night fill are uniform. Ground bounce stays at 0.35 of the upward value.
+
+Project the radiance in world space and let Three apply the clamped-cosine factors once. The linear vertical term pins the roof-to-underside difference. A vertical second-order correction fixes the common pole error while retaining the spherical mean. The first-order comparison limits horizontal contrast to keep its darkest direction nonnegative.
+
+[The reference tests](../../test/scene/diffuse.test.tsx) sample 1,024 normals over the entire sphere. RMS error is relative to upward diffuse irradiance. The comparison measures the angular fit to this sky model and excludes the direct beam, albedo and display transform.
+
+| Preview preset    | Hemisphere | First order | Nine coefficients |
+| ----------------- | ---------: | ----------: | ----------------: |
+| Noon              |     10.13% |       5.47% |             0.97% |
+| Low sun, about 8° |     51.43% |      37.32% |             3.31% |
+| Overcast          |         0% |          0% |                0% |
+
+To review, choose **Wetland grass**, **Mesh**, **Compare** and **Façade** in `/models`. Select **Low sun**, rotate the sun to 120° and switch between **Hemisphere** and **Directional**. Observe the perpendicular walls and roof on both sides. Repeat with **Overcast**. For the plant check **Actual size** near the mesh threshold as well. The test of a single tilted baked normal isolates the probe from the separate effects of filtering, coverage and two-sided blade shading.
+
+Keep the existing sky texture for the background, reflections and the bright forward lobe in haze. A low-order fit describes diffuse incidence only. A previous terrain-only visibility bake cost substantial data for little visible benefit. Test directionality on representative buildings and crowns before adding any new world textures.

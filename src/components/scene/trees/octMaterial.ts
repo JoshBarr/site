@@ -20,6 +20,7 @@ import {
   Vector4,
 } from "three/webgpu";
 import {
+  Fn,
   abs,
   attribute,
   clamp,
@@ -31,7 +32,6 @@ import {
   hash,
   instanceIndex,
   int,
-  interleavedGradientNoise,
   length,
   log2,
   max,
@@ -39,7 +39,6 @@ import {
   mix,
   normalize,
   pow,
-  screenCoordinate,
   select,
   sin,
   smoothstep,
@@ -77,8 +76,14 @@ import {
   frameAxes,
 } from "./impostor";
 import type { TreesManifest } from "./manifest";
-import { CLOSE_TO_MID, MID_TO_FAR } from "./lod";
-import { decodeTree, treeNearDistance, treeViewer, treeWind } from "./material";
+import { treeLOD } from "./lod";
+import {
+  type TreeInspection,
+  decodeTree,
+  treeNearDistance,
+  treeViewer,
+  treeWind,
+} from "./material";
 import {
   BROAD_UNDER,
   MAHOE,
@@ -202,14 +207,14 @@ const axesTable = atlasTable(
 );
 
 /** Select the aspect, girth and atlas kind together, once per vertex. */
-function treeShape(slim: any, kind: any, baked: boolean) {
+function treeShape(slim: any, kind: any, baked: boolean, forced = FORCED_KIND) {
   const shape = (index: number) => {
     const { aspect, girth } = SPECIES[index];
 
     return vec3(aspect, girth, index);
   };
 
-  if (FORCED_KIND !== null) return shape(FORCED_KIND);
+  if (forced !== null) return shape(forced);
 
   if (!baked) {
     return select(
@@ -244,14 +249,15 @@ export interface TreePool {
  * as the far trees' (material.ts).
  */
 export function createOctMaterial(
-  manifest: TreesManifest,
+  manifest: Pick<TreesManifest, "encoding">,
   atlas: AtlasNode,
   { single, copies, hex, triangle, fit }: ReturnType<typeof octOption>,
   pool?: TreePool,
   shadow?: {
     trees: StorageInstancedBufferAttribute;
     ids: StorageBufferAttribute;
-  }
+  },
+  inspection?: TreeInspection
 ) {
   const id = shadow
     ? storage(shadow.ids, "uint", shadow.ids.count)
@@ -301,9 +307,25 @@ export function createOctMaterial(
   }
 
   const rank = which.add(0.5).div(tile.w);
-  const decoded = decodeTree(manifest, tile, tree, rank, false, !!shadow);
+  const viewer = inspection?.eye ?? treeViewer;
+
+  const decoded = decodeTree(
+    manifest,
+    tile,
+    tree,
+    rank,
+    false,
+    !!shadow,
+    inspection
+  );
+
   const { slim, random, radius, height, turn } = decoded;
-  const shape = treeShape(slim, decoded.kind, bakedKinds(manifest.encoding));
+
+  // The model browser always shows its selected species. Scene-only
+  // debug flags can instead force the species or ignore packed codes.
+  const shape = inspection
+    ? treeShape(slim, decoded.kind, true, null)
+    : treeShape(slim, decoded.kind, bakedKinds(manifest.encoding));
 
   const moved = (k: number) => hash(decoded.seed.mul(1e5).add(copy.mul(7 + k)));
 
@@ -336,8 +358,9 @@ export function createOctMaterial(
   const { material, offset, corner, shadowOffset, shadowPixel } = octCard({
     atlas,
     original,
-    eye: treeViewer.sub(centre),
-    distance: decoded.distance,
+    eye: viewer.sub(centre),
+    sun: inspection?.sun,
+    distance: inspection?.mipDistance ?? decoded.distance,
     c,
     s,
     across,
@@ -368,15 +391,12 @@ export function createOctMaterial(
   // The card's drawn a crown's radius nearer the eye than it stands, along
   // the eye's own rays: a card through a tree's middle would otherwise dip
   // into the hill behind it.
-  material.positionNode = world.add(
-    normalize(treeViewer.sub(world)).mul(radius)
-  );
+  material.positionNode = world.add(normalize(viewer.sub(world)).mul(radius));
 
   // Both representations use the same screen-space threshold. Each
   // pixel belongs to one of them, preserving opaque depth and leaf cuts.
   // World shadow pages keep one full silhouette regardless of the eye.
-  const noise = interleavedGradientNoise(screenCoordinate.xy);
-  const cardPixel = noise.lessThan(varying(decoded.cardShare));
+  const cardPixel = treeLOD.cardPixel(decoded.cardShare);
 
   if (!shadow) material.maskNode = cardPixel;
 
@@ -426,6 +446,8 @@ export function octCard({
   tall,
   girth,
   grey,
+  sun = sunDirection,
+  partialCoverage = false,
   single = false,
   fit = null,
   layer = float(0),
@@ -441,6 +463,8 @@ export function octCard({
   tall: Node<"float">;
   girth: Node<"float">;
   grey: Node<"float">;
+  sun?: Node<"vec3">;
+  partialCoverage?: boolean;
   layer?: Node<"float">;
   single?: boolean;
   fit?: ReturnType<typeof octOption>["fit"];
@@ -662,12 +686,26 @@ export function octCard({
 
   material.colorNode = vec3(mixed.r.div(solid).mul(albedoScale).mul(own.w));
 
-  material.opacityNode = cover;
-  material.alphaTestNode = mix(cut[0], cut[1], level.div(levels - 1));
+  const cutoff = mix(cut[0], cut[1], level.div(levels - 1));
+
+  if (partialCoverage) {
+    // An isolated blade can be narrower than one texel. Keep its share of
+    // the samples across a broad range of coverage, even where the alpha
+    // gradient is flat. A single-sample target uses the original hard cut.
+    const start = cutoff.mul(0.5);
+    material.alphaToCoverage = true;
+    material.maskNode = Fn((builder) =>
+      cover.greaterThan(builder.renderer.currentSamples > 1 ? start : cutoff)
+    )();
+    material.opacityNode = smoothstep(start, cutoff.mul(2.5), cover);
+  } else {
+    material.opacityNode = cover;
+    material.alphaTestNode = cutoff;
+  }
 
   // Cast the silhouette the sun sees. A single frame on its own plane
   // keeps the gaps between branches and needs just one atlas read.
-  const sunFrame = floor(gridFor(toModel(sunDirection)).add(0.5));
+  const sunFrame = floor(gridFor(toModel(sun)).add(0.5));
   const shadowCard = card(pictureAxes(sunFrame), original);
 
   const shadowUV: any = varying(
@@ -739,7 +777,11 @@ const LEAF_THROUGH = 0.45;
 const FLUTTER = 0.006;
 
 /** Double-sided sprays and bark. Each mesh supplies its species' crown aspect. */
-export function createLeafyMaterial(manifest: TreesManifest) {
+export function createLeafyMaterial(
+  manifest: Pick<TreesManifest, "encoding">,
+  inspection?: TreeInspection
+) {
+  const sun = inspection?.sun ?? sunDirection;
   const tile = attribute("treeTile", "vec4");
   const tree = attribute("tree", "vec4");
   const at: any = attribute("at", "vec3");
@@ -753,7 +795,16 @@ export function createLeafyMaterial(manifest: TreesManifest) {
     ({ object }) => object?.userData.aspect ?? 1
   );
 
-  const decoded = decodeTree(manifest, tile, tree, float(0), true);
+  const decoded = decodeTree(
+    manifest,
+    tile,
+    tree,
+    float(0),
+    true,
+    false,
+    inspection
+  );
+
   const { base, radius, height } = decoded;
   const values = attribute("treeRandom", "vec4");
   // NearSpecies supplies the cosine and sine of each tree's rotation.
@@ -790,27 +841,17 @@ export function createLeafyMaterial(manifest: TreesManifest) {
 
   const material = new MeshLambertNodeMaterial();
 
-  // Detail runs continuously from 0 to 2. A bucket with index i owns
-  // thresholds in [detail - i, detail - i + 1), except the low thresholds
-  // already taken by the impostor. This also covers a shortened mobile
-  // range where the card can appear before the last model.
   const bucket = uniform(0).onObjectUpdate(
     ({ object }) => object?.userData.detail ?? 0
   );
 
-  const detail = smoothstep(...CLOSE_TO_MID, decoded.distance).add(
-    smoothstep(...MID_TO_FAR, decoded.distance)
+  const modelPixel = treeLOD.meshPixel(
+    decoded.distance,
+    bucket,
+    decoded.cardShare
   );
 
-  const lower = detail.sub(bucket);
-  const interval = varying(vec2(max(lower, decoded.cardShare), lower.add(1)));
-  const noise = interleavedGradientNoise(screenCoordinate.xy);
-
-  const modelPixel = noise
-    .greaterThanEqual(interval.x)
-    .and(noise.lessThan(interval.y));
-
-  material.maskNode = modelPixel;
+  if (!inspection?.forced) material.maskNode = modelPixel;
 
   material.positionNode = leaned(
     treeWind.mul(float(0.012).add(gust.mul(0.006))).mul(reach),
@@ -845,7 +886,7 @@ export function createLeafyMaterial(manifest: TreesManifest) {
   const leaf = skin.z.lessThan(SPECIES.length - 0.5);
 
   material.castShadowPositionNode = cast.sub(
-    sunDirection.mul(
+    sun.mul(
       select(leaf, max(radius.mul(SHADOW_DEPTH), SHADOW_DEPTH_MIN), float(0))
     )
   );
@@ -860,7 +901,7 @@ export function createLeafyMaterial(manifest: TreesManifest) {
     varying(vec3(round.x, facing.y.mul(across).div(max(height, 1e-3)), round.y))
   );
 
-  const toSun = dot(outward, sunDirection);
+  const toSun = dot(outward, sun);
 
   const where: any = varying(skin);
 
@@ -871,7 +912,7 @@ export function createLeafyMaterial(manifest: TreesManifest) {
   );
 
   material.normalNode = transformNormalToView(
-    normalize(outward.sub(sunDirection.mul(min(toSun, 0).mul(through))))
+    normalize(outward.sub(sun.mul(min(toSun, 0).mul(through))))
   );
 
   const picture = texture(foliageMap(), where.xy).depth(where.z);

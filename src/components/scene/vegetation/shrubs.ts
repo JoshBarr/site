@@ -1,4 +1,5 @@
 import { Float32BufferAttribute } from "three/webgpu";
+import { compileLOD } from "../assets/lod";
 import { barkLayer, sprayLayer } from "../trees/foliage";
 import { KANUKA, MAHOE } from "../trees/species";
 import { ModelBuilder, type Vec } from "../models/builder";
@@ -143,13 +144,15 @@ function flax() {
   return plant.build();
 }
 
+// Chunk visibility owns the far cutoff. Every submitted shrub gets a draw.
 const common: Omit<Species, "name" | "geometry"> = {
   height: 2.1,
   root: 0.2,
   radius: 1.22,
-  meshPixel: 0.045,
-  meshDistance: 45,
-  cardPixel: 1,
+  lod: compileLOD([
+    { kind: "mesh", id: "mesh", maxMetresPerPixel: 0.045, maxDistance: 45 },
+    { kind: "impostor", id: "card" },
+  ]),
   cut: [0.3, 0.14],
   cardTone: 0.78,
   sway: 0.004,

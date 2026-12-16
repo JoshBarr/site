@@ -1,0 +1,126 @@
+# One asset, several ways to draw it
+
+[Design index](README.md) · [World data](world.md) · [Verification](migration.md)
+
+## The boundary
+
+An instance has one identity, pose, physical extent, surface properties and simulation state. A representation is a way to draw it in a particular view. Replacing the drawing cannot change the instance. A ferry keeps updating its wake while offscreen. A shrub's yaw, buried root, wind and tint agree when its card gives way to geometry. An aircraft's projected length comes from its real dimensions even when the distant silhouette has a minimum visible size.
+
+Split the decision into three questions.
+
+1. **What detail would the view resolve?** Evaluate a compiled table of cuts for a family using one measurement. Return a typed ID. This part is shared.
+2. **What can we draw now?** Resolve the ID against available data, bounded build work and batch capacity. A pending atlas must have a cheap resident substitute. This part depends on the family.
+3. **Where should it go?** Append to the relevant mesh, instance buffer, shadow prefix or card batch. Consolidate changed ranges and update draw counts once. This part depends on the data layout.
+
+Selections are allocation-free. Compile a declaration at module or asset creation time. Do not allocate an object, closure, state machine or Three LOD node per plant.
+
+## Working API
+
+[compileLOD](../../src/components/scene/assets/lod.ts) accepts meshes from finest to coarsest, optionally followed by an impostor and optionally a cull. The last level is unconditional. Equality chooses the coarser level. The compiler rejects ambiguous units, invalid limits, repeated IDs and reversed ranges. IDs are local to a consumer. The kind validates the ordering. It does not generate geometry or bake a texture.
+
+For a new model whose final draw uses an atlas, the decision can be as small as this. The values are the current ship policy.
+
+```ts
+const hull = compileLOD([
+  { id: "Close", kind: "mesh", minPixels: 260 },
+  { id: "Medium", kind: "mesh", minPixels: 100 },
+  { id: "Low", kind: "mesh", minPixels: 50 },
+  { id: "Far", kind: "impostor" },
+]);
+
+const desired = hull.selectPixels(length / (distance * pixelAngle.value));
+```
+
+[modelLOD](../../src/components/scene/assets/modelLOD.ts) packages that pattern and exposes the same cutoffs to the model browser. Airframes use `modelLOD({ close: 240, medium: 90, low: 32, far: "mesh" })`. The ship renderer uses the result once for admission, card selection, build budget and the mesh draw range. At 50 CSS pixels it can draw a card. A spare build may prepare the largest approaching ship's low mesh without changing what is shown. At 50.01 it requests the low mesh. A temporarily missing card can use an existing hull or a simple shape without spending a build.
+
+[Wetland grass](../../src/components/scene/vegetation/wetlandGrass.ts) declares its own error and range limits.
+
+```ts
+const grass = compileLOD([
+  { id: "mesh", kind: "mesh", maxMetresPerPixel: 0.03, maxDistance: 32 },
+  { id: "card", kind: "impostor", maxMetresPerPixel: 0.24 },
+  { id: "hidden", kind: "cull" },
+]);
+```
+
+Use `grass.select(distance, pixelAngle)` at each bed cell's centre. The bed's nearest bound is safe for early rejection. In [surveyed scrub](../../src/components/scene/trees/shrubBatch.ts) many plants share buffers. Use `selectSquared(distanceSquared, pixelAngle, heightScale)`. A plant gets geometry inside both 45 m and the distance where the pixel footprint reaches 0.045 m times height scale. The hard cap stays in world metres. For chunks beyond the largest finite `meshReach`, emit cards directly. The chunk owns the final cull. A card-only chunk may still be a shadow caster. Keep casters first in the shared attributes so the shadow draw reads a prefix.
+
+## Units and stability
+
+The current [projection helpers](../../src/components/scene/landmarks/common.ts) answer different questions. Preserve that difference when moving a family.
+
+| Quantity                                                 | Decision                                                                                                         |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Distance × centre CSS pixel angle                        | Current apparent metres per CSS pixel. Use the existing radial distance for these assets.                        |
+| Object length / metres per CSS pixel                     | Apparent CSS length. Keep the same mesh choice across display densities and changes in the dynamic render scale. |
+| CSS length × viewport DPR                                | Current requested ship atlas resolution. A sharper texture need not request a different mesh.                    |
+| Focal length in device pixels from the projection matrix | Thin features and zoom-aware tests. A telescope or orthographic view needs its own projection contract.          |
+| Texel footprint in a light-space map                     | Future shadow representation selection. A camera-frustum test alone drops offscreen casters.                     |
+
+For future assets, fit each cut to the maximum tolerable screen error. A silhouette displacement of `e` metres projects to approximately `e / metresPerPixel` pixels. Also check coverage, shading and emission at equal size. A narrow lattice tower can have a small contour error and still lose all its wires. Hold a recently selected tier through a narrow hysteresis band only for populations that already have persistent state and visible churn. For dense trees use their existing complementary dither bands and stable seeds. Avoid storing an extra tier for millions of records.
+
+For a persistent subject, compile `const choose = hull.withHysteresis(2)` once. Call `choose(pixels, previousRequest)` with the last requested ID for that subject in this view. A 50 px cut now enters the finer level above 52 px and returns to the cheaper level at 48 px. The margin must be smaller than the smallest cut. A new view or a camera cut can omit the previous ID to get the ordinary hard selection. An atlas still loading can change the drawing, so store the requested ID separately from the fallback. The shipped aircraft and ship policies still use `selectPixels`.
+
+## Authoring and baking
+
+The [build catalogue](../../scripts/assets/catalogue.ts) groups work by the smallest file set we publish together. The [offline baker](../../scripts/assets/impostors.ts) takes each recipe's original mesh and reads the immutable levels that the runtime selector compiled. Paths and frame sizes come from the readers. The browser never imports the file writer, rasterisers or compression tools.
+
+1. For a plant, provide the mesh builder, root, height, radius, card tone, coverage cutoffs and LOD declaration on its `Species`. Include it in a sheet. The current shrub sheet follows the order of `shrubs`, so keep the reader and the surveyed species indices in sync. The wetland sheet contains one clump.
+2. For a ship, add its model to the ship designs. Each entry gets a ring bake using the ship LOD, its local axes, navigation lights and current ferry paint. The CLI emits all three resolutions. Regenerate changed livery inputs with `npm run build:assets -- ships`.
+3. For another family, reuse a recipe if the mesh and material channels, projection and decoder match. Otherwise pair a new recipe with a reader and a cheap fallback. A mesh-only last level needs no bake. Coarse geometry and cutoffs are still authored.
+4. Check the output in a temporary directory before publication. The CLI checks ID and filename collisions, the presence of an impostor level, unindexed triangles, finite vertex attributes, plant bounds, ship metadata size and nonzero coverage. A report records bounds, triangle counts, cuts, coverage, frame and view sizes, byte counts and SHA-256 per file. Coverage is the average over the atlas, so inspect silhouettes and emissive details separately.
+
+```sh
+npm run bake:impostors -- --list
+npm run bake:impostors -- --out .cache/atlas --report .cache/atlas/report.json wetland kaitaki
+npm run bake:impostors -- --check --out .cache/atlas wetland kaitaki
+npm run bake:impostors -- --check
+```
+
+With no IDs the CLI selects the full catalogue. `plants` and `ships` select groups. With no `--out` the directory is `public`. The `--check` option compares regenerated bytes with that directory and leaves the atlases there untouched. To publish a change locally, omit `--check`, for example `npm run bake:impostors -- wetland`. The existing `build:assets` steps call the same jobs. Full-size tree KTX2 compression and fitted silhouettes remain separate.
+
+## Inspecting a cut
+
+Run `npm run dev` and open `/models` or `/models?webgl`. Select an aircraft, Kaitaki, Wetland grass or Kānuka. **Auto** turns on **Actual size**. Move the slider across the cuts in both directions. Pixel length is the reference extent at the centre of the camera, so the model still foreshortens as it rotates. The fixed side and top views reuse the same virtual perspective lens for the distance test.
+
+- At 32 CSS pixels Kaitaki requests Far. Switch the pixel ratio from 1 to 2. The requested frame changes from 128 to 256 px. At 51 CSS pixels it requests Low. The aircraft cut is 32 to 33 px.
+- Read **Requested** and **Drawn** separately. A pending or missing grass atlas keeps the mesh visible. The ship preview keeps a drawable card if possible, otherwise it draws a low hull. Missing paint leaves vertex colours. The scene has its own population and budget rules.
+- Select a level to force it. **Compare** shows the adjacent level on the right using the same lens, eye, pose, size and lights. Turn **Actual size** off to enlarge a level for inspection. Use **Façade** with the plant to compare [sky lighting](lighting.md#directional-diffuse-light) against a matte surface. Vehicles retain manual selection.
+- Check wetland grass at 57 and 56 CSS pixels under low sun from several directions, then inspect the dense beds in the `wetland-close` view. Enlarging a 32 px frame exaggerates the softness of the tips and the loss of small gaps.
+
+Each wetland clump has 12 blades and 36 triangles. Both sides of a blade use the same outward and upward lighting normals through the bend. The atlas stores those same normals. Multisampled targets use alpha-to-coverage for thin edges. Single-sample targets use the coverage cutoff. When changing the mesh, publish the rebaked `shrubs/wetland.bin` with the code, including on any separate tree asset host.
+
+## Choosing a representation
+
+| Baking family    | Data and execution                                                                                                                                                                                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plants           | Upper-hemisphere octahedral views, coverage-weighted albedo and normal data, coverage-aware mip cutoffs. Blend three adjacent views. Shade with current light. Choose a light-facing silhouette for shadows. Keep the 8 × 8 tree layout with 128 px frames and the smaller planting layout. |
+| Ships            | Bracket heading and elevation and blend four views. Preserve depth for the waterline, normals, paint and emission. Choose 64, 128 or 256 px frames independently of the geometry cut.                                                                                                       |
+| Vehicles         | Keep wheel spin, paint, lights and tunnel state on the instance. Preserve current inequalities and capacity fallbacks, including the tiny shared car geometry. Compare a card against that inexpensive draw before baking one.                                                              |
+| Poles and pylons | Keep span endpoints, thin members and obstruction lights as independent features. Test a simplified lattice or widened lines before committing to a card. Preserve power-grid and shadow exceptions.                                                                                        |
+
+A new family should share a recipe only if its data can be decoded and lit with the same semantics. A rigid ship seen from above and a moving crown cast different silhouettes. A single texture layout for both would make the cheaper case carry the more expensive one's data.
+
+## Overlapping tree levels
+
+[compileTransitions](../../src/components/scene/assets/transitions.ts) describes a family of meshes sharing one material and a separately batched card. Each coarser mesh declares where it fades in, in metres. The card starts at a fraction of the runtime mesh limit. The [tree declaration](../../src/components/scene/trees/lod.ts) with the default first cutoff is equivalent to this.
+
+```ts
+const tree = compileTransitions(
+  [
+    { id: "close" },
+    { id: "mid", fadeIn: [48, 60] },
+    { id: "far", fadeIn: [108, 120] },
+  ],
+  { id: "card", startFraction: 0.84 }
+);
+```
+
+[NearSpecies](../../src/components/scene/trees/nearSpecies.ts) uses the compiled ranges for gathering and rechecks squared distance before uploading each visible bucket. The one-metre guard at the mesh limit keeps geometry available through the end of the shader fade. [The materials](../../src/components/scene/trees/octMaterial.ts) sum smooth mesh ramps into a continuous detail value. Mesh `i` admits noise samples in `[detail - i, detail - i + 1)` above the card's share. The card takes every sample below that share. This also covers a card fade cutting across a mesh transition. The camera and moving near shadows share these masks. Cached world shadows retain one full silhouette.
+
+All species use the same batches and bands. Packed records, prefix streaming, thinning, wind, fitted cards and the KTX2 bake are unchanged. The [model browser](../../src/components/scene/trees/TreePreview.tsx) uses one 10 m kānuka with a 6.4 m crown, the same packed pose and mesh builders, and the live atlas reader. Its light and virtual camera are local to the preview. It keeps the mesh visible until the atlas is ready, including on failure. The scene retains its existing streaming policy.
+
+- In `/models`, choose **Kānuka** and **Auto**. Sweep through 54, 114 and 184 m in both directions. The readout should show **Close + Medium**, **Medium + Low** and **Low + Card** respectively. The desktop card fade spans 168–200 m. A fully resident card uses 64 baked views with 128 px frames.
+- Force individual levels with **Close**, **Medium**, **Low** and **Card**. Use **Compare** to keep an adjacent level beside the selection. Check that the trunk, crown, bearing and tint agree under rotation and low sun. Disable **Actual size** to inspect a forced level enlarged.
+- Use `/models?treenear=100` for the mobile 84–100 m card fade, which skips Low. Try `?treenear=125` for a card fade crossing the second mesh blend. Both views honour `?treeclose=` in metres and cap `treenear` at `treefull`. The scene chooses desktop or mobile quality at runtime. The browser defaults to desktop distances.
+- In the main scene inspect `trees-kanuka` at grazing sun, then approach and retreat through the stand while tiles stream in. Check coverage, silhouette and shadow stability independently of the model browser, which has no local shadow map.

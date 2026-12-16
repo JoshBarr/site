@@ -2,6 +2,7 @@ import {
   BufferAttribute,
   DoubleSide,
   type BufferGeometry,
+  type Node,
   DataTexture,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
@@ -26,8 +27,8 @@ import { bend } from "./wind";
 
 // The tree baker expects a model one unit high. Bake the same triangles
 // as the close mesh, including the portion buried below ground.
-const FRAME_SIZE = 32;
-export const PLANT_BYTES = (FRAME_SIZE * FRAMES) ** 2 * 4;
+export const PLANT_FRAME_SIZE = 32;
+export const PLANT_BYTES = (PLANT_FRAME_SIZE * FRAMES) ** 2 * 4;
 
 export function bakePlant(geometry: BufferGeometry, species: Species) {
   const { height, root, radius } = species;
@@ -68,7 +69,7 @@ export function bakePlant(geometry: BufferGeometry, species: Species) {
 
 function plantLayout(species: Species): AtlasLayout {
   return {
-    frameSize: FRAME_SIZE,
+    frameSize: PLANT_FRAME_SIZE,
     columns: 1,
     rows: 1,
     levels: 4,
@@ -77,10 +78,14 @@ function plantLayout(species: Species): AtlasLayout {
   };
 }
 
-export function cardMaterial(species: Species, baked: Uint8Array) {
+export function cardMaterial(
+  species: Species,
+  baked: Uint8Array,
+  previewEye?: Node<"vec3">
+) {
   const { height, root, radius } = species;
   const layout = plantLayout(species);
-  const width = FRAME_SIZE * FRAMES;
+  const width = PLANT_FRAME_SIZE * FRAMES;
   const map = new DataTexture(baked, width, width);
   map.generateMipmaps = true;
   map.minFilter = LinearMipmapLinearFilter;
@@ -90,7 +95,9 @@ export function cardMaterial(species: Species, baked: Uint8Array) {
   const site = attribute("site", "vec4");
   const shape = attribute("shape", "vec4");
   const centre = site.xyz.add(vec3(0, shape.x.mul(height * 0.5 - root), 0));
-  const eye = cameraPosition.sub(modelPosition).sub(centre);
+  // The scene only translates beds. The browser also normalizes the model
+  // to unit height, so it supplies the camera vector in plant-local metres.
+  const eye = previewEye ?? cameraPosition.sub(modelPosition).sub(centre);
 
   const { material, offset, shadowOffset, shadowPixel } = octCard({
     atlas: texture(map),
@@ -104,6 +111,7 @@ export function cardMaterial(species: Species, baked: Uint8Array) {
     tall: shape.x.mul(height),
     girth: float(radius / height),
     grey: shape.w.mul(species.cardTone),
+    partialCoverage: species.thinBlades,
   });
 
   const above = offset.y.div(shape.x).add(height * 0.5 - root);

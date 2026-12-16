@@ -10,7 +10,7 @@ import {
   min,
   vec2,
 } from "three/tsl";
-import type { PreviewModel } from "../models/ModelBrowser";
+import type { PreviewModel } from "../models/preview";
 import { farVehicleGeometry } from "./farVehicle";
 import { vehicleGeometry } from "./vehicleGeometry";
 import {

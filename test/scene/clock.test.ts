@@ -56,17 +56,27 @@ describe("the scene's clock", () => {
   it("holds still with ?freeze, as a replay", async () => {
     const clock = await load("?freeze");
 
+    const { watchView } =
+      await import("../../src/components/scene/frame/viewHistory");
+
+    const { PerspectiveCamera } = await import("three/webgpu");
+    const view = watchView(new PerspectiveCamera());
+
     // Held from when it's first read.
     expect(clock.sceneNow()).toBe(NOW);
     vi.advanceTimersByTime(MINUTE);
     expect(clock.sceneNow()).toBe(NOW);
+    expect(view.change()).toBeNull();
     // NOW's on a whole ten seconds.
     expect(clock.layerUrl("/api/buses")).toBe(`/api/buses?at=${NOW}`);
 
     // Set while frozen, it holds at the new time.
     clock.setSceneTime(NOW - DAY);
+    expect(view.change()).toBe("seek");
+    view.accept();
     vi.advanceTimersByTime(MINUTE);
     expect(clock.sceneNow()).toBe(NOW - DAY);
+    expect(view.change()).toBeNull();
   });
 
   it("tells those listening each time it's set", async () => {

@@ -312,7 +312,8 @@ function hazePhase(cosine: number) {
 const DISC = (0.27 * Math.PI) / 180;
 
 /** Elevation of the table's row `j`, radians. */
-const elevationOf = (j: number) => (Math.PI / 2) * (j / (ELEVATIONS - 1)) ** 2;
+export const elevationOf = (j: number) =>
+  (Math.PI / 2) * (j / (ELEVATIONS - 1)) ** 2;
 
 /**
  * The sky with the sun `altitude` degrees up (or down: the sky's lit for a

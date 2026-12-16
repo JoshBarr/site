@@ -18,7 +18,8 @@ import { hazeColor, hazeDensity, hazeHeight, hazeTransmittance } from "../haze";
 import { showSky, skyFor, skyRadiance } from "../sky/skyModel";
 import { updateLens } from "../lens";
 import { Conditions } from "../weather";
-import { Clouds } from "./Clouds";
+import { markCameraCut } from "../frame/viewHistory";
+import { SceneFrame } from "../frame/FrameRenderer";
 import { cloudsOver } from "./layers";
 import { CLOUDS_DESKTOP, CLOUDS_MOBILE } from "./cloudNode";
 import { applyToneMapping } from "../tone";
@@ -154,10 +155,11 @@ function View({ view, spin }: { view: string; spin: number }) {
   useEffect(() => {
     const found = VIEWS.get(view);
 
-    if (!found) return;
+    if (!found || !controls.current) return;
 
     const [[px, py, pz], [tx, ty, tz]] = found;
-    controls.current?.setLookAt(px, py, pz, tx, ty, tz, false);
+    markCameraCut(controls.current.camera);
+    controls.current.setLookAt(px, py, pz, tx, ty, tz, false);
   }, [view]);
 
   useFrame(({ camera }, delta) => {
@@ -318,7 +320,7 @@ export const CloudsPreview: React.FC = () => {
         cover={conditions.cloudCover}
         clouds={clouds}
       />
-      <Clouds
+      <SceneFrame
         conditions={conditions}
         quality={settings.mobile ? CLOUDS_MOBILE : CLOUDS_DESKTOP}
       />

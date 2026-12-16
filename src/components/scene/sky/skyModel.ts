@@ -20,13 +20,9 @@ import {
   uniform,
   vec2,
 } from "three/tsl";
-import {
-  type CloudOver,
-  lightUnder,
-  sunOnDeck,
-  sunUnderCloud,
-} from "../cloudLight";
+import { sunOnDeck, sunUnderCloud } from "../cloudLight";
 import { overcast, overcastFor, skyHorizon, skyZenith } from "../environment";
+import type { Sky } from "../lighting/daylight";
 import {
   airPhase as airPhaseOf,
   BEARINGS,
@@ -38,9 +34,9 @@ import {
   HAZE_PEAK_SHARE,
   hazePeaked,
   hazePhaseBroad,
-  skyLight,
-  type SkyLight,
 } from "./atmosphere";
+
+export { skyFor, type Sky } from "../lighting/daylight";
 
 // The scene's daylight from one model of the sky (./atmosphere.ts), in
 // place of constants balanced by hand: how bright the sky is in each
@@ -51,23 +47,6 @@ import {
 // The model's numbers are shares of the sun above the air. The scene's are
 // what the camera makes of them: it opens up as the light goes, so they're
 // scaled by an exposure that follows the light, part of the way.
-
-/**
- * The sun the scene's other numbers were balanced under: 60° up through air
- * you can see 30 km through. There the model's sun is the light's old
- * intensity, 3, and the exposure 1.
- */
-const REFERENCE = { altitude: 60, haze: 3.912 / 30000, hazeHeight: 900 };
-const REFERENCE_SUN = 3;
-
-/**
- * How far the exposure follows the light: 0 not at all (a low sun a tenth
- * of noon's, dusk black), 1 all the way (every hour as bright as noon).
- */
-const ADAPTATION = 0.8;
-
-/** The most the camera opens up, deep into twilight. */
-const MAX_EXPOSURE = 400;
 
 /**
  * Of the glow the model gives the haze, how much is drawn: all of it. That's
@@ -283,75 +262,6 @@ export function skyOnCloud(height, greys = 1.4, shade: any = 1) {
  */
 export function sunThroughDeck(shade: any = 1) {
   return overcast.mul(sunOnDeck).mul(CLOUD_SKY).mul(shade);
-}
-
-/** The sky and its exposure for a moment: see skyFor. */
-export interface Sky {
-  light: SkyLight;
-  /** The sun's light as the scene has it: a light's intensity. */
-  sun: number;
-  /** The sky's on level ground, the same way. */
-  sky: number;
-  /** What both were scaled by: the sun above the air, exposed. */
-  scale: number;
-  /** The sun's on level ground, with no cloud over it, the same way. */
-  level: number;
-  /** Of the sun's beam, the share that gets under the cloud (lightUnder). */
-  beam: number;
-  /** The even light on level ground under the cloud, the same way. */
-  under: number;
-}
-
-let reference: { sun: number; level: number } | null = null;
-
-/** The sun's light on level ground, as a share of the sun above the air. */
-const sunLevel = (light: SkyLight, altitude: number) =>
-  light.sun * Math.max(Math.sin((altitude * Math.PI) / 180), 0);
-
-/**
- * The model's sky with the sun `altitude` degrees up, through haze of
- * extinction `haze` a metre at sea level thinning over `hazeHeight` m, as the
- * scene's light; and under `clouds` (the highest layer first), what's left
- * of it on the ground. The camera's exposed for the light on the ground,
- * under the cloud.
- */
-export function skyFor(
-  altitude: number,
-  haze: number,
-  hazeHeight: number,
-  clouds: CloudOver[] = []
-): Sky {
-  if (!reference) {
-    const light = skyLight(REFERENCE.altitude, REFERENCE);
-
-    reference = {
-      sun: light.sun,
-      level: sunLevel(light, REFERENCE.altitude) + light.sky,
-    };
-  }
-
-  const light = skyLight(altitude, { haze, hazeHeight });
-  const beam = sunLevel(light, altitude);
-  const below = lightUnder(clouds, beam, light.sky);
-
-  const level = Math.max(below.beam * beam + below.diffuse, 1e-9);
-
-  const exposure = Math.min(
-    Math.pow(reference.level / level, ADAPTATION),
-    MAX_EXPOSURE
-  );
-
-  const scale = (REFERENCE_SUN / reference.sun) * exposure;
-
-  return {
-    light,
-    sun: light.sun * scale,
-    sky: light.sky * scale,
-    scale,
-    level: beam * scale,
-    beam: below.beam,
-    under: below.diffuse * scale,
-  };
 }
 
 /**

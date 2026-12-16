@@ -73,6 +73,8 @@ const drawn = new RenderTarget(1, 1, {
 const map: Texture = LAST_DEPTH_DRAWN ? drawn.texture : copy;
 
 export const lastDepth = {
+  /** A complete copy for this view. A stale allocation is never a fallback. */
+  valid: uniform(0),
   /** The copy (see `map`). */
   map,
   /** The world into the clip space of the camera it was drawn by. */
@@ -85,6 +87,23 @@ export const lastDepth = {
 };
 
 let wanted = 0;
+let producer: Camera | null = null;
+let device: WebGPURenderer | null = null;
+
+function forget() {
+  lastDepth.valid.value = 0;
+  producer = null;
+  device = null;
+}
+
+/** Only one copy exists. Never let another canvas or camera borrow it. */
+export function prepareLastDepth(
+  renderer: WebGPURenderer,
+  camera: Camera,
+  discontinuous: boolean
+) {
+  if (discontinuous || camera !== producer || renderer !== device) forget();
+}
 
 /** Has the copy made each frame. Returns a function that stops asking. */
 export function wantLastDepth() {
@@ -92,6 +111,8 @@ export function wantLastDepth() {
 
   return () => {
     wanted--;
+
+    if (!wanted) forget();
   };
 }
 
@@ -145,14 +166,13 @@ export function keepLastDepth(
 ) {
   const source = target.depthTexture;
 
-  // Not before there's a GPU to copy on (the tests' renderer never has one).
+  // Neither copy path can publish a precompile as a producer.
+  if (precompiling()) return;
+  forget();
+
   if (!wanted || !source || !renderer.hasInitialized()) return;
 
   if (LAST_DEPTH_DRAWN) {
-    // A precompile has the renderer draw nothing (./pipelines.ts): the
-    // depth kept stays the frame's before, and so does its camera.
-    if (precompiling()) return;
-
     draw(renderer, target, source);
   } else {
     copyWhole(renderer, target, source);
@@ -169,6 +189,10 @@ export function keepLastDepth(
     lastDepth.near.value = camera.near;
     lastDepth.far.value = camera.far;
   }
+
+  producer = camera;
+  device = renderer;
+  lastDepth.valid.value = 1;
 }
 
 /** Copies all of `source`, every sample, as `target` has it. */

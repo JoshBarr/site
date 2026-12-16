@@ -178,6 +178,15 @@ export class DrawList {
     this.distances.length = 0;
   }
 
+  /** For visibility diagnostics. Ignore stale commands past the list end. */
+  hasFirst(first: number) {
+    for (let i = 0; i < this.count; i++) {
+      if (this.args[i * this.size + 2] === first) return true;
+    }
+
+    return false;
+  }
+
   /**
    * One draw: `count` indices (or vertices) from `first`, `instanceCount`
    * instances from `firstInstance`. False when the list is full.

@@ -56,7 +56,7 @@ export function SceneReveal({
     };
   }, []);
 
-  // After Clouds draws the frame, with its depth still available.
+  // After FrameRenderer draws the frame, with its depth still available.
   useFrame(({ camera, scene }, delta) => {
     const canvas = reveal.overlay.current;
 
