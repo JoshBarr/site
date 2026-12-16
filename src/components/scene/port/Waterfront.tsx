@@ -8,6 +8,7 @@ import {
   Vector3,
 } from "three/webgpu";
 import { attribute } from "three/tsl";
+import { precompileHidden } from "../pipelines";
 import { viewFrustum } from "../geometryPool";
 import { seaLevel } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
@@ -48,6 +49,8 @@ export function Waterfront({ index }: { index: TileIndex }) {
 
     for (const mesh of [canopy, deck, stairs.mesh]) castsNearShadow(mesh);
 
+    precompileHidden(wharves.mesh);
+    precompileHidden(canopy);
     canopy.geometry.computeBoundingBox();
     deck.geometry.computeBoundingBox();
 

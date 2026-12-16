@@ -8,7 +8,8 @@ import { railBores } from "../tunnels/bores";
 import { Bores } from "../tunnels/Tunnels";
 import { type Crossing, loadCrossings, Watch } from "./crossingWatch";
 import { Crossings } from "./Crossings";
-import { createTrackChunks } from "./geometry";
+import { precompileHidden } from "../pipelines";
+import { createTrackChunks, trackSample } from "./geometry";
 import { loadRailNetwork, loadStations, RailNetwork } from "./network";
 import { createTrackMaterial } from "./trackMaterial";
 import { Wires } from "../power/Wires";
@@ -32,27 +33,37 @@ const cameraPosition = new Vector3();
 export function Tracks({ network }: { network: RailNetwork }) {
   const camera = useThree((state) => state.camera);
 
-  const { group, material, chunks } = useMemo(
-    () => ({
-      group: new Group(),
-      material: createTrackMaterial(),
+  const { group, material, chunks, sample } = useMemo(() => {
+    const group = new Group();
+    const material = createTrackMaterial();
+    // All track may be out of range when the first view loads.
+    const sample = new Mesh(trackSample(), material);
+    sample.receiveShadow = true;
+    sample.visible = false;
+    group.add(sample);
+    precompileHidden(sample);
+
+    return {
+      group,
+      material,
+      sample,
       chunks: createTrackChunks(network).map(
         (chunk): typeof chunk & { mesh: Mesh | null } => ({
           ...chunk,
           mesh: null,
         })
       ),
-    }),
-    [network]
-  );
+    };
+  }, [network]);
 
   useEffect(
     () => () => {
       for (const chunk of chunks) chunk.mesh?.geometry.dispose();
+      sample.geometry.dispose();
       group.clear();
       material.dispose();
     },
-    [group, material, chunks]
+    [group, material, chunks, sample]
   );
 
   useFrame(() => {

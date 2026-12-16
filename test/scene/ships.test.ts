@@ -13,14 +13,15 @@ import {
   panelWidth,
 } from "../../src/components/scene/vessels/ferryPaint";
 import { readFileSync } from "node:fs";
-import { Vector3 } from "three/webgpu";
+import { Matrix4, Vector3 } from "three/webgpu";
 import {
   designs,
   designForCard,
 } from "../../src/components/scene/vessels/shipDesigns";
 import { bakeView, loadPaint, shipSource } from "../../scripts/vessels/raster";
 import type { Point } from "../../src/components/scene/vessels/models";
-import { describe, expect, it } from "vitest";
+import { createShipCards } from "../../src/components/scene/vessels/shipCards";
+import { describe, expect, it, vi } from "vitest";
 import {
   fleet,
   harbourShip,
@@ -235,6 +236,45 @@ describe("impostor resolution", () => {
   ])("chooses a bake for %i CSS pixels at %f×", (css, dpr, expected) => {
     expect(frameSize(css * dpr)).toBe(expected);
   });
+  it("reuses the prepared mesh at each resolution as baked frames arrive", async () => {
+    const spec = designs[0];
+    const eye = new Vector3(1, 1, 1);
+    const matrix = new Matrix4();
+
+    const fetchPack = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(
+        async (url) =>
+          new Response(Uint8Array.from(readFileSync("public" + url)))
+      );
+
+    let loaded = Promise.withResolvers<void>();
+    const cards = createShipCards(1, () => loaded.resolve());
+
+    try {
+      const prepared = [...cards.group.children];
+      expect(prepared).toHaveLength(3);
+      expect(prepared.every((mesh) => !mesh.visible)).toBe(true);
+
+      for (const [i, pixels] of [10, 30, 60].entries()) {
+        loaded = Promise.withResolvers<void>();
+        cards.begin();
+        cards.add(spec, matrix, eye, pixels);
+        cards.end();
+        await loaded.promise;
+        cards.begin();
+        expect(cards.add(spec, matrix, eye, pixels)).toBeTruthy();
+        cards.end();
+        const visible = cards.group.children.filter((mesh) => mesh.visible);
+        expect(visible).toHaveLength(1);
+        expect(visible[0]).toBe(prepared[i]);
+      }
+    } finally {
+      cards.dispose();
+      fetchPack.mockRestore();
+    }
+  });
+
   it.each(designs)("matches the pre-baked views of $id", async (spec) => {
     expect(designForCard(spec)).toBe(spec);
     const { geometry, lights } = createShipModel(spec);

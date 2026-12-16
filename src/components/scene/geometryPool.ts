@@ -9,12 +9,12 @@ import {
   Matrix4,
   Mesh,
 } from "three/webgpu";
-import { sendRange } from "./upload";
 import { longFrames } from "./longFrames";
+import { sendRange } from "./upload";
 import { DrawList, POOLED_ORDER, pooledBounds, RangePool } from "./multiDraw";
 
 // Pieces of geometry that share a material (the road's chunks, a set of
-// tunnels' portals) drawn as one object a pass, not one a piece:
+// tunnels' portals) drawn in batches, one object per buffer in each pass:
 // each piece's vertices kept in their own range of shared buffers, and a
 // list of indirect draws made each frame, one per piece the layer shows
 // (see ./multiDraw.ts). three spends 7–9 µs of the main thread on each
@@ -32,29 +32,34 @@ export interface PoolView {
   receiveShadow?: boolean;
 }
 
+/** A set of shared vertex buffers, with one list of draws per view. */
+interface Chunk {
+  vertices: RangePool;
+  attributes: [string, BufferAttribute][];
+  views: { mesh: Mesh; list: DrawList }[];
+}
+
 /** A piece in the pool, for drawing or taking out. */
-export interface PoolPiece {
+export type PoolPiece = {
   first: number;
   count: number;
   /** Its bounds, for culling. */
   box: Box3;
-  /** Without indirect draws: its mesh in each view, made as it's first drawn. */
-  meshes?: (Mesh | null)[];
-  geometry?: BufferGeometry;
-}
+} & (
+  | { chunk: Chunk }
+  /** Without indirect draws, one mesh per view, made on first draw. */
+  | { meshes: (Mesh | null)[]; geometry: BufferGeometry }
+);
 
-/** Vertices the buffers start with; they double as they fill. */
-const FIRST_VERTICES = 1 << 16;
+/** Grow in chunks so adding a road never re-uploads the whole highway. */
+const CHUNK_VERTICES = 1 << 16;
 
 /** Pieces drawn a frame, at most, in any one view. */
 const MAX_DRAWS = 512;
 
 export class GeometryPool {
   readonly object = new Group();
-  private readonly lists: DrawList[] = [];
-  private readonly meshes: Mesh[] = [];
-  private readonly vertices = new RangePool(0);
-  private readonly arrays = new Map<string, Float32Array>();
+  private readonly chunks: Chunk[] = [];
   /** Without indirect draws, the meshes shown this frame. */
   private readonly shown: Mesh[] = [];
   private full = false;
@@ -70,27 +75,46 @@ export class GeometryPool {
     private readonly views: PoolView[],
     private readonly multiDraw: boolean,
     name: string,
-    initialVertices = FIRST_VERTICES
+    private readonly chunkSize = CHUNK_VERTICES
   ) {
     this.object.name = name;
     this.object.matrixAutoUpdate = false;
 
-    if (!multiDraw) return;
+    if (multiDraw) this.addChunk(chunkSize);
+  }
 
-    for (const view of views) {
-      const mesh = new Mesh(new BufferGeometry(), material);
+  private addChunk(capacity: number) {
+    const attributes = Object.entries(this.layout).map(
+      ([name, size]): [string, BufferAttribute] => [
+        name,
+        new BufferAttribute(new Float32Array(capacity * size), size),
+      ]
+    );
+
+    const views = this.views.map((view) => {
+      const geometry = new BufferGeometry();
+
+      for (const [name, attribute] of attributes) {
+        geometry.setAttribute(name, attribute);
+      }
+
+      geometry.boundingSphere = pooledBounds();
+      const list = new DrawList(MAX_DRAWS, false);
+      list.attach(geometry);
+      const mesh = new Mesh(geometry, this.material);
       this.dress(mesh, view);
-      // Culled a piece at a time by the layer; the buffers' bounds would be
-      // all of them.
       mesh.frustumCulled = false;
       mesh.renderOrder = POOLED_ORDER;
       mesh.visible = false;
       this.object.add(mesh);
-      this.meshes.push(mesh);
-      this.lists.push(new DrawList(MAX_DRAWS, false));
-    }
 
-    this.resize(initialVertices);
+      return { mesh, list };
+    });
+
+    const chunk = { vertices: new RangePool(capacity), attributes, views };
+    this.chunks.push(chunk);
+
+    return chunk;
   }
 
   private dress(mesh: Mesh, { layer, castShadow, receiveShadow }: PoolView) {
@@ -100,50 +124,22 @@ export class GeometryPool {
     mesh.receiveShadow = receiveShadow ?? false;
   }
 
-  /** Bigger buffers, what's in them so far kept where it was. */
-  private resize(vertices: number) {
-    // All of it goes to the GPU again (see buildings/pool.ts).
-    if (this.vertices.capacity > 0) {
-      longFrames.note(`pool grows (${vertices} vertices)`);
+  /** Reuse released space first. A single oversized piece gets room of its own. */
+  private allocate(count: number) {
+    for (const chunk of this.chunks) {
+      const first = chunk.vertices.allocate(count);
+
+      if (first !== null) return { chunk, first };
     }
 
-    for (const [name, size] of Object.entries(this.layout)) {
-      const array = new Float32Array(vertices * size);
-      const old = this.arrays.get(name);
+    const capacity = Math.max(this.chunkSize, count);
+    longFrames.note(`${this.object.name} adds a chunk (${capacity} vertices)`);
+    const chunk = this.addChunk(capacity);
 
-      if (old) array.set(old);
-      this.arrays.set(name, array);
-    }
-
-    this.vertices.grow(vertices);
-
-    const attributes = Object.entries(this.layout).map(
-      ([name, size]) =>
-        [name, new BufferAttribute(this.arrays.get(name)!, size)] as const
-    );
-
-    this.meshes.forEach((mesh, v) => {
-      // Disposing a geometry frees its attributes' buffers: the old ones go
-      // with the old geometries, all of them replaced here.
-      const old = mesh.geometry;
-      const geometry = new BufferGeometry();
-
-      for (const [name, attribute] of attributes) {
-        geometry.setAttribute(name, attribute);
-      }
-
-      geometry.boundingSphere = pooledBounds();
-      this.lists[v].attach(geometry);
-      mesh.geometry = geometry;
-      old.dispose();
-    });
+    return { chunk, first: chunk.vertices.allocate(count)! };
   }
 
-  /**
-   * Puts `geometry` in the pool, which keeps it (and with indirect draws
-   * copies it and lets it go); where it is, or null if it won't fit.
-   */
-  add(geometry: BufferGeometry): PoolPiece | null {
+  add(geometry: BufferGeometry): PoolPiece {
     const count = geometry.getAttribute("position").count;
     geometry.computeBoundingBox();
     const box = geometry.boundingBox!.clone();
@@ -154,56 +150,37 @@ export class GeometryPool {
       return { first: 0, count, box, geometry, meshes };
     }
 
-    let first = this.vertices.allocate(count);
+    const { chunk, first } = this.allocate(count);
 
-    if (first === null) {
-      this.resize(
-        Math.max(this.vertices.capacity * 2, this.vertices.used + count)
-      );
-      first = this.vertices.allocate(count);
-    }
-
-    if (first === null) {
-      if (!this.full) console.warn(`${this.object.name}: buffers full`);
-      this.full = true;
-      geometry.dispose();
-
-      return null;
-    }
-
-    const attributes = this.meshes[0].geometry.attributes;
-
-    for (const [name, size] of Object.entries(this.layout)) {
-      const values = geometry.getAttribute(name).array;
-      this.arrays.get(name)!.set(values, first * size);
-      const attribute = attributes[name];
-
-      if (attribute instanceof BufferAttribute) {
-        sendRange(attribute, first * size, count * size);
-      }
+    for (const [name, attribute] of chunk.attributes) {
+      const start = first * attribute.itemSize;
+      attribute.array.set(geometry.getAttribute(name).array, start);
+      sendRange(attribute, start, count * attribute.itemSize);
     }
 
     geometry.dispose();
 
-    return { first, count, box };
+    return { chunk, first, count, box };
   }
 
   remove(piece: PoolPiece) {
-    if (!this.multiDraw) {
-      for (const mesh of piece.meshes ?? []) {
+    if ("meshes" in piece) {
+      for (const mesh of piece.meshes) {
         if (mesh) this.object.remove(mesh);
       }
 
-      piece.geometry?.dispose();
+      piece.geometry.dispose();
 
       return;
     }
 
-    this.vertices.release(piece.first, piece.count);
+    piece.chunk.vertices.release(piece.first, piece.count);
   }
 
   begin() {
-    for (const list of this.lists) list.begin();
+    for (const { views } of this.chunks) {
+      for (const { list } of views) list.begin();
+    }
 
     for (const mesh of this.shown) mesh.visible = false;
     this.shown.length = 0;
@@ -211,11 +188,10 @@ export class GeometryPool {
 
   /** Draws `piece` this frame in view `view` (its index in the views). */
   draw(piece: PoolPiece, view: number) {
-    if (this.multiDraw) {
-      if (
-        !this.lists[view].push(piece.first, piece.count, 0, 1) &&
-        !this.full
-      ) {
+    if ("chunk" in piece) {
+      const { list } = piece.chunk.views[view];
+
+      if (!list.push(piece.first, piece.count, 0, 1) && !this.full) {
         console.warn(`${this.object.name}: too many draws`);
         this.full = true;
       }
@@ -223,7 +199,7 @@ export class GeometryPool {
       return;
     }
 
-    const meshes = piece.meshes!;
+    const { meshes } = piece;
     let mesh = meshes[view];
 
     if (!mesh) {
@@ -238,19 +214,16 @@ export class GeometryPool {
   }
 
   end() {
-    this.lists.forEach((list, v) => {
-      this.meshes[v].visible = list.end() > 0;
-    });
+    for (const { views } of this.chunks) {
+      for (const { mesh, list } of views) mesh.visible = list.end() > 0;
+    }
   }
 
   dispose() {
-    for (const mesh of this.meshes) mesh.geometry.dispose();
-
     this.object.traverse((child) => {
-      if (child instanceof Mesh && !this.meshes.includes(child)) {
-        child.geometry.dispose();
-      }
+      if (child instanceof Mesh) child.geometry.dispose();
     });
+    this.chunks.length = 0;
     this.object.clear();
   }
 }

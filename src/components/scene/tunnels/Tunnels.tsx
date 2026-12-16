@@ -224,9 +224,7 @@ export function Bores({
         precompileHidden(pool.object.children[0]);
       }
 
-      const portals = pieces.flatMap(
-        ({ geometry }) => pool.add(geometry) ?? []
-      );
+      const portals = pieces.map(({ geometry }) => pool.add(geometry));
 
       return { group, portals, pool, lining, materials, interior, cut };
     }, [bores, lined, renderer]);

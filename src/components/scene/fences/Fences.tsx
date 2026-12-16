@@ -38,8 +38,8 @@ import { createChunkGeometry, fenceBounds, MAX_REACH } from "./geometry";
 // has (public/details/fences.bin; scripts/details/build_fences.mjs), drawn
 // near the camera only: past a few hundred metres a fence is under a pixel
 // tall, and a post long before. Each chunk's built as it comes in range and
-// let go once well out of it, and the chunks in view are drawn as one object
-// a pass (../geometryPool.ts). Each kind sinks into the ground over the last
+// let go once well out of it, and the chunks in view are drawn in batches
+// (../geometryPool.ts). Each kind sinks into the ground over the last
 // quarter of its range (./geometry.ts `reach`), so nothing pops.
 
 export interface FencesQuality {

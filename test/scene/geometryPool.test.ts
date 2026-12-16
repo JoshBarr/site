@@ -9,8 +9,8 @@ import { NEAR_SHADOW_LAYER } from "../../src/components/scene/environment";
 import { GeometryPool } from "../../src/components/scene/geometryPool";
 import { POOLED_ORDER } from "../../src/components/scene/multiDraw";
 
-// Pieces of one material's geometry in shared buffers, drawn as one object a
-// view; or, without indirect draws, a mesh a piece.
+// Pieces of one material's geometry in shared buffers, drawn in batches per
+// view, or, without indirect draws, a mesh a piece.
 
 const VIEWS = [
   { layer: 0, receiveShadow: true },
@@ -58,8 +58,8 @@ describe("geometry pool", () => {
       "test"
     );
 
-    const a = pool.add(piece(2, 0, 1))!;
-    const b = pool.add(piece(1, 100, 2))!;
+    const a = pool.add(piece(2, 0, 1));
+    const b = pool.add(piece(1, 100, 2));
     expect([a.first, a.count, b.first, b.count]).toEqual([0, 6, 6, 3]);
     expect(b.box.min.x).toBe(100);
     expect(b.box.max.x).toBe(102);
@@ -101,8 +101,8 @@ describe("geometry pool", () => {
       "test"
     );
 
-    const a = pool.add(piece(2))!;
-    const b = pool.add(piece(1))!;
+    const a = pool.add(piece(2));
+    const b = pool.add(piece(1));
     pool.begin();
     pool.draw(a, 0);
     pool.draw(b, 0);
@@ -127,26 +127,71 @@ describe("geometry pool", () => {
     expect(shadow.visible).toBe(false);
   });
 
-  it("takes back a piece's range, and grows, keeping what's there", () => {
+  it("keeps the old buffers on growth and reuses released ranges across views", () => {
     const pool = new GeometryPool(
       material(),
       { position: 3, tone: 1 },
       VIEWS,
       true,
-      "test"
+      "test",
+      9
     );
 
-    const a = pool.add(piece(2, 0, 7))!;
-    pool.add(piece(2));
-    pool.remove(a);
-    expect(pool.add(piece(1))!.first).toBe(0);
+    const a = pool.add(piece(2, 0, 7));
+    const b = pool.add(piece(1, 0, 8));
+    const [main, shadow] = meshes(pool);
+    const original = main.geometry.getAttribute("tone");
+    const c = pool.add(piece(2, 0, 9));
+    const [, , next, nextShadow] = meshes(pool);
 
-    // Past the 65,536 vertices it starts with.
-    const big = pool.add(piece(30_000, 0, 9))!;
-    expect(big.first).toBe(12);
-    const [main] = meshes(pool);
-    expect(main.geometry.getAttribute("tone").getX(3)).toBe(7);
-    expect(main.geometry.getAttribute("tone").getX(12)).toBe(9);
+    expect(main.geometry.getAttribute("tone")).toBe(original);
+    expect(original.getX(0)).toBe(7);
+    expect(original.getX(6)).toBe(8);
+    expect(next.geometry.getAttribute("tone").getX(0)).toBe(9);
+    expect(nextShadow.geometry.getAttribute("tone")).toBe(
+      next.geometry.getAttribute("tone")
+    );
+
+    pool.begin();
+    pool.draw(b, 0);
+    pool.draw(c, 0);
+    pool.draw(c, 1);
+    pool.end();
+    expect(draws(main)).toEqual([[6, 3]]);
+    expect(shadow.visible).toBe(false);
+    expect(draws(next)).toEqual([[0, 6]]);
+    expect(draws(nextShadow)).toEqual([[0, 6]]);
+
+    pool.remove(a);
+    pool.remove(c);
+    const d = pool.add(piece(2, 0, 10));
+    expect(d.first).toBe(0);
+    expect(original.getX(0)).toBe(10);
+    expect(meshes(pool)).toHaveLength(4);
+    pool.begin();
+    pool.draw(d, 1);
+    pool.end();
+    expect(draws(shadow)).toEqual([[0, 6]]);
+    expect(next.visible).toBe(false);
+    expect(nextShadow.visible).toBe(false);
+  });
+
+  it("fits a piece larger than the normal chunk without moving existing pieces", () => {
+    const pool = new GeometryPool(
+      material(),
+      { position: 3, tone: 1 },
+      VIEWS,
+      true,
+      "test",
+      6
+    );
+
+    const big = pool.add(piece(4, 0, 9));
+    const [main, , next] = meshes(pool);
+    expect(big.first).toBe(0);
+    expect(main.geometry.getAttribute("tone").count).toBe(6);
+    expect(next.geometry.getAttribute("tone").count).toBe(12);
+    expect(next.geometry.getAttribute("tone").getX(11)).toBe(9);
   });
 
   it("without indirect draws, shows a mesh a piece in each view it's drawn in", () => {
@@ -158,8 +203,8 @@ describe("geometry pool", () => {
       "test"
     );
 
-    const a = pool.add(piece(2))!;
-    const b = pool.add(piece(1))!;
+    const a = pool.add(piece(2));
+    const b = pool.add(piece(1));
     pool.begin();
     pool.draw(a, 0);
     pool.draw(b, 1);

@@ -71,6 +71,7 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
 
   if (shadows) castsNearShadow(mesh);
   group.add(mesh);
+  precompileHidden(mesh);
 
   function allocate(capacity: number) {
     const cards = plantCards(model.cards.material, capacity);

@@ -19,6 +19,7 @@ import {
   attribute,
   dot,
   float,
+  instancedBufferAttribute,
   positionGeometry,
   vec4,
   max,
@@ -34,6 +35,7 @@ import {
   vec3,
   viewZToPerspectiveDepth,
 } from "three/tsl";
+import { precompileHidden } from "../pipelines";
 import { send } from "../upload";
 import type { Lights, Point, ShipSpec } from "./models";
 import { designForCard } from "./shipDesigns";
@@ -52,7 +54,11 @@ function rotate(v: Node<"vec3">, axis: Node<"vec3">, w: Node<"float">) {
   return v.add(cross(axis, cross(axis, v).add(v.mul(w))).mul(2));
 }
 
-function cardMaterial(map: DataArrayTexture) {
+function cardMaterial(
+  map: DataArrayTexture,
+  size: FrameSize,
+  rotations: InterleavedBufferAttribute[]
+) {
   const material = new MeshStandardNodeMaterial({
     roughness: 0.6,
     alphaTest: 0.34,
@@ -67,14 +73,14 @@ function cardMaterial(map: DataArrayTexture) {
   // Project the card onto a plane through the hull's long axis before
   // reading each view. This keeps bow and stern aligned on oblique views.
   const point = vec3(positionGeometry.xy, dot(positionGeometry.xy, info.zw));
-  const inset = 0.5 / map.image.width;
+  const inset = 0.5 / size;
 
   let normal: Node<"vec3"> = vec3(0),
     details: Node<"vec4"> = vec4(0),
     grey: Node<"float"> = float(0);
 
   for (const [i, key] of (["x", "y", "z", "w"] as const).entries()) {
-    const rotation = attribute<"vec4">("frameRotation" + i, "vec4");
+    const rotation = instancedBufferAttribute<"vec4">(rotations[i], "vec4");
     const q = varying(rotation);
     const projected = rotate(point, rotation.xyz, rotation.w);
     const frame = varying(vec4(projected, weights[key]));
@@ -138,19 +144,18 @@ function createBatch(size: FrameSize, capacity: number) {
   const stride = frameBytes * 4;
 
   function allocate(bytes: Uint8Array) {
-    const map = new DataArrayTexture(
-      bytes,
-      size,
-      8 * size,
-      bytes.length / stride
-    );
+    const map = bytes.length
+      ? new DataArrayTexture(bytes, size, 8 * size, bytes.length / stride)
+      : new DataArrayTexture(new Uint8Array(4), 1, 1, 1);
 
     map.minFilter = map.magFilter = LinearFilter;
 
     return map;
   }
 
-  let bytes = new Uint8Array(stride);
+  // Warm the shader with a one-texel frame. The first contact allocates
+  // the real atlas, up to 2 MiB even with a single layer.
+  let bytes = new Uint8Array(0);
   let map = allocate(bytes);
   // Pack all the per-contact inputs into one vertex buffer.
   const geometry = new PlaneGeometry();
@@ -171,23 +176,30 @@ function createBatch(size: FrameSize, capacity: number) {
   const info = field("frameInfo", 4);
   const weights = field("frameWeights", 8);
 
-  const rotations = Array.from({ length: 4 }, (_, i) =>
-    field("frameRotation" + i, 12 + i * 4)
+  // Bind the rotations directly. Three counts named attributes as separate
+  // buffers even when interleaved. Over its eight-buffer limit it builds
+  // an object-specific shader and can't reuse the precompiled one.
+  const rotations = Array.from(
+    { length: 4 },
+    (_, i) => new InterleavedBufferAttribute(inputs, 4, 12 + i * 4)
   );
 
-  const { material, lit, atlas } = cardMaterial(map);
+  const { material, lit, atlas } = cardMaterial(map, size, rotations);
   const mesh = new InstancedMesh(geometry, material, capacity);
   mesh.frustumCulled = false;
   mesh.count = 0;
+  mesh.visible = false;
   const free: number[] = [];
   let next = 0;
 
   function store(images: (Uint8Array | null)[], layer = free.pop() ?? next++) {
-    if (layer >= map.image.depth) {
+    const layers = bytes.length / stride;
+
+    if (layer >= layers) {
       const previous = map;
 
       const grown = new Uint8Array(
-        stride * Math.min(capacity, previous.image.depth * 2)
+        stride * Math.min(capacity, Math.max(1, layers * 2))
       );
 
       grown.set(bytes);
@@ -256,6 +268,13 @@ export function createShipCards(capacity: number, invalidate?: () => void) {
   const packs = new Map<string, ReturnType<typeof loadPack>>();
   const slots = new Map<number, Slot>();
 
+  for (const size of [64, 128, 256] as const) {
+    const batch = createBatch(size, capacity);
+    batches.set(size, batch);
+    group.add(batch.mesh);
+    precompileHidden(batch.mesh);
+  }
+
   function release({ view }: Slot) {
     if (view) view.batch.release(view.layer);
   }
@@ -306,14 +325,7 @@ export function createShipCards(capacity: number, invalidate?: () => void) {
       );
 
       if (slots.get(spec.mmsi) !== slot) return;
-      let batch = batches.get(size);
-
-      if (!batch) {
-        batch = createBatch(size, capacity);
-        batches.set(size, batch);
-        group.add(batch.mesh);
-      }
-
+      const batch = batches.get(size)!;
       const same = slot.view?.batch === batch;
 
       if (!same) release(slot);

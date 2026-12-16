@@ -126,7 +126,7 @@ const NEAR_SHADOW = 1;
 
 /**
  * The road surfaces, each chunk built when the camera first comes near, and
- * those in view drawn as one object (../geometryPool.ts; ?off=roadpool, a
+ * those in view drawn in batches (../geometryPool.ts; ?off=roadpool, a
  * mesh a chunk). A deck's off the ground: its shadow falls on what's under
  * it, so the decks are drawn into the near shadow map too.
  */

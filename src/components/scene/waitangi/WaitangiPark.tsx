@@ -9,6 +9,7 @@ import {
   Mesh,
   MeshStandardNodeMaterial,
 } from "three/webgpu";
+import { precompileHidden } from "../pipelines";
 import { viewFrustum } from "../geometryPool";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { pixelAngle } from "../landmarks/common";
@@ -285,6 +286,7 @@ export function WaitangiPark({
 
           if (paving) group.add(paving);
           group.add(recreation);
+          precompileHidden(group);
         })
         .catch((error) => {
           if (park.pending !== worker) return;

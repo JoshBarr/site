@@ -441,6 +441,18 @@ function buildTrack(
     });
   }
 
+  return trackGeometry(position, track);
+}
+
+/** A single triangle with the same attributes for the background shader sweep. */
+export function trackSample() {
+  return trackGeometry(
+    [0, 0, 0, 0, 0, 1, 1, 0, 0],
+    Array.from({ length: 12 }, () => 0)
+  );
+}
+
+function trackGeometry(position: number[], track: number[]) {
   const geometry = new BufferGeometry();
   geometry.setAttribute(
     "position",
