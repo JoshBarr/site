@@ -2433,6 +2433,7 @@ export const WellingtonScene: React.FC<{
   wind?: boolean;
   /** On a return visit the view can come straight back. */
   skipIntro?: boolean;
+  /** The first frame of colour over the drawing. */
   onReveal?: () => void;
   /** Called once the first view has loaded. */
   onSettled?: () => void;
@@ -2455,11 +2456,7 @@ export const WellingtonScene: React.FC<{
   const locked = !skipIntro && !settled;
   const hidden = locked && (!ready || reduced);
 
-  const begin = useCallback(() => {
-    setReady(true);
-
-    if (!reduced) onReveal?.();
-  }, [onReveal, reduced]);
+  const begin = useCallback(() => setReady(true), []);
 
   const unlock = useCallback(() => {
     setSettled(true);
@@ -2539,7 +2536,12 @@ export const WellingtonScene: React.FC<{
             reveal={
               revealed
                 ? undefined
-                : { overlay, ready, finish: () => setRevealed(true) }
+                : {
+                    overlay,
+                    ready,
+                    onPaint: onReveal,
+                    finish: () => setRevealed(true),
+                  }
             }
             index={index}
             conditions={conditions}

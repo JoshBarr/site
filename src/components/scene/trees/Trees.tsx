@@ -31,7 +31,12 @@ import { useRenderer } from "../renderer";
 import { exposeForCost } from "../cost";
 import { switchedOff } from "../stats";
 import { drawnAssets } from "../sceneInfo";
-import { addLoadingSource, countLoaded, track } from "../loading";
+import {
+  addLoadingSource,
+  countLoaded,
+  hasFirstViewLoaded,
+  track,
+} from "../loading";
 import { cardRange, corners, indices, QUAD, shadowCards } from "./cards";
 import { joinBands, TreeRecords } from "./treeRecords";
 import { NearSpecies } from "./nearSpecies";
@@ -96,7 +101,11 @@ export const TREES_MOBILE: TreesQuality = {
 
 /** Thinned crowns grow up to this much, so tile bounds allow for it, m. */
 const BOUNDS_MARGIN = 30;
-const MAX_IN_FLIGHT = 6;
+
+// The opening view needs hundreds of small bands. Overlap more round
+// trips while the camera is still, then keep panning responsive.
+const FIRST_VIEW_IN_FLIGHT = 24;
+const STREAMING_IN_FLIGHT = 6;
 
 /** Among what's arrived, trees go in last (../arrivals.ts). */
 const ARRIVAL_RANK = 2;
@@ -514,10 +523,14 @@ function TreeTiles({
 
     wanted.sort((a, b) => a.priority - b.priority);
 
+    const limit = hasFirstViewLoaded()
+      ? STREAMING_IN_FLIGHT
+      : FIRST_VIEW_IN_FLIGHT;
+
     let started = 0;
 
     for (const { tile, band, priority } of wanted) {
-      if (inFlight.size >= MAX_IN_FLIGHT) break;
+      if (inFlight.size >= limit) break;
       load(tile, band, priority);
       started++;
     }
@@ -606,7 +619,11 @@ function TreeTiles({
 
       // Small tiles can have an empty band, with no file.
       if (end > start) {
-        const response = await fetch(index.url(tile, band));
+        // The manifest's version hashes the band contents. Reuse even a
+        // stale response for that exact version without a round trip.
+        const response = await fetch(index.url(tile, band), {
+          cache: index.manifest.version ? "force-cache" : "default",
+        });
 
         if (!response.ok) throw new Error(`${response.status}`);
         added = new Uint16Array(await response.arrayBuffer());

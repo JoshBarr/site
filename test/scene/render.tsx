@@ -158,7 +158,7 @@ function serve(aircraft: Aircraft[], trains: Train[]) {
  * The renderer, without a GPU: it's never initialised, and drawing,
  * compute and compiling compute do nothing. The layers build their objects as they would.
  */
-function createRenderer({
+export function createRenderer({
   canvas,
 }: {
   canvas: HTMLCanvasElement | OffscreenCanvas;

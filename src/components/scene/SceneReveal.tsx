@@ -13,6 +13,7 @@ import { drawWireframe } from "./terrain/wireframe";
 export interface Reveal {
   overlay: RefObject<HTMLCanvasElement | null>;
   ready: boolean;
+  onPaint?: () => void;
   finish: () => void;
 }
 
@@ -39,7 +40,7 @@ export function SceneReveal({
   farLand,
 }: {
   reveal: Reveal;
-  cache: TileCache | null;
+  cache: Pick<TileCache, "version"> | null;
   farLand: FarLandMesh | null;
   heightAt: RefObject<HeightQuery | null>;
 }) {
@@ -115,6 +116,9 @@ export function SceneReveal({
     if (!warm) {
       if (s.ink < 1) s.ink = Math.min(1, s.ink + step / BUILDINGS);
       else if (s.paint || !loadingCount()) {
+        // The drawing can sit waiting for trees. Fade the loading text
+        // only when the first colour actually sweeps across it.
+        if (!s.paint && step > 0) reveal.onPaint?.();
         s.paint = Math.min(1, s.paint + step / PAINT);
       }
     }
