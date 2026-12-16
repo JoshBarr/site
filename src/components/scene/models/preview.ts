@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
 const fleetLevels = ["Close", "Medium", "Low", "Far"] as const;
-const roadLevels = ["Close", "Medium", "Far"] as const;
 const plantLevels = ["Close", "Far", "Hidden"] as const;
 
 type Level = (typeof fleetLevels)[number];
@@ -28,7 +27,8 @@ export interface PreviewModel {
   centre: number;
   planCentre?: number;
   scale: number;
-  thresholds: number[] | ((pixelAngle: number) => readonly number[]);
+  levels?: readonly Detail[];
+  thresholds: readonly number[] | ((pixelAngle: number) => readonly number[]);
   select?: (pixels: number, pixelAngle: number) => Detail;
   overlap?: (distance: number) => readonly Level[];
   bakeInfo?: (renderedPixels: number) => { size: number; views: number };
@@ -58,9 +58,9 @@ export interface PreviewModel {
 }
 
 export function levelsFor(item: PreviewModel): readonly Detail[] {
-  if (item.overlap) return fleetLevels;
-
-  return item.plant ? plantLevels : item.wheels ? roadLevels : fleetLevels;
+  return (
+    item.levels ?? (item.plant && !item.overlap ? plantLevels : fleetLevels)
+  );
 }
 
 export function detailName(item: PreviewModel, level: Detail) {

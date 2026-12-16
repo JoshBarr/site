@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PerspectiveCamera, Vector3 } from "three/webgpu";
+import { towerReach, wireReach } from "../../src/components/scene/power/lod";
 import {
   type Ball,
   CELL,
@@ -86,6 +87,26 @@ describe("intoCells", () => {
 describe("cellSeen", () => {
   const balls = scattered(800, 11);
   const { order, cells } = intoCells(balls);
+
+  it("keeps glowing towers and faint live spans while capping rail overhead", () => {
+    const camera = view([0, 0, 0], [1, 0, 0]);
+    const eye = lookFrom(camera);
+
+    const cell = {
+      first: 0,
+      count: 1,
+      centre: new Vector3(4100, 0, 0),
+      radius: 100,
+    };
+
+    expect(cellSeen(cell, 400, eye, towerReach(28, 1000, false))).toBe(true);
+    expect(cellSeen(cell, 400, eye, towerReach(27, 1000, false))).toBe(false);
+    expect(towerReach(27, 1000, true)).toBe(Infinity);
+    expect(wireReach(0.036, 1000, false, false)).toBeCloseTo(800);
+    expect(wireReach(0.036, 1000, false, true)).toBeCloseTo(4500);
+    expect(wireReach(0.036, 1000, true, true)).toBeCloseTo(800);
+    expect(wireReach(0.036, 4000, true, false)).toBe(2200);
+  });
 
   it("is true of the square of anything on screen, and not of every square", () => {
     const next = random(3);

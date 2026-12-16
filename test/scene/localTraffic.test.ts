@@ -22,7 +22,6 @@ import { vehicleGeometry } from "../../src/components/scene/traffic/vehicleGeome
 import {
   vehicleLod,
   vehicleMaterial,
-  vehicleThresholds,
   wheelRotation,
 } from "../../src/components/scene/traffic/vehicleLod";
 import {
@@ -211,7 +210,9 @@ it("batches distant vehicles without changing paint or pose at the switch", () =
     shape.setXYZW(0, length, 0, 0, 0.8);
     shape.setXYZW(1, length, 0, 0, 0.25);
     const models = new Uint8Array([model, model]);
-    const distance = length / (pixelAngle.value * vehicleThresholds(model)[0]);
+
+    const distance =
+      length / (pixelAngle.value * (vehicles[model].tractor ? 28 : 22));
 
     const draw = (scale: number, expectedWidth = 1) => {
       fleet.draw(
@@ -809,6 +810,44 @@ it("rechecks a missed green after a bus delay, then releases the car on green", 
   }
 
   expect(ms).toBeGreaterThan(4000);
+});
+
+it("falls through full vehicle batches in order before growing the last draw", () => {
+  const n = 192 + 2048 + 2048 + 1;
+  const fleet = vehicleLod(n);
+  const place = new InstancedBufferAttribute(new Float32Array(n * 4), 4);
+  const shape = new InstancedBufferAttribute(new Float32Array(n * 4), 4);
+  const grade = new InstancedBufferAttribute(new Float32Array(n), 1);
+  const models = new Uint8Array(n);
+  const zero = new Float32Array(n);
+
+  for (const model of [passengerModel(0), freightModel(0), freightModel(0.7)]) {
+    const vehicle = vehicles[model];
+    models.fill(model);
+
+    for (let i = 0; i < n; i++) shape.setXYZW(i, vehicle.length, 0, 0, 1);
+    fleet.draw(
+      n,
+      new Vector3(0, 1, 0),
+      place,
+      shape,
+      grade,
+      models,
+      zero,
+      zero
+    );
+
+    const visible = fleet.group.children.filter(
+      (o): o is InstancedMesh =>
+        o instanceof InstancedMesh && o.visible && !o.castShadow
+    );
+
+    expect(visible.map((batch) => batch.count)).toEqual(
+      vehicle.name === "RAV4" ? [192, 2048, 2048, 1] : [192, 2048, 2049]
+    );
+  }
+
+  fleet.dispose();
 });
 
 it("grows the last vehicle batch without losing retained transforms or paint", () => {

@@ -6,14 +6,16 @@ interface Level<Id extends string> {
 }
 
 type Projected = {
-  /** Projected extent in CSS pixels, exclusive. */
+  /** Projected extent in the lens's pixels, exclusive unless includeMin is set. */
   minPixels?: number;
+  includeMin?: boolean;
   maxMetresPerPixel?: never;
   maxDistance?: never;
 };
 
 type Metric = {
   minPixels?: never;
+  includeMin?: never;
   /** Both limits are exclusive. Distance is in metres, pixels are CSS. */
   maxMetresPerPixel?: number;
   maxDistance?: number;
@@ -25,7 +27,14 @@ export interface LOD<Id extends string> {
 }
 
 interface PixelLOD<Id extends string> extends LOD<Id> {
+  /** Smallest cut first, as displayed in the model browser. */
+  readonly thresholds: readonly number[];
   selectPixels(pixels: number): Id;
+  /** Compare in world units without rounding a quotient at a boundary. */
+  selectExtent(extent: number, metresPerPixel: number): Id;
+  /** Invert the last mesh cut for a conservative cell or instance test.
+   * Use the largest feature in the cell and the same pixel units as the cut. */
+  meshDistance(extent: number, focalPixels: number): number;
   /** Compile once. The caller keeps the previous request per subject and view. */
   withHysteresis(marginPixels: number): (pixels: number, previous?: Id) => Id;
 }
@@ -56,12 +65,14 @@ export function compileLOD<Id extends string>(
 
   const ids = new Set<Id>();
   const last = levels.length - 1;
-  const projected: { id: Id; pixels: number }[] = [];
+  const projected: { id: Id; pixels: number; inclusive: boolean }[] = [];
   const cuts: { id: Id; metres: number; distance: number }[] = [];
   let meshReach = 0;
+  let meshPixels = 0;
 
   for (let i = 0; i <= last; i++) {
-    const { id, kind, minPixels, maxMetresPerPixel, maxDistance } = levels[i];
+    const { id, kind, minPixels, includeMin, maxMetresPerPixel, maxDistance } =
+      levels[i];
 
     if (!id || ids.has(id)) throw new RangeError("LOD needs unique IDs");
     ids.add(id);
@@ -78,11 +89,18 @@ export function compileLOD<Id extends string>(
 
     const metric = maxMetresPerPixel !== undefined || maxDistance !== undefined;
 
+    if (includeMin !== undefined && minPixels === undefined)
+      throw new RangeError("includeMin requires a projected size cut");
+
     if (i === last) {
       if (metric || minPixels !== undefined)
         throw new RangeError("The last LOD must be unconditional");
 
-      if (kind === "mesh") meshReach = Infinity;
+      if (kind === "mesh") {
+        meshReach = Infinity;
+        meshPixels = 0;
+      }
+
       break;
     }
 
@@ -93,7 +111,8 @@ export function compileLOD<Id extends string>(
       if (i > 0 && minPixels >= projected[i - 1].pixels)
         throw new RangeError("Projected LOD sizes must decrease");
 
-      projected.push({ id, pixels: minPixels });
+      if (kind === "mesh") meshPixels = minPixels;
+      projected.push({ id, pixels: minPixels, inclusive: includeMin ?? false });
       continue;
     }
 
@@ -118,17 +137,30 @@ export function compileLOD<Id extends string>(
 
   const fallback = levels[last].id;
 
-  function selectPixels(pixels: number) {
-    for (let i = 0; i < projected.length; i++)
-      if (pixels > projected[i].pixels) return projected[i].id;
+  function selectExtent(extent: number, metresPerPixel: number) {
+    for (let i = 0; i < projected.length; i++) {
+      const { id, pixels, inclusive } = projected[i];
+      const limit = metresPerPixel * pixels;
+
+      if (inclusive ? extent >= limit : extent > limit) return id;
+    }
 
     return fallback;
   }
 
+  function selectPixels(pixels: number) {
+    return selectExtent(pixels, 1);
+  }
+
   return {
     levels: Object.freeze(levels.map((level) => Object.freeze({ ...level }))),
+    thresholds: Object.freeze(projected.map((cut) => cut.pixels).reverse()),
     meshReach,
     selectPixels,
+    selectExtent,
+    meshDistance(extent: number, focalPixels: number) {
+      return meshPixels ? (extent * focalPixels) / meshPixels : Infinity;
+    },
     withHysteresis(marginPixels: number) {
       // Every boundary must still be reachable at zero projected size.
       const smallest = projected.at(-1)?.pixels ?? Infinity;
@@ -146,11 +178,12 @@ export function compileLOD<Id extends string>(
         let shift = marginPixels;
 
         for (let i = 0; i < projected.length; i++) {
-          const { id, pixels: cut } = projected[i];
+          const { id, pixels: cut, inclusive } = projected[i];
 
           if (id === previous) shift = -marginPixels;
 
-          if (pixels > cut + shift) return id;
+          if (inclusive ? pixels >= cut + shift : pixels > cut + shift)
+            return id;
         }
 
         return fallback;

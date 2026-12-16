@@ -14,14 +14,10 @@ export function modelLOD({
   low: number;
   far: "mesh" | "impostor";
 }) {
-  const { selectPixels, withHysteresis, levels } = compileLOD([
+  return compileLOD([
     { id: "Close", kind: "mesh", minPixels: close },
     { id: "Medium", kind: "mesh", minPixels: medium },
     { id: "Low", kind: "mesh", minPixels: low },
     { id: "Far", kind: far },
   ]);
-
-  const thresholds: [number, number, number] = [low, medium, close];
-
-  return { thresholds, selectPixels, withHysteresis, levels };
 }

@@ -15,6 +15,8 @@ import {
   shipThresholds,
 } from "../../src/components/scene/vessels/models";
 import { grassPreview } from "../../src/components/scene/vegetation/PlantPreview";
+import { vehiclePreviews } from "../../src/components/scene/traffic/VehiclePreview";
+import { vehicleDetails } from "../../src/components/scene/traffic/vehicleDetail";
 import {
   adjacent,
   levelsFor,
@@ -23,6 +25,33 @@ import {
 } from "../../src/components/scene/models/preview";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("shows the scene's exact vehicle cuts and only offers shared silhouettes to passenger cars", () => {
+  for (const [model, item] of vehiclePreviews.entries()) {
+    const { lod } = vehicleDetails[model];
+    expect(item.select).toBe(lod.selectPixels);
+    expect(item.thresholds).toBe(lod.thresholds);
+    expect(levelsFor(item)).toEqual(lod.levels.map(({ id }) => id));
+    const box = item.name === "Box truck";
+    const rig = item.name.includes(" · ");
+    const close = rig ? 148 : 96;
+    const medium = rig ? 28 : 22;
+    const truck = box || rig;
+    expect(lod.thresholds).toEqual(
+      truck ? [medium, close] : [9, medium, close]
+    );
+    expect(
+      [close + 1, close, medium, medium - 1, 9, 8].map(lod.selectPixels)
+    ).toEqual([
+      "Close",
+      "Medium",
+      "Medium",
+      truck ? "Far" : "Low",
+      truck ? "Far" : "Low",
+      "Far",
+    ]);
+  }
+});
 
 it("uses the scene cuts both ways and keeps the atlas choice independent", () => {
   const angle = previewAngle(600);

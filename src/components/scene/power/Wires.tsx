@@ -27,6 +27,7 @@ import { switchedOff } from "../stats";
 import { cellSeen, intoCells, lookFrom } from "./cells";
 import { gridGlowing, gridDims, gridGlow, gridLight } from "./energise";
 import { WIRE_STRIDE } from "./network";
+import { darkWire, litWire, wireReach } from "./lod";
 import { createRibbonGeometry, hangRibbon } from "./ribbon";
 
 /** Quads along each wire: enough that its sag reads as a curve. */
@@ -38,13 +39,6 @@ const SEGMENTS = 12;
  * the eye follows across the hills. So they fade by this power of it.
  */
 const FADE = 0.7;
-
-/** Once a wire fills less than this of its pixel, it's left out. */
-const FAINTEST = 0.008;
-
-// A dark wire with only a few percent coverage fades into the hillside.
-// Lit lines retain the full reach, including the link's night pulses.
-const UNLIT = 0.045;
 
 /**
  * Lit (see energise.ts), a wire's a line of light, and fades by this power
@@ -86,15 +80,17 @@ function createWireMaterial(railway: boolean) {
     attribute("end", "vec3"),
     hang.x,
     hang.y,
-    { faintest: FAINTEST }
+    { faintest: litWire.minDevicePixels }
   );
 
   material.positionNode = ribbon.position;
   material.normalNode = transformNormalToView(ribbon.normal);
 
+  const cutoff = darkWire.minDevicePixels;
+
   const unlit = ribbon.coverage
     .pow(FADE)
-    .mul(smoothstep(UNLIT, 2 * UNLIT, ribbon.coverage));
+    .mul(smoothstep(cutoff, 2 * cutoff, ribbon.coverage));
 
   if (railway) {
     material.colorNode = mix(
@@ -287,17 +283,14 @@ export function Wires({
     squares.list.begin();
 
     for (const { cell, gauge, hasLink } of squares.cells) {
-      const faintest = !railway && gridGlowing(hasLink) ? FAINTEST : UNLIT;
-      const reach = (gauge * focal) / faintest;
+      const reach = wireReach(
+        gauge,
+        focal,
+        railway,
+        !railway && gridGlowing(hasLink)
+      );
 
-      if (
-        cellSeen(
-          cell,
-          SQUARE_MARGIN,
-          eye,
-          railway ? Math.min(2200, reach) : reach
-        )
-      ) {
+      if (cellSeen(cell, SQUARE_MARGIN, eye, reach)) {
         squares.list.append(0, squares.indices, cell.first, cell.count);
       }
     }

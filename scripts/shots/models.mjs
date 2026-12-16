@@ -151,6 +151,31 @@ await checkPage({ width: 1400, height: 890 }, async (page, base, webgl) => {
   await select("Pixel ratio", "2");
   await expectDraw("Far", "Far · 256 px");
 
+  await choose("RAV4");
+  await size(8);
+  await expectDraw("Far", "Far · 14 triangles");
+  await expectDraw("Low", "Low", 1);
+  await size(9);
+  await expectDraw("Low");
+  await expectDraw("Far", "Far · 14 triangles", 1);
+  await press("Actual size");
+  await shoot("car-silhouette");
+  await press("Auto");
+  await size(22);
+  await expectDraw("Medium");
+  await size(96);
+  await expectDraw("Medium");
+  await size(97);
+  await expectDraw("Close");
+  await choose("Box truck");
+  await size(22);
+  await expectDraw("Medium");
+  await expectDraw("Far", "Far", 1);
+  await choose("Scania · Tanker");
+  await expectDraw("Far");
+  await size(28);
+  await expectDraw("Medium");
+
   // A ten-metre kānuka. Sample both directions through each overlap with
   // the same virtual lens as the viewer. On mobile the card meets Medium.
   const tree = async (reach) => {

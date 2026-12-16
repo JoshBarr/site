@@ -8,7 +8,7 @@ The starting point is the shipped optimisation pass at `f4c61d12`. The public as
 
 | Work                          | Running now                                                                                                                                                                                                   | Still to prove                                                                  |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| [Assets](assets.md)           | Compiled LODs for grass, shrubs, aircraft and ships. Tree transitions share ranges with the GPU masks. The model browser compares adjacent levels, including kānuka.                                          | Automatic screen-error measurement, vehicles and infrastructure.                |
+| [Assets](assets.md)           | Compiled LODs for plants, aircraft, ships, vehicles and infrastructure. Tree transitions share ranges with the GPU masks. The model browser compares adjacent levels, including kānuka and road vehicles.     | Automatic screen-error measurement and comparison of cards with cheap meshes.   |
 | [Frame](frame.md)             | Both canvas roots use `SceneFrame`. One priority-1 callback submits and retains depth before AO. Camera cuts, time seeks and grid changes invalidate affected histories. Precompile skips feedback promotion. | Independent simultaneous depth histories and secondary-view scheduling.         |
 | [Lighting](lighting.md)       | Physical and calibrated daylight, a published snapshot and one diffuse expression for level water. Wellington and the model browser use a directional probe for meshes and cards.                             | Renderer-local bindings and directional lighting on distant terrain.            |
 | [Composition](composition.md) | Weather accounts for haze at each contributing sample. WebGPU shares the volume with the forward image. Five card views check haze and overlap. Use `?off=airtransport` for comparison.                       | A new air and geometry boundary and signed foreground blur.                     |
@@ -26,6 +26,7 @@ Run `npm run check` at the repository root. It includes lint, formatting, type c
 
 ```sh
 npm test -- test/scene/lod.test.ts test/scene/atlasRecipes.test.ts test/scene/modelPreview.test.tsx test/scene/vegetation.test.ts test/scene/vegetationStreaming.test.ts test/scene/impostorBake.test.ts test/scene/ships.test.ts test/scene/aircraft.test.ts
+npm test -- test/scene/localTraffic.test.ts test/scene/powerCells.test.ts test/scene/fences.test.ts
 npm test -- test/scene/viewHistory.test.ts test/scene/clock.test.ts test/scene/frame.test.tsx test/scene/cloudWeather.test.ts test/scene/scene.test.tsx
 npm test -- test/scene/lighting.test.ts test/scene/diffuse.test.tsx
 npm test -- test/scene/treeTransitions.test.ts test/scene/treePreview.test.tsx test/scene/nearSpecies.test.ts test/scene/air.test.ts test/scene/worldQuery.test.ts

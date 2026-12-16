@@ -32,7 +32,12 @@ import {
   loadFencesManifest,
   loadFenceTile,
 } from "./file";
-import { createChunkGeometry, fenceBounds, MAX_REACH } from "./geometry";
+import {
+  createChunkGeometry,
+  fenceBounds,
+  fenceRanges,
+  MAX_REACH,
+} from "./geometry";
 
 // The fences, walls, hedges, retaining walls and guard rails OpenStreetMap
 // has (public/details/fences.bin; scripts/details/build_fences.mjs), drawn
@@ -63,9 +68,6 @@ interface LoadedChunk extends ReturnType<typeof fenceBounds> {
   /** Undefined until built, null when there was nothing to draw. */
   piece?: PoolPiece | null;
 }
-
-/** Chunks are let go past this many times their own reach. */
-const KEEP = 1.5;
 
 /**
  * Chunks are built a frame until this long's gone, ms (one at least): the
@@ -142,6 +144,11 @@ export function Fences({
   }, []);
 
   const shadows = quality.shadowRange > 0;
+
+  const ranges = useMemo(
+    () => fenceRanges(quality.range, quality.shadowRange),
+    [quality.range, quality.shadowRange]
+  );
 
   const layer = useMemo(() => {
     if (!manifest) return null;
@@ -270,16 +277,17 @@ export function Fences({
       if (evict) loaded.delete(tile);
 
       for (const entry of chunks) {
-        const reach = entry.reach * quality.range;
+        if (entry.longest === undefined) continue;
+        const limits = ranges[entry.longest];
         const distance = entry.box.distanceToPoint(cameraPosition);
 
-        if (entry.piece && (evict || distance > reach * KEEP)) {
+        if (entry.piece && (evict || distance > limits.keep)) {
           pool.remove(entry.piece);
           built.delete(entry);
           entry.piece = undefined;
         }
 
-        if (!evict && entry.piece === undefined && distance < reach * 1.1) {
+        if (!evict && entry.piece === undefined && distance < limits.build) {
           entry.distance = distance;
           wanted.push(entry);
         }
@@ -303,21 +311,18 @@ export function Fences({
     if (shadows) nearShadowFrustum(shadowFrustum);
     pool.begin();
 
-    for (const { piece, reach } of built) {
-      if (!piece) continue;
+    for (const { piece, longest } of built) {
+      if (!piece || longest === undefined) continue;
+      const { lod, shadow } = ranges[longest];
       const distance = piece.box.distanceToPoint(cameraPosition);
 
-      if (distance >= reach * quality.range) continue;
+      if (lod.select(distance, 0) === "hidden") continue;
 
       if (frustum.intersectsBox(piece.box)) {
         pool.draw(piece, 0);
       }
 
-      if (
-        shadows &&
-        distance < quality.shadowRange &&
-        shadowFrustum.intersectsBox(piece.box)
-      ) {
+      if (distance < shadow && shadowFrustum.intersectsBox(piece.box)) {
         pool.draw(piece, 1);
       }
     }

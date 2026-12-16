@@ -29,7 +29,7 @@ import {
   vec4,
 } from "three/tsl";
 import { noise } from "../dither";
-import { profiles } from "./carProfiles";
+import { vehicleDetails } from "./vehicleDetail";
 import { farVehicleGeometry, tinyVehicleGeometry } from "./farVehicle";
 import { pixelAngle } from "../landmarks/common";
 import { LIVE_SHADOWS } from "../environment";
@@ -40,13 +40,6 @@ import { seenUnderground } from "../tunnels/reveal";
 import { vehicleGeometry } from "./vehicleGeometry";
 import { vehicles } from "./vehicles";
 import { SKY_RANGE, vehicleSky } from "./vehicleSky";
-
-const carThresholds: [number, number] = [22, 96];
-const truckThresholds: [number, number] = [28, 148];
-
-export function vehicleThresholds(model: number) {
-  return vehicles[model].tractor ? truckThresholds : carThresholds;
-}
 
 const matrix = new Matrix4();
 const bounds = new Sphere();
@@ -223,11 +216,9 @@ export function vehicleLod(capacity: number) {
     batch(tinyVehicleGeometry(true), "far"),
   ];
 
-  const distant = vehicles.map(({ name }) => {
-    const profile = profiles[name];
-
-    return profile ? tiny[profile.blackRoof ? 1 : 0] : null;
-  });
+  const distant = vehicleDetails.map(({ tinyRoof }) =>
+    tinyRoof === null ? null : tiny[+tinyRoof]
+  );
 
   const all = [...batches, tiny];
   let refreshed = false;
@@ -336,12 +327,13 @@ export function vehicleLod(capacity: number) {
       )
         shadow.setMatrixAt(shadow.count++, matrix);
 
-      const thresholds = vehicleThresholds(model);
+      const requested = vehicleDetails[model].lod.selectExtent(length, metres);
+      const detailed = requested === "Close" || requested === "Medium";
 
       // Highway admission allows for the maximum distant magnification
       // and offscreen shadow casters. Only pay for a detailed body if its
       // actual bounds can reach the frame. Its shadow was submitted above.
-      if (view && length >= metres * thresholds[0]) {
+      if (view && detailed) {
         bounds.set(centre, length * 0.75);
 
         if (!view.intersectsSphere(bounds)) continue;
@@ -350,13 +342,12 @@ export function vehicleLod(capacity: number) {
       const smallest = distant[model];
 
       const batch =
-        length > metres * thresholds[1] && near.mesh.count < near.tones.count
+        requested === "Close" && near.mesh.count < near.tones.count
           ? near
-          : length >= metres * thresholds[0] &&
-              medium.mesh.count < medium.tones.count
+          : detailed && medium.mesh.count < medium.tones.count
             ? medium
             : smallest &&
-                (length < metres * 9 || far.mesh.count >= far.tones.count)
+                (requested === "Far" || far.mesh.count >= far.tones.count)
               ? smallest
               : far;
 

@@ -11,13 +11,10 @@ import {
   vec2,
 } from "three/tsl";
 import type { PreviewModel } from "../models/preview";
-import { farVehicleGeometry } from "./farVehicle";
+import { farVehicleGeometry, tinyVehicleGeometry } from "./farVehicle";
+import { vehicleDetails } from "./vehicleDetail";
 import { vehicleGeometry } from "./vehicleGeometry";
-import {
-  vehicleMaterial,
-  vehicleThresholds,
-  wheelRotation,
-} from "./vehicleLod";
+import { vehicleMaterial, wheelRotation } from "./vehicleLod";
 import { vehicles } from "./vehicles";
 import { createVehicleSky } from "./vehicleSky";
 import { skyFor } from "../sky/skyModel";
@@ -118,48 +115,61 @@ const aliases = {
 };
 
 export const vehiclePreviews: PreviewModel[] = vehicles.map(
-  ({ name, length, width, height, radius, tractor }, model) => ({
-    name,
-    reference: name,
-    search:
-      "vehicles road traffic " +
-      (tractor ? "truck semi trailer freight" : (aliases[name] ?? "")),
-    wheels: true,
-    length,
-    width,
-    centre: height / (2 * length),
-    scale: 0.88,
-    thresholds: vehicleThresholds(model),
-    build(level) {
-      const geometry =
-        level === "Far"
-          ? farVehicleGeometry(model)
-          : vehicleGeometry(model, level === "Close");
+  ({ name, length, width, height, radius, tractor }, model) => {
+    const { lod, tinyRoof } = vehicleDetails[model];
 
-      const dy = uniform(new Vector3()),
-        dz = uniform(new Vector3());
+    return {
+      name,
+      reference: name,
+      search:
+        "vehicles road traffic " +
+        (tractor ? "truck semi trailer freight" : (aliases[name] ?? "")),
+      wheels: true,
+      length,
+      width,
+      centre: height / (2 * length),
+      scale: 0.88,
+      levels: lod.levels.map(({ id }) => id),
+      thresholds: lod.thresholds,
+      select: lod.selectPixels,
+      build(level) {
+        const tiny = level === "Far" && tinyRoof !== null;
 
-      const material = vehicleMaterial(
-        float(tone),
-        level === "Close" ? [dy, dz] : undefined,
-        studioSky()
-      );
+        const geometry = tiny
+          ? tinyVehicleGeometry(tinyRoof)
+          : level === "Low" || level === "Far"
+            ? farVehicleGeometry(model)
+            : vehicleGeometry(model, level === "Close");
 
-      return {
-        triangles: geometry.attributes.position.count / 3,
-        dispose() {
-          geometry.dispose();
-          material.dispose();
-        },
-        draw: (wire, _pixels, rolling) => (
-          <mesh geometry={geometry} rotation-y={Math.PI}>
-            {rolling && level === "Close" && (
-              <WheelPreview radius={radius} dy={dy.value} dz={dz.value} />
-            )}
-            <primitive object={material} attach="material" wireframe={wire} />
-          </mesh>
-        ),
-      };
-    },
-  })
+        const dy = uniform(new Vector3()),
+          dz = uniform(new Vector3());
+
+        const material = vehicleMaterial(
+          float(tone),
+          level === "Close" ? [dy, dz] : undefined,
+          studioSky()
+        );
+
+        return {
+          triangles: geometry.attributes.position.count / 3,
+          dispose() {
+            geometry.dispose();
+            material.dispose();
+          },
+          draw: (wire, _pixels, rolling) => (
+            <mesh
+              geometry={geometry}
+              rotation-y={Math.PI}
+              scale={tiny ? [width, height, length] : 1}
+            >
+              {rolling && level === "Close" && (
+                <WheelPreview radius={radius} dy={dy.value} dz={dz.value} />
+              )}
+              <primitive object={material} attach="material" wireframe={wire} />
+            </mesh>
+          ),
+        };
+      },
+    };
+  }
 );

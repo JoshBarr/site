@@ -67,6 +67,10 @@ The renderer consumes lighting through the existing published nodes during this 
 
 [Building selection and residency](world.md#building-selection-and-residency) now uses independent draw sets for the main camera, sea reflection and two shadow views. One cache services their combined demand. Use `?off=buildingviews` to compare with the original camera-driven selection.
 
+## Vehicles and infrastructure
+
+[Vehicle and infrastructure selection](assets.md#vehicles-and-infrastructure) now covers road traffic, street lamps, towers, power and railway wires, and fences. Use **Auto** and **Compare** on a vehicle in `/models` to inspect the same cutoffs as the scene.
+
 ## What would justify more machinery?
 
 A second use must demonstrate an actual common decision before extending a shared interface. A new temporal cache must name the artifact it prevents, its invalidation rule, its fallback and its memory owner. A new image pass must state what information cannot be obtained from the existing passes. Every replacement should be removable independently until its visual and runtime cost is understood.

@@ -17,6 +17,7 @@ import {
 import {
   createChunkGeometry,
   fenceBounds,
+  fenceRanges,
   MAX_REACH,
 } from "../../src/components/scene/fences/geometry";
 
@@ -155,6 +156,35 @@ describe("the chunks' geometry", () => {
     kind,
     height,
     points: new Float32Array([0, 10, 0, 4, 10, 0, 8, 12, 0]),
+  });
+
+  it("keeps mixed chunks through their longest fade with separate residency and shadow limits", () => {
+    const { longest } = fenceBounds(
+      {
+        cx: 0,
+        cz: 0,
+        lines: [
+          line(KIND.wire, 1.1),
+          line(KIND.wall, 2),
+          line(KIND.chain, 1.5),
+        ],
+      },
+      1
+    );
+
+    expect(longest).toBe(KIND.wall);
+    const desktop = fenceRanges(1, 300);
+    const mobile = fenceRanges(0.6, 0);
+    const wall = desktop[longest!];
+    expect(wall.lod.select(699.99, 0)).toBe("mesh");
+    expect(wall.lod.select(700, 0)).toBe("hidden");
+    expect(wall.build).toBeCloseTo(770);
+    expect(wall.keep).toBe(1050);
+    expect(wall.shadow).toBe(300);
+    expect(desktop[KIND.wire].shadow).toBe(180);
+    expect(mobile[longest!].lod.meshReach).toBe(420);
+    expect(mobile[KIND.wire].lod.meshReach).toBe(108);
+    expect(mobile[longest!].shadow).toBe(0);
   });
 
   it.each(Object.values(KIND))(

@@ -1,4 +1,5 @@
 import { Box3, BufferAttribute, BufferGeometry, Vector3 } from "three/webgpu";
+import { compileLOD } from "../assets/lod";
 import { type FenceChunk, type FenceLine, KIND, type Kind } from "./file";
 
 // A chunk's fences as one geometry, built as it comes near (./Fences.tsx):
@@ -115,18 +116,47 @@ export const MAX_REACH = Math.max(
   ...Object.values(STYLES).map(({ reach }) => reach)
 );
 
+/** One policy per kind and quality setting. The shader sinks each line by
+ * its own scaled reach. Keep a mixed chunk until the last line has sunk. */
+export function fenceRanges(range: number, shadowRange: number) {
+  function limits(kind: Kind) {
+    const lod = compileLOD([
+      { id: "mesh", kind: "mesh", maxDistance: STYLES[kind].reach * range },
+      { id: "hidden", kind: "cull" },
+    ]);
+
+    return {
+      lod,
+      shadow: Math.min(lod.meshReach, shadowRange),
+      build: lod.meshReach * 1.1,
+      keep: lod.meshReach * 1.5,
+    };
+  }
+
+  const ranges: ReturnType<typeof limits>[] = [];
+
+  for (const kind of Object.values(KIND)) ranges[kind] = limits(kind);
+
+  return ranges;
+}
+
 /** Conservative bounds before building any vertices. The shader measures
  * distance from the scaled ground, before applying lift. */
 export function fenceBounds(chunk: FenceChunk, verticalScale: number) {
   const box = new Box3();
   const point = new Vector3();
   let reach = 0;
+  let longest: Kind | undefined;
 
   for (const { kind, points } of chunk.lines) {
     const style = STYLES[kind];
 
     if (!style || points.length < 6) continue;
-    reach = Math.max(reach, style.reach);
+
+    if (style.reach > reach) {
+      reach = style.reach;
+      longest = kind;
+    }
 
     for (let i = 0; i < points.length; i += 3) {
       box.expandByPoint(
@@ -138,7 +168,7 @@ export function fenceBounds(chunk: FenceChunk, verticalScale: number) {
   // The widest slab is a 90 cm hedge. Include room for float rounding.
   box.expandByScalar(0.5);
 
-  return { box, reach };
+  return { box, reach, longest };
 }
 
 /** Everything stands this far into the ground, so slopes show no gap, m. */

@@ -1,5 +1,55 @@
 import { expect, it } from "vitest";
 import { compileLOD } from "../../src/components/scene/assets/lod";
+import { featureLOD } from "../../src/components/scene/assets/featureLOD";
+
+it("preserves the side of each projected cut in both units and with hysteresis", () => {
+  const lod = compileLOD([
+    { kind: "mesh", id: "body", minPixels: 96 },
+    { kind: "mesh", id: "simple", minPixels: 22, includeMin: true },
+    { kind: "mesh", id: "shared" },
+  ]);
+
+  expect(lod.thresholds).toEqual([22, 96]);
+  expect(lod.selectPixels(96)).toBe("simple");
+  expect(lod.selectPixels(22)).toBe("simple");
+  expect(lod.selectPixels(21.99)).toBe("shared");
+  const metres = 0.17;
+  expect(lod.selectExtent(96 * metres, metres)).toBe("simple");
+  expect(lod.selectExtent(22 * metres, metres)).toBe("simple");
+  expect(lod.selectExtent(5, 0)).toBe("body");
+  const hold = lod.withHysteresis(1);
+  expect(hold(23, "shared")).toBe("simple");
+  expect(hold(21, "simple")).toBe("simple");
+  expect(hold(20.99, "simple")).toBe("shared");
+  expect(lod.meshDistance(5, 1200)).toBe(Infinity);
+  expect(() =>
+    compileLOD([{ kind: "mesh", id: "only", includeMin: true }])
+  ).toThrow(RangeError);
+});
+
+it("inverts the final mesh cut independently of a later card cull", () => {
+  const lod = compileLOD([
+    { kind: "mesh", id: "full", minPixels: 100 },
+    { kind: "mesh", id: "simple", minPixels: 20 },
+    { kind: "impostor", id: "card", minPixels: 1 },
+    { kind: "cull", id: "hidden" },
+  ]);
+
+  expect(lod.meshDistance(5, 1200)).toBe(300);
+  expect(lod.selectExtent(5, 299 / 1200)).toBe("simple");
+  expect(lod.selectExtent(5, 300 / 1200)).toBe("card");
+  const shaft = featureLOD({ minDevicePixels: 0.5, maxDistance: 1200 });
+  expect(shaft.reach(0.164, 1000)).toBe(328);
+  expect(shaft.reach(0.164, 2000)).toBe(656);
+  expect(shaft.reach(0.164, 4000)).toBe(1200);
+
+  for (const value of [-1, 0, NaN, Infinity]) {
+    expect(() => featureLOD({ minDevicePixels: value })).toThrow(RangeError);
+    expect(() =>
+      featureLOD({ minDevicePixels: 1, maxDistance: value })
+    ).toThrow(RangeError);
+  }
+});
 
 it("falls through to cheaper representations at equality in CSS pixels", () => {
   const { selectPixels } = compileLOD([

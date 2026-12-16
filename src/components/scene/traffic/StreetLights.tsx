@@ -23,6 +23,7 @@ import {
 } from "three/tsl";
 import { hazeTransmittance } from "../haze";
 import { lampGlow } from "../lamps";
+import { featureLOD } from "../assets/featureLOD";
 import { viewFrustum } from "../geometryPool";
 import { VIEW_PRIORITY } from "../frameOrder";
 import { precompileHidden } from "../pipelines";
@@ -33,11 +34,11 @@ import { VERTICAL_SCALE } from "../terrain/scale";
 
 const ROOT = process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads";
 const CELL = 640;
-const REACH = 1200;
 
 // Keep the shaft until it covers less than half a device pixel. The glow
 // is a separate sprite with its own fade, visible well beyond the pole.
 const SHAFT_RADIUS = 0.082;
+const shaft = featureLOD({ minDevicePixels: 0.5, maxDistance: 1200 });
 const ARM = 1.85;
 const HEIGHT = 8;
 
@@ -178,7 +179,7 @@ function createLamps(data: ArrayBuffer) {
       camera.updateMatrixWorld();
       viewFrustum(camera, frustum);
       const eye = camera.position;
-      const reach = Math.min(REACH, (2 * SHAFT_RADIUS * focal) / 0.5);
+      const reach = shaft.reach(2 * SHAFT_RADIUS, focal);
       lit.value = night.value = lights;
       sprite.visible = lights > 0;
 

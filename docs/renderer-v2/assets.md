@@ -16,7 +16,7 @@ Selections are allocation-free. Compile a declaration at module or asset creatio
 
 ## Working API
 
-[compileLOD](../../src/components/scene/assets/lod.ts) accepts meshes from finest to coarsest, optionally followed by an impostor and optionally a cull. The last level is unconditional. Equality chooses the coarser level. The compiler rejects ambiguous units, invalid limits, repeated IDs and reversed ranges. IDs are local to a consumer. The kind validates the ordering. It does not generate geometry or bake a texture.
+[compileLOD](../../src/components/scene/assets/lod.ts) accepts meshes from finest to coarsest, optionally followed by an impostor and optionally a cull. The last level is unconditional. Equality chooses the coarser level by default. A projected cut with `includeMin: true` keeps the finer level at equality. The compiler rejects ambiguous units, invalid limits, repeated IDs and reversed ranges. IDs are local to a consumer. The kind validates the ordering. It does not generate geometry or bake a texture.
 
 For a new model whose final draw uses an atlas, the decision can be as small as this. The values are the current ship policy.
 
@@ -44,6 +44,24 @@ const grass = compileLOD([
 ```
 
 Use `grass.select(distance, pixelAngle)` at each bed cell's centre. The bed's nearest bound is safe for early rejection. In [surveyed scrub](../../src/components/scene/trees/shrubBatch.ts) many plants share buffers. Use `selectSquared(distanceSquared, pixelAngle, heightScale)`. A plant gets geometry inside both 45 m and the distance where the pixel footprint reaches 0.045 m times height scale. The hard cap stays in world metres. For chunks beyond the largest finite `meshReach`, emit cards directly. The chunk owns the final cull. A card-only chunk may still be a shadow caster. Keep casters first in the shared attributes so the shadow draw reads a prefix.
+
+## Vehicles and infrastructure
+
+[Road vehicles](../../src/components/scene/traffic/vehicleDetail.ts) use `selectExtent(length, metresPerPixel)` in the scene. This compares the real length against the pixel cut multiplied by the footprint. Dividing first can round an exact boundary onto the wrong side. The browser uses `selectPixels` and displays the same table's `thresholds` in ascending order.
+
+| Vehicle           | Close        | Medium       | Low              | Far         |
+| ----------------- | ------------ | ------------ | ---------------- | ----------- |
+| Passenger profile | Above 96 px  | 22 to 96 px  | 9 to below 22 px | Below 9 px  |
+| Box truck         | Above 96 px  | 22 to 96 px  | —                | Below 22 px |
+| Articulated truck | Above 148 px | 28 to 148 px | —                | Below 28 px |
+
+For cars, Low draws the individual body and Far draws one of two shared 14-triangle silhouettes, scaled by width, height and length. Trucks keep their own distant body. The [batcher](../../src/components/scene/traffic/vehicleLod.ts) submits live shadows before rejecting offscreen bodies. A full batch falls through to the next cheaper draw. Only a terminal batch can grow.
+
+For thin features the inverse question is useful. Given a focal length in pixels, how far away could the last mesh be visible? `meshDistance(extent, focalPixels)` uses the last mesh cut, even when a card has a later cutoff. An unconditional final mesh has infinite reach. [featureLOD](../../src/components/scene/assets/featureLOD.ts) pairs this with an optional hard cap for a mesh that goes directly to hidden. Compare the nearest bound against this distance, using the largest feature in the cell.
+
+- [Street lamps](../../src/components/scene/traffic/StreetLights.tsx) use shaft diameter at half a device pixel, capped at 1,200 m. The light sprite has its own fade.
+- [Power lines](../../src/components/scene/power/lod.ts) use tower height and conductor thickness separately. A glowing tower bypasses the size cut. Wire cells use the same coverage values as the ribbon shader, with a margin for lens changes. Railway wires retain their 2,200 m cap.
+- [Fences](../../src/components/scene/fences/geometry.ts) use fixed distances scaled by quality. Each kind sinks over its final quarter in the shader. The longest range in a mixed chunk governs the CPU draw, build and release distances. The near shadow range can shorten that draw separately.
 
 ## Units and stability
 
@@ -85,7 +103,8 @@ Run `npm run dev` and open `/models` or `/models?webgl`. Select an aircraft, Kai
 
 - At 32 CSS pixels Kaitaki requests Far. Switch the pixel ratio from 1 to 2. The requested frame changes from 128 to 256 px. At 51 CSS pixels it requests Low. The aircraft cut is 32 to 33 px.
 - Read **Requested** and **Drawn** separately. A pending or missing grass atlas keeps the mesh visible. The ship preview keeps a drawable card if possible, otherwise it draws a low hull. Missing paint leaves vertex colours. The scene has its own population and budget rules.
-- Select a level to force it. **Compare** shows the adjacent level on the right using the same lens, eye, pose, size and lights. Turn **Actual size** off to enlarge a level for inspection. Use **Façade** with the plant to compare [sky lighting](lighting.md#directional-diffuse-light) against a matte surface. Vehicles retain manual selection.
+- Select a level to force it. **Compare** shows the adjacent level on the right using the same lens, eye, pose, size and lights. Turn **Actual size** off to enlarge a level for inspection. Use **Façade** with the plant to compare [sky lighting](lighting.md#directional-diffuse-light) against a matte surface.
+- Select RAV4, enable **Auto** and **Compare**, then move between 8 and 9 CSS pixels. **Far** shows the shared silhouette at 8 px and **Low** shows the individual profile at 9 px. The box truck and articulated trucks skip **Low**.
 - Check wetland grass at 57 and 56 CSS pixels under low sun from several directions, then inspect the dense beds in the `wetland-close` view. Enlarging a 32 px frame exaggerates the softness of the tips and the loss of small gaps.
 
 Each wetland clump has 12 blades and 36 triangles. Both sides of a blade use the same outward and upward lighting normals through the bend. The atlas stores those same normals. Multisampled targets use alpha-to-coverage for thin edges. Single-sample targets use the coverage cutoff. When changing the mesh, publish the rebaked `shrubs/wetland.bin` with the code, including on any separate tree asset host.

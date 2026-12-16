@@ -189,9 +189,10 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
   const { height, dpr } = measurement;
   const angle = previewAngle(height);
 
-  const thresholds = Array.isArray(item.thresholds)
-    ? item.thresholds
-    : item.thresholds(angle);
+  const thresholds =
+    item.thresholds instanceof Function
+      ? item.thresholds(angle)
+      : item.thresholds;
 
   const maxLength = Math.max(120, ...thresholds.map(Math.ceil)) + 40;
   const minLength = item.plant ? 2 : 8;

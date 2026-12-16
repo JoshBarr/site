@@ -7,6 +7,7 @@ import {
 } from "three/webgpu";
 import { VIEW_PRIORITY } from "../frameOrder";
 import { gridGlowing } from "./energise";
+import { towerReach } from "./lod";
 import { focalPixels } from "../landmarks/common";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { canMultiDraw, InstanceRuns, joinGeometries } from "../multiDraw";
@@ -28,9 +29,6 @@ import { drawnHeight, SPECS, TowerKind } from "./towers";
  * its height long, and falls into views the tower stands out of.
  */
 const SHADOW_REACH = 400;
-
-// At this height the lattice and crossarms are already subpixel.
-const MIN_HEIGHT_PX = 7;
 
 /**
  * Gives `geometry` its instances: the `towers` listed in `those`, in that
@@ -218,11 +216,11 @@ export function Pylons({
 
     camera.updateMatrixWorld();
     const eye = lookFrom(camera);
-    const reach = focalPixels(state) / MIN_HEIGHT_PX;
+    const focal = focalPixels(state);
     squares.list.begin();
 
     for (const { cell, start, count, height, hasLink } of squares.draws) {
-      const limit = gridGlowing(hasLink) ? Infinity : height * reach;
+      const limit = towerReach(height, focal, gridGlowing(hasLink));
 
       if (cellSeen(cell, SHADOW_REACH, eye, limit)) {
         squares.list.append(start, count, cell.first, cell.count);
