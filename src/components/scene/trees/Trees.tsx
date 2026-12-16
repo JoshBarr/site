@@ -14,7 +14,6 @@ import {
   Object3D,
   StorageBufferAttribute,
   StorageInstancedBufferAttribute,
-  Texture,
   Vector2,
   Vector3,
   Vector4,
@@ -38,7 +37,6 @@ import { joinBands, TreeRecords } from "./treeRecords";
 import { NearSpecies } from "./nearSpecies";
 import { loadBakedAtlas } from "./bakedAtlas";
 import {
-  atlasFromLevels,
   createAtlas,
   createLeafyMaterial,
   createOctMaterial,
@@ -59,6 +57,7 @@ import {
   TreeTile,
 } from "./manifest";
 import {
+  DESKTOP_FULL_DISTANCE,
   drawnShare,
   treeFullDistance,
   treeMaxDistance,
@@ -80,7 +79,7 @@ export interface TreesQuality {
 }
 
 export const TREES_DESKTOP: TreesQuality = {
-  fullDistance: 3500,
+  fullDistance: DESKTOP_FULL_DISTANCE,
   maxDistance: 20_000,
   shadows: true,
   maxTrees: 2_500_000,
@@ -261,44 +260,25 @@ function TreeTiles({
 
   useEffect(() => world?.mount(), [world]);
 
-  // Build the same atlas in a worker if the compressed texture is unavailable.
   useEffect(() => {
     let live = true;
-    let worker: Worker | null = null;
 
-    const drawn = () =>
-      new Promise<Texture>((resolve) => {
-        worker = new Worker(new URL("./impostorWorker.ts", import.meta.url));
-
-        worker.onmessage = ({ data }) => {
-          worker?.terminate();
-          resolve(atlasFromLevels(data.levels));
-        };
-
-        worker.postMessage(null);
-      });
-
-    const map = switchedOff("atlasbake")
-      ? drawn()
-      : loadBakedAtlas(renderer).catch((error) => {
-          console.warn("[trees] the baked atlas:", error);
-
-          return drawn();
-        });
-
-    track(
-      map.then((map) => {
+    track(loadBakedAtlas(renderer)).then(
+      (map) => {
         if (live) {
           setAtlas(atlas, map);
           cards?.invalidate();
           world?.invalidate();
         } else map.dispose();
-      })
+      },
+      (error) => {
+        if (live)
+          console.error("[trees] Could not load the baked atlas", error);
+      }
     );
 
     return () => {
       live = false;
-      worker?.terminate();
       atlas.value.dispose();
     };
   }, [atlas, renderer, cards, world]);

@@ -9,6 +9,8 @@ import {
   type Roadbed,
 } from "../../src/components/scene/terrain/roadbed";
 import { selectNodes } from "../../src/components/scene/terrain/quadtree";
+import { parkGround } from "../../src/components/scene/waitangi/prepare";
+import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import { TileCache } from "../../src/components/scene/terrain/TileCache";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -93,6 +95,30 @@ it("returns a terrain buffer to the worker only after copying all three layers",
     expect(cache.roads.image.data?.[0]).toBe(12);
     expect(cache.roads.image.data?.[18]).toBe(32);
     expect(cache.idle).toBe(true);
+
+    // A worker gets independent layers with the same sampling at the seam.
+    const ground = parkGround({
+      planted: false,
+      tiles: [a, b].map((tile, i) => ({
+        x: i * 8,
+        z: 0,
+        heights: cache.copyHeights(cache.use(tile)!),
+      })),
+      size: 8,
+      cells: 2,
+      apron: 0,
+      encoding: index.manifest.encoding,
+    });
+
+    for (const x of [0, 7.99, 8, 8.01, 15]) {
+      expect(ground(x, 4)).toBeCloseTo(
+        cache.heightAt(x - 16, -12)! * VERTICAL_SCALE
+      );
+    }
+
+    const snapshot = ground(8, 4);
+    bytes.fill(0);
+    expect(ground(8, 4)).toBe(snapshot);
   } finally {
     stop();
     cache.dispose();

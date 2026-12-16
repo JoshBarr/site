@@ -832,7 +832,7 @@ export function Terrain({
 
   const surface = useSurfaceMaps(index);
 
-  const { cache, main, airport, portals, reflection, caster } = useMemo(() => {
+  const batches = useMemo(() => {
     const cache = new TileCache(index, quality.slots);
 
     const shadedWith = (airfield: boolean, coverUnderSea: boolean) =>
@@ -887,8 +887,10 @@ export function Terrain({
     // Opaque ground after roads and houses, before the cutout tree cards.
     const main = makeBatch(false, false);
     main.mesh.renderOrder = -0.5;
+    const airport = makeBatch(true, false);
+    airport.mesh.renderOrder = main.mesh.renderOrder;
     // A coarse patch can cover both the airport and a tunnel mouth.
-    const airport = makeBatch(true, true);
+    const airportPortals = makeBatch(true, true);
     const portals = makeBatch(false, true);
 
     const reflection = createPatches(
@@ -917,8 +919,19 @@ export function Terrain({
     caster.mesh.layers.set(SHADOW_LAYER);
     caster.mesh.castShadow = true;
 
-    return { cache, main, airport, portals, reflection, caster };
+    return {
+      cache,
+      main,
+      airport,
+      portals,
+      airportPortals,
+      reflection,
+      caster,
+    };
   }, [index, quality, surface]);
+
+  const { cache, main, airport, portals, airportPortals, reflection, caster } =
+    batches;
 
   useEffect(() => {
     onHeightQuery?.((x, z) => {
@@ -953,10 +966,11 @@ export function Terrain({
       main.dispose();
       airport.dispose();
       portals.dispose();
+      airportPortals.dispose();
       reflection.dispose();
       caster.dispose();
     },
-    [cache, main, airport, portals, reflection, caster]
+    [cache, main, airport, portals, airportPortals, reflection, caster]
   );
 
   // What the casters drew last: slot and uvScale per node.
@@ -969,10 +983,11 @@ export function Terrain({
           main.coverUnderSea(on);
           airport.coverUnderSea(on);
           portals.coverUnderSea(on);
+          airportPortals.coverUnderSea(on);
         },
       },
     });
-  }, [main, airport, portals]);
+  }, [main, airport, portals, airportPortals]);
 
   // Options for each selection.
   const mainOptions = useMemo(
@@ -1002,12 +1017,14 @@ export function Terrain({
       main.keep(cache);
       airport.keep(cache);
       portals.keep(cache);
+      airportPortals.keep(cache);
     } else {
       main.update((ground) => {
         selectNodes(index, cache, camera, mainOptions, ground);
-        airport.update((out) =>
-          splitAirfield(surface.airfield.bounds, camera, ground, out)
-        );
+        airport.update((out) => {
+          splitAirfield(surface.airfield.bounds, camera, ground, out);
+          airportPortals.update((cuts) => splitPortals(out, cuts));
+        });
         portals.update((out) => splitPortals(ground, out));
       });
     }
@@ -1062,6 +1079,7 @@ export function Terrain({
       <primitive object={main.mesh} name="terrain" />
       <primitive object={airport.mesh} />
       <primitive object={portals.mesh} />
+      <primitive object={airportPortals.mesh} />
       <primitive object={reflection.mesh} />
       <primitive object={caster.mesh} />
     </>

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { bakePlant } from "../../src/components/scene/vegetation/cards";
 import {
   InstancedMesh,
   InstancedBufferGeometry,
@@ -10,21 +12,32 @@ import { VegetationLayer } from "../../src/components/scene/vegetation/layer";
 import { wetlandGrass } from "../../src/components/scene/vegetation/wetlandGrass";
 import { scatter } from "../../src/components/scene/vegetation/planting";
 
+const atlas = readFileSync("public/trees/shrubs/wetland.bin");
+
+it("ships the wetland grass atlas baked from the current geometry", () => {
+  const mesh = wetlandGrass.geometry();
+  expect(atlas.equals(bakePlant(mesh, wetlandGrass))).toBe(true);
+  mesh.dispose();
+});
+
 it("draws each visible clump once and reuses unchanged batches", () => {
   const origin = new Vector3(1000, 0, 0);
   const camera = new PerspectiveCamera(55, 1, 0.1, 1000);
   const layer = new VegetationLayer();
 
-  const release = layer.plant({
-    origin,
-    ground: () => 2,
-    species: wetlandGrass,
-    sites: [
-      [350, 560, 1],
-      [350, 630, 1.55],
-      [350, 400, 1],
-    ],
-  });
+  const release = layer.plant(
+    {
+      origin,
+      ground: () => 2,
+      species: wetlandGrass,
+      sites: [
+        [350, 560, 1],
+        [350, 630, 1.55],
+        [350, 400, 1],
+      ],
+    },
+    atlas
+  );
 
   const [blades, cards] = layer.group.children[0].children;
 
@@ -69,17 +82,23 @@ it("shares one model and impostor material until the last planting is removed", 
   const layer = new VegetationLayer();
   const defaults = { ground: () => 3, species: wetlandGrass, lift: 0.08 };
 
-  const first = layer.plant({
-    ...defaults,
-    origin: new Vector3(0, 0, -10),
-    sites: [[0, 0, 1]],
-  });
+  const first = layer.plant(
+    {
+      ...defaults,
+      origin: new Vector3(0, 0, -10),
+      sites: [[0, 0, 1]],
+    },
+    atlas
+  );
 
-  const second = layer.plant({
-    ...defaults,
-    origin: new Vector3(0, 0, 60),
-    sites: [[0, 0, 1]],
-  });
+  const second = layer.plant(
+    {
+      ...defaults,
+      origin: new Vector3(0, 0, 60),
+      sites: [[0, 0, 1]],
+    },
+    atlas
+  );
 
   const [a, b] = layer.group.children;
   const [near, far] = a.children;

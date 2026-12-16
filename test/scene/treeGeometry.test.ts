@@ -34,7 +34,7 @@ describe("low canopy", () => {
         expect(radius).toBeLessThanOrEqual(species.radius);
         const frames = atlas.subarray(i * PLANT_BYTES, (i + 1) * PLANT_BYTES);
         expect(frames.equals(bakePlant(geometry, species))).toBe(true);
-        const cards = cardMaterial(geometry, species, frames);
+        const cards = cardMaterial(species, frames);
         const { mesh } = plantCards(cards.material, 1);
         expect(mesh.geometry.index?.count).toBe(6);
         expect(mesh.material.maskShadowNode).toBeTruthy();

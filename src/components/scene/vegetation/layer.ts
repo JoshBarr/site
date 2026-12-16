@@ -130,7 +130,7 @@ function batch(
   };
 }
 
-export function createModel(species: Species, baked?: Uint8Array) {
+export function createModel(species: Species, baked: Uint8Array) {
   const geometry = species.geometry();
 
   const material = new MeshStandardNodeMaterial({
@@ -150,7 +150,7 @@ export function createModel(species: Species, baked?: Uint8Array) {
     material.maskShadowNode = picture.g.greaterThan(0.3);
   }
 
-  const cards = cardMaterial(geometry, species, baked);
+  const cards = cardMaterial(species, baked);
 
   return {
     geometry,
@@ -259,11 +259,11 @@ export class VegetationLayer {
     this.group.name = "Vegetation";
   }
 
-  plant(plan: Planting) {
+  plant(plan: Planting, baked: Uint8Array) {
     if (!plan.sites.length) return () => {};
 
     const { species } = plan;
-    const model = this.models.get(species) ?? createModel(species);
+    const model = this.models.get(species) ?? createModel(species, baked);
     const area = createPlanting(plan, model);
     this.models.set(species, model);
     model.users++;

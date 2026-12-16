@@ -1,4 +1,4 @@
-// Apart from geometry.ts so the impostors' worker can have it without three.
+// Shared by the offline impostor baker and the scene.
 
 /** Unit icosahedron, each face split in four `subdivisions` times. */
 export function icosphere(subdivisions: number) {

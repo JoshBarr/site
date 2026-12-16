@@ -48,7 +48,7 @@ class Instances {
   }
 }
 
-function pool(species: Species, shadows: boolean, baked?: Uint8Array) {
+function pool(species: Species, shadows: boolean, baked: Uint8Array) {
   const model = createModel(species, baked);
   const group = new Group();
   group.name = species.name;
@@ -170,12 +170,12 @@ export class PooledShrubs {
   readonly object = new Group();
   private readonly pools: ReturnType<typeof pool>[];
 
-  constructor(shadows: boolean, atlas?: Uint8Array) {
+  constructor(shadows: boolean, atlas: Uint8Array) {
     this.pools = shrubs.map((species, i) =>
       pool(
         species,
         shadows,
-        atlas?.subarray(i * PLANT_BYTES, (i + 1) * PLANT_BYTES)
+        atlas.subarray(i * PLANT_BYTES, (i + 1) * PLANT_BYTES)
       )
     );
 

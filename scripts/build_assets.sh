@@ -32,7 +32,7 @@
 #              from their models (trees/impostor.ts) and compressed (needs
 #              basisu: brew install basis_universal). Not from data: run it
 #              when the models change (test/scene/impostorBake.test.ts says)
-#              Also bakes public/trees/shrubs/atlas.bin for the low plants.
+#              Also bakes atlas.bin and wetland.bin in public/trees/shrubs.
 #   aircraft   public/aircraft: paint and window masks for the Wellington fleet.
 #   ships      public/ships: ferry paint and ship impostors for the harbour and model browser.
 #              Run after changing the ship models or view layout.

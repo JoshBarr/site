@@ -48,7 +48,7 @@ function blades() {
 }
 
 export function paintGrass(
-  ctx: CanvasRenderingContext2D,
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   sites: readonly PlantSite[]
 ) {
   // Low detail for distant views, baked into the existing paving map.

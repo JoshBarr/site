@@ -262,6 +262,13 @@ export class TileCache {
     );
   }
 
+  /** Snapshot a layer for a worker without transferring the live cache. */
+  copyHeights(slot: number) {
+    const bytes = this.index.samples ** 2 * 2;
+
+    return this.heights.slice(slot * bytes, (slot + 1) * bytes);
+  }
+
   /** Layer holding this tile, or undefined. Marks the tile as in use. */
   use(tile: TileInfo): number | undefined {
     const slot = this.slotByKey.get(tileKey(tile.level, tile.x, tile.y));

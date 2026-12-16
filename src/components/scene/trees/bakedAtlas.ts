@@ -13,8 +13,8 @@ const TRANSCODER = "/basis/";
 
 /**
  * The impostors' atlas as scripts/trees/bake_atlas.ts baked it: UASTC,
- * transcoded here to BC7 or ASTC (ETC2 or plain RGBA without either), a
- * quarter of the bytes of the atlas drawn in a worker, and no drawing.
+ * transcoded here to BC7 or ASTC (ETC2 or plain RGBA without either), using
+ * a quarter of the uncompressed bytes on BC7 and ASTC devices.
  */
 export async function loadBakedAtlas(renderer: WebGPURenderer) {
   const loader = new KTX2Loader()

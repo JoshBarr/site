@@ -12,7 +12,6 @@ import {
   NoColorSpace,
   PerspectiveCamera,
   RepeatWrapping,
-  RGBAFormat,
   RGFormat,
   Texture,
   UnsignedByteType,
@@ -68,14 +67,7 @@ import {
   foliageBytes,
   SHADE_SCALE,
 } from "./foliage";
-import {
-  ATLAS_HEIGHT,
-  ATLAS_WIDTH,
-  type AtlasLayout,
-  TREE_ATLAS,
-  FRAMES,
-  LEVELS,
-} from "./impostor";
+import { type AtlasLayout, TREE_ATLAS, FRAMES } from "./impostor";
 import type { TreesManifest } from "./manifest";
 import { CLOSE_TO_MID, MID_TO_FAR } from "./lod";
 import { decodeTree, treeNearDistance, treeViewer, treeWind } from "./material";
@@ -138,14 +130,6 @@ const pixelAngle = uniform(0.001).onRenderUpdate(({ camera, renderer }) => {
 
 const size = new Vector2();
 
-/** The atlas's mip levels, around their bytes. */
-const mipLevels = (data: (level: number) => Uint8Array) =>
-  Array.from({ length: LEVELS }, (_, level) => ({
-    data: data(level),
-    width: ATLAS_WIDTH >> level,
-    height: ATLAS_HEIGHT >> level,
-  }));
-
 /** How the atlas is read, whatever holds it. */
 function asAtlas<T extends Texture>(map: T) {
   map.generateMipmaps = false;
@@ -168,24 +152,8 @@ export function createAtlas(): AtlasNode {
 
 export type AtlasNode = ReturnType<typeof texture>;
 
-/** The atlas, as the worker drew it (bakeAtlas), each level RGBA bytes. */
-export function atlasFromLevels(levels: Uint8Array[]) {
-  const map = new DataTexture(
-    levels[0],
-    ATLAS_WIDTH,
-    ATLAS_HEIGHT,
-    RGBAFormat,
-    UnsignedByteType
-  );
-
-  map.mipmaps = mipLevels((level) => levels[level]);
-
-  return asAtlas(map);
-}
-
 /** The atlas baked ahead (scripts/trees/bake_atlas.ts), as transcoded. */
 export function atlasFromBake(map: CompressedTexture) {
-  // Its mip levels are the bake's own, as the worker's would be.
   return asAtlas(map);
 }
 

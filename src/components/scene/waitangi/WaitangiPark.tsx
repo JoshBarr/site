@@ -14,23 +14,104 @@ import { castsNearShadow } from "../landmarks/nearShadow";
 import { pixelAngle } from "../landmarks/common";
 import { WATERFRONT_ORIGIN } from "../port/wharfPlan";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
-import { VERTICAL_SCALE } from "../terrain/scale";
+import { addLoadingSource } from "../loading";
 import type { TileCache } from "../terrain/TileCache";
+import { TREES_URL } from "../trees/manifest";
+import { PLANT_BYTES } from "../vegetation/cards";
 import { keepShrubsOff } from "../trees/Shrubs";
 import type { VegetationLayer } from "../vegetation/layer";
 import { wetlandGrass } from "../vegetation/wetlandGrass";
-import { planting } from "./gardens";
-import { createRecreation } from "./recreation";
+import {
+  preparePark,
+  parkGround,
+  unpack,
+  type ParkInput,
+  type PreparedPark,
+} from "./prepare";
 import { parkBounds, parkPaving } from "./surface";
-import type { Ground } from "./plan";
+
+async function loadGrass() {
+  const response = await fetch(TREES_URL + "/shrubs/wetland.bin");
+
+  if (!response.ok) throw new Error("Wetland atlas HTTP " + response.status);
+  const data = new Uint8Array(await response.arrayBuffer());
+
+  if (data.length !== PLANT_BYTES) throw new Error("Invalid wetland atlas");
+
+  return data;
+}
+
+// Only snapshot once both fine terrain tiles are resident. A close-up
+// can leave the far edge of the park just outside the camera frustum.
+function parkInput(
+  index: TileIndex,
+  cache: TileCache,
+  { x, z }: Vector3,
+  distance: number,
+  planted: boolean
+): ParkInput | undefined {
+  const level = index.maxLevel;
+  const half = index.manifest.rootSize / 2;
+  const size = index.tileSize(level);
+  const slots: { slot: number; x: number; z: number }[] = [];
+
+  for (const e of [440, 554]) {
+    const tile = index.get(
+      level,
+      Math.floor((x + e + half) / size),
+      Math.floor((z + 640 + half) / size)
+    );
+
+    if (!tile) return;
+
+    const slot = cache.use(tile);
+
+    if (slot === undefined) cache.request(tile, distance);
+    else {
+      const [tx, tz] = index.tileOrigin(level, tile.x, tile.y);
+      slots.push({ slot, x: tx - x, z: tz - z });
+    }
+  }
+
+  if (slots.length < 2) return;
+  const { tileCells, apron, encoding } = index.manifest;
+
+  return {
+    planted,
+    tiles: slots.map(({ slot, x, z }) => ({
+      x,
+      z,
+      heights: cache.copyHeights(slot),
+    })),
+    size,
+    cells: tileCells,
+    apron,
+    encoding,
+  };
+}
+
+// Keep a main-thread path for browsers without worker canvas support.
+async function prepare(worker: Worker, input: ParkInput) {
+  const result = await new Promise<PreparedPark | null>((resolve) => {
+    worker.onmessage = ({ data }) => resolve(data);
+    worker.onerror = () => resolve(null);
+    worker.postMessage(input);
+  }).finally(() => worker.terminate());
+
+  return result ?? preparePark(input);
+}
 
 function build(
-  ground: Ground,
+  input: ParkInput,
+  data: PreparedPark,
+  grass: Uint8Array | null,
   origin: Vector3,
   vegetation: VegetationLayer | null
 ) {
-  const sites = vegetation ? planting() : [];
-  const paving = parkPaving(ground, sites);
+  const { sites, image, equipment } = data;
+
+  const paving =
+    image && data.paving ? parkPaving(unpack(data.paving), image) : null;
 
   const material = new MeshStandardNodeMaterial({
     vertexColors: true,
@@ -38,15 +119,23 @@ function build(
     roughness: 0.93,
   });
 
-  const recreation = new Mesh(createRecreation(ground), material);
+  const recreation = new Mesh(
+    Object.assign(unpack(data.recreation), { equipment }),
+    material
+  );
 
-  const removeGrass = vegetation?.plant({
-    species: wetlandGrass,
-    sites,
-    origin,
-    ground,
-    lift: 0.08,
-  });
+  const removeGrass = grass
+    ? vegetation?.plant(
+        {
+          species: wetlandGrass,
+          sites,
+          origin,
+          ground: parkGround(input),
+          lift: 0.08,
+        },
+        grass
+      )
+    : undefined;
 
   castsNearShadow(recreation);
 
@@ -54,6 +143,7 @@ function build(
     paving,
     recreation,
     dispose() {
+      if (image && "close" in image) image.close();
       paving?.geometry.dispose();
       paving?.material.map?.dispose();
       paving?.material.dispose();
@@ -80,6 +170,8 @@ export function WaitangiPark({
     x: number;
     z: number;
     model: ReturnType<typeof build> | null;
+    pending: Worker | null;
+    failed: boolean;
   }>(() => {
     const [x, z] = nztmToWorld(index.manifest, ...WATERFRONT_ORIGIN);
     const group = new Group();
@@ -88,10 +180,21 @@ export function WaitangiPark({
 
     const bounds = parkBounds(group.position);
 
-    return { group, bounds, view: new Frustum(), x, z, model: null };
+    return {
+      group,
+      bounds,
+      view: new Frustum(),
+      x,
+      z,
+      model: null,
+      pending: null,
+      failed: false,
+    };
   }, [index]);
 
   useEffect(() => {
+    const stop = addLoadingSource(() => Number(park.pending !== null));
+
     // Replace the land-cover scatter with the park's planted beds. The
     // tree tiles include both the surveyed trees and the planted grove.
     const release = [
@@ -120,6 +223,10 @@ export function WaitangiPark({
     ].map(([e, s, r]) => keepShrubsOff(park.x + e, park.z + s, r));
 
     return () => {
+      stop();
+      park.pending?.terminate();
+      park.pending = null;
+      park.failed = false;
       release.forEach((clear) => clear());
       park.group.clear();
       park.model?.dispose();
@@ -136,45 +243,62 @@ export function WaitangiPark({
     group.visible =
       metres < 1.6 && (inView || (park.model !== null && distance < 200));
 
-    if (!group.visible) return;
-
-    // Use the same terrain samples as the surface under the park. Only
-    // build when a close view has loaded the two fine tiles it straddles.
+    // Start before it is visible so the worker has time to prepare it.
     if (!park.model) {
-      const level = index.maxLevel;
-      const half = index.manifest.rootSize / 2;
-      const size = index.tileSize(level);
-      let waiting = false;
+      if (park.pending || park.failed || metres >= 2.6) return;
 
-      // The far edge may be just outside the view in a close-up.
-      for (const e of [440, 554]) {
-        const tile = index.get(
-          level,
-          Math.floor((x + e + half) / size),
-          Math.floor((z + 640 + half) / size)
-        );
-
-        if (!tile) return;
-
-        if (cache.use(tile) === undefined) {
-          cache.request(tile, distance);
-          waiting = true;
-        }
-      }
-
-      if (waiting) return;
-      park.model = build(
-        (e, s) => (cache.heightAt(x + e, z + s) ?? 0) * VERTICAL_SCALE,
+      const input = parkInput(
+        index,
+        cache,
         group.position,
-        vegetation
+        distance,
+        vegetation !== null
       );
-      const { paving, recreation } = park.model;
 
-      if (paving) group.add(paving);
-      group.add(recreation);
+      if (!input) return;
+
+      const worker = new Worker(new URL("./parkWorker.ts", import.meta.url));
+      park.pending = worker;
+
+      const atlas = vegetation
+        ? loadGrass().catch((error) => {
+            console.error(
+              "[Waitangi Park] Could not load the baked atlas",
+              error
+            );
+
+            return null;
+          })
+        : null;
+
+      Promise.all([prepare(worker, input), atlas])
+        .then(([data, grass]) => {
+          if (park.pending !== worker) {
+            if (data.image && "close" in data.image) data.image.close();
+
+            return;
+          }
+
+          park.model = build(input, data, grass, group.position, vegetation);
+          park.pending = null;
+          const { paving, recreation } = park.model;
+
+          if (paving) group.add(paving);
+          group.add(recreation);
+        })
+        .catch((error) => {
+          if (park.pending !== worker) return;
+          park.pending = null;
+          park.failed = true;
+          console.error("[Waitangi Park] Could not prepare park", error);
+        });
+
+      return;
     }
 
     const { paving, recreation } = park.model;
+
+    if (!group.visible) return;
 
     if (paving) paving.visible = inView;
     const pixel = park.bounds.distanceToPoint(eye) * pixelAngle.value;

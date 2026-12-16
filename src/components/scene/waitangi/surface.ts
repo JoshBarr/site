@@ -148,7 +148,10 @@ export function parkSurface(ground: Ground, painted?: Uint8ClampedArray) {
   return geo;
 }
 
-function paint(ctx: CanvasRenderingContext2D, sites: readonly PlantSite[]) {
+function paint(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  sites: readonly PlantSite[]
+) {
   const line = (path: Point[], tone: string | CanvasGradient, width = 0) => {
     ctx.beginPath();
 
@@ -500,18 +503,56 @@ function paint(ctx: CanvasRenderingContext2D, sites: readonly PlantSite[]) {
   }
 }
 
-export function parkPaving(ground: Ground, sites: readonly PlantSite[]) {
-  const canvas = document.createElement("canvas");
+function canvasForPark() {
+  return typeof document === "undefined"
+    ? new OffscreenCanvas(1, 1)
+    : document.createElement("canvas");
+}
+
+export function paintPaving(sites: readonly PlantSite[]) {
+  const canvas = canvasForPark();
   const scale = 5;
   canvas.width = (east - west) * scale;
   canvas.height = (south - north) * scale;
-  const ctx = canvas.getContext("2d");
+  // Keep this one-off raster on the CPU. GPU canvas work in the worker
+  // can still stall the scene when the bitmap is transferred.
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
-  if (!ctx) return null;
+  if (!ctx) {
+    if (typeof document === "undefined")
+      throw new Error("No worker canvas context");
+
+    return null;
+  }
+
   ctx.scale(scale, scale);
   ctx.translate(-west, -north);
   paint(ctx, sites);
+  // Rasterise the plan at grid resolution on the CPU. Avoid reading
+  // the large texture back from the GPU just to find its blank areas.
+  const mask = canvasForPark();
+  mask.width = (east - west) / 2;
+  mask.height = (south - north) / 2;
+  const coverage = mask.getContext("2d", { willReadFrequently: true });
+
+  if (coverage) {
+    coverage.scale(0.5, 0.5);
+    coverage.translate(-west, -north);
+    paint(coverage, sites);
+  }
+
+  const pixels = coverage?.getImageData(0, 0, mask.width, mask.height).data;
+
+  return { canvas, pixels };
+}
+
+export function parkPaving(
+  geometry: BufferGeometry,
+  canvas: HTMLCanvasElement | ImageBitmap
+) {
   const map = new CanvasTexture(canvas);
+  // Worker bitmaps arrive flipped for both WebGL and WebGPU.
+  map.flipY = canvas instanceof HTMLCanvasElement;
   map.colorSpace = SRGBColorSpace;
   map.anisotropy = 4;
 
@@ -524,21 +565,7 @@ export function parkPaving(ground: Ground, sites: readonly PlantSite[]) {
     polygonOffsetUnits: -2,
   });
 
-  // Rasterise the plan at grid resolution on the CPU. Avoid reading
-  // the large texture back from the GPU just to find its blank areas.
-  const mask = document.createElement("canvas");
-  mask.width = (east - west) / 2;
-  mask.height = (south - north) / 2;
-  const coverage = mask.getContext("2d", { willReadFrequently: true });
-
-  if (coverage) {
-    coverage.scale(0.5, 0.5);
-    coverage.translate(-west, -north);
-    paint(coverage, sites);
-  }
-
-  const pixels = coverage?.getImageData(0, 0, mask.width, mask.height).data;
-  const mesh = new Mesh(parkSurface(ground, pixels), material);
+  const mesh = new Mesh(geometry, material);
   mesh.receiveShadow = true;
 
   return mesh;

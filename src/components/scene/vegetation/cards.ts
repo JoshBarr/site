@@ -77,15 +77,11 @@ function plantLayout(species: Species): AtlasLayout {
   };
 }
 
-export function cardMaterial(
-  model: BufferGeometry,
-  species: Species,
-  baked?: Uint8Array
-) {
+export function cardMaterial(species: Species, baked: Uint8Array) {
   const { height, root, radius } = species;
   const layout = plantLayout(species);
   const width = FRAME_SIZE * FRAMES;
-  const map = new DataTexture(baked ?? bakePlant(model, species), width, width);
+  const map = new DataTexture(baked, width, width);
   map.generateMipmaps = true;
   map.minFilter = LinearMipmapLinearFilter;
   map.magFilter = LinearFilter;
