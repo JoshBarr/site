@@ -2,10 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
   AdditiveBlending,
+  Box3,
+  type Camera,
+  Frustum,
   Group,
   InstancedBufferAttribute,
-  InstancedMesh,
   Matrix4,
+  Sphere,
   Sprite,
   SpriteNodeMaterial,
   Vector3,
@@ -20,14 +23,21 @@ import {
 } from "three/tsl";
 import { hazeTransmittance } from "../haze";
 import { lampGlow } from "../lamps";
-import { pixelAngle } from "../landmarks/common";
+import { viewFrustum } from "../geometryPool";
+import { VIEW_PRIORITY } from "../frameOrder";
+import { precompileHidden } from "../pipelines";
+import { focalPixels, pixelAngle } from "../landmarks/common";
 import { ModelBuilder } from "../models/builder";
-import { createModelMaterial } from "../models/lod";
+import { createModelMaterial, StaticInstances } from "../models/lod";
 import { VERTICAL_SCALE } from "../terrain/scale";
 
 const ROOT = process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads";
 const CELL = 640;
 const REACH = 1200;
+
+// Keep the shaft until it covers less than half a device pixel. The glow
+// is a separate sprite with its own fade, visible well beyond the pole.
+const SHAFT_RADIUS = 0.082;
 const ARM = 1.85;
 const HEIGHT = 8;
 
@@ -38,7 +48,7 @@ function pole(straight: boolean) {
   b.use(0xababaa).cylinder(
     [0, 0.5, 0],
     [0, straight ? HEIGHT : 7.25, 0],
-    0.082
+    SHAFT_RADIUS
   );
 
   if (!straight) {
@@ -62,8 +72,8 @@ function pole(straight: boolean) {
 }
 
 // scripts/traffic/build_lamps.py packs mapped and inferred lamps together.
-// Keep a fixed instance buffer per neighbourhood. Camera moves only change
-// which cells draw, never the matrices or the positions of the night lights.
+// Cull whole neighbourhoods before checking the individual poles. The
+// night lights keep their own fixed positions regardless of the pole LOD.
 export function readLamps(data: ArrayBuffer) {
   const stride = 12;
 
@@ -106,14 +116,30 @@ function createLamps(data: ArrayBuffer) {
   const { cells, heads } = readLamps(data);
   const { material, lit } = createModelMaterial();
   const group = new Group();
-  const models = [pole(false), pole(true)];
+  const frustum = new Frustum();
+  const bounds = new Sphere();
+  const counts = [0, 0];
 
-  const meshes = Array.from(cells.values(), ({ straight, poses }) => {
-    const mesh = new InstancedMesh(models[+straight], material, poses.length);
-    poses.forEach((pose, i) => mesh.setMatrixAt(i, pose));
-    mesh.computeBoundingSphere();
-    mesh.receiveShadow = true;
+  const neighbourhoods = Array.from(cells.values(), ({ straight, poses }) => {
+    const box = new Box3();
+    counts[+straight] += poses.length;
+    let tallest = 0;
+
+    for (const pose of poses) {
+      box.expandByPoint(bounds.center.setFromMatrixPosition(pose));
+      tallest = Math.max(tallest, pose.elements[5] * HEIGHT);
+    }
+
+    // Allow for the head and arm at any yaw.
+    box.expandByScalar(tallest + ARM);
+
+    return { box, poses, straight };
+  });
+
+  const meshes = counts.map((count, i) => {
+    const mesh = new StaticInstances(pole(!!i), material, count);
     group.add(mesh);
+    precompileHidden(mesh);
 
     return mesh;
   });
@@ -148,17 +174,38 @@ function createLamps(data: ArrayBuffer) {
 
   return {
     group,
-    update(eye: Vector3, lights: number) {
+    update(camera: Camera, lights: number, focal: number) {
+      camera.updateMatrixWorld();
+      viewFrustum(camera, frustum);
+      const eye = camera.position;
+      const reach = Math.min(REACH, (2 * SHAFT_RADIUS * focal) / 0.5);
       lit.value = night.value = lights;
       sprite.visible = lights > 0;
 
-      for (const mesh of meshes) {
-        mesh.visible = mesh.boundingSphere!.distanceToPoint(eye) < REACH;
+      for (const { box, poses, straight } of neighbourhoods) {
+        if (box.distanceToPoint(eye) > reach || !frustum.intersectsBox(box))
+          continue;
+
+        for (const pose of poses) {
+          bounds.center.setFromMatrixPosition(pose);
+          bounds.radius = pose.elements[5] * HEIGHT + ARM;
+
+          if (
+            bounds.distanceToPoint(eye) <= reach &&
+            frustum.intersectsSphere(bounds)
+          )
+            meshes[+straight].append(pose);
+        }
       }
+
+      for (const mesh of meshes) mesh.finish();
     },
     dispose() {
-      meshes.forEach((m) => m.dispose());
-      models.forEach((g) => g.dispose());
+      for (const mesh of meshes) {
+        mesh.geometry.dispose();
+        mesh.dispose();
+      }
+
       material.dispose();
       glow.dispose();
     },
@@ -184,7 +231,10 @@ export function StreetLights({ lights }: { lights: number }) {
   }, []);
   const lamps = useMemo(() => data && createLamps(data), [data]);
   useEffect(() => () => lamps?.dispose(), [lamps]);
-  useFrame(({ camera }) => lamps?.update(camera.position, lights));
+  useFrame(
+    (state) => lamps?.update(state.camera, lights, focalPixels(state)),
+    VIEW_PRIORITY
+  );
 
   return lamps && <primitive object={lamps.group} name="street lights" />;
 }

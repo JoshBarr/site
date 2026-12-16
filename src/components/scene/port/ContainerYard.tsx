@@ -1,6 +1,8 @@
 import { useEffect, useMemo } from "react";
 import {
+  Box3,
   BoxGeometry,
+  Sphere,
   Color,
   InstancedBufferAttribute,
   Mesh,
@@ -143,7 +145,8 @@ export function ContainerYard({
   const mesh = useMemo(() => {
     const { place, box } = stack(index, yard, wharfBearing);
     const geometry = new BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-    geometry.setAttribute("place", new InstancedBufferAttribute(place, 4));
+    const positions = new InstancedBufferAttribute(place, 4);
+    geometry.setAttribute("place", positions);
     geometry.setAttribute("box", new InstancedBufferAttribute(box, 4));
 
     const p = attribute("place", "vec4");
@@ -163,8 +166,11 @@ export function ContainerYard({
 
     const object = new Mesh(geometry, material);
     object.count = place.length / 4;
-    // Boxes are placed in the shader; the geometry's bounds mean nothing.
-    object.frustumCulled = false;
+    // Both the viewer and the shadow camera need bounds in the coordinates
+    // the shader places the boxes in. Allow for any rotation about the base.
+    const bounds = new Box3().setFromBufferAttribute(positions);
+    bounds.expandByScalar(Math.hypot(FORTY / 2, WIDTH / 2, HIGH_CUBE));
+    geometry.boundingSphere = bounds.getBoundingSphere(new Sphere());
     castsNearShadow(object);
 
     return object;

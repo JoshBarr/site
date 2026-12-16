@@ -6,6 +6,8 @@ import {
   Mesh,
 } from "three/webgpu";
 import { VIEW_PRIORITY } from "../frameOrder";
+import { gridGlowing } from "./energise";
+import { focalPixels } from "../landmarks/common";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { canMultiDraw, InstanceRuns, joinGeometries } from "../multiDraw";
 import { useRenderer } from "../renderer";
@@ -18,7 +20,7 @@ import {
   createTowerGeometry,
   createTowerMaterial,
 } from "./pylonGeometry";
-import { SPECS, TowerKind } from "./towers";
+import { drawnHeight, SPECS, TowerKind } from "./towers";
 
 /**
  * A square of towers out of view is drawn all the same while it's this
@@ -26,6 +28,9 @@ import { SPECS, TowerKind } from "./towers";
  * its height long, and falls into views the tower stands out of.
  */
 const SHADOW_REACH = 400;
+
+// At this height the lattice and crossarms are already subpixel.
+const MIN_HEIGHT_PX = 7;
 
 /**
  * Gives `geometry` its instances: the `towers` listed in `those`, in that
@@ -142,20 +147,31 @@ export function Pylons({
     // Which tower's at each place among the instances, and each square of
     // each kind: its run of them, and its kind's run of the indices.
     const places: number[] = [];
-    const draws: { cell: Cell; start: number; count: number }[] = [];
+
+    const draws: {
+      height: number;
+      hasLink: boolean;
+      cell: Cell;
+      start: number;
+      count: number;
+    }[] = [];
 
     [...kinds.values()].forEach((those, k) => {
-      const { order, cells } = intoCells(
-        those.map((tower) => {
-          const { position, height } = towers[tower];
-          const [x, y, z] = position;
+      const balls = those.map((tower) => {
+        const { position, height: measured, kind } = towers[tower];
+        const height = drawnHeight(SPECS[kind], measured);
+        const [x, y, z] = position;
 
-          return { x, y: y + height / 2, z, radius: height };
-        })
-      );
+        return { x, y: y + height / 2, z, radius: height };
+      });
+
+      const { order, cells } = intoCells(balls);
 
       for (const cell of cells) {
+        const members = order.slice(cell.first, cell.first + cell.count);
         draws.push({
+          height: Math.max(...members.map((i) => balls[i].radius)),
+          hasLink: members.some((i) => link?.[those[i]]),
           cell: { ...cell, first: places.length + cell.first },
           ...groups[k],
         });
@@ -197,15 +213,18 @@ export function Pylons({
   );
 
   // The squares in view, for the camera the frame's drawn from.
-  useFrame(() => {
+  useFrame((state) => {
     if (!squares) return;
 
     camera.updateMatrixWorld();
-    lookFrom(camera);
+    const eye = lookFrom(camera);
+    const reach = focalPixels(state) / MIN_HEIGHT_PX;
     squares.list.begin();
 
-    for (const { cell, start, count } of squares.draws) {
-      if (cellSeen(cell, SHADOW_REACH)) {
+    for (const { cell, start, count, height, hasLink } of squares.draws) {
+      const limit = gridGlowing(hasLink) ? Infinity : height * reach;
+
+      if (cellSeen(cell, SHADOW_REACH, eye, limit)) {
         squares.list.append(start, count, cell.first, cell.count);
       }
     }

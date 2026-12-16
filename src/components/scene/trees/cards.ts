@@ -46,3 +46,22 @@ export function cardRange(pixels: number, hex: boolean, triangle: boolean) {
 
   return hex ? HEX : QUAD;
 }
+
+/**
+ * The baked order favours wide crowns. Once a pixel at the near edge
+ * of the tile covers more than a metre, thin the shadow prefix by area.
+ * Low sunlight stretches the shadows, so retain them longer.
+ */
+export function shadowCards(
+  total: number,
+  drawn: number,
+  distance: number,
+  focal: number,
+  sunY: number
+) {
+  const reach = focal / Math.max(0.5, sunY);
+
+  if (distance <= reach) return drawn;
+
+  return Math.min(drawn, Math.ceil(total * (reach / distance) ** 2));
+}

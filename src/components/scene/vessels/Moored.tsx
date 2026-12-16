@@ -1,7 +1,8 @@
 import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
-  InstancedMesh,
+  Frustum,
+  Sphere,
   Matrix4,
   MeshStandardNodeMaterial,
   Quaternion,
@@ -9,9 +10,17 @@ import {
 } from "three/webgpu";
 import { attribute, mix, vec3 } from "three/tsl";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { random } from "../landmarks/common";
+import { VIEW_PRIORITY } from "../frameOrder";
+import { viewFrustum } from "../geometryPool";
+import { precompileHidden } from "../pipelines";
+import { focalPixels, random } from "../landmarks/common";
 import { seaLevel } from "../environment";
-import { createModelMaterial, HIDDEN, isNear, NearModels } from "../models/lod";
+import {
+  createModelMaterial,
+  isNear,
+  NearModels,
+  StaticInstances,
+} from "../models/lod";
 import { BERTHS, KINDS, PLACES } from "./berths";
 import { OCCUPANCY, SAILING } from "./moorings";
 import { createBlockGeometry, createHullGeometry } from "./geometry";
@@ -133,22 +142,18 @@ function createSimple(count: number) {
     attribute<"float">("deck", "float")
   );
 
-  const hulls = new InstancedMesh(createHullGeometry(), hullMaterial, count);
+  const hulls = new StaticInstances(createHullGeometry(), hullMaterial, count);
   const partMaterial = new MeshStandardNodeMaterial({ roughness: 0.6 });
   partMaterial.colorNode = hex(HOUSE);
 
-  const parts = new InstancedMesh(
+  const parts = new StaticInstances(
     createBlockGeometry(),
     partMaterial,
     count * 2
   );
 
-  for (const mesh of [hulls, parts]) {
-    // Over the whole region: one box round them all would never be culled.
-    mesh.frustumCulled = false;
-    mesh.receiveShadow = true;
-    mesh.count = 0;
-  }
+  precompileHidden(hulls);
+  precompileHidden(parts);
 
   return { hulls, parts };
 }
@@ -182,7 +187,8 @@ const position = new Vector3();
 const scale = new Vector3();
 const local = new Matrix4();
 const near = new Matrix4();
-const world = new Vector3();
+const frustum = new Frustum();
+const bounds = new Sphere();
 const STILL = new Quaternion();
 
 /** A boat where it's drawn, its matrices at sea level 0. */
@@ -192,13 +198,10 @@ interface Placed {
   z: number;
   /** Its simple hull. */
   hull: Matrix4;
-  /** Its simple blocks, at `first` on in the parts mesh. */
+  /** Its simple blocks. */
   parts: Matrix4[];
-  first: number;
   /** Its detailed model. */
   model: Matrix4;
-  /** Whether it's drawn in detail now. */
-  near: boolean;
 }
 
 function place(
@@ -209,7 +212,6 @@ function place(
 ) {
   const wind = (windDirection * Math.PI) / 180;
   const placed: Placed[] = [];
-  let first = 0;
 
   for (const boat of BOATS) {
     let [x, z] = nztmToWorld(index.manifest, boat.e, boat.n);
@@ -263,23 +265,10 @@ function place(
       )
     );
 
-    placed.push({ boat, x, z, hull, parts, first, model, near: false });
-    first += parts.length;
+    placed.push({ boat, x, z, hull, parts, model });
   }
 
   return placed;
-}
-
-/** Draws a boat's simple shape, or hides it while it's drawn in detail. */
-function setSimple(
-  { hulls, parts }: ReturnType<typeof createSimple>,
-  item: Placed,
-  i: number
-) {
-  hulls.setMatrixAt(i, item.near ? HIDDEN : item.hull);
-  item.parts.forEach((matrix, p) =>
-    parts.setMatrixAt(item.first + p, item.near ? HIDDEN : matrix)
-  );
 }
 
 /**
@@ -306,14 +295,6 @@ export function Moored({
     [index, shore, taken, windDirection]
   );
 
-  useEffect(() => {
-    placed.forEach((item, i) => setSimple(simple, item, i));
-    simple.hulls.count = placed.length;
-    simple.parts.count = placed.reduce((n, { parts }) => n + parts.length, 0);
-    simple.hulls.instanceMatrix.needsUpdate = true;
-    simple.parts.instanceMatrix.needsUpdate = true;
-  }, [placed, simple]);
-
   useEffect(
     () => () => {
       for (const mesh of [simple.hulls, simple.parts]) {
@@ -329,7 +310,11 @@ export function Moored({
     [simple, detailed]
   );
 
-  useFrame(({ camera }) => {
+  useFrame((state) => {
+    const { camera } = state;
+    camera.updateMatrixWorld();
+    viewFrustum(camera, frustum);
+    const focal = focalPixels(state);
     const { hulls, parts } = simple;
     const { sailing, launch } = detailed;
     // Afloat, they ride the tide.
@@ -337,34 +322,40 @@ export function Moored({
     hulls.position.y = parts.position.y = sea;
     sailing.begin();
     launch.begin();
-    let changed = false;
 
-    placed.forEach((item, i) => {
+    for (const item of placed) {
       const { boat } = item;
-      world.set(item.x, sea, item.z);
-      let close = isNear(boat.length, camera.position.distanceTo(world));
+      bounds.center.set(item.x, sea, item.z);
+      const distance = camera.position.distanceTo(bounds.center);
 
-      if (close) {
+      // Detailed models can cast shadows into view even when off screen.
+      if (isNear(boat.length, distance)) {
         near.copy(item.model);
         near.elements[13] += sea;
-        // Out of room, it stays simple.
-        close = (boat.sailing ? sailing : launch).add(near);
+
+        if ((boat.sailing ? sailing : launch).add(near)) continue;
       }
 
-      if (close === item.near) return;
-      item.near = close;
-      setSimple(simple, item, i);
-      changed = true;
-    });
+      // The simple hulls have no shadows. Allow for a yacht's mast and
+      // omit hulls whose beam is less than two thirds of a device pixel.
+      bounds.radius = boat.length * 1.6;
 
-    if (changed) {
-      hulls.instanceMatrix.needsUpdate = true;
-      parts.instanceMatrix.needsUpdate = true;
+      if (
+        distance - bounds.radius > boat.beam * focal * 1.5 ||
+        !frustum.intersectsSphere(bounds)
+      )
+        continue;
+
+      hulls.append(item.hull);
+
+      for (const part of item.parts) parts.append(part);
     }
 
+    hulls.finish();
+    parts.finish();
     sailing.end();
     launch.end();
-  });
+  }, VIEW_PRIORITY);
 
   return (
     <>

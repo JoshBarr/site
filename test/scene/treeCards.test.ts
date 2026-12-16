@@ -4,6 +4,7 @@ import fits from "../../src/components/scene/trees/cardFits.json";
 import { TREE_LAYERS } from "../../src/components/scene/trees/impostor";
 import {
   cardRange,
+  shadowCards,
   corners,
   indices,
   QUAD,
@@ -17,6 +18,14 @@ import {
 } from "../../src/components/scene/trees/cards";
 
 describe("tree impostor cards", () => {
+  it("keeps nearby and low-sun shadows and caps distant casters at the visible count", () => {
+    expect(shadowCards(100, 80, 0, 1000, 1)).toBe(80);
+    expect(shadowCards(100, 80, 2000, 1000, 1)).toBe(25);
+    expect(shadowCards(100, 80, 2000, 1000, 0.2)).toBe(80);
+    expect(shadowCards(100, 80, 2000, 2000, 1)).toBe(80);
+    expect(shadowCards(100, 0, 2000, 1000, 1)).toBe(0);
+  });
+
   it("switches each tier independently at 18 pixels", () => {
     for (const hex of [false, true]) {
       for (const triangle of [false, true]) {

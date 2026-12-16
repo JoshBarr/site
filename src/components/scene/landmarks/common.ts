@@ -1,4 +1,4 @@
-import { useFrame } from "@react-three/fiber";
+import { type RootState, useFrame } from "@react-three/fiber";
 import { PerspectiveCamera } from "three/webgpu";
 import { cos, sin, uniform, vec3 } from "three/tsl";
 
@@ -13,6 +13,19 @@ export const pixelAngle = uniform(0.001);
 
 /** The same for a device pixel, as screen-space derivatives see them. */
 export const devicePixelAngle = uniform(0.001);
+
+/** Device pixels per metre at unit depth, including the current lens zoom. */
+export function focalPixels({
+  camera,
+  size,
+  viewport,
+}: Pick<RootState, "camera" | "size" | "viewport">) {
+  return (
+    0.5 *
+    camera.projectionMatrix.elements[5] *
+    Math.max(1, size.height * viewport.dpr)
+  );
+}
 
 /** 0..1: how far through lighting-up; each obstruction light has its moment. */
 export const obstructionLights = uniform(0);

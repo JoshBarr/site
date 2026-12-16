@@ -8,7 +8,6 @@ import {
   InstancedBufferGeometry,
   Mesh,
   MeshStandardNodeMaterial,
-  PerspectiveCamera,
 } from "three/webgpu";
 import {
   attribute,
@@ -20,13 +19,13 @@ import {
   varying,
 } from "three/tsl";
 import { VIEW_PRIORITY } from "../frameOrder";
-import { devicePixelAngle } from "../landmarks/common";
+import { devicePixelAngle, focalPixels } from "../landmarks/common";
 import { canMultiDraw, InstanceRuns } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
 import { cellSeen, intoCells, lookFrom } from "./cells";
-import { gridDims, gridGlow, gridLight } from "./energise";
+import { gridGlowing, gridDims, gridGlow, gridLight } from "./energise";
 import { WIRE_STRIDE } from "./network";
 import { createRibbonGeometry, hangRibbon } from "./ribbon";
 
@@ -42,6 +41,10 @@ const FADE = 0.7;
 
 /** Once a wire fills less than this of its pixel, it's left out. */
 const FAINTEST = 0.008;
+
+// A dark wire with only a few percent coverage fades into the hillside.
+// Lit lines retain the full reach, including the link's night pulses.
+const UNLIT = 0.045;
 
 /**
  * Lit (see energise.ts), a wire's a line of light, and fades by this power
@@ -89,13 +92,17 @@ function createWireMaterial(railway: boolean) {
   material.positionNode = ribbon.position;
   material.normalNode = transformNormalToView(ribbon.normal);
 
+  const unlit = ribbon.coverage
+    .pow(FADE)
+    .mul(smoothstep(UNLIT, 2 * UNLIT, ribbon.coverage));
+
   if (railway) {
     material.colorNode = mix(
       uniform(new Color("#363636")),
       uniform(new Color("#979797")),
       smoothstep(0.04, 0.16, hang.y)
     );
-    material.opacityNode = ribbon.coverage.pow(FADE).mul(ribbon.edge);
+    material.opacityNode = unlit.mul(ribbon.edge);
 
     return material;
   }
@@ -114,7 +121,7 @@ function createWireMaterial(railway: boolean) {
   material.colorNode = uniform(new Color(COLOUR)).mul(gridDims(glow));
   material.emissiveNode = gridLight(glow);
   material.opacityNode = mix(
-    ribbon.coverage.pow(FADE),
+    unlit,
     ribbon.coverage.pow(LIT_FADE),
     glow.clamp(0, 1)
   ).mul(ribbon.edge);
@@ -179,7 +186,8 @@ export function Wires({
                 z: (z0 + z1) / 2,
                 radius: Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + sag,
               };
-            })
+            }),
+            railway ? 512 : undefined
           )
         : null;
 
@@ -233,14 +241,15 @@ export function Wires({
         list,
         indices: strip.index!.count,
         // Each with its thickest wire's gauge: what shows from farthest.
-        cells: sorted.cells.map((cell) => ({
-          cell,
-          gauge: Math.max(
-            ...order
-              .slice(cell.first, cell.first + cell.count)
-              .map((which) => wire(which)[7])
-          ),
-        })),
+        cells: sorted.cells.map((cell) => {
+          const members = order.slice(cell.first, cell.first + cell.count);
+
+          return {
+            cell,
+            gauge: Math.max(...members.map((which) => wire(which)[7])),
+            hasLink: members.some((which) => link?.[which]),
+          };
+        }),
       },
     };
   }, [wires, link, renderer, railway]);
@@ -264,36 +273,29 @@ export function Wires({
   );
 
   // The squares in view, for the camera the frame's drawn from.
-  useFrame(({ size, viewport }) => {
+  useFrame((state) => {
     if (!squares) return;
 
     camera.updateMatrixWorld();
 
     const eye = lookFrom(camera);
 
-    // The shader leaves a wire out once it fills less than FAINTEST of a
-    // pixel: a gauge shows this many times itself away, by the pixel's
-    // angle as the shader has it or as the lens is now, whichever's finer.
-    const now =
-      camera instanceof PerspectiveCamera
-        ? (2 * Math.tan((camera.fov * Math.PI) / 360)) /
-          camera.zoom /
-          Math.max(size.height, 1) /
-          viewport.dpr
-        : devicePixelAngle.value;
-
-    const shows =
-      REACH_SPARE / (FAINTEST * Math.min(devicePixelAngle.value, now));
+    // Use the finer of the shader's pixel angle and the current lens.
+    const focal =
+      REACH_SPARE * Math.max(focalPixels(state), 1 / devicePixelAngle.value);
 
     squares.list.begin();
 
-    for (const { cell, gauge } of squares.cells) {
+    for (const { cell, gauge, hasLink } of squares.cells) {
+      const faintest = !railway && gridGlowing(hasLink) ? FAINTEST : UNLIT;
+      const reach = (gauge * focal) / faintest;
+
       if (
         cellSeen(
           cell,
           SQUARE_MARGIN,
           eye,
-          railway ? Math.min(2200, gauge * shows) : gauge * shows
+          railway ? Math.min(2200, reach) : reach
         )
       ) {
         squares.list.append(0, squares.indices, cell.first, cell.count);

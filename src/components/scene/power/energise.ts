@@ -149,6 +149,18 @@ export function toggleGrid(tower: PlacedTower) {
 /** Whether the grid's lit, or being lit. */
 export const gridLit = () => on;
 
+/** A pulse can be visible well after the steel itself becomes too small. */
+export function gridGlowing(hasLink: boolean) {
+  return (
+    on ||
+    light.level.value > 0 ||
+    (hasLink &&
+      sunIntensity.value < 0.2 &&
+      link.known.value > 0 &&
+      link.night.value > 0)
+  );
+}
+
 /** Moves the light on by `delta` s. Once a frame. */
 export function stepGrid(delta: number) {
   const { front, level } = light;

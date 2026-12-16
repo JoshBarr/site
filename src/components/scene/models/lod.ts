@@ -97,3 +97,42 @@ export class NearModels {
 
 /** A zero-size matrix, for slots in the simple mesh drawn in detail instead. */
 export const HIDDEN = new Matrix4().makeScale(0, 0, 0);
+
+/**
+ * Pack visible instances of a fixed model into a single draw. The caller
+ * supplies immutable pose matrices in stable order, so a stationary view
+ * sends nothing and a change only uploads the affected span.
+ */
+export class StaticInstances extends InstancedMesh<BufferGeometry, Material> {
+  private previous: Matrix4[] = [];
+  private used = 0;
+  private first = Infinity;
+  private last = 0;
+
+  constructor(geometry: BufferGeometry, material: Material, capacity: number) {
+    super(geometry, material, capacity);
+    // The caller culls each instance before appending it.
+    this.frustumCulled = false;
+    this.receiveShadow = true;
+    this.count = 0;
+  }
+
+  append(pose: Matrix4) {
+    const i = this.used++;
+
+    if (this.previous[i] === pose) return;
+
+    this.previous[i] = pose;
+    this.setMatrixAt(i, pose);
+    this.first = Math.min(this.first, i);
+    this.last = i + 1;
+  }
+
+  finish() {
+    this.count = this.previous.length = this.used;
+    this.visible = this.used > 0;
+    send(this.instanceMatrix, this.last, this.first);
+    this.used = this.last = 0;
+    this.first = Infinity;
+  }
+}

@@ -14,7 +14,6 @@ import {
   Object3D,
   StorageBufferAttribute,
   StorageInstancedBufferAttribute,
-  Vector2,
   Vector3,
   Vector4,
 } from "three/webgpu";
@@ -24,7 +23,8 @@ import { VIRTUAL } from "../vsm/receiver";
 import { CardTiles } from "../vsm/trees";
 import { storage } from "three/tsl";
 import { arrivals } from "../arrivals";
-import { NEAR_SHADOW_LAYER } from "../environment";
+import { focalPixels } from "../landmarks/common";
+import { NEAR_SHADOW_LAYER, sunDirection } from "../environment";
 import { castsNearShadow, nearShadowFrustum } from "../landmarks/nearShadow";
 import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
 import { useRenderer } from "../renderer";
@@ -32,7 +32,7 @@ import { exposeForCost } from "../cost";
 import { switchedOff } from "../stats";
 import { drawnAssets } from "../sceneInfo";
 import { addLoadingSource, countLoaded, track } from "../loading";
-import { cardRange, corners, indices, QUAD } from "./cards";
+import { cardRange, corners, indices, QUAD, shadowCards } from "./cards";
 import { joinBands, TreeRecords } from "./treeRecords";
 import { NearSpecies } from "./nearSpecies";
 import { loadBakedAtlas } from "./bakedAtlas";
@@ -163,7 +163,6 @@ const box = new Box3();
 const frustum = new Frustum();
 const shadowFrustum = new Frustum();
 const projScreen = new Matrix4();
-const bufferSize = new Vector2();
 const cameraPosition = new Vector3();
 
 function setBox(tile: TreeTile) {
@@ -409,7 +408,7 @@ function TreeTiles({
       frustum
     );
 
-  useFrame(() => {
+  useFrame((frame) => {
     const { resident, inFlight, failed } = state;
     const { bands } = index.manifest;
     camera.getWorldPosition(cameraPosition);
@@ -424,11 +423,7 @@ function TreeTiles({
     // be drawn into it only to be clipped.
     nearShadowFrustum(shadowFrustum);
 
-    const focal = testCards
-      ? renderer.getDrawingBufferSize(bufferSize).y *
-        camera.projectionMatrix.elements[5] *
-        0.5
-      : 0;
+    const focal = focalPixels(frame);
 
     if (
       last.settled &&
@@ -498,7 +493,15 @@ function TreeTiles({
         draws.draw(
           entry,
           drawn,
-          casts,
+          casts
+            ? shadowCards(
+                tile.count,
+                drawn,
+                distance,
+                focal,
+                sunDirection.value.y
+              )
+            : 0,
           testCards ? (tile.maxHeight * focal) / Math.max(distance, 1) : 0,
           dx * dx + dz * dz
         );
@@ -703,7 +706,7 @@ interface TileDraws {
   draw(
     entry: Resident,
     count: number,
-    castShadow: boolean,
+    shadowCount: number,
     pixels: number,
     distanceSquared: number
   ): void;
@@ -750,7 +753,7 @@ class TileMeshes implements TileDraws {
     this.drawn.length = 0;
   }
 
-  draw(entry: Resident, count: number, castShadow: boolean) {
+  draw(entry: Resident, count: number, shadowCount: number) {
     const { mesh } = entry;
 
     if (!mesh) return;
@@ -758,7 +761,8 @@ class TileMeshes implements TileDraws {
 
     mesh.geometry.instanceCount = count * OCT.copies;
 
-    if (mesh.layers.isEnabled(NEAR_SHADOW_LAYER)) mesh.castShadow = castShadow;
+    if (mesh.layers.isEnabled(NEAR_SHADOW_LAYER))
+      mesh.castShadow = shadowCount > 0;
     this.drawn.push(mesh);
   }
 
@@ -990,7 +994,7 @@ class PooledTiles implements TileDraws {
   draw(
     entry: Resident,
     count: number,
-    castShadow: boolean,
+    shadowCount: number,
     pixels: number,
     distanceSquared: number
   ) {
@@ -1007,8 +1011,8 @@ class PooledTiles implements TileDraws {
       nearFirst ? distanceSquared : undefined
     );
 
-    if (!this.world && castShadow)
-      this.shadowList.push(0, QUAD.count, first, count);
+    if (!this.world && shadowCount)
+      this.shadowList.push(0, QUAD.count, first, shadowCount);
   }
 
   end() {

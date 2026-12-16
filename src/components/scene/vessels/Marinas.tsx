@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
-import { Mesh, MeshStandardNodeMaterial } from "three/webgpu";
+import { Group, Mesh, MeshStandardNodeMaterial } from "three/webgpu";
 import { attribute, vec3 } from "three/tsl";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
@@ -56,43 +56,60 @@ export function Marinas({ index }: { index: TileIndex }) {
 
     const material = createMaterial();
 
-    const pontoons = new Mesh(
-      createSolidsGeometry(
-        PONTOONS.map((outline) => ({
-          outline,
-          top: PONTOON_FREEBOARD,
-          bottom: -DRAUGHT,
-          batter: 0,
-          tone: PONTOON_TONE,
-        })),
-        toWorld
-      ),
-      material
+    // Mana and the city are kilometres apart. Bound each cluster separately
+    // so neither the viewer nor a small shadow map draws the whole harbour.
+    const clusters = (solids: Solid[]) => {
+      const group = new Group();
+      const cells = new Map<string, Solid[]>();
+
+      for (const solid of solids) {
+        const [e, n] = solid.outline[0];
+        const key = Math.floor(e / 2000) + "/" + Math.floor(n / 2000);
+        const cell = cells.get(key);
+
+        if (cell) cell.push(solid);
+        else cells.set(key, [solid]);
+      }
+
+      for (const cell of cells.values()) {
+        const geometry = createSolidsGeometry(cell, toWorld);
+        group.add(new Mesh(geometry, material));
+      }
+
+      castsNearShadow(group);
+
+      return group;
+    };
+
+    const pontoons = clusters(
+      PONTOONS.map((outline) => ({
+        outline,
+        top: PONTOON_FREEBOARD,
+        bottom: -DRAUGHT,
+        batter: 0,
+        tone: PONTOON_TONE,
+      }))
     );
 
-    const breakwaters = new Mesh(
-      createSolidsGeometry(
-        BREAKWATERS.map(({ rock, outline }) => ({
-          outline,
-          top: (rock ? ROCK_CREST : WALL_CREST) * scale,
-          bottom: (rock ? ROCK_FOOT : WALL_FOOT) * scale,
-          batter: rock ? ROCK_SPREAD : 0,
-          tone: rock ? ROCK_TONE : WALL_TONE,
-        })),
-        toWorld
-      ),
-      material
+    const breakwaters = clusters(
+      BREAKWATERS.map(({ rock, outline }) => ({
+        outline,
+        top: (rock ? ROCK_CREST : WALL_CREST) * scale,
+        bottom: (rock ? ROCK_FOOT : WALL_FOOT) * scale,
+        batter: rock ? ROCK_SPREAD : 0,
+        tone: rock ? ROCK_TONE : WALL_TONE,
+      }))
     );
-
-    castsNearShadow(pontoons);
-    castsNearShadow(breakwaters);
 
     return {
       pontoons,
       breakwaters,
       dispose: () => {
-        pontoons.geometry.dispose();
-        breakwaters.geometry.dispose();
+        for (const group of [pontoons, breakwaters]) {
+          for (const child of group.children)
+            if (child instanceof Mesh) child.geometry.dispose();
+        }
+
         material.dispose();
       },
     };
