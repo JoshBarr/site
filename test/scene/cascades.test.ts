@@ -136,7 +136,7 @@ describe("cached cascades", () => {
 
     turbines.selectCasters?.();
     const main = turbines.object.children[0];
-    const near = main.getObjectByName("near turbines");
+    const near = turbines.object.getObjectByName("near turbines");
 
     if (!(near instanceof Mesh && main instanceof Mesh))
       throw new Error("Missing pooled turbine pass");

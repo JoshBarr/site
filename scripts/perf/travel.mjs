@@ -1,6 +1,8 @@
 // Stream across Wellington from the airport to Karori, then hold for
 // late arrivals. Run against a dev server with a quiet GPU, for example
 // PORT=3000 node scripts/perf/travel.mjs
+// ROUTE=north flies through the northern suburbs with Scene info open.
+// PORT=3000 ROUTE=north FRAMES=540 node scripts/perf/travel.mjs
 // FRAMES=160 for a faster crossing, HEIGHT=900 for a taller screen.
 // TILES=1 counts tile requests and indirect draws in the streaming layers.
 // Each run uses a new browser. Give the scene time for its first sweep.
@@ -8,9 +10,15 @@
 import { chromium } from "playwright-core";
 
 const port = process.env.PORT ?? "3100";
+const north = process.env.ROUTE === "north";
+
+const view = north
+  ? "cam=1748580.45,5431788.66,554.19,1749741.99,5432538.3,149.8&cloud=85"
+  : "shot=airport&cloud=50&freeze";
+
 const tiles = process.env.TILES === "1";
 const frames = Number(process.env.FRAMES ?? 300);
-const height = Number(process.env.HEIGHT ?? 688);
+const height = Number(process.env.HEIGHT ?? (north ? 704 : 688));
 const time = process.env.TIME ?? "2026-11-10T00:00:00Z";
 
 const browser = await chromium.launch({
@@ -27,7 +35,7 @@ const browser = await chromium.launch({
 
 try {
   const page = await browser.newPage({
-    viewport: { width: 1420, height },
+    viewport: { width: north ? 1440 : 1420, height },
     deviceScaleFactor: 2,
   });
 
@@ -58,7 +66,7 @@ try {
 
   page.on("pageerror", (error) => console.error(error.message));
   await page.goto(
-    `http://localhost:${port}/scene?shot=airport&t=${time}&cloud=50&rain=0&wind=8,340&freeze&cost&longframes`
+    `http://localhost:${port}/scene?${view}&t=${time}&rain=0&wind=8,340&cost&longframes`
   );
   await page.waitForFunction(
     () =>
@@ -67,15 +75,23 @@ try {
     null,
     { timeout: 60000 }
   );
-  await page.waitForTimeout(3200);
 
-  const run = async ({ frames, tiles }) => {
-    const { controls, renderer } = window.__cost;
+  if (north) await page.locator('button[aria-label="Scene info"]').click();
+  await page.waitForTimeout(north ? 4000 : 3200);
+
+  const run = async ({ frames, tiles, north }) => {
+    const { controls, renderer, scenePass } = window.__cost;
     const log = window.__longFrames;
     const origin = controls.getPosition();
     const aim = controls.getTarget();
     const heading = Math.atan2(aim.z - origin.z, aim.x - origin.x);
     const turn = Math.PI * 2 + Math.atan2(-3100, -7000) - heading;
+
+    const distance = north
+      ? Math.hypot(aim.x - origin.x, aim.z - origin.z)
+      : 1300;
+
+    const drop = north ? origin.y - aim.y : 250;
     const raf = () => new Promise(requestAnimationFrame);
     const samples = [];
 
@@ -129,17 +145,21 @@ try {
     for (let i = 1; i <= frames + 140; i++) {
       if (i <= frames) {
         const t = i / frames;
-        const x = origin.x - 7000 * t;
-        const z = origin.z - 3100 * t;
-        const y = origin.y + 120 * t + 74 * Math.sin(t * Math.PI);
-        const angle = heading + turn * Math.min(t * 6, 1);
+        const x = origin.x + (north ? 2100 : -7000) * t;
+        const z = origin.z - (north ? 2650 : 3100) * t;
+
+        const y = north
+          ? origin.y + 50 * Math.sin(2 * t * Math.PI)
+          : origin.y + 120 * t + 74 * Math.sin(t * Math.PI);
+
+        const angle = heading + (north ? -1.1 * t : turn * Math.min(t * 6, 1));
         controls.setLookAt(
           x,
           y,
           z,
-          x + 1300 * Math.cos(angle),
-          y - 250,
-          z + 1300 * Math.sin(angle),
+          x + distance * Math.cos(angle),
+          y - drop,
+          z + distance * Math.sin(angle),
           false
         );
       }
@@ -152,6 +172,7 @@ try {
         frame: i,
         cpu: end - start,
         gap: now - previous,
+        scale: scenePass.getResolutionScale(),
         interval: callback - lastCallback,
         notes: log.noted,
       });
@@ -169,7 +190,14 @@ try {
       );
     };
 
+    // Keep the hold separate so a fast finish cannot hide drops in motion.
+    const moving = samples.slice(0, frames);
+    const elapsed = moving.reduce((sum, s) => sum + s.gap, 0);
+
     return {
+      movingFps: +((1000 * frames) / elapsed).toFixed(2),
+      movingOver20ms: moving.filter((s) => s.gap > 20).length,
+      scales: [...new Set(samples.map((s) => s.scale))],
       frames: samples.length,
       cpuMs: distribution("cpu"),
       timelineMs: distribution("gap"),
@@ -188,7 +216,7 @@ try {
     };
   };
 
-  const result = await page.evaluate(run, { frames, tiles });
+  const result = await page.evaluate(run, { frames, tiles, north });
 
   for (const [layer, { count, urls }] of requests) {
     console.log(layer, count, "tile requests,", count - urls.size, "repeats");

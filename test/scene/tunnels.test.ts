@@ -1,5 +1,11 @@
 import { GreaterDepth, Mesh, Vector3 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
+import type { DrawNode } from "../../src/components/scene/terrain/quadtree";
+import {
+  portalCuts,
+  portalVersion,
+  splitPortals,
+} from "../../src/components/scene/tunnels/portals";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import {
   type NetworkFile,
@@ -225,6 +231,48 @@ describe("what's underground", () => {
 });
 
 describe("the portals", () => {
+  it("only clips patches touching an active entrance, including across edges", () => {
+    const cut = portalCuts([road]);
+
+    const patch = (originX: number, originZ: number, size = 16): DrawNode => ({
+      originX,
+      originZ,
+      size,
+      level: 0,
+      slot: 0,
+      u0: 0,
+      v0: 0,
+      uvScale: 1,
+    });
+
+    const edge = patch(1984, -32);
+    const farEnd = patch(2000, -112);
+    const hillside = patch(2000, -64);
+    const next = patch(2048, 0);
+    const wide = patch(1900, -200, 256);
+    const ground = [edge, hillside, farEnd, wide, next];
+    const portals: DrawNode[] = [];
+    const old = portalVersion;
+
+    try {
+      cut(new Vector3(2000, 10, 0));
+      expect(portalVersion).toBeGreaterThan(old);
+      const version = portalVersion;
+      cut(new Vector3(2000, 10, -1));
+      expect(portalVersion).toBe(version);
+      splitPortals(ground, portals);
+      expect(ground).toEqual([hillside, next]);
+      expect(portals).toEqual([edge, farEnd, wide]);
+    } finally {
+      cut();
+    }
+
+    ground.push(...portals);
+    splitPortals(ground, portals);
+    expect(portals).toEqual([]);
+    expect(ground).toHaveLength(5);
+  });
+
   const chunks = createPortals(bores);
 
   it("stand at each end that has one, a dark mouth in each", () => {

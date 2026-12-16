@@ -49,7 +49,11 @@ import {
   vec4,
 } from "three/tsl";
 import { TERRAIN_URL, TileIndex, nztmToWorld } from "./manifest";
-import { outsidePortals } from "../tunnels/portals";
+import {
+  outsidePortals,
+  portalVersion,
+  splitPortals,
+} from "../tunnels/portals";
 import { VERTICAL_SCALE } from "./scale";
 import { decodeHeight, TileCache } from "./TileCache";
 import {
@@ -492,7 +496,6 @@ function createMaterial(
   // carries this position, so cover and quake markers can share it.
   const world = positionWorld.xz;
 
-  if (!switchedOff("tunnels")) material.maskNode = outsidePortals();
   material.emissiveNode = quakeGlow(world);
 
   // The footprints painted on the ground stand in for the buildings the
@@ -607,14 +610,14 @@ const eye = new Vector3();
  * and lens, and what the cache holds. The same again, so's the choice.
  */
 class ViewInputs {
-  private readonly last = new Float64Array(33).fill(NaN);
+  private readonly last = new Float64Array(34).fill(NaN);
 
   /** Whether they're as they were last time; keeps them for the next. */
   same(camera: Camera, version: number) {
     const { last } = this;
     const world = camera.matrixWorld.elements;
     const lens = camera.projectionMatrix.elements;
-    let same = last[32] === version;
+    let same = last[32] === version && last[33] === portalVersion;
 
     for (let i = 0; i < 16; i++) {
       if (last[i] !== world[i]) {
@@ -629,6 +632,7 @@ class ViewInputs {
     }
 
     last[32] = version;
+    last[33] = portalVersion;
 
     return same;
   }
@@ -828,7 +832,7 @@ export function Terrain({
 
   const surface = useSurfaceMaps(index);
 
-  const { cache, main, airport, reflection, caster } = useMemo(() => {
+  const { cache, main, airport, portals, reflection, caster } = useMemo(() => {
     const cache = new TileCache(index, quality.slots);
 
     const shadedWith = (airfield: boolean, coverUnderSea: boolean) =>
@@ -844,23 +848,32 @@ export function Terrain({
         coverUnderSea,
       });
 
-    const makeBatch = (airfield: boolean) => {
+    const makeBatch = (airfield: boolean, cuts: boolean) => {
+      const shade = (underSea: boolean) => {
+        const material = shadedWith(airfield, underSea);
+
+        if (cuts && !switchedOff("tunnels"))
+          material.maskNode = outsidePortals();
+
+        return material;
+      };
+
       const batch = createPatches(
         quality.gridSize,
         quality.maxNodes,
-        shadedWith(airfield, switchedOff("coverskip"))
+        shade(switchedOff("coverskip"))
       );
 
       batch.mesh.receiveShadow = true;
 
-      // The cost table can switch both batches to shade the sea floor too.
+      // The cost table can switch all batches to shade the sea floor too.
       const skipping = batch.mesh.material;
       let everywhere: NodeMaterial | undefined;
 
       return {
         ...batch,
         coverUnderSea(on: boolean) {
-          if (on) everywhere ??= shadedWith(airfield, true);
+          if (on) everywhere ??= shade(true);
 
           batch.mesh.material = on && everywhere ? everywhere : skipping;
         },
@@ -871,8 +884,12 @@ export function Terrain({
       };
     };
 
-    const main = makeBatch(false);
-    const airport = makeBatch(true);
+    // Opaque ground after roads and houses, before the cutout tree cards.
+    const main = makeBatch(false, false);
+    main.mesh.renderOrder = -0.5;
+    // A coarse patch can cover both the airport and a tunnel mouth.
+    const airport = makeBatch(true, true);
+    const portals = makeBatch(false, true);
 
     const reflection = createPatches(
       REFLECTION.gridSize,
@@ -900,7 +917,7 @@ export function Terrain({
     caster.mesh.layers.set(SHADOW_LAYER);
     caster.mesh.castShadow = true;
 
-    return { cache, main, airport, reflection, caster };
+    return { cache, main, airport, portals, reflection, caster };
   }, [index, quality, surface]);
 
   useEffect(() => {
@@ -935,10 +952,11 @@ export function Terrain({
       cache.dispose();
       main.dispose();
       airport.dispose();
+      portals.dispose();
       reflection.dispose();
       caster.dispose();
     },
-    [cache, main, airport, reflection, caster]
+    [cache, main, airport, portals, reflection, caster]
   );
 
   // What the casters drew last: slot and uvScale per node.
@@ -950,10 +968,11 @@ export function Terrain({
         coverUnderSea(on: boolean) {
           main.coverUnderSea(on);
           airport.coverUnderSea(on);
+          portals.coverUnderSea(on);
         },
       },
     });
-  }, [main, airport]);
+  }, [main, airport, portals]);
 
   // Options for each selection.
   const mainOptions = useMemo(
@@ -982,12 +1001,14 @@ export function Terrain({
     if (view.same(camera, version) && settled) {
       main.keep(cache);
       airport.keep(cache);
+      portals.keep(cache);
     } else {
       main.update((ground) => {
         selectNodes(index, cache, camera, mainOptions, ground);
         airport.update((out) =>
           splitAirfield(surface.airfield.bounds, camera, ground, out)
         );
+        portals.update((out) => splitPortals(ground, out));
       });
     }
 
@@ -1040,6 +1061,7 @@ export function Terrain({
     <>
       <primitive object={main.mesh} name="terrain" />
       <primitive object={airport.mesh} />
+      <primitive object={portals.mesh} />
       <primitive object={reflection.mesh} />
       <primitive object={caster.mesh} />
     </>

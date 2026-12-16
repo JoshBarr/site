@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { InstancedBufferGeometry, Mesh } from "three/webgpu";
+import { InstancedBufferGeometry, Mesh, PerspectiveCamera } from "three/webgpu";
 import {
   BLADE,
   createTurbineGeometry,
@@ -95,6 +95,32 @@ describe("wind turbines", () => {
     expect([site.getX(2), site.getY(2), site.getZ(2)]).toEqual([1000, 30, 500]);
     expect(turbines.poses.map(({ first }) => first)).toEqual([0, 2]);
     expect(turbines.poses[1].pose).toBe(turbines.poses[0].pose);
+    turbines.dispose();
+  });
+
+  it("culls farms in the camera independently of the near shadow draw", () => {
+    const turbines = createTurbineObject(FARMS, true, true);
+    const [mesh] = meshes(turbines.object);
+    const camera = new PerspectiveCamera(30, 1, 1, 3000);
+    camera.position.set(300, 50, 300);
+    const shadow = turbines.object.getObjectByName("near turbines")!;
+    shadow.visible = true;
+    turbines.selectView!(camera);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.geometry.indirectOffset).toEqual([0]);
+    const args = mesh.geometry.indirect!.array;
+    expect(args[1]).toBe(1);
+    expect(args[4]).toBe(1);
+
+    camera.rotation.y = Math.PI;
+    turbines.selectView!(camera);
+    expect(mesh.visible).toBe(false);
+    expect(shadow.parent).toBe(turbines.object);
+    expect(shadow.visible).toBe(true);
+
+    camera.rotation.y = 0;
+    turbines.selectView!(camera);
+    expect(mesh.visible).toBe(true);
     turbines.dispose();
   });
 

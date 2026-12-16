@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
   BufferGeometry,
+  type Camera,
   Frustum,
   Group,
   InstancedBufferAttribute,
@@ -24,10 +25,12 @@ import {
 } from "three/tsl";
 import {
   canMultiDraw,
-  DrawList,
+  InstanceRuns,
   joinGeometries,
   POOLED_ORDER,
 } from "../multiDraw";
+import { VIEW_PRIORITY } from "../frameOrder";
+import { viewFrustum } from "../geometryPool";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { pixelAngle, random, rotateX, rotateY, rotateZ } from "./common";
@@ -307,12 +310,19 @@ export function WindTurbines({
     });
   });
 
+  useFrame(({ camera }) => turbines.selectView?.(camera), VIEW_PRIORITY);
+
   return <primitive object={turbines.object} />;
 }
 
-// The camera draw spans all farms. Give the near map its own draw list,
-// sharing the same geometry and poses. Adjacent sites form a single draw.
-function turbineCasters(source: Mesh, farms: TurbineFarm[]) {
+// Camera and near map share geometry and poses. Give each its own
+// list so a turbine behind the viewer can still cast a shadow.
+function turbineViews(
+  object: Group,
+  source: Mesh,
+  farms: TurbineFarm[],
+  view: InstanceRuns
+) {
   const groups = source.geometry.groups.slice();
   const geometry = new InstancedBufferGeometry();
 
@@ -322,11 +332,9 @@ function turbineCasters(source: Mesh, farms: TurbineFarm[]) {
 
   geometry.setIndex(source.geometry.index);
 
-  const list = new DrawList(
-    farms.reduce((n, farm) => n + farm.positions.length, 0)
-  );
+  const shadow = new InstanceRuns(view.capacity);
 
-  list.attach(geometry);
+  shadow.attach(geometry);
   const mesh = new Mesh(geometry, source.material);
   mesh.layers.set(NEAR_SHADOW_LAYER);
   mesh.castShadow = true;
@@ -334,38 +342,52 @@ function turbineCasters(source: Mesh, farms: TurbineFarm[]) {
   mesh.visible = false;
   mesh.name = "near turbines";
   source.layers.disable(NEAR_SHADOW_LAYER);
-  source.add(mesh);
+  object.add(mesh);
 
   const frustum = new Frustum();
   const bound = new Sphere();
 
-  return () => {
-    nearShadowFrustum(frustum);
+  function select(list: InstanceRuns, camera?: Camera) {
     list.begin();
     let first = 0;
 
     for (const [i, { model, positions }] of farms.entries()) {
       const { start, count } = groups[i];
       const half = model.hubHeight * 0.5;
-      bound.radius = half + model.rotorRadius + model.overhang + 2;
-      let run = 0;
+      const radius = half + model.rotorRadius + model.overhang + 2;
 
       for (const [x, y, z] of positions) {
         bound.center.set(x, y + half, z);
 
-        if (frustum.intersectsSphere(bound)) run++;
-        else if (run) {
-          list.push(start, count, first - run, run);
-          run = 0;
-        }
+        // The camera shader widens thin blades at distance. Allow two
+        // pixels at the hub even when a blade points out of the view.
+        const margin = camera
+          ? (camera.position.distanceTo(bound.center) + half) *
+            pixelAngle.value *
+            2
+          : 0;
 
+        bound.radius = radius + margin;
+
+        if (frustum.intersectsSphere(bound))
+          list.append(start, count, first, 1);
         first++;
       }
-
-      if (run) list.push(start, count, first - run, run);
     }
 
-    mesh.visible = list.end() > 0;
+    return list.end() > 0;
+  }
+
+  return {
+    selectCasters() {
+      nearShadowFrustum(frustum);
+      mesh.visible = select(shadow);
+    },
+    selectView(camera: Camera) {
+      camera.updateMatrixWorld();
+      viewFrustum(camera, frustum);
+      source.visible = select(view, camera);
+    },
   };
 }
 
@@ -399,7 +421,7 @@ export function createTurbineObject(
   const object = new Group();
   object.name = "wind turbines";
   const geometries = farms.map(({ model }) => createTurbineGeometry(model));
-  let selectCasters: (() => void) | undefined;
+  let views: ReturnType<typeof turbineViews> | undefined;
   const poses: { pose: InstancedBufferAttribute; first: number }[] = [];
 
   const mesh = (geometry: BufferGeometry) => {
@@ -416,7 +438,7 @@ export function createTurbineObject(
     const geometry = joinGeometries(geometries);
     const all = farms.flatMap(({ positions }) => positions);
     const pose = instance(geometry, all);
-    const list = new DrawList(farms.length);
+    const list = new InstanceRuns(all.length);
     list.attach(geometry);
     list.begin();
     let first = 0;
@@ -431,7 +453,7 @@ export function createTurbineObject(
     const drawn = list.end();
     const pooled = mesh(geometry);
 
-    if (csm) selectCasters = turbineCasters(pooled, farms);
+    if (csm) views = turbineViews(object, pooled, farms, list);
     geometry.clearGroups();
     pooled.visible = drawn > 0;
     pooled.renderOrder = POOLED_ORDER;
@@ -480,7 +502,7 @@ export function createTurbineObject(
     object,
     poses,
     blades,
-    selectCasters,
+    ...views,
     dispose() {
       object.traverse((child) => {
         if (child instanceof Mesh) child.geometry.dispose();

@@ -247,6 +247,7 @@ export function Bores({
     [group, pool, lining, materials, interior, cut]
   );
 
+  // Choose the two active cuts before terrain patches are batched at 0.
   useFrame(() => {
     camera.getWorldPosition(cameraPosition);
     cut?.(cameraPosition);
@@ -263,7 +264,7 @@ export function Bores({
     }
 
     pool.end();
-  });
+  }, -0.1);
 
   return <primitive object={group} name={name} />;
 }
