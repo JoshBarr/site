@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Wellington · Tree streaming replay</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f5f5ef;
+        color: #192e2a;
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      main {
+        max-width: 1070px;
+        margin: auto;
+        padding: 36px 4vw;
+      }
+      header {
+        text-transform: uppercase;
+        letter-spacing: 0.12em;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      h1 {
+        font-size: clamp(27px, 4vw, 42px);
+        letter-spacing: -0.045em;
+        margin: 4px 0 18px;
+      }
+      p {
+        max-width: 82ch;
+      }
+      label,
+      span {
+        display: inline-block;
+        margin: 0 10px 7px 0;
+      }
+      select,
+      button {
+        font: inherit;
+        color: inherit;
+        border: 1px solid #b4c3be;
+        border-radius: 6px;
+        padding: 6px 10px;
+        background: white;
+      }
+      select {
+        margin-left: 6px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button[aria-pressed="true"] {
+        background: #175244;
+        color: white;
+      }
+      section {
+        background: white;
+        border: 1px solid #d5dfd8;
+        border-radius: 12px;
+        padding: 18px;
+        margin-top: 14px;
+        overflow: auto;
+      }
+      b {
+        font-size: 18px;
+      }
+      svg {
+        width: 100%;
+        display: block;
+        margin-top: 6px;
+        min-width: 540px;
+      }
+      table {
+        text-align: right;
+        width: 100%;
+        border-spacing: 0;
+        white-space: nowrap;
+        font-size: 14px;
+      }
+      th,
+      td {
+        padding: 7px 8px;
+        border-bottom: 1px solid #e5eae7;
+      }
+      :is(th, td):first-child {
+        text-align: left;
+      }
+      tr[data-selected] {
+        background: #e4f4ec;
+      }
+      .hint {
+        font-size: 13px;
+        color: #516560;
+      }
+      .risk {
+        color: #b74925;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        Wellington &nbsp; / &nbsp; World residency &nbsp; / &nbsp; Offline
+        replay
+      </header>
+      <h1>How late are the trees?</h1>
+      <label>Capture<select id="scenario"></select></label>
+      <label>Route<select id="route"></select></label>
+      <p id="info" class="hint"></p>
+      <section>
+        <b>Missing tree records per frame</b>
+        <p id="summary"></p>
+        <span style="color: #655791">● Current</span>
+        <span style="color: #00735a" id="picked"></span>
+        <span class="risk">▏ Worse frames</span>
+        <svg
+          viewBox="0 0 940 236"
+          role="img"
+          aria-label="Tree record shortfall over elapsed seconds"
+        ></svg>
+        <p class="hint" id="check"></p>
+      </section>
+      <section>
+        <table>
+          <thead>
+            <tr>
+              <th>Compare with current</th>
+              <th>Unmet</th>
+              <th>Reduction</th>
+              <th>Files</th>
+              <th>File KiB</th>
+              <th>Upload KiB</th>
+              <th>Evictions</th>
+              <th>Worse frames</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <p class="hint">
+          Unmet measures missing camera-requested records weighted by frame
+          duration, as a fraction of all requested records. It includes trees
+          hidden by hills. Uploads are budget reservations. File sizes use raw
+          data before HTTP caching or compression.
+        </p>
+      </section>
+      <p id="detail"></p>
+      <p class="hint">
+        Every policy starts from the same captured cache for this route. Timing
+        and competing work stay fixed. Only the recorded installations happened
+        in the browser. The simulation cannot predict frame rate or the cost of
+        running forecasts live.
+      </p>
+    </main>
+    <script id="results" type="application/json">
+      /*RESULTS*/
+    </script>
+    <script>
+      const data = JSON.parse(document.querySelector("#results").textContent);
+      const names = {
+        observed: "Recorded",
+        current: "Current",
+        fetch: "Fetch only",
+        warm: "Cached pages",
+        short: "Always 250 ms",
+        long: "Always 750 ms",
+        install: "Adaptive",
+        guarded: "Adaptive + reserve",
+      };
+      const detail = {
+        fetch:
+          "Wait for camera demand before installing. Keep up to 1 MiB of staged fine files.",
+        warm: "Only install from packed pages already in memory.",
+        short: "Use 250 ms for every move, including scripted flights.",
+        long: "Use 750 ms for every move, including free exploration.",
+        install:
+          "Use 250 ms for exploration and 750 ms when the camera already knows the flight.",
+        guarded:
+          "Use adaptive timing and leave at least 20% of the residency target free when starting background work.",
+      };
+      const $ = (id) => document.querySelector(id);
+      const pct = (x, n = 1) => (100 * x).toFixed(n) + "%";
+      const num = (x) => Math.round(x).toLocaleString("en-NZ");
+      const options = (id, values) => {
+        for (const v of new Set(values)) $(id).add(new Option(v, v));
+        $(id).onchange = render;
+      };
+      options(
+        "#scenario",
+        data.map((d) => d.scenario)
+      );
+      options(
+        "#route",
+        data.map((d) => d.route)
+      );
+      let policy = "install";
+      function render() {
+        const d = data.find(
+          (d) =>
+            d.scenario === $("#scenario").value && d.route === $("#route").value
+        );
+        const base = d.results[1],
+          test = d.results.find((r) => r.policy === policy);
+        $("#info").textContent =
+          "+" +
+          d.delay +
+          " ms per file · " +
+          d.typical.toFixed(1) +
+          " ms median read · " +
+          num(d.initial) +
+          " trees at start · " +
+          num(d.cap) +
+          " target · higher priority work queued on " +
+          d.blocked +
+          " of " +
+          d.seconds.length +
+          " frames";
+        $("#summary").textContent =
+          pct(base.shortfall, 3) +
+          " → " +
+          pct(test.shortfall, 3) +
+          " unmet. " +
+          pct(test.reduction) +
+          " reduction with " +
+          (test.extraBytes / 1024).toFixed(1) +
+          " KiB change in file reads.";
+        $("#picked").textContent = "● " + names[policy];
+        $("#detail").textContent = detail[policy];
+        $("#check").textContent =
+          "Recorded and simulated shortfalls differ on " +
+          d.different +
+          " frames. " +
+          test.pending +
+          " reads still pending at the end of this trial.";
+        const max = Math.max(1, ...base.timeline, ...test.timeline);
+        const end = d.seconds.at(-1);
+        const x = (i) => 76 + (848 * d.seconds[i]) / end;
+        const y = (v) => 198 - (182 * v) / max;
+        const line = (r, colour) =>
+          '<polyline fill="none" stroke="' +
+          colour +
+          '" stroke-width="2" points="' +
+          r.timeline.map((v, i) => x(i) + "," + y(v)).join(" ") +
+          '"/>';
+        $("svg").innerHTML =
+          [0, 0.5, 1]
+            .map(
+              (t) =>
+                '<path stroke="#d6e1dc" d="M76 ' +
+                y(max * t) +
+                'h848"/><text fill="#516560" x="67" y="' +
+                (y(max * t) + 4) +
+                '" text-anchor="end">' +
+                num(max * t) +
+                "</text>"
+            )
+            .join("") +
+          [0, 0.25, 0.5, 0.75, 1]
+            .map(
+              (t) =>
+                '<text fill="#516560" text-anchor="middle" x="' +
+                (76 + 848 * t) +
+                '" y="229">' +
+                (end * t).toFixed(1) +
+                "s</text>"
+            )
+            .join("") +
+          line(base, "#655791") +
+          line(test, "#00735a") +
+          test.timeline
+            .map((v, i) =>
+              v > base.timeline[i]
+                ? '<path stroke="#b74925" stroke-width="2" d="M' +
+                  x(i) +
+                  ' 202v9"/>'
+                : ""
+            )
+            .join("");
+        $("tbody").replaceChildren();
+        for (const r of d.results) {
+          const tr = $("tbody").insertRow();
+          const cell = tr.insertCell();
+          if (detail[r.policy]) {
+            const b = document.createElement("button");
+            b.textContent = names[r.policy];
+            b.setAttribute("aria-pressed", policy === r.policy);
+            b.onclick = () => {
+              policy = r.policy;
+              render();
+              $('button[aria-pressed="true"]').focus({ preventScroll: true });
+            };
+            cell.append(b);
+          } else cell.textContent = names[r.policy];
+          tr.toggleAttribute("data-selected", r === test);
+          for (const v of [
+            pct(r.shortfall, 3),
+            detail[r.policy] ? pct(r.reduction) : "—",
+            r.requests,
+            num(r.bytes / 1024),
+            num(r.uploads / 1024),
+            r.evictions,
+            detail[r.policy] ? r.worse : "—",
+          ])
+            tr.insertCell().textContent = v;
+        }
+      }
+      render();
+    </script>
+  </body>
+</html>

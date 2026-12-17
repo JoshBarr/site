@@ -6,10 +6,26 @@ import type { BuildingCache, SelectOptions } from "../buildings/tiles";
 import type { BuildingPlan } from "../buildings/views";
 import type { TileIndex } from "../terrain/manifest";
 import type { StreetTiles } from "../traffic/streets";
+import type { TreeIndex } from "../trees/manifest";
+import type { TreePlan } from "../trees/views";
 import type { VegetationLayer } from "../vegetation/layer";
 
 /** Borrow the completed CPU lists only until the end of the main pass. */
 export interface Sources {
+  trees?: {
+    index: TreeIndex;
+    plan: TreePlan;
+    count(key: string, shadow: boolean): number;
+    independent: boolean;
+    patchSide: number;
+    draws: { cameraDraws: number; shadowDraws: number };
+    state: {
+      loadedTrees: number;
+      inFlight: ReadonlySet<string>;
+      failed: ReadonlySet<string>;
+      failedBackground: ReadonlySet<string>;
+    };
+  };
   buildings?: {
     index: BuildingIndex;
     cache: BuildingCache;

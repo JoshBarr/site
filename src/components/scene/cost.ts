@@ -44,6 +44,8 @@ interface CostParts {
   fitCard?: (fit: "rect" | "trapezoid" | "fitted") => object;
   /** How far every tree's drawn, m: the thinning starts there (material.ts). */
   trees?: { full: { value: number } };
+  /** Browser-only instrumentation for the offline tree streaming replay. */
+  treeStream?: object;
   /** Shadow maps outside the scene's lights (see cost.mjs). */
   vsm?: object;
   liveShadows?: { on: boolean };

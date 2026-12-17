@@ -67,6 +67,7 @@ import type { RadarRates } from "./clouds/rainField";
 import { Quakes } from "./quakes/Quakes";
 import { OceanConditions, openHeight } from "./ocean/spectrum";
 import { seaConditions, useSwell } from "./ocean/swell";
+import { flightAt, type ViewFlight } from "./frame/flight";
 import { markCameraCut } from "./frame/viewHistory";
 import { SceneFrame } from "./frame/FrameRenderer";
 import { useMeasuredWind } from "./wind/stations";
@@ -129,9 +130,9 @@ import {
 
 import { withMirroredCloud } from "./clouds/mirrored";
 import { focusOn, updateLens } from "./lens";
-import { pivotAt, pivotView, pointAt } from "./pivot";
+import { pivotView, pointAt } from "./pivot";
 import { pressRing, PressRing } from "./pressRing";
-import { DEFAULT_FOV, flightFor, FollowRig, smootherstep } from "./follow/rig";
+import { DEFAULT_FOV, flightFor, FollowRig } from "./follow/rig";
 import { groundAlong } from "./ground";
 import {
   followVehicle,
@@ -161,7 +162,7 @@ import {
   useMapView,
 } from "./mapView";
 import { sceneNow, useSeek } from "./clock";
-import { arcUnder, beneath, ceilingFor, DECK_CLEARANCE } from "./underDeck";
+import { beneath, ceilingFor, DECK_CLEARANCE } from "./underDeck";
 import { attachInspector, showStats, Stats, switchedOff } from "./stats";
 import { exposeForCost } from "./cost";
 import { applyToneMapping } from "./tone";
@@ -256,6 +257,12 @@ const MAX_POLAR_ANGLE = Math.PI * 0.5;
  */
 const CAMERA_PRIORITY = 0.5;
 
+const PredictionRecorder =
+  typeof location !== "undefined" &&
+  new URLSearchParams(location.search).has("predict")
+    ? React.lazy(() => import("./world/PredictionRecorder"))
+    : null;
+
 /** Before the controls update, so a step's in this frame's view. */
 const WALK_PRIORITY = -2;
 
@@ -330,24 +337,6 @@ const OVER_TREES_EASE = 1.2;
  */
 const RETURN_DISTANCE = 3000;
 const RETURN_INSET = 0.04;
-
-/** Camera and target, from where they were to a set view, and how far in. */
-interface ViewFlight {
-  from: [Vector3, Vector3];
-  to: [Vector3, Vector3];
-  /** Seconds. */
-  time: number;
-  duration: number;
-  /** Height of the arc flown, m. */
-  arc: number;
-  /**
-   * Once it's there, or stopped on the way: putting the orbit's bounds and
-   * limits back, say, flying in from outside them.
-   */
-  arrive?: () => void;
-  /** Turning onto a point to orbit, steadily (see pivotAt), not over the top. */
-  pivot?: boolean;
-}
 
 /** Turning onto a point held on: from where, by which flight (none, cut), since when (ms). */
 interface Turn {
@@ -1775,30 +1764,13 @@ function Controls({
       flight.current = null;
     } else if (f) {
       f.time += delta;
-      const u = Math.min(f.time / f.duration, 1);
-      const s = smootherstep(u);
-      let p: Vector3;
-      let t: Vector3;
-
-      if (f.pivot) {
-        [p, t] = pivotAt(f.from, f.to, s, flown);
-      } else {
-        // Over the top, turning to the view in the first half of the way.
-        p = flown[0].lerpVectors(f.from[0], f.to[0], s);
-        p.y = arcUnder(p.y, f.arc * Math.sin(Math.PI * s), ceiling.current);
-
-        t = flown[1].lerpVectors(
-          f.from[1],
-          f.to[1],
-          smootherstep(Math.min(u * 2, 1))
-        );
-      }
+      const [p, t] = flightAt(f, f.time, ceiling.current, flown);
 
       camera.position.copy(p);
       camera.lookAt(t);
       c.setLookAt(p.x, p.y, p.z, t.x, t.y, t.z, false);
 
-      if (u === 1) land();
+      if (f.time >= f.duration) land();
     }
 
     // The lens goes back to the scene's when the rig lets go.
@@ -1848,15 +1820,26 @@ function Controls({
   }, CAMERA_PRIORITY);
 
   return (
-    <CameraControls
-      ref={controls}
-      enabled={!locked}
-      makeDefault
-      minDistance={MIN_DISTANCE}
-      maxDistance={MAX_DISTANCE}
-      maxPolarAngle={MAX_POLAR_ANGLE}
-      boundaryEnclosesCamera
-    />
+    <>
+      <CameraControls
+        ref={controls}
+        enabled={!locked}
+        makeDefault
+        minDistance={MIN_DISTANCE}
+        maxDistance={MAX_DISTANCE}
+        maxPolarAngle={MAX_POLAR_ANGLE}
+        boundaryEnclosesCamera
+      />
+      {PredictionRecorder && (
+        <Suspense fallback={null}>
+          <PredictionRecorder
+            controls={controls}
+            flight={flight}
+            ceiling={ceiling}
+          />
+        </Suspense>
+      )}
+    </>
   );
 }
 

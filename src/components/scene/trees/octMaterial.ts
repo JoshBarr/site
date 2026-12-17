@@ -251,7 +251,14 @@ export interface TreePool {
 export function createOctMaterial(
   manifest: Pick<TreesManifest, "encoding">,
   atlas: AtlasNode,
-  { single, copies, hex, triangle, fit }: ReturnType<typeof octOption>,
+  {
+    single,
+    copies,
+    hex,
+    triangle,
+    fit,
+    patches,
+  }: ReturnType<typeof octOption> & { patches?: boolean },
   pool?: TreePool,
   shadow?: {
     trees: StorageInstancedBufferAttribute;
@@ -306,6 +313,8 @@ export function createOctMaterial(
     copy = card.sub(which.mul(copies));
   }
 
+  // Spatially grouped records keep their original post-exclusion rank.
+  if (patches) which = attribute("treeOrder", "float");
   const rank = which.add(0.5).div(tile.w);
   const viewer = inspection?.eye ?? treeViewer;
 

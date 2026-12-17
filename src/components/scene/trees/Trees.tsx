@@ -1,6 +1,6 @@
 import { castersFor } from "../landmarks/liveShadow";
 import { useTerrainHorizon } from "../terrain/horizon";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   Box3,
@@ -26,7 +26,7 @@ import { arrivals } from "../arrivals";
 import { focalPixels } from "../landmarks/common";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, casterFrustum } from "../landmarks/nearShadow";
-import { canMultiDraw, DrawList, RangePool } from "../multiDraw";
+import { canMultiDraw, InstanceRuns, RangePool } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { exposeForCost } from "../cost";
 import { switchedOff } from "../stats";
@@ -37,9 +37,24 @@ import {
   hasFirstViewLoaded,
   track,
 } from "../loading";
-import { cardGeometry, cardRange, QUAD, shadowCards } from "./cards";
+import { cardGeometry, cardRange, QUAD } from "./cards";
 import { sendRange } from "../upload";
 import { treeReader } from "./pages";
+import {
+  drawPatches,
+  patchCapacity,
+  patchTrees,
+  type TreePatches,
+} from "./patches";
+import {
+  createTreeViews,
+  treeBounds,
+  treeCasters,
+  type TreePlan,
+  type TreeSelection,
+} from "./views";
+import { WorldQuery } from "../world/sources";
+import { scheduleFor } from "../stagger";
 import { joinBands, TreeRecords } from "./treeRecords";
 import { treeDistances } from "./lod";
 import { NearSpecies } from "./nearSpecies";
@@ -65,7 +80,6 @@ import {
 import {
   DESKTOP_FULL_DISTANCE,
   DESKTOP_NEAR_DISTANCE,
-  drawnShare,
   treeFullDistance,
   treeMaxDistance,
   treeNearDistance,
@@ -101,9 +115,6 @@ export const TREES_MOBILE: TreesQuality = {
   nearDistance: 100,
 };
 
-/** Thinned crowns grow up to this much, so tile bounds allow for it, m. */
-const BOUNDS_MARGIN = 30;
-
 // The opening view needs hundreds of small bands. Overlap more round
 // trips while the camera is still, then keep panning responsive.
 const FIRST_VIEW_IN_FLIGHT = 24;
@@ -112,7 +123,17 @@ const STREAMING_IN_FLIGHT = 6;
 /** Among what's arrived, trees go in last (../arrivals.ts). */
 const ARRIVAL_RANK = 2;
 
-const OCT = octOption();
+const options = octOption();
+
+const spacing = new URLSearchParams(globalThis.location?.search).get(
+  "treepatches"
+);
+
+const patchSide = spacing === "256" ? 4 : 2;
+
+const patches = options.copies === 1 && !VIRTUAL && !SPLIT && spacing !== null;
+
+const OCT = { ...options, patches };
 const testCards = OCT.hex || OCT.triangle;
 
 const nearFirst = !(
@@ -120,12 +141,13 @@ const nearFirst = !(
 );
 
 interface Resident {
-  /** Trees loaded so far, in the tile's order. */
+  /** The loaded prefix, optionally grouped into spatial ranges. */
   data: Uint16Array;
+  patches?: TreePatches;
   /** Bands loaded. */
   bands: number;
-  /** Its own mesh, drawn tile by tile. */
-  mesh?: Mesh<InstancedBufferGeometry>;
+  /** One standalone mesh per contiguous range. */
+  meshes?: Mesh<InstancedBufferGeometry>[];
   /** Its first slot and slots in the shared buffer, drawn as one. */
   start?: number;
   slots?: number;
@@ -176,22 +198,6 @@ const shadowFrustum = new Frustum();
 const projScreen = new Matrix4();
 const cameraPosition = new Vector3();
 
-function setBox(tile: TreeTile) {
-  const scale = VERTICAL_SCALE;
-  box.min.set(
-    tile.minX - BOUNDS_MARGIN,
-    tile.minGround * scale - BOUNDS_MARGIN,
-    tile.minZ - BOUNDS_MARGIN
-  );
-  box.max.set(
-    tile.minX + tile.size + BOUNDS_MARGIN,
-    tile.maxGround * scale + tile.maxHeight * 1.5,
-    tile.minZ + tile.size + BOUNDS_MARGIN
-  );
-
-  return box;
-}
-
 function TreeTiles({
   index,
   quality,
@@ -201,6 +207,8 @@ function TreeTiles({
 }) {
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
+  const query = useContext(WorldQuery);
+  const schedule = scheduleFor(camera);
   const casters = castersFor(renderer);
   const { sunDirection, nearShadowLight } = casters;
 
@@ -241,7 +249,12 @@ function TreeTiles({
       ? new PooledTiles(
           material,
           pool,
-          index.tiles.length,
+          patches
+            ? index.tiles.reduce(
+                (n, tile) => n + patchCapacity(tile.count, patchSide),
+                0
+              )
+            : index.tiles.length,
           world,
           (trees, ids) =>
             createOctMaterial(index.manifest, atlas, OCT, pool.node, {
@@ -304,6 +317,7 @@ function TreeTiles({
 
     return {
       ...treeDistances(params, quality),
+      independent: params.has("treeviews"),
       most: given("treemax") ?? quality.maxDistance,
       cap: given("treecap") ?? quality.maxTrees,
     };
@@ -320,6 +334,9 @@ function TreeTiles({
   const state = useMemo(
     () => ({
       read: treeReader(index),
+      plan: createTreeViews(index),
+      background: new Set<string>(),
+      failedBackground: new Set<string>(),
       resident: new Map<string, Resident>(),
       loadedTrees: 0,
       inFlight: new Set<string>(),
@@ -373,7 +390,7 @@ function TreeTiles({
   useEffect(
     () =>
       addLoadingSource(
-        () => state.inFlight.size,
+        () => state.inFlight.size - state.background.size,
         () => state.queued,
         "paint"
       ),
@@ -400,6 +417,24 @@ function TreeTiles({
   // The shadow camera can move independently of the viewer.
   const horizon = useTerrainHorizon();
 
+  const lastPlan = useRef<TreePlan | null>(null);
+
+  useEffect(() => {
+    exposeForCost({
+      treeStream: {
+        state,
+        index,
+        limits,
+        arrivals,
+        lastPlan,
+        slots: STREAMING_IN_FLIGHT,
+        rank: ARRIVAL_RANK,
+      },
+    });
+
+    return () => exposeForCost({ treeStream: undefined });
+  }, [state, index, limits]);
+
   const last = useMemo(
     () => ({
       settled: false,
@@ -408,6 +443,9 @@ function TreeTiles({
       projection: new Matrix4(),
       eye: new Vector3(),
       shadow: new Frustum(),
+      sun: new Vector3(),
+      independent: false,
+      casters: treeCasters(),
       full: 0,
       most: 0,
     }),
@@ -418,15 +456,32 @@ function TreeTiles({
     near.update(
       index.tiles,
       (tile) => state.resident.get(tile.key)?.data,
-      (tile) => setBox(tile).distanceToPoint(cameraPosition),
+      (tile) => treeBounds(tile, box).distanceToPoint(cameraPosition),
       cameraPosition,
       treeNearDistance.value,
       frustum
     );
 
+  function publish(plan: TreePlan, independent: boolean) {
+    if (query) {
+      query.trees = {
+        index,
+        plan,
+        independent,
+        patchSide: patches ? patchSide : 1,
+        draws,
+        state,
+        count(key, shadow) {
+          const entry = state.resident.get(key);
+
+          return entry ? draws.count(entry, shadow) : 0;
+        },
+      };
+    }
+  }
+
   useFrame((frame) => {
-    const { resident, inFlight, failed } = state;
-    const { bands } = index.manifest;
+    const { resident, inFlight } = state;
     camera.getWorldPosition(cameraPosition);
     treeViewer.value.copy(cameraPosition);
     projScreen.multiplyMatrices(
@@ -440,9 +495,24 @@ function TreeTiles({
     casterFrustum(nearShadowLight, shadowFrustum);
 
     const focal = focalPixels(frame);
+    const ready = hasFirstViewLoaded();
+
+    const compare =
+      (!!query || limits.independent) &&
+      quality.shadows &&
+      !VIRTUAL &&
+      !SPLIT &&
+      !switchedOff("nearshadow") &&
+      !switchedOff("landmarks");
+
+    const independent = compare && limits.independent && ready;
+    const trackCasters = independent || (patches && quality.shadows);
 
     if (
       last.settled &&
+      lastPlan.current &&
+      last.independent === independent &&
+      (!trackCasters || last.sun.equals(sunDirection.value)) &&
       last.horizonVersion === (horizon?.version ?? 0) &&
       last.focal === focal &&
       last.full === treeFullDistance.value &&
@@ -451,75 +521,124 @@ function TreeTiles({
       last.projection.equals(projScreen) &&
       shadowFrustum.planes.every((p, i) => p.equals(last.shadow.planes[i]))
     ) {
+      publish(lastPlan.current, independent);
       // Near visibility also depends on the sun direction.
       updateNear();
 
       return;
     }
 
-    const wanted: { tile: TreeTile; band: number; priority: number }[] = [];
+    const plan = state.plan(state, {
+      eye: cameraPosition,
+      camera: frustum,
+      near: quality.shadows ? shadowFrustum : null,
+      sun: sunDirection.value,
+      focal,
+      full: treeFullDistance.value,
+      most: treeMaxDistance.value,
+      cap: limits.cap,
+      inspect: !!query,
+      compare,
+    });
+
+    lastPlan.current = plan;
+    publish(plan, independent);
+
+    const patchView = {
+      eye: cameraPosition,
+      camera: frustum,
+      near: shadowFrustum,
+      sun: sunDirection.value,
+      horizon,
+    };
+
+    const wanted: TreeSelection[] = [];
     let visibleTrees = 0;
     draws.begin();
 
-    for (const tile of index.tiles) {
-      const distance = setBox(tile).distanceToPoint(cameraPosition);
-      const share = drawnShare(distance);
-      const inView = share > 0 && frustum.intersectsBox(box);
-      const count = inView ? Math.ceil(tile.count * share) : 0;
+    const submit = (part: TreeSelection) => {
+      const { tile, distance, loaded } = part;
+      const background = !part.camera;
 
-      if (!count) continue;
+      if (background && !part.target) return;
+
+      if (!background) state.background.delete(tile.key);
+
+      if (part.request) wanted.push(part);
 
       const entry = resident.get(tile.key);
-      const loaded = entry ? entry.data.length / 4 : 0;
-      const bandsLoaded = entry?.bands ?? 0;
+
+      if (!entry) return;
+      entry.lastUsed = state.frame;
 
       if (
-        loaded < count &&
-        bandsLoaded < bands.length &&
-        !inFlight.has(tile.key) &&
-        !failed.has(tile.key)
-      ) {
-        // Coarse bands first, everywhere; then nearest first.
-        wanted.push({
-          tile,
-          band: bandsLoaded,
-          priority: bandsLoaded * 1e6 + distance,
-        });
-      }
+        !part.near &&
+        horizon?.hidesBox(treeBounds(tile, box), cameraPosition)
+      )
+        return;
 
-      if (entry) {
-        entry.lastUsed = state.frame;
+      const count = Math.min(part.camera, loaded);
+      const shadow = Math.min(part.near, loaded);
 
-        // Use the centre for ordering. The distance to the padded box
-        // above is for loading and thinning, and can tie at tile edges.
-        const dx = tile.minX + tile.size / 2 - cameraPosition.x;
-        const dz = tile.minZ + tile.size / 2 - cameraPosition.z;
+      if (!count && !shadow) return;
 
-        const casts = quality.shadows && shadowFrustum.intersectsBox(box);
+      // Use the centre for ordering. The distance to the padded box
+      // used for loading and thinning can tie at tile edges.
+      const dx = tile.minX + tile.size / 2 - cameraPosition.x;
+      const dz = tile.minZ + tile.size / 2 - cameraPosition.z;
 
-        if (!casts && horizon?.hidesBox(box, cameraPosition)) continue;
-        const drawn = Math.min(count, loaded);
+      const pixels = testCards
+        ? (tile.maxHeight * focal) / Math.max(distance, 1)
+        : 0;
 
-        if (entry.mesh || entry.start !== undefined) visibleTrees += drawn;
+      const distanceSquared = dx * dx + dz * dz;
+      const drawable = entry.meshes || entry.start !== undefined;
 
-        if (casts && drawn) cards?.add(tile.key, entry.data, drawn, box);
-        draws.draw(
-          entry,
-          drawn,
-          casts
-            ? shadowCards(
-                tile.count,
-                drawn,
-                distance,
-                focal,
-                sunDirection.value.y
-              )
-            : 0,
-          testCards ? (tile.maxHeight * focal) / Math.max(distance, 1) : 0,
-          dx * dx + dz * dz
+      if (entry.patches && drawable) {
+        visibleTrees += drawPatches(
+          entry.patches,
+          patchView,
+          count,
+          shadow,
+          (index, first, camera, near) =>
+            draws.draw(
+              entry,
+              camera,
+              near,
+              pixels,
+              distanceSquared,
+              index,
+              first
+            )
         );
+        const mask = entry.patches.shadowMask;
+
+        if (trackCasters && mask) last.casters.add(tile, entry.bands, mask);
+
+        return;
       }
-    }
+
+      if (drawable) {
+        visibleTrees += count;
+
+        if (trackCasters && shadow) last.casters.add(tile, entry.bands);
+      }
+
+      if (cards && shadow)
+        cards.add(tile.key, entry.data, count, treeBounds(tile, box));
+      draws.draw(entry, count, shadow, pixels, distanceSquared);
+    };
+
+    plan.camera.forEach(submit);
+
+    if (independent) plan.offscreen.forEach(submit);
+
+    if (
+      trackCasters &&
+      last.casters.changed() &&
+      !nearShadowLight.shadow.needsUpdate
+    )
+      schedule.invalidate("near");
 
     draws.end();
     drawnAssets.Trees = visibleTrees;
@@ -527,19 +646,22 @@ function TreeTiles({
 
     wanted.sort((a, b) => a.priority - b.priority);
 
-    const limit = hasFirstViewLoaded()
-      ? STREAMING_IN_FLIGHT
-      : FIRST_VIEW_IN_FLIGHT;
+    const limit = ready ? STREAMING_IN_FLIGHT : FIRST_VIEW_IN_FLIGHT;
 
-    let started = 0;
+    state.queued = 0;
 
-    for (const { tile, band, priority } of wanted) {
-      if (inFlight.size >= limit) break;
-      load(tile, band, priority);
-      started++;
+    for (const part of wanted) {
+      const background = !part.camera;
+
+      // Leave a slot free for a camera cut. Background work never gates
+      // the reveal or progress indicator.
+      if (inFlight.size >= limit - Number(background)) {
+        if (!background) state.queued++;
+        continue;
+      }
+
+      load(part, background);
     }
-
-    state.queued = wanted.length - started;
 
     // Over budget: drop the tiles unused longest, whole.
     if (state.loadedTrees > limits.cap) {
@@ -567,6 +689,8 @@ function TreeTiles({
     if (last.settled) {
       last.horizonVersion = horizon?.version ?? 0;
       last.focal = focal;
+      last.independent = independent;
+      last.sun.copy(sunDirection.value);
       last.projection.copy(projScreen);
       last.shadow.copy(shadowFrustum);
       last.eye.copy(cameraPosition);
@@ -575,23 +699,30 @@ function TreeTiles({
     }
   });
 
-  async function load(tile: TreeTile, band: number, priority: number) {
+  async function load(part: TreeSelection, background: boolean) {
+    const { tile, bands: band } = part;
     const { resident, inFlight, failed } = state;
     inFlight.add(tile.key);
 
+    if (background) state.background.add(tile.key);
+
     const landed = () => {
       inFlight.delete(tile.key);
-      countLoaded();
+
+      if (!state.background.delete(tile.key)) countLoaded();
     };
 
     const fail = (why: string) => {
       console.warn(`trees ${tile.key}/${band}: ${why}`);
-      failed.add(tile.key);
+
+      if (state.background.has(tile.key)) state.failedBackground.add(tile.key);
+      else failed.add(tile.key);
     };
 
     /** The band into the scene, after the tile's bands so far. */
     const place = (added: Uint16Array, bandsLoaded: number) => {
       if (state.disposed) return;
+      state.failedBackground.delete(tile.key);
 
       const previous = resident.get(tile.key);
 
@@ -602,15 +733,32 @@ function TreeTiles({
         return;
       }
 
+      const grouped =
+        patches &&
+        bandsLoaded === index.manifest.bands.length &&
+        patchTrees(
+          tile,
+          index.manifest.encoding,
+          added,
+          patchSide,
+          previous?.data
+        );
+
       if (previous) draws.remove(previous);
 
       const entry: Resident = {
-        data: added,
+        ...(grouped || { data: added }),
         bands: bandsLoaded,
         lastUsed: state.frame,
       };
 
-      if (added.length) draws.add(tile, entry, quality.shadows, previous?.data);
+      if (added.length)
+        draws.add(
+          tile,
+          entry,
+          quality.shadows,
+          grouped ? undefined : previous?.data
+        );
       state.loadedTrees += added.length / 4;
       near.invalidate(tile.key);
       resident.set(tile.key, entry);
@@ -624,9 +772,14 @@ function TreeTiles({
       // Budget for a relocation even if the prefix can stay in place.
       arrivals.arrived({
         rank: ARRIVAL_RANK,
-        priority,
+        // The tile owns this selection across walks. A cut can promote a
+        // pending shadow band while it waits in the upload queue.
+        get priority() {
+          return part.priority;
+        },
         bytes:
-          (resident.get(tile.key)?.data.byteLength ?? 0) + added.byteLength,
+          ((resident.get(tile.key)?.data.byteLength ?? 0) + added.byteLength) *
+          (patches ? 1.5 : 1),
         apply: () => {
           try {
             place(
@@ -657,7 +810,8 @@ function createTileMesh(
   tile: TreeTile,
   data: Uint16Array,
   material: Material,
-  shadows: boolean
+  shadows: boolean,
+  order?: Float32Array
 ) {
   const geometry = cardGeometry();
   // WebGPU advances an instance attribute every instance, even with
@@ -677,6 +831,14 @@ function createTileMesh(
   }
 
   geometry.setAttribute("tree", new InstancedBufferAttribute(records, 4, true));
+
+  if (patches) {
+    const ranks =
+      order ?? Float32Array.from({ length: data.length / 4 }, (_, i) => i);
+
+    geometry.setAttribute("treeOrder", new InstancedBufferAttribute(ranks, 1));
+  }
+
   geometry.instanceCount = 0;
 
   const mesh = new Mesh(geometry, material);
@@ -704,28 +866,36 @@ interface TileDraws {
     previous?: Uint16Array
   ): void;
   remove(entry: Resident): void;
+  cameraDraws: number;
+  shadowDraws: number;
+  /** Read actual list membership for ?worldQuery. */
+  count(entry: Resident, shadow: boolean): number;
   /** Between `begin` and `end`, a frame's `draw` of each tile in view. */
   begin(): void;
-  /** The first `count` of a tile's trees. */
+  /** Prefix lengths within the tile or the given spatial range. */
   draw(
     entry: Resident,
     count: number,
     shadowCount: number,
     pixels: number,
-    distanceSquared: number
+    distanceSquared: number,
+    patch?: number,
+    offset?: number
   ): void;
   end(): void;
   dispose(): void;
 }
 
 /**
- * One mesh per tile for WebGL and repeated draws (?treeoctx). About 8 µs of the main
+ * One mesh per range for WebGL and repeated draws (?treeoctx). About 8 µs of the main
  * thread each, on an M1, and a view has 170 or so.
  */
 class TileMeshes implements TileDraws {
   readonly object = new Group();
   private material: Material;
   private drawn: Mesh<InstancedBufferGeometry>[] = [];
+  cameraDraws = 0;
+  shadowDraws = 0;
 
   constructor(material: Material) {
     this.material = material;
@@ -739,34 +909,78 @@ class TileMeshes implements TileDraws {
     previous?: Uint16Array
   ) {
     entry.data = joinBands(previous, entry.data);
-    const mesh = createTileMesh(tile, entry.data, this.material, shadows);
+    const parts = entry.patches;
 
-    this.object.add(mesh);
-    entry.mesh = mesh;
+    const meshes = parts
+      ? parts.cells.map(({ first, end }) =>
+          createTileMesh(
+            tile,
+            entry.data.subarray(first * 4, end * 4),
+            this.material,
+            shadows,
+            parts.order.subarray(first, end)
+          )
+        )
+      : [createTileMesh(tile, entry.data, this.material, shadows)];
+
+    for (const mesh of meshes) this.object.add(mesh);
+    entry.meshes = meshes;
   }
 
   remove(entry: Resident) {
-    if (!entry.mesh) return;
-    this.object.remove(entry.mesh);
-    entry.mesh.geometry.dispose();
-    entry.mesh = undefined;
+    if (!entry.meshes) return;
+
+    for (const mesh of entry.meshes) {
+      this.object.remove(mesh);
+      mesh.geometry.dispose();
+    }
+
+    entry.meshes = undefined;
+  }
+
+  count({ meshes }: Resident, shadow: boolean) {
+    let count = 0;
+
+    for (const mesh of meshes ?? []) {
+      if (!mesh.visible || (shadow && !mesh.castShadow)) continue;
+
+      if (mesh.layers.isEnabled(shadow ? NEAR_SHADOW_LAYER : 0))
+        count += mesh.geometry.instanceCount / OCT.copies;
+    }
+
+    return count;
   }
 
   begin() {
     for (const mesh of this.drawn) mesh.visible = false;
     this.drawn.length = 0;
+    this.cameraDraws = this.shadowDraws = 0;
   }
 
-  draw(entry: Resident, count: number, shadowCount: number) {
-    const { mesh } = entry;
+  draw(
+    entry: Resident,
+    count: number,
+    shadowCount: number,
+    _pixels: number,
+    _distance: number,
+    patch = 0
+  ) {
+    const mesh = entry.meshes?.[patch];
 
     if (!mesh) return;
     mesh.visible = true;
 
-    mesh.geometry.instanceCount = count * OCT.copies;
+    // A shadow-only mesh can become visible after a turn.
+    if (count) mesh.layers.enable(0);
+    else mesh.layers.disable(0);
+    mesh.geometry.instanceCount = Math.max(count, shadowCount) * OCT.copies;
 
     if (mesh.layers.isEnabled(NEAR_SHADOW_LAYER))
       mesh.castShadow = shadowCount > 0;
+
+    if (count) this.cameraDraws++;
+
+    if (shadowCount) this.shadowDraws++;
     this.drawn.push(mesh);
   }
 
@@ -803,7 +1017,9 @@ function createPoolTable(index: TreeIndex, kept: number) {
   const cap = Number(new URLSearchParams(location.search).get("treecap"));
   const most = Math.max(cap || 0, TREES_DESKTOP.maxTrees);
   const slots = Math.ceil((most * 2) / SLOT);
-  const first = Math.min(slots, Math.ceil(((cap || kept) * HEADROOM) / SLOT));
+  // Keep the initial byte budget including the optional four-byte rank.
+  const initial = ((cap || kept) * HEADROOM) / (patches ? 1.5 : 1);
+  const first = Math.min(slots, Math.ceil(initial / SLOT));
   const array = new Float32Array(slots * 4);
   const attribute = new StorageBufferAttribute(array, 4);
 
@@ -818,8 +1034,8 @@ function createPoolTable(index: TreeIndex, kept: number) {
 
 /**
  * Every tile's trees in one buffer, a tile to a run of slots, drawn as one
- * object: an indirect draw a tile in view, made new each frame, starting at
- * the tile's first tree. The material finds each tree's tile from its slot
+ * object. Adjacent patch ranges with the same order share an indirect
+ * command. The lists are rebuilt when visibility changes. The material finds each tree's tile from its slot
  * in the table. The near shadow map gets an object of its own on its layer
  * alone, drawing the tiles that cast into it.
  */
@@ -827,15 +1043,18 @@ class PooledTiles implements TileDraws {
   readonly object = new Group();
   private readonly mesh: Mesh<InstancedBufferGeometry>;
   private readonly shadowMesh: Mesh<InstancedBufferGeometry, Material>;
-  private readonly list: DrawList;
-  private readonly shadowList: DrawList;
+  private readonly list: InstanceRuns;
+  private readonly shadowList: InstanceRuns;
   private readonly pool = new RangePool(0);
   private readonly table: StorageBufferAttribute;
   private readonly tableArray: Float32Array;
   private readonly maxSlots: number;
   private readonly records = new TreeRecords();
   private treeAttribute?: InstancedBufferAttribute;
+  private ranks?: InstancedBufferAttribute;
   private full = false;
+  cameraDraws = 0;
+  shadowDraws = 0;
 
   constructor(
     material: Material,
@@ -861,8 +1080,8 @@ class PooledTiles implements TileDraws {
     this.table = attribute;
     this.tableArray = array;
     this.maxSlots = slots;
-    this.list = new DrawList(tiles);
-    this.shadowList = new DrawList(tiles);
+    this.list = new InstanceRuns(tiles);
+    this.shadowList = new InstanceRuns(tiles);
     this.object.matrixAutoUpdate = false;
     this.mesh = this.createMesh(material);
     this.mesh.receiveShadow = true;
@@ -888,6 +1107,13 @@ class PooledTiles implements TileDraws {
   /** A bigger buffer, the trees in it so far kept where they were. */
   private resize(slots: number) {
     const trees = this.records.resize(slots * SLOT);
+
+    if (patches) {
+      const order = new Float32Array(slots * SLOT);
+
+      if (this.ranks) order.set(this.ranks.array);
+      this.ranks = new InstancedBufferAttribute(order, 1);
+    }
 
     if (this.world) {
       const input = new StorageInstancedBufferAttribute(trees, 4);
@@ -915,6 +1141,8 @@ class PooledTiles implements TileDraws {
         geometry.instanceCount = 1;
       } else {
         geometry.setAttribute("tree", this.treeAttribute);
+
+        if (this.ranks) geometry.setAttribute("treeOrder", this.ranks);
         list.attach(geometry);
       }
 
@@ -958,6 +1186,15 @@ class PooledTiles implements TileDraws {
     const kept = this.records.place(entry, first, previous);
     sendRange(this.treeAttribute!, first * 4 + kept, count * 4 - kept);
 
+    if (this.ranks) {
+      if (entry.patches) this.ranks.array.set(entry.patches.order, first);
+      else {
+        for (let i = 0; i < count; i++) this.ranks.array[first + i] = i;
+      }
+
+      sendRange(this.ranks, first, count);
+    }
+
     const table = this.tableArray;
 
     for (let s = start; s < start + slots; s++) {
@@ -974,7 +1211,7 @@ class PooledTiles implements TileDraws {
       tile.key,
       tile.minX,
       tile.minZ,
-      setBox(tile).clone()
+      treeBounds(tile, box).clone()
     );
     entry.start = start;
     entry.slots = slots;
@@ -988,6 +1225,15 @@ class PooledTiles implements TileDraws {
     entry.start = undefined;
   }
 
+  count({ start, data }: Resident, shadow: boolean) {
+    if (start === undefined) return 0;
+
+    return (shadow ? this.shadowList : this.list).instancesIn(
+      start * SLOT,
+      data.length / 4
+    );
+  }
+
   begin() {
     this.list.begin();
     this.shadowList.begin();
@@ -998,28 +1244,34 @@ class PooledTiles implements TileDraws {
     count: number,
     shadowCount: number,
     pixels: number,
-    distanceSquared: number
+    distanceSquared: number,
+    _patch = 0,
+    offset = 0
   ) {
     if (entry.start === undefined) return;
-    const first = entry.start * SLOT;
+    const first = entry.start * SLOT + offset;
     const range = testCards ? cardRange(pixels, OCT.hex, OCT.triangle) : QUAD;
+
     // Let opaque foliage reject pixels behind it. Keep the tree order
     // within each tile for distance thinning, and the shadow list separate.
-    this.list.push(
-      range.first,
-      range.count,
-      first,
-      count,
-      nearFirst ? distanceSquared : undefined
-    );
+    const distance = nearFirst ? distanceSquared : undefined;
 
-    if (!this.world && shadowCount)
-      this.shadowList.push(0, QUAD.count, first, shadowCount);
+    if (patches) {
+      this.list.append(range.first, range.count, first, count, distance);
+      this.shadowList.append(0, QUAD.count, first, shadowCount);
+    } else {
+      this.list.push(range.first, range.count, first, count, distance);
+
+      if (!this.world && shadowCount)
+        this.shadowList.push(0, QUAD.count, first, shadowCount);
+    }
   }
 
   end() {
-    this.mesh.visible = this.list.end() > 0;
-    this.shadowMesh.visible = !!this.world || this.shadowList.end() > 0;
+    this.cameraDraws = this.list.end();
+    this.shadowDraws = this.world ? 0 : this.shadowList.end();
+    this.mesh.visible = this.cameraDraws > 0;
+    this.shadowMesh.visible = !!this.world || this.shadowDraws > 0;
   }
 
   dispose() {

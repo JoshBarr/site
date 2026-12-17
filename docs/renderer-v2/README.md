@@ -87,6 +87,16 @@ The [South Island ranges](lighting.md#distant-terrain) use the same directional 
 
 The [signed lens](composition.md#signed-depth-of-field) keeps foreground and background blur separate. A defocused foreground can spread over the subject while the subject keeps its own sharp outline against distant highlights. Use `?off=signeddof` for the original lens or `?off=dof` to bypass it.
 
+## Tree residency trial
+
+[Tree selection and residency](world.md#tree-selection-and-residency) now compares the default camera demand against potential offscreen casters. Use `?worldQuery` to inspect the difference or `?treeviews&worldQuery` to try the independent near shadow selection. Low sun can add substantial shadow work, so the trial is opt-in.
+
+[Spatial tree patches](world.md#spatial-tree-patches) split the draw ranges of fully loaded dense tiles. Compare `?treepatches` (512 m) with `?treepatches=256` and the usual 1,024 m tiles. Add `&treeviews` to include offscreen shadow demand independently.
+
+## Camera prediction trial
+
+[Record and replay camera movement](world.md#camera-prediction) with `?predict`. The recorder observes the final camera pose and any known set-view flight. The offline review compares forecasts with the subsequent view and estimates how many newly needed tree bytes each forecast would have anticipated. The [tree streaming replay](world.md#tree-streaming-replay) adds measured cache state, read times and frame budgets. It compares fetching early with installing early. Live streaming priorities and residency are unchanged.
+
 ## What would justify more machinery?
 
 A second use must demonstrate an actual common decision before extending a shared interface. A new temporal cache must name the artifact it prevents, its invalidation rule, its fallback and its memory owner. A new image pass must state what information cannot be obtained from the existing passes. Every replacement should be removable independently until its visual and runtime cost is understood.

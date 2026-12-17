@@ -17,6 +17,8 @@ import { pixelAngle } from "../landmarks/common";
 import { precompiling } from "../pipelines";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
 import { STREET_RANGE } from "../traffic/streets";
+import { bandEnd, TREE_BYTES } from "../trees/manifest";
+import { treePages } from "../trees/pages";
 import { wetlandGrass } from "../vegetation/wetlandGrass";
 import type { VegetationLayer } from "../vegetation/layer";
 import { type Contribution, queryCell } from "./query";
@@ -288,6 +290,7 @@ function sample(
 }
 
 type View = ReturnType<typeof sample>["report"] & {
+  treeCasters?: Record<string, number>;
   frame: number;
   viewport: number[] | null;
 };
@@ -324,6 +327,89 @@ function buildingReport(source: Sources["buildings"]) {
   };
 }
 
+// Estimate the extra transfer from cold, once per shared page. Installed
+// records below count individual tile prefixes after road exclusions.
+function treeReport(source: Sources["trees"]) {
+  if (!source) return null;
+  const { index, plan, state, independent, count } = source;
+  const { ranges, bands } = treePages(index);
+  const pages = new Set<string>();
+  const camera: string[] = [];
+  const near: string[] = [];
+  let cameraTrees = 0;
+  let nearTrees = 0;
+  let extraBytes = 0;
+
+  function inspect(key: string) {
+    const drawn = count(key, false);
+    const cast = count(key, true);
+
+    if (drawn) camera.push(key);
+
+    if (cast) near.push(key);
+    cameraTrees += drawn;
+    nearTrees += cast;
+
+    return cast;
+  }
+
+  for (const p of plan.camera) {
+    const page = ranges.get(p.tile)?.page;
+
+    if (page) pages.add(page.path);
+
+    inspect(p.tile.key);
+  }
+
+  const offscreen = plan.offscreen.map((p) => {
+    const { tile, target } = p;
+    const page = ranges.get(tile)?.page;
+
+    if (target) {
+      const end = bandEnd(tile.count, index.manifest.bands[target - 1]);
+      extraBytes += end * TREE_BYTES;
+
+      if (page && target >= bands) {
+        extraBytes -=
+          bandEnd(tile.count, index.manifest.bands[bands - 1]) * TREE_BYTES;
+
+        if (!pages.has(page.path)) extraBytes += page.bytes;
+        pages.add(page.path);
+      }
+    }
+
+    return {
+      key: tile.key,
+      requested: p.near,
+      targetBands: target,
+      residentBands: p.bands,
+      loaded: p.loaded,
+      cast: inspect(tile.key),
+    };
+  });
+
+  return {
+    independent,
+    patchSize:
+      index.manifest.rootSize / 2 ** index.manifest.level / source.patchSide,
+    cameraDraws: source.draws.cameraDraws,
+    shadowDraws: source.draws.shadowDraws,
+    camera,
+    near,
+    cameraTrees,
+    nearTrees,
+    offscreen,
+    extraBytes,
+    cameraRecords: plan.cameraRecords,
+    reserved: plan.reserved,
+    limited: plan.limited,
+    rejected: plan.rejected,
+    resident: state.loadedTrees,
+    pending: [...state.inFlight],
+    failed: [...state.failed, ...state.failedBackground],
+  };
+}
+
 declare global {
   var __worldQuery:
     | (() => {
@@ -333,6 +419,7 @@ declare global {
         mirror: View | null;
         pages: Pages | null;
         buildings: ReturnType<typeof buildingReport>;
+        trees: ReturnType<typeof treeReport>;
       })
     | undefined;
 }
@@ -358,6 +445,7 @@ export function observeWaterfront(
   const requested = new Set<string>();
   let pages: Pages | null = null;
   let buildings: Sources["buildings"];
+  let trees: Sources["trees"];
   let frame = 1;
   const previous = scene.onAfterRender;
 
@@ -395,6 +483,19 @@ export function observeWaterfront(
       ...report,
     };
 
+    if (pass === "shadow" && sources.trees) {
+      const { plan, count } = sources.trees;
+      const casters: Record<string, number> = {};
+
+      for (const part of [...plan.camera, ...plan.offscreen]) {
+        const n = count(part.tile.key, true);
+
+        if (n) casters[part.tile.key] = n;
+      }
+
+      views[pass].treeCasters = casters;
+    }
+
     if (pass !== "camera") return;
 
     for (const id of pending) requested.add(id);
@@ -415,6 +516,8 @@ export function observeWaterfront(
       missing: [...needed].filter((id) => !resident.has(id)),
     };
     frame++;
+    trees = sources.trees;
+    sources.trees = undefined;
     buildings = sources.buildings;
     sources.buildings = sources.traffic = sources.sea = undefined;
   };
@@ -424,6 +527,7 @@ export function observeWaterfront(
     ...views,
     pages,
     buildings: buildingReport(buildings),
+    trees: treeReport(trees),
   });
 
   scene.onAfterRender = after;

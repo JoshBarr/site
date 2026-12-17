@@ -1,6 +1,7 @@
 import { PerspectiveCamera, Vector3 } from "three/webgpu";
 import { markCameraCut } from "../frame/viewHistory";
 import { RUNWAY } from "../airport/airfield";
+import { smootherstep } from "../frame/flight";
 import { arcUnder } from "../underDeck";
 import { Category, getSnapshot, next, subject } from "./store";
 
@@ -158,7 +159,6 @@ const clamp = (v: number, lo: number, hi: number) =>
 
 /** How far to ease toward something this frame, settling over `time`. */
 const ease = (delta: number, time: number) => 1 - Math.exp(-delta / time);
-export const smootherstep = (u: number) => u * u * u * (u * (u * 6 - 15) + 10);
 
 /** Moving `way` m to another shot: seconds to take, and the arc's height. */
 export const flightFor = (way: number) => ({

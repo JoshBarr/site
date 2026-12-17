@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Wellington camera forecasts</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f4f4ee;
+        color: #192e2a;
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      main {
+        max-width: 1080px;
+        margin: auto;
+        padding: 32px 4vw;
+      }
+      h1 {
+        margin: 4px 0 20px;
+        font-size: clamp(26px, 4vw, 42px);
+        letter-spacing: -0.045em;
+      }
+      h2 {
+        font-size: 18px;
+        margin: 0 0 8px;
+      }
+      header {
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+      .line,
+      label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      label,
+      select {
+        font: inherit;
+        font-weight: 500;
+      }
+      select {
+        padding: 6px 10px;
+        border: 1px solid #bacac3;
+        border-radius: 6px;
+        color: inherit;
+        background: white;
+      }
+      section {
+        margin-top: 16px;
+        padding: 20px;
+        background: white;
+        border: 1px solid #dde4de;
+        border-radius: 12px;
+      }
+      .chart {
+        background: #142f30;
+        color: #fff;
+        border: 0;
+      }
+      .key {
+        font-size: 13px;
+        word-spacing: 0.08em;
+        color: #d1e3df;
+      }
+      svg {
+        display: block;
+        width: 100%;
+        height: auto;
+        margin: 12px auto;
+      }
+      input {
+        flex: 1;
+        accent-color: #5fe3ba;
+        min-width: 100px;
+      }
+      output {
+        min-width: 64px;
+      }
+      .metrics {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 35px;
+        margin-top: 12px;
+        font-size: 13px;
+        color: #c0d5ce;
+      }
+      .metrics b {
+        display: block;
+        color: white;
+        font-size: 18px;
+      }
+      .scroll {
+        overflow: auto;
+      }
+      table {
+        width: 100%;
+        font-size: 14px;
+        border-collapse: collapse;
+        white-space: nowrap;
+      }
+      th,
+      td {
+        text-align: right;
+        padding: 8px 10px;
+        border-bottom: 1px solid #d4dfd8;
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+      }
+      th {
+        color: #445f55;
+        font-weight: 500;
+      }
+      tr.selected {
+        background: #e3f8ef;
+      }
+      p {
+        font-size: 14px;
+        color: #49655c;
+        margin: 8px 0 0;
+      }
+      @media (max-width: 640px) {
+        section {
+          padding: 12px;
+        }
+        .metrics {
+          gap: 8px 20px;
+        }
+        .metrics b {
+          font-size: 15px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>Wellington &nbsp; / &nbsp; World residency</header>
+      <h1>How far ahead can we see?</h1>
+      <div class="line">
+        <label
+          >Recording
+          <select id="route"></select
+        ></label>
+        <label
+          >Look ahead
+          <select id="ahead"></select
+        ></label>
+        <label
+          >Forecast
+          <select id="method"></select
+        ></label>
+      </div>
+      <section class="chart">
+        <div class="line">
+          <strong>Camera path from above</strong>
+          <span class="key"
+            >● Now &nbsp; <span style="color: #ffbd72">● Predicted</span> &nbsp;
+            <span style="color: #64efbe">◯ Actual</span></span
+          >
+        </div>
+        <svg
+          viewBox="0 0 840 280"
+          role="img"
+          aria-label="Recorded camera path and selected prediction, north up"
+        >
+          <path id="path" fill="none" stroke="#779c96" stroke-width="3" />
+          <path
+            id="lead"
+            stroke="#ffbd72"
+            stroke-width="2"
+            stroke-dasharray="5,4"
+            fill="none"
+          />
+          <circle id="now" r="4.5" fill="white" />
+          <circle id="guess" r="6" fill="#ffbd72" />
+          <circle
+            id="actual"
+            r="10"
+            stroke="#64efbe"
+            stroke-width="3"
+            fill="none"
+          />
+          <text id="scale" x="4" y="275" fill="#c0d5ce" font-size="13"></text>
+        </svg>
+        <div class="line">
+          <input
+            aria-label="Time in recording"
+            type="range"
+            min="0"
+            id="seek"
+          />
+          <output id="stamp"></output>
+        </div>
+        <div class="metrics" id="metrics" aria-live="polite"></div>
+      </section>
+      <section>
+        <h2>Across the recording</h2>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Forecast</th>
+                <th>Median error</th>
+                <th>p90 error</th>
+                <th>p90 turn</th>
+                <th>Precision</th>
+                <th>Recall</th>
+              </tr>
+            </thead>
+            <tbody id="summary"></tbody>
+          </table>
+        </div>
+        <p id="count"></p>
+        <p>
+          Precision is the share of proposed tree bytes the later view needs.
+          Recall is the share of new demand anticipated. Both exclude pages
+          required now. A dash means there were no bytes to compare.
+        </p>
+        <p>
+          <strong>Motion</strong> accounts for pivots and zoom limits.
+          <strong>With flight</strong> adds the scripted flight curve when
+          available. The map shows horizontal motion. Errors include height.
+          Each comparison uses desktop tree settings and ignores cache state,
+          transfer times and shadows.
+        </p>
+      </section>
+    </main>
+    <script type="application/json" id="data">
+      __CAMERA_DATA__
+    </script>
+    <script>
+      const el = (id) => document.getElementById(id);
+      const data = JSON.parse(el("data").textContent);
+      const methods = ["Hold still", "Linear", "Motion", "With flight"];
+      const route = el("route"),
+        ahead = el("ahead"),
+        method = el("method"),
+        seek = el("seek");
+      const names = new Map(
+        Object.entries({
+          free: "Free flight",
+          orbit: "Orbit",
+          flight: "Set view",
+          cut: "Camera cut",
+          map: "Map zoom",
+          cablecar: "Following the cable car",
+        })
+      );
+      data.forEach(({ name }, i) =>
+        route.add(new Option(names.get(name) || name, i))
+      );
+      methods.forEach((name, i) => method.add(new Option(name, i)));
+      method.value = 3;
+      const pct = (n) => (n === null ? "—" : n + "%");
+      let rows, xy, scale;
+      function recording() {
+        const chosen = ahead.value || "0.75";
+        ahead.replaceChildren();
+        const r = data[route.value];
+        for (const seconds of new Set(r.rows.map((row) => row.ahead)))
+          ahead.add(new Option(seconds * 1000 + " ms", seconds));
+        if ([...ahead.options].some((o) => o.value === chosen))
+          ahead.value = chosen;
+        update();
+      }
+      function update() {
+        const r = data[route.value],
+          t = +ahead.value;
+        rows = r.rows.filter((row) => row.ahead === t);
+        const stats = r.summary.filter((s) => s.ahead === t);
+        el("summary").innerHTML = stats
+          .map(
+            (s, i) =>
+              '<tr class="' +
+              (i === +method.value ? "selected" : "") +
+              '"><td>' +
+              methods[i] +
+              "</td><td>" +
+              s.medianM +
+              " m</td><td>" +
+              s.p90M +
+              " m</td><td>" +
+              s.p90Deg +
+              "°</td><td>" +
+              pct(s.precision) +
+              "</td><td>" +
+              pct(s.recall) +
+              "</td></tr>"
+          )
+          .join("");
+        el("count").textContent =
+          rows.length +
+          " comparisons · " +
+          stats[0].interrupted +
+          " excluded across discontinuities. The final incomplete window is omitted.";
+        if (+seek.max !== rows.length - 1) {
+          seek.max = rows.length - 1;
+          seek.value = Math.floor(rows.length * 0.42);
+        }
+        const points = r.track
+          .map((p) => p.eye)
+          .concat(rows.map((row) => row.estimates[method.value].eye));
+        const x = points.map((p) => p[0]),
+          z = points.map((p) => p[2]);
+        const loX = Math.min(...x),
+          loZ = Math.min(...z),
+          hiX = Math.max(...x),
+          hiZ = Math.max(...z);
+        scale = Math.max((hiX - loX) / 800, (hiZ - loZ) / 228, 0.01);
+        xy = (p) => [
+          420 + (p[0] - (loX + hiX) / 2) / scale,
+          132 + (p[2] - (loZ + hiZ) / 2) / scale,
+        ];
+        el("path").setAttribute(
+          "d",
+          r.track.map((p) => (p.start ? "M" : "L") + xy(p.eye)).join(" ")
+        );
+        el("scale").textContent =
+          "N ↑   ·   View width " +
+          Math.round(scale * 840).toLocaleString() +
+          " m";
+        draw();
+      }
+      function draw() {
+        const row = rows[seek.value],
+          guess = row.estimates[method.value];
+        for (const [id, point] of [
+          ["now", row.eye],
+          ["actual", row.actual],
+          ["guess", guess.eye],
+        ]) {
+          const [cx, cy] = xy(point);
+          el(id).setAttribute("cx", cx);
+          el(id).setAttribute("cy", cy);
+        }
+        el("lead").setAttribute("d", "M" + xy(row.eye) + " L" + xy(guess.eye));
+        el("stamp").textContent = row.time.toFixed(2) + " s";
+        const items = [
+          ["Position error", guess.metres.toFixed(1) + " m"],
+          ["Turn error", guess.degrees.toFixed(1) + "°"],
+          ["FOV error", guess.fov.toFixed(1) + "°"],
+          ["Useful", Math.round(guess.useful / 1024) + " KiB"],
+          [
+            "Unused",
+            Math.round((guess.proposed - guess.useful) / 1024) + " KiB",
+          ],
+          ["Missed", Math.round((guess.needed - guess.useful) / 1024) + " KiB"],
+        ];
+        if (+method.value === 3)
+          items.push([
+            "Source · weight",
+            row.source + " · " + row.confidence.toFixed(2),
+          ]);
+        el("metrics").innerHTML = items
+          .map(([key, value]) => "<span>" + key + "<b>" + value + "</b></span>")
+          .join("");
+      }
+      route.onchange = recording;
+      ahead.onchange = method.onchange = update;
+      seek.oninput = draw;
+      recording();
+    </script>
+  </body>
+</html>

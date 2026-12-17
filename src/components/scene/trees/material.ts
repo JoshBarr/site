@@ -38,14 +38,6 @@ export const treeWind = uniform(new Vector2());
 /** How far thinned crowns grow to fill in for the trees they stand for. */
 const FILL_MAX = 1.6;
 
-/** Share of a tile's trees drawn at a distance, for the CPU's counts. */
-export function drawnShare(distance: number) {
-  if (distance >= treeMaxDistance.value) return 0;
-  const ratio = treeFullDistance.value / Math.max(distance, 1);
-
-  return Math.min(ratio * ratio, 1);
-}
-
 /** Model browser draws have a local eye and a virtual projection.
  * The live scene always uses the camera's distance to the packed root. */
 export interface TreeInspection {

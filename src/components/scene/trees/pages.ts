@@ -10,7 +10,7 @@ import {
 // the tile, so almost every visible tile also needs the second band.
 // Keep the larger, less frequently used bands individually addressable.
 const SIDE = 4;
-const BANDS = 2;
+export const PACKED_BANDS = 2;
 
 interface Page {
   path: string;
@@ -27,7 +27,7 @@ export function treePages({ manifest, tiles }: TreeIndex) {
     { page: Page; start: number; end: number }
   >();
 
-  if (manifest.version && manifest.bands.length >= BANDS) {
+  if (manifest.version && manifest.bands.length >= PACKED_BANDS) {
     for (const tile of tiles) {
       const x = Math.floor(tile.x / SIDE);
       const y = Math.floor(tile.y / SIDE);
@@ -41,12 +41,13 @@ export function treePages({ manifest, tiles }: TreeIndex) {
 
       const start = page.bytes;
       page.tiles.push(tile);
-      page.bytes += bandEnd(tile.count, manifest.bands[BANDS - 1]) * TREE_BYTES;
+      page.bytes +=
+        bandEnd(tile.count, manifest.bands[PACKED_BANDS - 1]) * TREE_BYTES;
       ranges.set(tile, { page, start, end: page.bytes });
     }
   }
 
-  return { pages, ranges, bands: BANDS };
+  return { pages, ranges, bands: PACKED_BANDS };
 }
 
 /** Share pending requests and keep the small prefixes for the lifetime
@@ -91,7 +92,7 @@ export function treeReader(index: TreeIndex) {
         return {
           added: new Uint16Array(data.slice(start, end)),
           start: 0,
-          bandsLoaded: BANDS,
+          bandsLoaded: PACKED_BANDS,
         };
     }
 

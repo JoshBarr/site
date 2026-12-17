@@ -187,6 +187,24 @@ export class DrawList {
     return false;
   }
 
+  /** Runs can span neighbouring tiles. Count only this tile's overlap. */
+  instancesIn(firstInstance: number, length: number) {
+    let instances = 0;
+
+    for (let i = 0; i < this.count; i++) {
+      const at = i * this.size;
+
+      const first = this.args[at + this.size - 1];
+
+      const start = Math.max(first, firstInstance);
+      const end = Math.min(first + this.args[at + 1], firstInstance + length);
+
+      if (end > start) instances += end - start;
+    }
+
+    return instances;
+  }
+
   /**
    * One draw: `count` indices (or vertices) from `first`, `instanceCount`
    * instances from `firstInstance`. False when the list is full.
@@ -263,19 +281,27 @@ export class InstanceRuns extends DrawList {
   private indices = 0;
   private start = 0;
   private instances = 0;
+  private distance?: number;
 
   begin() {
     super.begin();
     this.instances = 0;
   }
 
-  append(first: number, indices: number, start: number, instances: number) {
+  append(
+    first: number,
+    indices: number,
+    start: number,
+    instances: number,
+    distance?: number
+  ) {
     if (!instances) return;
 
     if (
       this.instances &&
       this.first === first &&
       this.indices === indices &&
+      this.distance === distance &&
       this.start + this.instances === start
     ) {
       this.instances += instances;
@@ -288,12 +314,19 @@ export class InstanceRuns extends DrawList {
     this.indices = indices;
     this.start = start;
     this.instances = instances;
+    this.distance = distance;
   }
 
   private flush() {
     if (!this.instances) return;
     // Each caller reserves one command per input range.
-    this.push(this.first, this.indices, this.start, this.instances);
+    this.push(
+      this.first,
+      this.indices,
+      this.start,
+      this.instances,
+      this.distance
+    );
     this.instances = 0;
   }
 

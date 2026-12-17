@@ -72,12 +72,15 @@ describe("DrawList", () => {
       expect(list.end()).toBe(3);
       expect(geometry.indirectOffset).toEqual([stride, 2 * stride, 0]);
       expect(list.attribute.array).toEqual(args);
+      expect(list.instancesIn(512, 16)).toBe(5);
+      expect(list.instancesIn(128, 16)).toBe(0);
 
       list.begin();
       list.push(0, 6, 64, 7);
       list.push(0, 6, 256, 4);
       list.end();
       expect(geometry.indirectOffset).toEqual([0, stride]);
+      expect(list.instancesIn(512, 16)).toBe(0);
     }
   );
 
@@ -195,3 +198,19 @@ it.each([true, false])(
     ]);
   }
 );
+
+it("combines adjacent tree patches while keeping sort distances and tile counts", () => {
+  const runs = new InstanceRuns(4);
+  const geometry = new InstancedBufferGeometry();
+  runs.attach(geometry);
+  runs.begin();
+  runs.append(0, 6, 0, 6, 32);
+  runs.append(0, 6, 6, 2, 32);
+  runs.append(0, 6, 8, 7, 16);
+  runs.append(0, 6, 20, 3, 16);
+  expect(runs.end()).toBe(3);
+  expect(geometry.indirectOffset).toEqual([20, 40, 0]);
+  expect(runs.instancesIn(0, 4)).toBe(4);
+  expect(runs.instancesIn(4, 16)).toBe(11);
+  expect(runs.instancesIn(15, 5)).toBe(0);
+});

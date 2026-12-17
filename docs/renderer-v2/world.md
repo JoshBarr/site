@@ -34,6 +34,85 @@ Request the union of needed pages. Produce **separate draw sets** for each view.
 
 Avoid a global per-instance traversal. Candidate cells can hand spans to the existing typed loops. Track changed spans and reuse unchanged results. The child coverage mask and parent retirement must be updated together. A child that has decoded but whose shader is still queued cannot replace its parent.
 
+## Camera prediction
+
+The [recorder](../../src/components/scene/world/PredictionRecorder.tsx) mounts only with `?predict`. It samples the root camera at priority 0.75, after the rig, ground clearance and lens at 0.5. It uses elapsed frame time, so a frozen scene can still have a moving camera. It makes no requests for scene data, changes no draw lists and leaves the current selection order alone.
+
+The [predictor](../../src/components/scene/world/prediction.ts) produces eye position, orientation and vertical field of view 250, 750 and 1,500 ms ahead. The horizons are experimental. Confidence is a relative weight based on recent consistency and forecast duration. It has no effect on streaming.
+
+- **Free motion and following.** Estimate translation and angular velocity from consecutive poses. Walk and the controls already ease movement. Smoothing speed again lagged behind turns and stops in the first replay. Reduce the forecast distance on inconsistent movement, bound turns and drop momentum immediately on a reversal.
+- **Orbit and zoom.** When rotation around a fixed target explains the observed eye movement, continue the arc around that target. The controls also know the requested distance during a dolly. Limit radial motion to that endpoint while allowing the target to pan.
+- **Set views.** Sample the same [flight curve](../../src/components/scene/frame/flight.ts) used to move the camera, including pivot turns and the cloud ceiling. Sample only the active flight at observation time. The destination holds after its planned arrival. Interruption, future ground clearance, a moving vehicle and the next user input are not known in advance.
+- **Discontinuities.** Cuts, clock seeks, gaps over 250 ms, aspect changes and large lens jumps reset the estimate. The replay counts forecasts across a break separately and never interpolates across it. An ordinary stop, turn or cancelled glide still counts towards prediction error.
+
+### Record and replay
+
+Open [the scene with recording enabled](http://localhost:3000/scene?predict). The last 5,400 frames stay in memory. In the browser console use `window.__prediction.reset()` before a manoeuvre, `window.__prediction.latest` to inspect current estimates and `window.__prediction.save()` to download the trace locally. Replay any saved recordings with `npx jiti scripts/perf/predict.ts path/to/wellington-camera.json`.
+
+For the repeatable routes, use a running development server and the recorded API inputs from the shot harness.
+
+```sh
+PORT=3000 node scripts/perf/cameraPaths.mjs
+npx jiti scripts/perf/predict.ts
+PORT=3000 node scripts/perf/cameraPaths.mjs --webgl
+OUT=.cache/perf/camera-review-webgl npx jiti scripts/perf/predict.ts .cache/perf/camera-webgl/*.json
+```
+
+Open `.cache/perf/camera-review/review.html` to scrub the results. The [replay](../../scripts/perf/cameraReplay.ts) interpolates ground truth by time. Compare holding the current pose, continuing the last velocity and rotation, the motion estimate with orbit and zoom support, and the same estimate with a known flight. A flight can only contribute after the operator selects a destination.
+
+The replay runs the desktop tree camera selector against the local manifest, including road exclusions, the packed first bands and individual finer bands. For each forecast, subtract the current view's requirements from both the predicted and actual future sets. **Precision** is the fraction of proposed bytes actually needed. **Recall** is the fraction of newly needed bytes anticipated. Sum over forecast origins, counting each packed file once per comparison. The same bytes may appear at many origins. This ignores prior residency, eviction, transfers, shadow work and latency.
+
+One Chrome WebGPU run on 17 December 2026 at 1,024 × 640 gave these results at 750 ms with flight hints enabled.
+
+| Route                                      | Median eye error | 90th percentile | Precision | Recall |
+| ------------------------------------------ | ---------------: | --------------: | --------: | -----: |
+| Free flight with strafe, turn and reversal |          189.6 m |         774.9 m |     86.7% |  79.8% |
+| Orbit followed by a stop                   |            4.0 m |         371.1 m |     87.1% |  94.4% |
+| Fly to Up the harbour                      |          <0.01 m |          0.03 m |      100% |  96.5% |
+| Map pan, abrupt zoom and reversal          |           46.0 m |       7,039.5 m |     33.2% |  38.6% |
+
+In that free-flight trace the 250 ms forecast reached 94% precision and 87.1% recall. Straight extrapolation was competitive in free flight, while the orbit model reduced the median error from 167.5 m to 4.0 m. A separate cut recording excluded 45 comparisons at 750 ms. The large map errors include the time before the wheel gesture was observable. Start any scheduling experiment with short free-flight forecasts and evaluate known flights separately. Do not reserve resources for long map predictions on this evidence.
+
+## Tree streaming replay
+
+[Capture](../../scripts/perf/streamCapture.mjs) the existing camera-only tree loader on a settled `?cost&predict` page. [Replay](../../scripts/perf/treeStream.ts) the same requests offline under different scheduling policies. No speculative reads run in the browser. To repeat against the local scene server, run these commands from the project root.
+
+```sh
+PORT=3000 node scripts/perf/cameraPaths.mjs --stream
+PORT=3000 DELAY=80 OUT=.cache/perf/streams-80 node scripts/perf/cameraPaths.mjs --stream
+PORT=3000 DELAY=80 CAP=500000 OUT=.cache/perf/streams-tight node scripts/perf/cameraPaths.mjs --stream
+PORT=3000 DELAY=80 OUT=.cache/perf/streams-webgl-80 node scripts/perf/cameraPaths.mjs --stream --webgl
+npx jiti scripts/perf/streamReplay.ts .cache/perf/streams .cache/perf/streams-80 .cache/perf/streams-tight .cache/perf/streams-webgl-80
+```
+
+Open `.cache/perf/stream-review/review.html` and choose a capture, route and policy. The [report generator](../../scripts/perf/streamReplay.ts) also writes `results.json`. Each capture runs the five routes in sequence. Every comparison starts from the actual warm state at the start of that route. Speculative state never carries between routes. The delay adds 80 ms to each tree file request after warm-up. It does not impose a bandwidth limit.
+
+- **Recorded** reconstructs the shortfall from actual read starts and installation frames. **Current** reschedules from the same starting cache and camera demand. Check their agreement before interpreting any deltas. The selector records demand at its own frame phase. Predictions use only the camera and any known flight path at the end of that frame.
+- Each replay accounts for retained packed pages, shared downloads, road exclusions, cumulative band sizes, six slots held through installation and whole-tile eviction by last use. It uses the real arrival queue with the recorded frame budget and the work taken by higher priority layers. A frame with higher priority work still queued has no tree budget left.
+- **Adaptive** looks ahead 250 ms in exploration and 750 ms during a known flight. It skips forecasts below 0.15 confidence. After serving current demand it can start one background read at a time, leaving one more slot free. A current request can promote that read. Early installs must fit the tree target at admission, counting pending work. The reserve variant leaves a further 20% free. The fixed horizons apply the same rule to every move.
+- **Fetch only** waits for current demand to install, retaining packed pages and up to 1 MiB of staged fine files. **Cached pages** only brings forward installation from packed pages already in memory. Both use adaptive timing.
+- **Unmet demand** is the sum of missing tree records multiplied by frame duration, divided by the equivalent total requested. Each tile's demand is capped at its usable records after road clearing. The selector requests trees even behind hills. The metric measures availability before occlusion. A worse frame has more missing records than the simulated current policy.
+
+### Results from 17 December 2026
+
+At 1024 × 640 in Chrome, the simulation of current behaviour matched the reconstructed shortfall on all 6,382 frames across 20 captures. Each comparison below shows the relative reduction in unmet demand against the simulation for that same route. The normal desktop target was 2.5 million trees.
+
+| Capture                    | Policy                | Free flight | Orbit | Harbour flight |
+| -------------------------- | --------------------- | ----------: | ----: | -------------: |
+| WebGPU local               | Adaptive              |       77.5% | 79.7% |          21.6% |
+| WebGPU +80 ms              | Fetch only            |       14.2% |  4.0% |           9.6% |
+| WebGPU +80 ms              | Cached pages          |       24.5% | 13.9% |          10.7% |
+| WebGPU +80 ms              | Adaptive              |       46.5% | 30.2% |          21.1% |
+| WebGL +80 ms               | Adaptive              |       38.6% | 35.2% |          27.2% |
+| WebGPU +80 ms, 500k target | Adaptive              |       49.3% | 34.3% |           9.1% |
+| WebGPU +80 ms, 500k target | Adaptive with reserve |       49.3% |  9.1% |           0.0% |
+
+The absolute effect was largest on the harbour flight. With +80 ms on WebGPU, adaptive installation brought unmet demand from 7.540% to 5.945% there, 1.221% to 0.853% in orbit and 0.111% to 0.060% in free flight. The flight added one file (13.3 KiB) and 37 KiB of upload reservations. Free flight and orbit read the same total bytes. Cuts and map motion saw negligible benefit. Always looking 750 ms ahead improved the delayed orbit result to 34.4% but read an extra 23 KiB.
+
+With the smaller cache, the harbour flight evicted eight more tiles and made 21 frames worse. Leaving 20% free avoided those regressions by giving up all early work on that flight. The subsequent cut needed 81 band reads at the smaller target and 10 at the normal target, even without speculation.
+
+These are single recordings per condition. The model holds the camera, frame intervals and other layers fixed. It uses measured read times per file and installation costs per band, falling back to the route median read time and mean installation cost for unseen work. File bytes are raw payloads and upload bytes are reservations. A live trial still needs to measure contention, predictor and selector CPU cost, actual frame times and visible pop-in. Start with one spare slot and a cache reserve, and skip map motion and discontinuities.
+
 ## Building selection and residency
 
 [Buildings](../../src/components/scene/buildings/Buildings.tsx) use the [shared coverage walk](../../src/components/scene/world/coverage.ts) across the city's existing quadtree. The camera, near shadow, sea reflection and mid shadow each get a separate set of tile identities. The four sets can choose different detail at the same spot. The [planner](../../src/components/scene/buildings/views.ts) combines their page requests and the [cache](../../src/components/scene/buildings/tiles.ts) owns the resulting buffers. Use `?off=buildingviews` to compare the previous camera-driven selection. The experimental virtual shadow renderer retains its own path.
@@ -70,6 +149,87 @@ The [tree records](../../src/components/scene/trees/manifest.ts) are eight bytes
 The desktop policy draws full density to 2,500 m, admits distant trees to 20 km and allows near models to 200 m. Mobile limits reach to 12 km and near geometry to 100 m. Density thinning, card size compensation, close model transitions and residency are separate controls. Changing one can otherwise appear to save work by silently erasing the forest.
 
 A future aggregate canopy experiment should start deep inside a mapped contiguous stand. Precompute a conservative top envelope, coverage and reflectance. Keep independent trees at ridgelines, gardens, clearings, roads and stand edges. Compare moving parallax, low sun, shadow density and grazing silhouettes against current cards. An earlier relief march was expensive and lost the case against cards. Stop the experiment if visible boundary handling or duplicate coverage consumes the saving.
+
+## Tree selection and residency
+
+[Tree views](../../src/components/scene/trees/views.ts) plans the camera and the near shadow map over the same survey. Buildings replace sibling groups in a quadtree. A tree tile instead stores a progressively longer prefix of records. Both views can use the same resident prefix and draw different counts. The selector reuses its per-tile scratch space on each walk.
+
+- **Default** keeps camera-driven residency and the current thinning, horizon, shader transitions and draw ordering. The camera still requests a tile before any horizon rejection. The near map can draw a shorter prefix on WebGPU. The standalone mesh path shares its instance count when both views use a tile.
+- **Observe** with `?worldQuery`. The planner tests offscreen tiles in the fitted near shadow frustum. It sweeps each padded box away from the light down to sea level and discards it if the swept box still misses the eye. This is a conservative test for above-water receivers. It cannot tell how many crowns cast onto visible surfaces. Inspection alone does not request or pin those records.
+- **Try** with `?treeviews`. Once the first view has settled, shadow-only tiles can spend spare capacity, nearest first. The camera reserves its whole bands first, including a larger prefix already held. The packed first pair counts together. A tile can keep casting from a partial prefix during a delayed or failed refinement. The original camera demand may exceed the target. Shadow-only work leaves one streaming slot for the eye and stays out of the loading indicator. A turn can promote an in-flight tile to camera demand.
+- **Refresh** through the [existing scheduler](frame.md#scheduling-shadows-and-reflections). A change to the set of drawable caster tiles or their installed bands invalidates the near map unless it is already rendering. Ordinary thinning during movement stays on the motion timer. The experiment leaves mobile without tree shadows, and leaves virtual shadow modes on their existing paths.
+
+Use [the park at sunset](http://localhost:3000/scene?worldQuery&treeviews&cam=1749080,5427450,85,1749320,5427510,4&t=2026-11-10T06:20:00Z&cloud=0&rain=0&vis=30000&wind=0,340&freeze). Inspect `window.__worldQuery().trees` for the current camera and near card lists, individual offscreen tiles, loaded and target bands, pending keys, failures and capacity stops. The lists come from the indirect draw arguments or the standalone mesh layers. `shadow.treeCasters` in the same report records the counts at the last observed near map render. It can lag the current lists.
+
+`cameraRecords` and `reserved` estimate installed records after road exclusions. `extraBytes` prices the additional planned bands from cold, counting a packed page once and excluding pages already needed by the camera. It assumes the packed files are served successfully. Browser caching, HTTP overhead and individual-band retries can change actual transfers.
+
+At 1024 × 640, the WebGPU sunset trial kept 62,144 camera cards and admitted eight offscreen tiles. The 402,512 extra bytes predicted by the planner matched the sum of the additional files requested on both backends. Near shadow cards went from 8,691 to 45,147. The noon overview admitted two tiles and rejected 59 others in the light frustum, adding 297 cards. These are submissions, before shader rejection and depth testing. In a separate 1280 × 800 pair of sunset captures, only 0.07% of pixels differed by more than eight channel levels. Moving objects and water also affect that comparison. Keep the trial opt-in while checking which offscreen crowns actually affect the picture.
+
+```sh
+npm test -- test/scene/treeViews.test.ts test/scene/treePages.test.ts test/scene/multiDraw.test.ts
+PORT=3000 node scripts/shots/treeViews.mjs
+PORT=3000 node scripts/shots/treeViews.mjs --webgl
+```
+
+[The browser check](../../scripts/shots/treeViews.mjs) compares tree requests with and without observation, delays a shadow-only band, checks the previous prefix in the shadow pass, releases the response and cuts to the harbour. In both backends, tile `33/33` contributed 913 cards during the hold and 3,649 after release. Camera membership stayed unchanged until the cut.
+
+## Spatial tree patches
+
+The [patch trial](../../src/components/scene/trees/patches.ts) separates the unit of drawing from the unit of streaming. Use `?treepatches` for four 512 m cells or `?treepatches=256` for sixteen 256 m cells. Both work with camera-only residency or with `&treeviews`. The unflagged renderer retains its single range per 1,024 m tile. Virtual shadows and the multi-copy stress test keep their original paths.
+
+1. Request, clear roads, admit, pin and evict the same bands and pages as before. Subdivide once the last band arrives and at least 1,024 trees remain. Sparse and incomplete tiles keep one range. Subdividing partial tiles in the first trial took the Belmont camera list from 74 commands to 659.
+2. Stably group the packed records by the high bits of local X and Z. Retain the original post-exclusion ordinal for the shader. A binary search within each cell finds the exact prefix for each view, including cuts between band boundaries. This preserves the thinning order when the camera turns or pulls away. Near models continue gathering from the full resident records.
+3. Bound each cell using its surveyed elevations, crown size, wind margin and card displacement. Test the camera against the cell and the terrain horizon. Test the light separately, including offscreen patches whose shadows might reach the eye. Changes in the set of casting patches enter the existing near map refresh schedule.
+4. WebGPU combines adjacent ranges with matching geometry and sort distance. WebGL uses standalone meshes with the original shared instance count when both views need a patch. The inspector reads `cameraDraws` and `shadowDraws` alongside card counts in `window.__worldQuery().trees`. These are CPU submissions before GPU clipping and shader rejection.
+
+Each record is still eight bytes on disk. The trial adds a four-byte ordinal attribute per card, including unsplit tiles that share the shader. The initial pooled instance buffer allocation keeps the same byte budget by fitting fewer records before growth. A long tour can trigger a larger allocation sooner. There is also extra indirect command capacity and per-cell CPU metadata. Check both memory and frame times before changing the default.
+
+### Fixed view comparison
+
+WebGPU at 1,024 × 640 with independent tree residency enabled throughout. Each cell gives **camera cards / camera commands**. The three variants requested the same tree files and ended with the same resident counts in each view.
+
+| View                 |    Whole tile |         512 m |         256 m |
+| -------------------- | ------------: | ------------: | ------------: |
+| Belmont kānuka       |  104,267 / 74 |  85,780 / 119 |  79,307 / 283 |
+| Karori tree ferns    |   47,207 / 36 |   31,400 / 49 |   20,818 / 93 |
+| Ōrongorongo          | 152,512 / 157 | 135,061 / 202 | 126,798 / 368 |
+| Waitangi Park sunset |  62,144 / 237 |  52,640 / 245 |  50,144 / 269 |
+| Noon overview        |  99,553 / 166 |  88,736 / 213 |  84,400 / 392 |
+
+At sunset the near shadow list fell from 45,147 cards to 36,419 at 512 m and 23,554 at 256 m. The 512 m setting also preserved request and residency parity on WebGL. The [capture check](../../scripts/shots/treePatches.mjs) saves PNGs and JSON reports in `.cache/shots/tree-patches-<backend>-<size>`. The delayed-band check exercises the change from one prefix to several patches, then makes a camera cut.
+
+```sh
+npm test -- test/scene/treePatches.test.ts test/scene/multiDraw.test.ts
+PORT=3000 node scripts/shots/treePatches.mjs
+PORT=3000 node scripts/shots/treePatches.mjs --fine
+PORT=3000 node scripts/shots/treePatches.mjs --webgl
+PORT=3000 node scripts/shots/treeViews.mjs --patches
+```
+
+### Patch timing and coverage
+
+[Profile the same five views](../../scripts/perf/treePatches.mjs) with a local development server and the recorded shot inputs. Chrome needs WebGPU timestamp queries. Each view rotates through the three sizes in a different order on each round. Raw frames go to `.cache/perf/tree-patches/`. Pass one or more shot names to narrow the run.
+
+```sh
+PORT=3000 node scripts/perf/treePatches.mjs
+node scripts/perf/treePatches.mjs --report
+```
+
+The 17 December 2026 comparison used an Apple M1, Chrome WebGPU at 1,024 × 640 and `?treeviews` throughout. Each of 45 page loads contributed 120 stationary frames and 120 frames of a ±7.5° sweep after a warm-up sweep. For each metric take the middle of three runs per view, then average the five views equally. GPU times cover the entire render pass containing the camera cards. CPU time runs from frame pacing through the last queue submission. Both use frame medians and can overlap. Near shadow time averages all moving frames, counting zero when the map rests.
+
+Two rounds also alternated the camera cards on and off in a separate stationary sequence. The timing difference includes changes in depth rejection. A [single-sample replay](../../scripts/perf/treeFragments.mjs) of the camera cards counts overlapping fragments rejected by the atlas alpha cut, keeping the LOD mask separate. It disables depth testing, so this measures potential coverage before occlusion. Cards clipped offscreen can still cost vertex work.
+
+| Spacing    | Stationary camera commands | Potential alpha discards | Stationary GPU (ms) | Moving GPU (ms) | Moving CPU (ms) | Near GPU / frame (ms) |
+| ---------- | -------------------------: | -----------------------: | ------------------: | --------------: | --------------: | --------------------: |
+| Whole tile |                        134 |                1,065,624 |               5.226 |           5.101 |            3.52 |                 0.246 |
+| 512 m      |                        166 |                1,062,500 |               5.179 |           5.038 |            3.60 |                 0.235 |
+| 256 m      |                        281 |                1,057,815 |               5.153 |           4.990 |            3.66 |                 0.224 |
+
+The whole tile to 512 m step removed 15.5% of submitted camera cards and only 0.3% of potential alpha discards. Belmont and Ōrongorongo kept almost identical coverage. In Karori the 256 m patches cut discards by 9% and the stationary card estimate fell from 0.60 to 0.34 ms.
+
+A separate Retina check at 2,130 × 1,032 used one run per size in Belmont and Karori. Moving camera GPU times averaged 5.00, 4.91 and 4.89 ms respectively. Belmont still had 4.60 million potential alpha discards at every size. Reproduce with `PORT=3000 RETINA=1 ROUNDS=1 node scripts/perf/treePatches.mjs trees-kanuka-belmont-noon-fine trees-fern-karori-noon-fine`.
+
+**Keep whole tiles as the default.** For further WebGPU trials, 512 m is the best compromise here. The 256 m step added 115 commands on average. Most of its moving GPU gain over 512 m came from Waitangi Park, where the near shadow pass also benefited. The other four views together averaged just 0.005 ms less camera time for that step. The small gains, extra CPU work and 50% larger instance records leave little reason to enable either split everywhere. These runs do not measure WebGL, cold installation, long tours or an FPS increase.
 
 ## Cache ownership
 

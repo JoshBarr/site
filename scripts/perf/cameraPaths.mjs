@@ -1,0 +1,168 @@
+// PORT=3000 node scripts/perf/cameraPaths.mjs [--webgl] [--stream]
+// --stream also records tree residency, reads and upload budgets. DELAY
+// adds milliseconds per tree file after startup. CAP overrides treecap.
+// Record actual camera poses. Offline scoring never drives the scene.
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { streamCapture } from "./streamCapture.mjs";
+import { checkPage, replayScene } from "../shots/browser.mjs";
+
+await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
+  const streaming = process.argv.includes("--stream");
+
+  const dir =
+    process.env.OUT ??
+    (streaming
+      ? ".cache/perf/streams"
+      : ".cache/perf/camera-" + (webgl ? "webgl" : "webgpu"));
+
+  await mkdir(dir, { recursive: true });
+  await replayScene(page);
+
+  const capture = streaming
+    ? await streamCapture(page, Number(process.env.DELAY ?? 0))
+    : null;
+
+  const cap =
+    streaming && process.env.CAP ? "&treecap=" + Number(process.env.CAP) : "";
+
+  const params =
+    "cam=1744530,5426490,554,1745417,5427550,150&t=2026-11-10T00:00:00Z&cloud=0&rain=0&wind=8,340&freeze&cost&predict";
+
+  await page.goto(base + "/scene?" + params + cap + (webgl ? "&webgl" : ""));
+  await page.waitForFunction(
+    () =>
+      window.__prediction?.latest.length &&
+      window.__cost?.controls &&
+      document.querySelector('[role=status][data-settled][data-loads="0"]'),
+    null,
+    { timeout: 90000 }
+  );
+
+  const reset = () =>
+    capture
+      ? capture.begin()
+      : page.evaluate(() => window.__prediction.reset());
+
+  const record = async (name) => {
+    if (capture)
+      await page.waitForFunction(
+        () => {
+          const { state, arrivals } = window.__cost.treeStream;
+
+          return !state.inFlight.size && !state.queued && !arrivals.waiting;
+        },
+        null,
+        { timeout: 30000 }
+      );
+
+    const trace = await page.evaluate(() => {
+      const data = window.__prediction.read();
+
+      if (window.endStream) data.stream = window.endStream();
+
+      return data;
+    });
+
+    const { samples } = trace;
+    assert.ok(samples.length > 10);
+    assert.ok(samples.every((s, i) => !i || s.time > samples[i - 1].time));
+    await writeFile(dir + "/" + name + ".json", JSON.stringify(trace));
+    console.log(
+      name,
+      samples.length,
+      "frames",
+      (samples.at(-1).time - samples[0].time).toFixed(2),
+      "seconds"
+    );
+
+    return samples;
+  };
+
+  const wait = (ms) => page.waitForTimeout(ms);
+
+  const press = (name) =>
+    page.getByRole("button", { name, exact: true }).click();
+
+  const pick = async (name) => {
+    await press("Places");
+    await press(name);
+    await page.keyboard.press("Escape");
+  };
+
+  await wait(800);
+  await reset();
+  await page.keyboard.down("w");
+  await wait(2800);
+  await page.keyboard.down("d");
+  await wait(650);
+  await page.keyboard.up("d");
+  await page.keyboard.down("q");
+  await wait(850);
+  await page.keyboard.up("q");
+  await page.keyboard.up("w");
+  await page.keyboard.down("s");
+  await wait(1150);
+  await page.keyboard.up("s");
+  await wait(1700);
+  const free = await record("free");
+  assert.ok(free.some(({ eye }) => Math.abs(eye[0] - free[0].eye[0]) > 50));
+  assert.ok(free.every((s) => !s.planned));
+
+  await reset();
+  await page.evaluate(async () => {
+    const { controls } = window.__cost;
+    const start = performance.now();
+    let last = 0;
+
+    while (last < 3.5) {
+      const t = await new Promise(requestAnimationFrame);
+      const seconds = Math.max(0, (t - start) / 1000);
+      controls.rotate((seconds - last) * 0.65, 0, false);
+      last = seconds;
+    }
+  });
+  await wait(1550);
+  await record("orbit");
+
+  await reset();
+  await pick("Up the harbour");
+  await page.waitForFunction(
+    () => window.__prediction.latest[0]?.source === "flight"
+  );
+  await page.waitForFunction(
+    () => window.__prediction.latest[0]?.source !== "flight"
+  );
+  await wait(1600);
+  const flight = await record("flight");
+  assert.ok(flight.some((s) => s.planned?.length === 3));
+
+  await press("Camera");
+  await press("Cut");
+  await page.keyboard.press("Escape");
+  await reset();
+  await page.keyboard.down("w");
+  await wait(650);
+  await page.keyboard.up("w");
+  await pick("Mt Victoria lookout");
+  await wait(1800);
+  const cut = await record("cut");
+  assert.ok(cut.some((s) => s.change === "cut"));
+  assert.ok(cut.every((s) => !s.planned));
+
+  await press("Map view");
+  await page.mouse.move(512, 320);
+  await wait(500);
+  await reset();
+  await page.keyboard.down("d");
+  await wait(1600);
+  await page.mouse.wheel(0, -380);
+  await wait(450);
+  await page.keyboard.up("d");
+  await page.keyboard.down("a");
+  await wait(1200);
+  await page.keyboard.up("a");
+  await wait(1600);
+  const map = await record("map");
+  assert.ok(map.some(({ eye }) => Math.abs(eye[0] - map[0].eye[0]) > 50));
+});

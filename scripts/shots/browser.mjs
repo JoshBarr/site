@@ -24,7 +24,7 @@ export async function replayScene(page) {
 }
 
 /** Headed Chrome with a fixed CSS viewport, as in shoot.mjs. */
-export async function checkPage(viewport, check) {
+export async function checkPage({ deviceScaleFactor = 1, ...viewport }, check) {
   const browser = await chromium.launch({
     executablePath:
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -33,7 +33,7 @@ export async function checkPage(viewport, check) {
   });
 
   try {
-    const page = await browser.newPage({ viewport });
+    const page = await browser.newPage({ viewport, deviceScaleFactor });
     const errors = [];
 
     page.on("pageerror", (error) => errors.push(error.message));
