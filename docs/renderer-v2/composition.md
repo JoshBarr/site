@@ -13,7 +13,7 @@
 | Illuminated air             | Correct the haze that is already in the colour for the light lost in shadow. Add the volume's city glow when available. Use the existing screen march on fallback.                                                      |
 | Clouds                      | Integrate towards the depth limit. Store scattered radiance and **transmission** together, with cloud distance and room in a second attachment. Resolve temporal history, then soften only the displayed result.        |
 | Cloud composition           | For behind colour `C`, cloud radiance `L` and transmission `T`, the result is `C × T + L`. A resting sky bypasses stale textures. A map can hide cloud shapes while retaining the weather's influence on ground light.  |
-| Focus                       | The lens reads the composed picture and opaque depth. It downsamples for the spiral blur. Preserve the current miniature-scale focus behaviour.                                                                         |
+| Focus                       | The lens reads the composed picture and opaque depth. It keeps the signed blur radius through the spiral blur and resolves foreground coverage before the final blend.                                                  |
 | Overlays                    | Depth-tested effects such as spray are composited after focus. Rain streaks use their own pass and sample scene depth. Both use premultiplied colour and **opacity**.                                                   |
 | Lens and output             | Wet glass can remain after rain stops. Refracted taps deliberately use a cheaper scene-plus-cloud image with streaks when present. Apply TV effects, camera stop-down, the output transform and triangular dither once. |
 
@@ -102,9 +102,28 @@ Removing `air` restores the usual scene. Before replacing the forward fog bounda
 
 A world-space plume crossing cloud needs a depth interval. A near sprinkle may use the existing depth-tested overlay. Water attached to the lens belongs at the lens. Add a new image attachment only for a demonstrated visibility error.
 
-## Camera and history rules
+## Signed depth of field
 
-Keep the authored blur model. With focus distance `s` and view depth `d`, the blur radius varies as `|1 − s/d|` with a cap relative to frame height. Future work can keep the sign through the downsample to separate the near foreground from the far background. Test against railings and masts, bright lamps behind foliage, a sharp aircraft against cloud and the edge of the harbour. Reject halos and loss of miniature scale.
+[Autofocus and aperture](../../src/components/scene/lens.ts) keep the miniature look. For focus distance `s` and view depth `d`, the circle of confusion scales with `1 − s/d`. Negative values are in front of focus. The sign survives clamping and smoothing. The maximum radius is 0.8% of the drawing buffer height. At half the maximum radius the sharp picture has faded out completely.
+
+The [lens passes](../../src/components/scene/lensPasses.ts) use three half-size RGBA16F targets with one colour attachment each. Both weather paths share this sequence.
+
+1. **Lens input** stores composed colour and the signed radius of the closest of four depth samples. Taking the closest keeps fine foreground features when a texel covers two depths.
+2. **Lens blur** samples a spiral of 5 to 64 taps. A tap loses weight as its radius differs from the centre's signed radius. Normalise by accepted weight and keep the centre radius. Both signed textures use nearest filtering so that a positive and a negative radius cannot cancel between texels.
+3. **Lens bokeh** applies the same depth rule to highlights. An in-focus destination can still be covered by a nearby object. Search along four axes up to the maximum radius, capped at eight steps per axis. Where the foreground radius changes appreciably, a second adaptive spiral estimates coverage. A foreground sample contributes only if its own disc reaches the destination. Visible neighbours supply an estimate of the background revealed at the edge. Alpha now holds the minimum blend needed for that edge.
+
+The existing output shader reads local focus at full resolution, so a focused mast keeps its outline against the far sky. The added depth reads, neighbourhood search and occasional second spiral cost shader work. There is no new texture or pass. Opaque depth and a single composed image cannot recover fully hidden detail. A subpixel object can already share its input colour with the background, and the bounded search can miss isolated or diagonal features.
+
+Use `?off=signeddof` for the previous lens, `?off=doftaps` for the full spiral or `?off=dof` for a sharp reference. Compare the waterfront at night, the Porirua railway wires and the wetland beds at f/4 and f/1. The [lens probe](../../scripts/shots/lens.mjs) compares edge profiles in linear colour with the area of a circular aperture. At 1,000 pixels high and f/1 the worst absolute errors in this synthetic row were as follows.
+
+| Feature                                            | Previous lens (levels out of 255) | Signed lens |
+| -------------------------------------------------- | --------------------------------: | ----------: |
+| Near edge over a focused surface                   |                               214 |           5 |
+| Focused two-pixel post against a bright background |                               214 |           0 |
+| Defocused two-pixel wire                           |                                40 |           4 |
+| Constant colour across a depth change              |                                 0 |           0 |
+
+## Camera and history rules
 
 The cloud march can update one position of a 2 × 2 pattern per frame. Reproject with cloud distance, reject incompatible history, and keep the feedback texture free of display blur, changing exposure, grain and TV effects. On a camera cut or seek the first visible frame needs valid coverage everywhere. A fresh low-resolution frame is a reasonable fallback. A wet lens keeps physical water state through ordinary camera movement. Reset it for the map as today.
 

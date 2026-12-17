@@ -83,6 +83,10 @@ Each canvas keeps [its own depth, shadow maps, weather and post-processing state
 
 The [South Island ranges](lighting.md#distant-terrain) use the same directional skylight as Wellington. The distant mesh samples it at each vertex, before the horizon curves away. Use the four `ranges-` views in [the capture set](../../scripts/shots/views.mjs) to inspect the slopes through the haze.
 
+## Depth of field
+
+The [signed lens](composition.md#signed-depth-of-field) keeps foreground and background blur separate. A defocused foreground can spread over the subject while the subject keeps its own sharp outline against distant highlights. Use `?off=signeddof` for the original lens or `?off=dof` to bypass it.
+
 ## What would justify more machinery?
 
 A second use must demonstrate an actual common decision before extending a shared interface. A new temporal cache must name the artifact it prevents, its invalidation rule, its fallback and its memory owner. A new image pass must state what information cannot be obtained from the existing passes. Every replacement should be removable independently until its visual and runtime cost is understood.

@@ -6,18 +6,18 @@
 
 The starting point is the shipped optimisation pass at `f4c61d12`. The public asset formats, render targets and resolution settings are unchanged. Wetland grass has a new mesh and matching atlas. Directional skylight is the default. Use `?off=directionalsky` for a comparison with the original hemisphere. No frame-rate change is assumed.
 
-| Work                          | Running now                                                                                                                                                                                               | Still to prove                                                                  |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| [Assets](assets.md)           | Compiled LODs for plants, aircraft, ships, vehicles and infrastructure. Tree transitions share ranges with the GPU masks. The model browser compares adjacent levels, including kānuka and road vehicles. | Automatic screen-error measurement and comparison of cards with cheap meshes.   |
-| [Frame](frame.md)             | The main camera schedules cached shadows and reflections. Each renderer owns its depth history, shadows, cloud fields and lens. Sweeps only pause feedback on their own renderer.                         | Multiple independent main cameras on one renderer.                              |
-| [Lighting](lighting.md)       | Each renderer publishes calibrated daylight and meters its own sky. Meshes, cards and the distant ranges share a directional probe.                                                                       | —                                                                               |
-| [Composition](composition.md) | Weather accounts for haze at each contributing sample. WebGPU shares the volume with the forward image. Five card views check haze and overlap. Use `?off=airtransport` for comparison.                   | A new air and geometry boundary and signed foreground blur.                     |
-| [World](world.md)             | Buildings select independently for camera, near and mid shadows and mirror. They share page demand and triangle budgets. Compare with `?off=buildingviews`.                                               | Apply the coverage walk to other families and verify cross-cell build metadata. |
+| Work                          | Running now                                                                                                                                                                                                          | Still to prove                                                                  |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [Assets](assets.md)           | Compiled LODs for plants, aircraft, ships, vehicles and infrastructure. Tree transitions share ranges with the GPU masks. The model browser compares adjacent levels, including kānuka and road vehicles.            | Automatic screen-error measurement and comparison of cards with cheap meshes.   |
+| [Frame](frame.md)             | The main camera schedules cached shadows and reflections. Each renderer owns its depth history, shadows, cloud fields and lens. Sweeps only pause feedback on their own renderer.                                    | Multiple independent main cameras on one renderer.                              |
+| [Lighting](lighting.md)       | Each renderer publishes calibrated daylight and meters its own sky. Meshes, cards and the distant ranges share a directional probe.                                                                                  | —                                                                               |
+| [Composition](composition.md) | Weather accounts for haze at each contributing sample. WebGPU shares the volume with the forward image. The signed lens resolves foreground edges. Compare with `?off=airtransport` and `?off=signeddof` separately. | A new air and geometry boundary.                                                |
+| [World](world.md)             | Buildings select independently for camera, near and mid shadows and mirror. They share page demand and triangle budgets. Compare with `?off=buildingviews`.                                                          | Apply the coverage walk to other families and verify cross-cell build metadata. |
 
 ## Before changing production behaviour
 
 - Keep the current forest distances until a moving camera and grazing shadows support a different cut. Check the mobile handover separately.
-- Keep the relative haze correction until a known surface agrees through cloud, water and reflection paths. The current card checks forward fog and synthetic sheets. Evaluate foreground blur separately.
+- Keep the relative haze correction until a known surface agrees through cloud, water and reflection paths. The current card checks forward fog and synthetic sheets.
 - Review missing pages, coarser fallbacks and offscreen casters before moving another family to shared selection. Check camera cuts and delayed loads as well as a settled view.
 
 ## How to review the foundation
@@ -30,6 +30,7 @@ npm test -- test/scene/localTraffic.test.ts test/scene/powerCells.test.ts test/s
 npm test -- test/scene/rendererResources.test.tsx test/scene/viewHistory.test.ts test/scene/clock.test.ts test/scene/frame.test.tsx test/scene/cloudWeather.test.ts test/scene/scene.test.tsx
 npm test -- test/scene/stagger.test.ts test/scene/stillView.test.ts test/scene/keptMirror.test.ts test/scene/cascades.test.ts test/scene/clearSky.test.ts
 npm test -- test/scene/lighting.test.ts test/scene/diffuse.test.tsx test/scene/farland.test.ts
+npm test -- test/scene/lens.test.ts test/scene/controls.test.tsx
 npm test -- test/scene/treeTransitions.test.ts test/scene/treePreview.test.tsx test/scene/nearSpecies.test.ts test/scene/air.test.ts test/scene/worldQuery.test.ts
 npm run bake:impostors -- --check --report .cache/atlas-report.json
 ```
@@ -40,11 +41,15 @@ The [diagnostic script](../../scripts/shots/diagnostics.mjs) measures both forwa
 
 The [renderer probe](../../scripts/shots/renderers.mjs) builds a small fixture in memory and runs two renderers in one page. It draws the **same material** with low sun and overcast lighting. The four channels encode direct intensity, exposure, retained depth and zenith radiance. The first reading must survive drawing the second canvas. The second must survive disposing the first. A second material compares vertex skylight on four slopes with Three’s CPU evaluation, including a change from overcast to low sun on the surviving canvas. The [mounted canvas test](../../test/scene/rendererResources.test.tsx) also checks independent cloud cover, live casters, the depth query and overlay bindings, graph replacement and teardown.
 
+The [lens probe](../../scripts/shots/lens.mjs) renders a synthetic depth and colour profile with the production lens. It checks the circular aperture reference, a focused post, a defocused wire, a far lamp and constant colour across depths. It changes aperture and drawing buffer size on the same graph. It also exercises the previous lens, the full tap count and the bypass.
+
 The [history script](../../scripts/shots/history.mjs) freezes a cloudy overview, moves the camera, cuts to another place, resizes, returns to live time and rests then reactivates the cloud pass. It also checks near and cloud shadow refreshes and the WebGPU mirror across cuts and seeks. It replays available responses from `.cache/shots/api` and rejects uncached API requests locally.
 
 ```sh
 node scripts/shots/renderers.mjs
 node scripts/shots/renderers.mjs --webgl
+node scripts/shots/lens.mjs
+node scripts/shots/lens.mjs --webgl
 PORT=3000 node scripts/shots/models.mjs
 PORT=3000 node scripts/shots/models.mjs --webgl
 PORT=3000 node scripts/shots/diagnostics.mjs

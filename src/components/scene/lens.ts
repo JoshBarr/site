@@ -1,34 +1,15 @@
 import { perRenderer, rendererNode } from "./rendererResources";
 import {
   Camera,
-  HalfFloatType,
+  type Node,
+  type TextureNode,
   PerspectiveCamera,
   Vector2,
   Vector3,
   WebGPURenderer,
 } from "three/webgpu";
-import {
-  abs,
-  clamp,
-  float,
-  Fn,
-  If,
-  int,
-  Loop,
-  max,
-  min,
-  mix,
-  perspectiveDepthToViewZ,
-  rtt,
-  smoothstep,
-  sqrt,
-  uniform,
-  uniformArray,
-  uv,
-  vec2,
-  vec3,
-  vec4,
-} from "three/tsl";
+import { abs, clamp, float, smoothstep, uniform } from "three/tsl";
+import { lensPasses } from "./lensPasses";
 import { switchedOff } from "./stats";
 import type { Keep } from "./owned";
 
@@ -70,46 +51,6 @@ const backgroundBlur = rendererNode(
 const focusDistance = rendererNode(
   (renderer) => lensFor(renderer).focusDistance
 );
-
-/**
- * Lens blur taps, as three's dof node lays them out (Vogel's spiral, which
- * fills the disc evenly): at most this many for the blur, and a quarter as
- * many again for the bokeh.
- */
-const BLUR_TAPS = 64;
-const GOLDEN_ANGLE = 2.39996323;
-
-function spiral(i: number, r: number) {
-  const angle = i * GOLDEN_ANGLE;
-
-  return new Vector2(r * Math.cos(angle), r * Math.sin(angle));
-}
-
-// The centre already seeds the maximum. Keep the original 15 positions.
-const bokehTaps = Array.from({ length: 15 }, (_, i) =>
-  vec2(spiral((i + 1) * 5, Math.sqrt((i + 1) / 16)))
-);
-
-// The variable blur changes only the scale and how far along the spiral
-// to read. Precompute the angle and the numerator of each radius.
-const blurTaps = uniformArray(
-  Array.from({ length: BLUR_TAPS }, (_, i) => spiral(i, Math.sqrt(i + 0.5)))
-);
-
-/**
- * The blur's taps go by the disc's area: all of them only at the largest
- * blur, and never fewer than this. Most of a frame is nearly sharp, its
- * disc a pixel or two across, where 64 taps read the same few texels: at the
- * overview this is most of what the depth of field cost (?off=doftaps for
- * all 64 everywhere).
- */
-const FEWEST_TAPS = 5;
-
-/**
- * Blurs under this, 0..1 of the largest, spread no highlights: the disc is
- * within a texel of the half-size blur, and it's mixed in at under a fifth.
- */
-const NO_BOKEH = 0.09;
 
 /**
  * Focus this far toward the camera from the orbit target. Blur levels off behind
@@ -321,117 +262,23 @@ export const lensBlur = (distance) =>
     ? float(0)
     : smoothstep(0, 1, abs(blurAt(distance.negate())));
 
-/**
- * Blurs `color` by the scene's `depth` texture, as three's dof node does but
- * in three passes at half size rather than seven, two of them full size:
- * near and far share one blur, and how blurred each pixel is comes from the
- * depth as it's needed. An average of up to 64 taps makes the blur, then the
- * brightest of 16 taps around spreads highlights (sun on the water, lamps)
- * into discs, the bokeh. `keep` lists its render targets to be freed with
- * the pipeline.
- */
+/** The same lens and scene planes apply to both weather paths. */
 export function depthOfField(
   renderer: WebGPURenderer,
-  color,
-  depth,
+  color: Node<"vec4">,
+  depth: TextureNode,
   keep: Keep
 ) {
   if (switchedOff("dof")) return color;
 
   const { radius, near, far } = lensFor(renderer);
 
-  // 0..1 of the largest blur.
-  const blurOf = (at) =>
-    smoothstep(
-      0,
-      1,
-      abs(blurAt(perspectiveDepthToViewZ(depth.sample(at).r, near, far)))
-    );
+  const reversed = renderer.reversedDepthBuffer;
 
-  // Full-screen draws: no depth buffers.
-  const halfSize = {
-    type: HalfFloatType,
-    resolutionScale: 0.5,
-    depthBuffer: false,
-  };
-
-  const half = rtt(color, null, null, halfSize);
-
-  const everyTap = switchedOff("doftaps");
-
-  const blurred = rtt(
-    Fn(() => {
-      const at = uv();
-      const amount = blurOf(at);
-      const step = radius.mul(amount);
-      const sum = vec3(0).toVar();
-
-      const count = int(
-        everyTap
-          ? float(BLUR_TAPS)
-          : min(amount.mul(amount).mul(BLUR_TAPS).add(FEWEST_TAPS), BLUR_TAPS)
-      ).toVar();
-
-      const scale = step.div(sqrt(float(count))).toVar();
-
-      const sample = (i) => {
-        const tap: any = blurTaps.element(i);
-        sum.addAssign(half.sample(at.add(scale.mul(tap))).level(float(0)).rgb);
-      };
-
-      // Issue four independent reads per iteration. Finish the spiral in
-      // order so the sample count and floating-point sum stay unchanged.
-      const grouped = count.sub(count.mod(int(4))).toVar();
-
-      Loop({ start: 0, end: grouped, type: "int", update: 4 }, ({ i }) => {
-        for (let j = 0; j < 4; j++) sample(i.add(int(j)));
-      });
-      Loop({ start: grouped, end: count, type: "int" }, ({ i }) => {
-        sample(i);
-      });
-
-      return vec4(sum.div(float(count)), amount);
-    })(),
-    null,
-    null,
-    halfSize
+  return lensPasses(
+    color,
+    depth,
+    { radius, near, far, blurAt, reversed },
+    keep
   );
-
-  const bokeh = rtt(
-    Fn(() => {
-      const at = uv();
-      const centre = blurred.sample(at);
-      const brightest = centre.rgb.toVar();
-
-      If(centre.a.greaterThan(everyTap ? -1 : NO_BOKEH), () => {
-        const step = radius.mul(centre.a).toVar();
-
-        // All 15 offsets are fixed. Emit independent reads with constant
-        // offsets so the GPU can issue them together.
-        for (const tap of bokehTaps) {
-          const sample = blurred.sample(at.add(step.mul(tap))).level(float(0));
-          brightest.assign(max(brightest, sample.rgb));
-        }
-      });
-
-      return vec4(brightest, centre.a);
-    })(),
-    null,
-    null,
-    halfSize
-  );
-
-  half.name = "Lens input";
-  blurred.name = "Lens blur";
-  bokeh.name = "Lens bokeh";
-
-  for (const drawn of [half, blurred, bokeh]) keep(drawn);
-
-  const soft = bokeh.sample(uv());
-
-  // Fully soft from half the largest blur. Keep the sharp scene and
-  // its haze inside the other branch, where they still contribute.
-  const sharp = mix(color.rgb, soft.rgb, soft.a.mul(2));
-
-  return vec4(soft.a.greaterThanEqual(0.5).select(soft.rgb, sharp), 1);
 }
