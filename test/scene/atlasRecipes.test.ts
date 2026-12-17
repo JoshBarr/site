@@ -10,6 +10,7 @@ import {
 import { compileLOD } from "../../src/components/scene/assets/lod";
 import { wetlandGrass } from "../../src/components/scene/vegetation/wetlandGrass";
 import { PLANT_BYTES } from "../../src/components/scene/vegetation/cards";
+import { readPack, views } from "../../src/components/scene/vessels/shipBake";
 
 it("detects collisions across the catalogue before publishing any files", () => {
   const all = [...plants, ...ships];
@@ -50,13 +51,31 @@ it("preserves a range-readable hull pack and disposes the model on early exit", 
   const dispose = vi.spyOn(model.geometry, "dispose");
   const job = { ...recipe, build: () => model };
 
+  const open = (bytes: Buffer) =>
+    readPack(
+      async (start, end) => Uint8Array.from(bytes.subarray(start, end)).buffer,
+      64
+    );
+
   for await (const { data, report } of bakeImpostors([job])) {
     expect(report).toMatchObject({
       path: "ships/kaitaki-64.bin",
       frameSize: 64,
+      views: views[64].directions.length,
       layers: [{ level: "Far" }],
     });
-    expect(data.equals(readFileSync("public/ships/kaitaki-64.bin"))).toBe(true);
+
+    // gzip includes the baker's OS. Compare the metadata and every decoded
+    // view through the same range reads the browser uses.
+    const baked = await open(data);
+    const published = await open(readFileSync("public/" + report.path));
+    expect(baked.frame).toEqual(published.frame);
+
+    for (let i = 0; i < report.views; i++) {
+      const pixels = Buffer.from(await baked.image(i));
+      expect(pixels.equals(await published.image(i)), `view ${i}`).toBe(true);
+    }
+
     break;
   }
 
