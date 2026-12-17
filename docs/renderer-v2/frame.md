@@ -92,6 +92,8 @@ The main frame and the mirror each observe the same events and acknowledge their
 
 [The frame runner](../../src/components/scene/frame/runFrame.ts) tests validity before the new frame reads old depth. While invalid the sea bypasses thickness reconstruction, buildings bypass AO, virtual shadows skip depth-based requests and haze fills without the old ground limit. A complete depth copy makes the next sample eligible again. The retained texture can stay allocated through this interval.
 
+With valid depth, a still camera and building AO fully faded in, refresh both AO passes every fourth frame. A moving occluder can take three additional frames to affect the buildings. The first frame of motion, a changed projection or render size, a cut or a seek refreshes immediately. Depth retention continues each frame. Use `?off=stillao` for the every-frame reference.
+
 Use `?cost` to inspect `__cost.history.lastReset`, `resetCount` and `resting` on a cloudy view. The counter measures completed fresh resolves. [The browser check](../../scripts/shots/history.mjs) verifies this on the same graph through orbit, cut, resize, seek and rest. Standalone tile arrival and shadow caster prioritisation remain the world caches' responsibility.
 
 ## Integration test for the abstraction

@@ -102,6 +102,14 @@ Removing `air` restores the usual scene. Before replacing the forward fog bounda
 
 A world-space plume crossing cloud needs a depth interval. A near sprinkle may use the existing depth-tested overlay. Water attached to the lens belongs at the lens. Add a new image attachment only for a demonstrated visibility error.
 
+## Night bloom
+
+[City glow](../../src/components/scene/glow.ts) keeps the original half-size extraction from the linear HDR scene. Only the energy above unit luminance contributes. Combining each Gaussian filter with a 2:1 reduction makes the three bands at quarter, eighth and sixteenth resolution. Each pass pairs adjacent texels in both axes using bilinear sampling. Combine the bands at quarter resolution for a single lookup by both the lens and the final shader.
+
+This takes five passes instead of eight. At 2110 × 1059, the active RGBA16F bloom targets total 6.71 MiB, down from 15.43 MiB, before allocation padding. The control is Three's separable filter with the original three bands (`?off=glowpyramid`). Use `?off=bloomlevels` for the full five-band version or `?off=bloom` for no glow.
+
+The coarser filters approximate the original halo. Compare an isolated lamp on and between grid positions, including peak brightness, total light and spread. [The GPU check](../../scripts/shots/glow.mjs) also checks uniform light, the threshold and zero strength on the same graph.
+
 ## Signed depth of field
 
 [Autofocus and aperture](../../src/components/scene/lens.ts) keep the miniature look. For focus distance `s` and view depth `d`, the circle of confusion scales with `1 − s/d`. Negative values are in front of focus. The sign survives clamping and smoothing. The maximum radius is 0.8% of the drawing buffer height. At half the maximum radius the sharp picture has faded out completely.
@@ -111,6 +119,8 @@ The [lens passes](../../src/components/scene/lensPasses.ts) use three half-size 
 1. **Lens input** stores composed colour and the signed radius of the closest of four depth samples. Taking the closest keeps fine foreground features when a texel covers two depths.
 2. **Lens blur** samples a spiral of 5 to 64 taps. A tap loses weight as its radius differs from the centre's signed radius. Normalise by accepted weight and keep the centre radius. Both signed textures use nearest filtering so that a positive and a negative radius cannot cancel between texels.
 3. **Lens bokeh** applies the same depth rule to highlights. An in-focus destination can still be covered by a nearby object. Search along four axes up to the maximum radius, capped at eight steps per axis. Where the foreground radius changes appreciably, a second adaptive spiral estimates coverage. A foreground sample contributes only if its own disc reaches the destination. Visible neighbours supply an estimate of the background revealed at the edge. Alpha now holds the minimum blend needed for that edge.
+
+When the entire local disc fits inside the centre texel, nearest filtering would return the same sample for every blur and highlight tap. Reuse the centre for both. The foreground search still runs because a neighbouring disc may reach across this pixel.
 
 The existing output shader reads local focus at full resolution, so a focused mast keeps its outline against the far sky. The added depth reads, neighbourhood search and occasional second spiral cost shader work. There is no new texture or pass. Opaque depth and a single composed image cannot recover fully hidden detail. A subpixel object can already share its input colour with the background, and the bounded search can miss isolated or diagonal features.
 

@@ -1,11 +1,13 @@
-import { Box3, type Camera, type Frustum, Vector3 } from "three/webgpu";
+import { Box3, type Camera, Frustum, Vector3 } from "three/webgpu";
 import { coverageQuery, viewFrustum } from "../world/coverage";
 import type { BuildingIndex, BuildingTile } from "./manifest";
 import { type BuildingCache, type SelectOptions, tileBounds } from "./tiles";
 
 type Tile = BuildingTile;
 
-type Reader = Pick<BuildingCache, "ready" | "request" | "loadLights">;
+type Reader = Pick<BuildingCache, "ready" | "request" | "loadLights"> & {
+  version?: number;
+};
 
 type Limits = SelectOptions & { maxTriangles: number; preloadLevel: number };
 
@@ -31,7 +33,25 @@ function changed(before: Set<Tile>, after: Set<Tile>) {
   return false;
 }
 
-/** One plan per mounted city. Only page identities survive between frames. */
+// Shadow and mirror cameras are mutated in place. Compare the actual
+// clipping planes, including the transition to or from an inactive view.
+function rememberView() {
+  const saved = new Frustum();
+  let active = false;
+
+  return (view: Frustum | null) => {
+    const same =
+      active === !!view &&
+      (!view || view.planes.every((plane, i) => plane.equals(saved.planes[i])));
+
+    if (!same && view) saved.copy(view);
+    active = !!view;
+
+    return same;
+  };
+}
+
+/** One plan per mounted city. Draw sets are borrowed until the next walk. */
 export function createBuildingViews(index: BuildingIndex, limits: Limits) {
   const mainView = viewFrustum();
   const reflectedView = viewFrustum();
@@ -46,6 +66,15 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
   const demand = new Map<Tile, number>();
   const reserved = new Set<Tile>();
   const all = new Set<Tile>();
+  const previousEye = new Vector3();
+  const sameMain = rememberView();
+  const sameMirror = rememberView();
+  const sameNear = rememberView();
+  const sameMid = rememberView();
+  let previousCache: Reader | undefined;
+  let version: number | undefined;
+  let loadLights = false;
+  let previous: ReturnType<typeof walk> | undefined;
 
   const coarse = index.manifest.levels.reduce(
     (sum, level) =>
@@ -55,8 +84,12 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
     0
   );
 
-  return (cache: Reader, views: Views) => {
-    views.camera.getWorldPosition(eye);
+  function walk(
+    cache: Reader,
+    views: Views,
+    camera: Frustum,
+    reflection: Frustum | null
+  ) {
     [near, oldNear] = [oldNear, near];
     [mid, oldMid] = [oldMid, mid];
     main.clear();
@@ -151,18 +184,13 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
     }
 
     // First claimant owns the priority. Each view has its own sibling test.
-    select(mainView(views.camera), main, 0);
+    select(camera, main, 0);
 
     if (views.near) select(views.near, near, SECONDARY);
 
-    if (views.mirror)
-      select(reflectedView(views.mirror), mirror, SECONDARY * 2);
+    if (reflection) select(reflection, mirror, SECONDARY * 2);
 
     if (views.mid) select(views.mid, mid, SECONDARY * 3);
-
-    for (const [tile, priority] of demand) {
-      cache.request(tile, priority, priority >= SECONDARY);
-    }
 
     return {
       all,
@@ -179,6 +207,46 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
       nearChanged: changed(oldNear, near),
       midChanged: changed(oldMid, mid),
     };
+  }
+
+  return (cache: Reader, views: Views) => {
+    views.camera.getWorldPosition(eye);
+    const camera = mainView(views.camera);
+    const reflection = views.mirror && reflectedView(views.mirror);
+
+    // Take all four snapshots even when the first view moved.
+    const mainStable = sameMain(camera);
+    const mirrorStable = sameMirror(reflection);
+    const nearStable = sameNear(views.near);
+    const midStable = sameMid(views.mid);
+
+    const reuse =
+      mainStable &&
+      mirrorStable &&
+      nearStable &&
+      midStable &&
+      previousEye.equals(eye) &&
+      cache === previousCache &&
+      version !== undefined &&
+      version === cache.version &&
+      loadLights === cache.loadLights;
+
+    if (previous && reuse) {
+      previous.nearChanged = previous.midChanged = false;
+    } else {
+      previousEye.copy(eye);
+      previousCache = cache;
+      version = cache.version;
+      loadLights = cache.loadLights;
+      previous = walk(cache, views, camera, reflection);
+    }
+
+    // Even a reused plan must promote in-flight pages, touch retained
+    // parents and requeue any requests that did not get a slot last frame.
+    for (const [tile, priority] of demand)
+      cache.request(tile, priority, priority >= SECONDARY);
+
+    return previous;
   };
 }
 

@@ -152,7 +152,7 @@ export function createFrameGraph({
     };
   }
 
-  const glow = keep(nightGlow(renderer, output, dark));
+  const glow = nightGlow(renderer, output, dark, keep);
 
   // What's drawn over the clouds (../overClouds.ts), last: in front of
   // them, but with no depth of its own for them to stop at.

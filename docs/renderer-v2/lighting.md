@@ -65,7 +65,9 @@ Meshes and relightable cards evaluate the probe at their respective world normal
 
 [The reference integral](../../src/components/scene/lighting/diffuse.ts) mirrors the scattering table about the solar bearing, counting the two shared edge columns once. It integrates in bearing and sine of elevation, using the table's nonuniform elevations. The direct disk stays out. The clear fraction is normalised to the existing level diffuse scale. Cloud and night fill are uniform. Ground bounce stays at 0.35 of the upward value.
 
-Project the radiance in world space and let Three apply the clamped-cosine factors once. The linear vertical term pins the roof-to-underside difference. A vertical second-order correction fixes the common pole error while retaining the spherical mean. The first-order comparison limits horizontal contrast to keep its darkest direction nonnegative.
+Project the radiance in world space and apply Three's clamped-cosine factors once. The linear vertical term pins the roof-to-underside difference. A vertical second-order correction fixes the common pole error while retaining the spherical mean. The first-order comparison limits horizontal contrast to keep its darkest direction nonnegative.
+
+The scene's [SkyProbe](../../src/components/scene/lighting/skyProbe.ts) packs the three identical colour channels into a scalar polynomial when the sky changes. Without a directional dome, as at night or under complete cloud, the shader needs only the constant and vertical terms. The preview uses Three's standard RGB probe. Compare both against the same nine coefficients when changing the fit.
 
 [The reference tests](../../test/scene/diffuse.test.tsx) sample 1,024 normals over the entire sphere. RMS error is relative to upward diffuse irradiance. The comparison measures the angular fit to this sky model and excludes the direct beam, albedo and display transform.
 
@@ -81,7 +83,7 @@ Keep the existing sky texture for the background, reflections and the bright for
 
 ## Distant terrain
 
-[The South Island ranges](../../src/components/scene/farland/FarLand.tsx) shade their own vertices so they can fade into the sky beyond the tiled terrain. [`skylightAt(normal)`](../../src/components/scene/environment.ts) reads the renderer’s nine probe coefficients and uses Three’s own cosine convolution. The uniform array references the vectors that `applyLighting` updates in place. A level patch still receives `skylight`. The comparison switch `?off=directionalsky` restores the old flat fill here and the hemisphere on nearby meshes.
+[The South Island ranges](../../src/components/scene/farland/FarLand.tsx) shade their own vertices so they can fade into the sky beyond the tiled terrain. [`skylightAt(normal)`](../../src/components/scene/environment.ts) evaluates the same packed probe as nearby meshes. A level patch still receives `skylight`. The comparison switch `?off=directionalsky` restores the old flat fill here and the hemisphere on nearby meshes.
 
 Both direct and diffuse light use the surveyed slope in world axes. Height exaggeration and the camera-dependent curvature of the horizon leave that normal unchanged. The distant ranges lie beyond the local shadow maps, so the direct term uses mean cloud transmission. Only the diffuse term receives the existing night attenuation. Each mesh keeps its own seasonal snowline.
 

@@ -4,7 +4,6 @@ import {
   Color,
   DirectionalLight,
   HemisphereLight,
-  LightProbe,
   type Light,
   Matrix4,
   type Node,
@@ -18,7 +17,6 @@ import {
   If,
   abs,
   float,
-  getShIrradianceAt,
   max,
   mix,
   normalWorld,
@@ -26,9 +24,9 @@ import {
   shadow,
   smoothstep,
   uniform,
-  uniformArray,
   vec4,
 } from "three/tsl";
+import { SkyProbe } from "./lighting/skyProbe";
 import { GROUND_BOUNCE, REFERENCE_SUN } from "./lighting/daylight";
 import { canMultiDraw } from "./multiDraw";
 import { switchedOff } from "./stats";
@@ -292,14 +290,7 @@ export const lightsFor = perRenderer(
             new Color(1, 1, 1),
             new Color().setScalar(GROUND_BOUNCE)
           )
-        : new LightProbe();
-
-    // Self-shaded surfaces can read the same coefficients as LightProbeNode.
-    // applyLighting copies into these nine vectors in place on each sky change.
-    const skyCoefficients =
-      skyDome instanceof LightProbe
-        ? uniformArray(skyDome.sh.coefficients, "vec3")
-        : null;
+        : new SkyProbe();
 
     /** The sun. Created here so its shadow can be shared (see sunShadow). */
     const sunLight = new DirectionalLight();
@@ -458,7 +449,6 @@ export const lightsFor = perRenderer(
     return {
       sunLight,
       skyDome,
-      skyCoefficients,
       nearShadowLight,
       midShadowLight,
       liveShadowLight,
@@ -485,15 +475,11 @@ export const sunlit = rendererNode((renderer) => lightsFor(renderer).sunlit);
  */
 export function skylightAt(normal: Node<"vec3">) {
   return rendererNode((renderer) => {
-    const { skyCoefficients } = lightsFor(renderer);
+    const { skyDome } = lightsFor(renderer);
 
-    if (!skyCoefficients) return bindingsFor(renderer).skylight;
-
-    // SAFETY: Three returns RGB from the vec3 coefficients but declares a
-    // bare Node. All three channels of our sky carry the same irradiance.
-    const rgb = getShIrradianceAt(normal, skyCoefficients) as Node<"vec3">;
-
-    return rgb.x;
+    return skyDome instanceof SkyProbe
+      ? skyDome.irradiance(normal)
+      : bindingsFor(renderer).skylight;
   });
 }
 

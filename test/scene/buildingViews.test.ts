@@ -149,3 +149,57 @@ it("keeps an offscreen caster out of the camera and ignores light-only shadow pa
   expect([...result.near]).toEqual([left]);
   expect(result.demand.has(right)).toBe(false);
 });
+
+it("reuses a stationary plan but renews all page claims, then sees late arrivals", () => {
+  const { plan, views, reader, loaded, right } = setup();
+  const cache = { ...reader, version: 1, ready: vi.fn(reader.ready) };
+  const initial = plan(cache, views);
+  expect(initial.nearChanged).toBe(true);
+  const claims = cache.request.mock.calls.slice();
+  cache.ready.mockClear();
+  cache.request.mockClear();
+  const same = plan(cache, views);
+  expect(cache.ready).not.toHaveBeenCalled();
+  expect(cache.request.mock.calls).toEqual(claims);
+  expect(same.nearChanged || same.midChanged).toBe(false);
+  loaded.add(right);
+  cache.version++;
+  const refined = plan(cache, views);
+  expect(refined.nearChanged && refined.midChanged).toBe(true);
+  expect(refined.mirror.has(right)).toBe(true);
+  loaded.delete(right);
+  cache.version++;
+  expect(plan(cache, views).mirror.has(right)).toBe(false);
+});
+
+it("invalidates stationary coverage on any changed frustum or light policy", () => {
+  const { plan, views, reader } = setup();
+  const cache = { ...reader, version: 0, ready: vi.fn(reader.ready) };
+  plan(cache, views);
+
+  const changed = () => {
+    cache.ready.mockClear();
+    plan(cache, views);
+    expect(cache.ready).toHaveBeenCalled();
+    cache.ready.mockClear();
+    plan(cache, views);
+    expect(cache.ready).not.toHaveBeenCalled();
+  };
+
+  cache.loadLights = true;
+  changed();
+  views.mirror.position.x -= 2;
+  views.mirror.updateMatrixWorld();
+  changed();
+  views.near = views.near.clone();
+  views.near.planes[0].constant++;
+  changed();
+  views.mid.planes[1].constant++;
+  changed();
+  views.camera.zoom = 1.1;
+  views.camera.updateProjectionMatrix();
+  changed();
+  const mainOnly = { ...views, mirror: null, near: null, mid: null };
+  expect(plan(cache, mainOnly).near.size).toBe(0);
+  expect(plan(cache, views).near.size).toBeGreaterThan(0);
+});

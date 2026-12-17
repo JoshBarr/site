@@ -146,7 +146,7 @@ interface Resident extends TileObjects {
  */
 export class BuildingCache {
   readonly group = new Group();
-  /** Bumped whenever a tile finishes loading. */
+  /** Readiness can change on installation, failure or eviction. */
   version = 0;
 
   private index: BuildingIndex;
@@ -465,6 +465,7 @@ export class BuildingCache {
   private fail(tile: BuildingTile, why: string) {
     console.warn(`buildings ${tile.key}: ${why}`);
     this.failed.add(tile.key);
+    this.version++;
   }
 
   /** No longer on its way, whether it worked or not. */
@@ -550,6 +551,7 @@ export class BuildingCache {
       if (this.residentTriangles <= this.maxTriangles) break;
       this.remove(entry);
       this.resident.delete(key);
+      this.version++;
       this.residentTriangles -= entry.triangles;
     }
   }

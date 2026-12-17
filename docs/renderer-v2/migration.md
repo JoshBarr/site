@@ -51,6 +51,8 @@ The [history script](../../scripts/shots/history.mjs) freezes a cloudy overview,
 ```sh
 node scripts/shots/renderers.mjs
 node scripts/shots/renderers.mjs --webgl
+node scripts/shots/glow.mjs
+node scripts/shots/glow.mjs --webgl
 node scripts/shots/lens.mjs
 node scripts/shots/lens.mjs --webgl
 PORT=3000 node scripts/shots/models.mjs
@@ -85,3 +87,72 @@ Open the generated comparison under `.cache/shots/`. Check the number of matched
 | Secondary views and follow         | Check coastlines, low sun, a moving subject, offscreen casters, dropping an atlas request and a cold camera cut.                                 |
 
 For later performance decisions compare the same quality, coverage, viewport, DPR, scale and moving path on the target machine. Record frame-time tails, resource residency, bytes transferred, first usable frame and shader compilation separately. CPU submission and GPU execution can overlap. Preserve the shipped tree paging, traffic and ocean reductions as the baseline. A mostly 60 FPS display can hide both lost headroom and small improvements.
+
+## City at night, 18 December 2026
+
+[The city benchmark](../../scripts/perf/city.mjs) opens the homepage with Scene info visible, a running clock starting at 00:40 NZDT, clear skies and recorded API responses. It waits for the scene to settle, allows three seconds to warm up, then records animation frame intervals, scene scale and a screenshot. A frozen scene alone hid the slowdown.
+
+For local servers on ports 3162 (shipped `9d43959d`) and 3000 (candidate), run the following separately on a quiet machine.
+
+```sh
+OUT=.cache/perf/city-final ROUNDS=2 MS=6000 node scripts/perf/city.mjs 3162 3000
+OUT=.cache/perf/city-moving MOVE=1 MS=6500 node scripts/perf/city.mjs 3162 3000
+OUT=.cache/perf/city-phone PHONE=1 MS=5000 node scripts/perf/city.mjs 3162 3000
+OUT=.cache/perf/city-screen CAM=1750551.89,5425167.96,783.63,1749524.53,5427381.43,150 ROUNDS=2 MS=6000 node scripts/perf/city.mjs 3162 3000:stillao 3000
+OUT=.cache/perf/city-adaptive GOVERNOR=1 MS=8500 node scripts/perf/city.mjs 3000
+```
+
+Chrome WebGPU on Apple M1, local development servers, 1407 × 706 CSS pixels at DPR 2. The scene canvas was 2110 × 1059 with scene scale 1 throughout. The app disables adaptive quality under WebDriver for a fixed comparison. Set `GOVERNOR=1` to exercise the live policy. Still results average two runs with reversed order. Each orbit swept ±7.5° in one run. Late frames are intervals above 21 ms.
+
+| View    | Shipped FPS | Optimised FPS | Shipped late | Optimised late |
+| ------- | ----------: | ------------: | -----------: | -------------: |
+| 1 still |        57.3 |          59.8 |         4.7% |           0.4% |
+| 2 still |        57.8 |          59.3 |         3.9% |           1.1% |
+| 1 orbit |        56.2 |          57.9 |         6.8% |           3.7% |
+| 2 orbit |        53.4 |          55.4 |        12.4% |           8.3% |
+
+In an earlier single run, view 2 fell from 60.0 FPS on `f4c61d12` to 54.6 on `9d43959d`. The comparison lens (`3162:signeddof`) recovered 58.0 FPS. Use paired runs for comparisons because the absolute rates vary. The Mac device utilisation estimate includes other GPU clients.
+
+The third camera from the screenshot averaged 57.4 FPS shipped and 59.8 optimised. Refreshing stationary AO every fourth frame saved about 0.13 ms of estimated device work per frame at this position. A separate pass inspection showed 18 AO updates in 72 still frames and 72 in 72 moving frames.
+
+With adaptive quality explicitly enabled, both linked views held 60 FPS on the candidate. Scene scale and AO strength stayed at 1 for all 511 sampled intervals per view.
+
+Both touch views held 60 FPS on this Mac at a 585 × 1266 canvas. A physical phone still needs testing. In separate frozen captures, over 99.3% of pixels in each night view and 99.2% in the cloudy noon overview were within one 8-bit code value in every RGB channel. Two captures of the shipped first view agreed to that tolerance on 99.4% of pixels.
+
+### Continuous camera motion
+
+Aim for 60 scene frames per second and fewer than 1% of browser frame intervals above 21 ms during movement. Check the blank-page clock first. Chrome energy saver capped even an empty page at 30 Hz in one session. `BENCH_60HZ=1` disables that option in a temporary profile for a controlled run. The display still sets the refresh ceiling.
+
+These runs use the same night, weather, viewport and Scene info panel as above. Move the orbit through ±7.5° three times over 9.9 seconds. With the new [bloom](composition.md#night-bloom), the actual scene counter advanced once per browser animation frame. Scale and AO strength stayed at 1. A second run used one 6.5-second sweep and the live governor.
+
+| Camera | Furthest from start | Three sweeps |     p95 | Live governor | Intervals over 21 ms across both runs |
+| ------ | ------------------: | -----------: | ------: | ------------: | ------------------------------------: |
+| 1      |               318 m |    60.01 FPS | 18.2 ms |     60.01 FPS |                               0 / 986 |
+| 2      |               652 m |    59.99 FPS | 18.1 ms |     60.00 FPS |                               0 / 984 |
+
+The earlier local build with the first optimisation pass also sustained 60 FPS in the paired three-sweep run. At 1512 × 828 CSS pixels, two sweeps over 6.7 seconds at camera 2 went from 57.2 FPS with 19 late frames in 384 to 58.1 FPS with 13 in 390. That larger view remains above budget. The counter and animation clock measure the scene loop and browser callbacks. Neither verifies physical presentation at the panel.
+
+```sh
+BENCH_60HZ=1 MOVE=1 SWEEPS=3 MS=9900 OUT=.cache/perf/motion-triple node scripts/perf/city.mjs 3000:glowpyramid 3000
+BENCH_60HZ=1 GOVERNOR=1 MOVE=1 MS=6500 OUT=.cache/perf/motion-adaptive node scripts/perf/city.mjs 3000
+BENCH_60HZ=1 MOVE=1 CAM=1750420.75,5422605.67,1048.71,1750152.74,5427582.92,150 WIDTH=1512 HEIGHT=828 SWEEPS=2 MS=6700 OUT=.cache/perf/motion-larger node scripts/perf/city.mjs 3000:glowpyramid 3000
+```
+
+### Wellington flyover
+
+Run `PORT=3000 node scripts/perf/flyover.mjs` against a local server. The flight leaves the runway, crosses the CBD, follows the harbour to the Hutt, heads north through Porirua, then returns via Johnsonville, Karori and Lyall Bay. It starts once from a settled view and keeps the same scene across both laps. Each of 24 legs takes 150 submitted frames, with no pauses between them. A missed frame slows the flight so comparisons cover the same camera samples.
+
+The daytime test uses Chrome WebGPU, 1440 × 704 CSS pixels at DPR 2, 50% cloud, dry weather, Scene info open and fixed quality. Its historical cutoff is **over 20 ms** between animation timestamps. Aim for 60 FPS with fewer than 1% late on **each** lap. CPU time runs from the scene's frame marker through the last WebGPU submission. It excludes GPU execution after submission.
+
+The runner writes `frames.json` and `summary.json` in `.cache/perf/flyover`. Give each comparison a separate `OUT` directory. For diagnosis, `LEGS=17,18,19,20 LAPS=1` flies from Khandallah through Karori and Zealandia. Use continuous laps for the performance check since the approach affects which tiles are resident.
+
+On the M1 the [shared terrain horizon](world.md#a-shared-view-query) went from sampling all 1,792 points on each move of six metres to sampling bearings as needed. All 7,200 camera positions matched the archived flight. Scene scale and AO strength stayed at 1 on the new run.
+
+| Horizon      | Lap |   FPS | Over 20 ms | Longest interval | CPU median | CPU p95 |
+| ------------ | --: | ----: | ---------: | ---------------: | ---------: | ------: |
+| All bearings |   1 | 59.88 |          7 |          33.4 ms |     6.0 ms |  8.0 ms |
+| All bearings |   2 | 59.71 |         15 |          66.3 ms |     6.0 ms |  8.7 ms |
+| On demand    |   1 | 60.00 |          0 |          18.7 ms |     5.4 ms |  7.1 ms |
+| On demand    |   2 | 60.00 |          0 |          18.7 ms |     5.4 ms |  7.0 ms |
+
+Occasional stalls vary between runs. Both separate CPU profiling laps had zero late frames. The repeatable gain was time on the main thread. In those profiles the estimated cost of the horizon update and visibility checks together fell from 0.56 to 0.16 ms per frame. Median CPU time through submission fell from 6.1 to 5.5 ms.

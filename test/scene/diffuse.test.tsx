@@ -13,6 +13,7 @@ import {
   PreviewLights,
   previewLighting,
 } from "../../src/components/scene/lighting/PreviewLights";
+import { SkyProbe } from "../../src/components/scene/lighting/skyProbe";
 import { nightFor } from "../../src/components/scene/lighting/snapshot";
 import { ModelBuilder } from "../../src/components/scene/models/builder";
 import { bakePlant } from "../../src/components/scene/vegetation/cards";
@@ -207,5 +208,48 @@ it("defaults to the probe in the preview and keeps just one direct light", async
   } finally {
     await root.unmount();
     vi.unstubAllGlobals();
+  }
+});
+
+it("preserves Three's sky irradiance when packing the nine grey coefficients", () => {
+  const light = new SkyProbe();
+  const low = previewLighting("low");
+
+  for (const sky of [
+    low,
+    { ...low, night: 1 },
+    previewLighting("overcast"),
+    previewLighting("noon"),
+  ]) {
+    const diffuse = diffuseSky(sky);
+    const sh = fitDiffuse(diffuse);
+    light.setSky(diffuse);
+    const { x: lx, y: ly, z: lz, w: base } = light.linear.value;
+    const { x: xx, y: yy, z: zz, w: active } = light.diagonal.value;
+    const { x: xy, y: yz, z: xz } = light.cross.value;
+    expect(active).toBe(Number(!!diffuse.dome));
+
+    for (const normal of [
+      up,
+      down,
+      north,
+      east,
+      new Vector3(-3, 4, 5).normalize(),
+      new Vector3(3, -2, 1).normalize(),
+    ]) {
+      const { x, y, z } = normal;
+
+      const directional =
+        x * lx +
+        z * lz +
+        x * (x * xx + y * xy) +
+        y * (y * yy + z * yz) +
+        z * (z * zz + x * xz);
+
+      expect(base + y * ly + active * directional).toBeCloseTo(
+        read(sh, normal),
+        9
+      );
+    }
   }
 });

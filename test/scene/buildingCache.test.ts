@@ -172,10 +172,12 @@ it("evicts idle intermediate houses before preloaded city tiles or visible detai
   expect(cache.ready(houses)).toBe(true);
   // Sampling the waterfront must leave this idle tile eligible for eviction.
   expect(cache.inspect(houses).objects).toBeDefined();
+  const loadedVersion = cache.version;
   cache.use(detail);
   cache.update(true);
   expect(cache.ready(city)).toBe(true);
   expect(cache.ready(houses)).toBe(false);
+  expect(cache.version).toBeGreaterThan(loadedVersion);
   expect(cache.ready(detail)).toBe(true);
   cache.dispose();
 });

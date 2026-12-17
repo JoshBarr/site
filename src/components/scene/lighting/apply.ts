@@ -1,10 +1,11 @@
-import { LightProbe, type Renderer } from "three/webgpu";
+import type { Renderer } from "three/webgpu";
+import { SkyProbe } from "./skyProbe";
 import { lightsFor } from "../environment";
 import { bindingsFor } from "./bindings";
 import { skyForRenderer } from "../sky/skyModel";
 import { vehicleSkyFor } from "../traffic/vehicleSky";
 import { REFERENCE_SUN } from "./daylight";
-import { diffuseSky, fitDiffuse } from "./diffuse";
+import { diffuseSky } from "./diffuse";
 import type { Lighting } from "./snapshot";
 
 /** Publish one clock and weather sample to Three, TSL and the reflected sky. */
@@ -23,8 +24,8 @@ export function applyLighting(renderer: Renderer, lighting: Lighting) {
 
   // The coefficients already include the calibrated strength. Only the
   // comparison hemisphere needs a multiplier on its unit sky colour.
-  if (skyDome instanceof LightProbe) {
-    skyDome.sh.copy(fitDiffuse(diffuseSky(lighting)));
+  if (skyDome instanceof SkyProbe) {
+    skyDome.setSky(diffuseSky(lighting));
   } else {
     skyDome.intensity = skylight;
   }

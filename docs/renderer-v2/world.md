@@ -30,6 +30,10 @@ Select after the view is final. Express each query with a projection, viewport, 
 | Sea reflection      | Intersection with the reflected frustum and useful detail at mirror resolution           | Existing cheap stand-ins, clipping and overscan                   |
 | Map and interaction | Map scale or an explicit query                                                           | Stable identity, ground contacts, retained metadata for selection |
 
+The main camera shares a [terrain horizon](../../src/components/scene/terrain/horizon.ts) across trees, buildings and traffic. It caches heights along 256 bearings on seven rings. Each distant bounds check samples the centre bearing on the rings in front of it. Only a ridge high enough to block the centre needs a check across the whole padded width. Missing or too coarse a tile leaves that bearing open. A cutaway disables the test.
+
+The samples follow the camera in six-metre steps. Every half-second a stationary camera checks for tile arrivals, then revisits only previously queried samples if the terrain changed. A change to a sampled height invalidates the saved draw lists. This keeps the cost of flying proportional to the bearings actually tested and lets a stationary view reuse its decisions.
+
 Request the union of needed pages. Produce **separate draw sets** for each view. Keep a small bounded queue for decode and upload. Order work by missing coverage, followed subject, expected visible error reduction and predicted cost. Cancel requests no longer useful when cheap. Check the revision on completion, so a late arrival can warm a cache without resurrecting a superseded draw. During a hard cut, show complete coarse coverage first.
 
 Avoid a global per-instance traversal. Candidate cells can hand spans to the existing typed loops. Track changed spans and reuse unchanged results. The child coverage mask and parent retirement must be updated together. A child that has decoded but whose shader is still queued cannot replace its parent.
@@ -123,6 +127,8 @@ These are single recordings per condition. The model holds the camera, frame int
 - Within a pass, coarse pages precede finer ones, then distance breaks ties. Camera demands take precedence over near shadows, the reflection, mid shadows and finally preloading. A page shared by several passes is requested once. The four in-flight slots include decoded tiles waiting for upload. Background work leaves a slot for a new camera request and does not hold up the reveal. A cut reprioritises pending uploads. Late completions can warm the cache without changing a draw list directly.
 - The triangle budget reserves the coarse city through level 5 and the main camera's detail first. Extra views refine a sibling group only when its additional triangles fit. Shared pages count once. As before, active camera coverage can exceed the target and idle detail is evicted first. Desktop has a 4.5 million triangle target and mobile 1.8 million. The shared [arrival queue](../../src/components/scene/arrivals.ts) retains the frame's time and upload limits, including the one-tile minimum.
 - The WebGPU pool writes per-pass commands and the standalone path sets mesh and sprite layers. A change in caster identities requests a refresh from the existing shadow scheduler. Rendering a cached map and deciding which pages to keep available for its next refresh are separate operations.
+
+The planner reuses its selections when the camera position, all four frusta, light demand and cache version match. Page installation, failure and eviction invalidate the result. Even on a hit, renew demand each frame to keep parents resident, retry queued pages and promote loads into the main view.
 
 ### Inspect and reproduce
 

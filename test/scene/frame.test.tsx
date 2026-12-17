@@ -159,6 +159,50 @@ it("sizes and submits once, then retains the producing camera's depth before AO"
   }
 });
 
+it("holds only settled building AO, retaining depth and refreshing on the first moving frame", () => {
+  const enabled = vi.spyOn(ao, "AO", "get").mockReturnValue(true);
+  const graph = createFrameGraph(view());
+  const { camera, renderer } = graph;
+  const weather = { hidden: false, precipitation: 0, drift() {} };
+  const budget = { frame: () => 1, extras: vi.fn(() => true) };
+  const run = createFrameRunner(graph);
+  const frame = () => run(weather, budget, delta, false);
+  const visibility = ao.aoFor(renderer).aoShown;
+
+  const retain = vi.spyOn(depth, "keepLastDepth").mockImplementation(() => {
+    depth.lastDepthFor(renderer).valid.value = 1;
+  });
+
+  const shade = vi.spyOn(ao, "updateAO").mockImplementation(() => {});
+
+  try {
+    visibility.value = 1;
+
+    for (let i = 0; i < 5; i++) frame();
+    expect(retain).toHaveBeenCalledTimes(5);
+    expect(shade).toHaveBeenCalledTimes(2);
+
+    camera.translateX(1);
+    camera.updateMatrixWorld();
+    frame();
+    markCameraCut(camera);
+    frame();
+    expect(shade).toHaveBeenCalledTimes(4);
+
+    budget.extras.mockReturnValue(false);
+    frame();
+    budget.extras.mockReturnValue(true);
+    visibility.value = 0.5;
+    frame();
+    expect(shade).toHaveBeenCalledTimes(6);
+  } finally {
+    enabled.mockRestore();
+    retain.mockRestore();
+    shade.mockRestore();
+    graph.dispose();
+  }
+});
+
 it("rejects incompatible history before drawing while scene scale alone preserves the cloud grid", () => {
   const graph = createFrameGraph({ ...view(), noiseReady: true });
   const { camera, history, volume, scenePass, pipeline, renderer } = graph;

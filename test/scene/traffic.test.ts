@@ -107,6 +107,57 @@ function traffic() {
 }
 
 describe("terrain horizon", () => {
+  it("shares only the queried bearings and retries missing tiles when they arrive", () => {
+    const horizon = new TerrainHorizon(5);
+    const eye = new Vector3(0, 25, 0);
+    let reads = 0;
+
+    const terrain = {
+      version: 0,
+      heightAt(_x: number, _z: number, min = 0) {
+        reads++;
+
+        return this.version === 2 && min === 5 ? 100 : undefined;
+      },
+    };
+
+    horizon.update(eye, terrain, 0);
+    expect(horizon.hides(900, 0, eye.y, 60, 10)).toBe(false);
+    expect(reads).toBe(0);
+    expect(horizon.hides(1200, 0, eye.y, 60, 10)).toBe(false);
+    // Just the central sample on the four rings in front of this box.
+    expect(reads).toBe(4);
+    expect(horizon.hides(1300, -1, eye.y, 60, 10)).toBe(false);
+    const version = horizon.version;
+    horizon.update(eye, terrain, 1);
+    expect(reads).toBe(4);
+    terrain.version++;
+    horizon.update(eye, terrain, 2);
+    expect(reads).toBe(8);
+    expect(horizon.version).toBe(version);
+    terrain.version++;
+    horizon.update(eye, terrain, 3);
+    expect(horizon.version).toBeGreaterThan(version);
+    expect(horizon.hides(1200, 0, eye.y, 60, 10)).toBe(true);
+  });
+
+  it("drops cached cover when the camera crosses the motion allowance", () => {
+    const horizon = new TerrainHorizon(5);
+    const eye = new Vector3(0, 25, 0);
+    const box = new Box3(new Vector3(1200, 0, -10), new Vector3(1220, 60, 10));
+    const terrain = { heightAt: (x: number) => (x <= 120 ? 100 : 0) };
+
+    horizon.update(eye, terrain, 0);
+    expect(horizon.hidesBox(box, eye)).toBe(true);
+    eye.x = 5;
+    horizon.update(eye, terrain, 0.01);
+    expect(horizon.hidesBox(box, eye)).toBe(true);
+    eye.x = 6;
+    expect(horizon.hidesBox(box, eye)).toBe(false);
+    horizon.update(eye, terrain, 0.02);
+    expect(horizon.hidesBox(box, eye)).toBe(false);
+  });
+
   it("checks the entire tile, refreshes settled views and opens cutaways immediately", () => {
     const horizon = new TerrainHorizon(5);
     const eye = new Vector3(100, 10, 100);

@@ -20,7 +20,7 @@ import { sceneShown } from "../visibility";
 import { createStillView } from "../stillView";
 import { scheduleFor } from "../stagger";
 import { keepLastDepth, lastDepthFor } from "../lastDepth";
-import { updateAO } from "../ao";
+import { AO, aoFor, updateAO } from "../ao";
 import type { FrameGraph } from "./graph";
 import { createViewHistory } from "./viewHistory";
 
@@ -34,6 +34,10 @@ const HAZE_HELD = switchedOff("stillhaze") ? 1 : 4;
 
 /** Which of those frames is its turn (see ../stillView.ts). */
 const HAZE_TURN = 1;
+
+// AO shades buildings only. With an unchanged view, allow at most three
+// intervening frames of moving occluders. Leave the sea's depth current.
+const AO_HELD = switchedOff("stillao") ? 1 : 4;
 
 export interface FrameWeather {
   hidden: boolean;
@@ -71,6 +75,7 @@ export function createFrameRunner(
   const schedule = scheduleFor(camera);
   const resting = createSkyRest();
   const backing = new Vector2();
+  const occlusion = AO ? createStillView(camera, AO_HELD, 3) : null;
 
   const haze = {
     view: createStillView(camera, HAZE_HELD, HAZE_TURN),
@@ -206,7 +211,24 @@ export function createFrameRunner(
     // And what the buildings' sky is shut off by, from it, while the frames
     // have time for it.
     if (camera instanceof PerspectiveCamera) {
-      updateAO(renderer, camera, delta, governor.extras());
+      const extras = governor.extras();
+      const { width, height } = scenePass.renderTarget;
+
+      // Keep fading every frame. A seek, a new graph or a different
+      // projection needs fresh occlusion even at the same camera position.
+      if (
+        occlusion &&
+        !change &&
+        extras &&
+        aoFor(renderer).on &&
+        aoFor(renderer).shown === 1 &&
+        lastDepthFor(renderer).valid.value &&
+        occlusion.stands(width, height)
+      )
+        return;
+
+      updateAO(renderer, camera, delta, extras);
+      occlusion?.made(width, height);
     }
   };
 }

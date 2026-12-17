@@ -1,6 +1,18 @@
-import { type Renderer } from "three/webgpu";
+import { type Node, type Renderer, type TextureNode } from "three/webgpu";
+import type { Keep } from "./owned";
 import { perRenderer } from "./rendererResources";
-import { luminance, max, uniform, vec4 } from "three/tsl";
+import {
+  Fn,
+  int,
+  luminance,
+  max,
+  rtt,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from "three/tsl";
 import { switchedOff } from "./stats";
 import { bloom } from "three/addons/tsl/display/BloomNode.js";
 
@@ -38,14 +50,99 @@ export function setNightGlow(renderer: Renderer, night: number) {
   strengthFor(renderer).value = STRENGTH * night;
 }
 
-/**
- * The glow of `color` (the scene pass's linear HDR output), to add to it,
- * at the strength setNightGlow gives. Null by day: no pass at all.
- */
-export function nightGlow(renderer: Renderer, color, night: boolean) {
+// Only the excess over the threshold glows. Evaluate before reducing
+// resolution so an isolated bright window survives the first blur.
+function bright(input: Node<"vec4">, threshold: Node<"float"> | number) {
+  const v = luminance(input.rgb);
+
+  return vec4(input.rgb.mul(max(v.sub(threshold), 0).div(max(v, 1e-4))), 1);
+}
+
+/** Pair adjacent texels into one bilinear read per axis. The destination
+ * centre lies between the two middle source pixels at an exact 2:1 step. */
+function kernel(radius: number, sigma: number) {
+  const gaussian = (x: number) => Math.exp(-0.5 * (x / sigma) ** 2);
+  const taps: { offset: number; weight: number }[] = [];
+  let total = 0;
+
+  for (let i = 0; i < radius; i += 2) {
+    const first = gaussian(i + 0.5);
+    const second = gaussian(i + 1.5);
+    const weight = first + second;
+    const offset = i + 0.5 + second / weight;
+    taps.push({ offset, weight }, { offset: -offset, weight });
+    total += 2 * weight;
+  }
+
+  return taps.map(({ offset, weight }) => ({ offset, weight: weight / total }));
+}
+
+// Three's successive widths are 2, 10/3 and 14/3 texels. Here each
+// filter also downsamples, so its output grid is one step coarser.
+const filters = [kernel(4, 2), kernel(6, 10 / 3), kernel(8, 14 / 3)];
+
+function pyramid(renderer: Renderer, color: Node<"vec4">, keep: Keep) {
+  function layer(name: string, node: Node<"vec4">, resolutionScale: number) {
+    const target = keep(
+      rtt(node, null, null, { resolutionScale, depthBuffer: false })
+    );
+
+    target.name = name;
+
+    return target;
+  }
+
+  function reduce(input: TextureNode, level: number) {
+    const taps = filters[level];
+
+    const blur = Fn(() => {
+      // SAFETY: textureDimensions on a 2D render target returns two
+      // integers. Three types textureSize as a generic Node.
+      const size = input.size(int(0)) as Node<"uvec2">;
+      const texel = vec2(size).reciprocal().toVar();
+      const sum = vec3(0).toVar();
+
+      for (const y of taps) {
+        for (const x of taps) {
+          const at = uv().add(texel.mul(vec2(x.offset, y.offset)));
+          sum.addAssign(input.sample(at).rgb.mul(x.weight * y.weight));
+        }
+      }
+
+      return vec4(sum, 1);
+    });
+
+    return layer(`cityGlow${level}`, blur(), 0.25 / 2 ** level);
+  }
+
+  const highlights = layer("cityHighlights", bright(color, THRESHOLD), 0.5);
+  const inner = reduce(highlights, 0);
+  const middle = reduce(inner, 1);
+  const outer = reduce(middle, 2);
+
+  // Match the reference's level weights and the small attenuation of its
+  // truncated Gaussians. Keep a single lookup in the lens and final pass.
+  const glow = inner.rgb
+    .mul(0.87)
+    .add(middle.rgb.mul(0.725))
+    .add(outer.rgb.mul(0.584));
+
+  return layer("nightGlow", vec4(glow.mul(strengthFor(renderer)), 1), 0.25);
+}
+
+/** Add to linear HDR at the strength setNightGlow gives. No passes by day. */
+export function nightGlow(
+  renderer: Renderer,
+  color,
+  night: boolean,
+  keep: Keep
+) {
   if (!night || switchedOff("bloom")) return null;
 
-  const node = bloom(color, strengthFor(renderer), RADIUS, THRESHOLD);
+  if (!switchedOff("glowpyramid") && !switchedOff("bloomlevels"))
+    return pyramid(renderer, color, keep);
+
+  const node = keep(bloom(color, strengthFor(renderer), RADIUS, THRESHOLD));
 
   if (!switchedOff("bloomlevels")) {
     // SAFETY: BloomNode blurs and sizes its levels up to _nMips
@@ -57,14 +154,7 @@ export function nightGlow(renderer: Renderer, color, night: boolean) {
     for (const tint of node.bloomTintColors.slice(LEVELS)) tint.setScalar(0);
   }
 
-  // Three's high pass lets a light through whole once it's over the
-  // threshold, so every lit window bloomed at full brightness. Only the
-  // excess glows here, coming in gradually.
-  node.highPassFn = ({ input, threshold }) => {
-    const v = luminance(input.rgb);
-
-    return vec4(input.rgb.mul(max(v.sub(threshold), 0).div(max(v, 1e-4))), 1);
-  };
+  node.highPassFn = ({ input, threshold }) => bright(input, threshold);
 
   return node;
 }

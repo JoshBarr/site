@@ -291,20 +291,37 @@ export function lensPasses(
 
   const half = keep(rtt(signed ? input() : color, null, null, discrete));
 
+  // Both signed passes sample a same-size, nearest-filtered texture at
+  // texel centres. A disc inside half a texel can only read its centre.
+  // Use the actual target dimensions for odd-sized buffers and leave a
+  // small margin for UV roundoff near the texel boundary.
+  const texels = max(radius.x.mul(screenSize.x), radius.y.mul(screenSize.y));
+
+  const reachesNeighbour = (amount: Scalar) =>
+    amount.mul(texels).greaterThanEqual(0.499);
+
   const blur = Fn(() => {
     const centre = half.sample(uv());
     const coc = signed ? centre.a : blurOf(depthAt(uv()));
-    const sum = vec4(0).toVar();
+    const mean = centre.rgb.toVar();
 
-    disc(half, radius, abs(coc), everyTap, (tap) => {
-      const w = signed ? sameLayer(coc, tap.a) : float(1);
+    const gather = () => {
+      const sum = vec4(0).toVar();
 
-      sum.addAssign(vec4(tap.rgb, 1).mul(w));
-    });
+      disc(half, radius, abs(coc), everyTap, (tap) => {
+        const w = signed ? sameLayer(coc, tap.a) : float(1);
 
-    const mean = sum.rgb.div(max(sum.a, 0.0001));
+        sum.addAssign(vec4(tap.rgb, 1).mul(w));
+      });
 
-    return vec4(sum.a.greaterThan(0).select(mean, centre.rgb), coc);
+      const average = sum.rgb.div(max(sum.a, 0.0001));
+      mean.assign(sum.a.greaterThan(0).select(average, centre.rgb));
+    };
+
+    if (signed && !everyTap) If(reachesNeighbour(abs(coc)), gather);
+    else gather();
+
+    return vec4(mean, coc);
   });
 
   const blurred = keep(rtt(blur(), null, null, discrete));
@@ -315,19 +332,23 @@ export function lensPasses(
     const brightest = centre.rgb.toVar();
     const amount = abs(centre.a);
 
-    If(amount.greaterThan(everyTap ? -1 : NO_BOKEH), () => {
-      const step = radius.mul(amount).toVar();
+    const spread = amount.greaterThan(everyTap ? -1 : NO_BOKEH);
+    If(
+      signed && !everyTap ? spread.and(reachesNeighbour(amount)) : spread,
+      () => {
+        const step = radius.mul(amount).toVar();
 
-      for (const tap of bokehTaps) {
-        const sample = blurred.sample(at.add(step.mul(tap))).level(float(0));
+        for (const tap of bokehTaps) {
+          const sample = blurred.sample(at.add(step.mul(tap))).level(float(0));
 
-        const light = signed
-          ? mix(centre.rgb, sample.rgb, sameLayer(centre.a, sample.a))
-          : sample.rgb;
+          const light = signed
+            ? mix(centre.rgb, sample.rgb, sameLayer(centre.a, sample.a))
+            : sample.rgb;
 
-        brightest.assign(max(brightest, light));
+          brightest.assign(max(brightest, light));
+        }
       }
-    });
+    );
 
     return signed
       ? foreground(blurred, radius, centre.a, brightest, everyTap)
