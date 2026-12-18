@@ -14,12 +14,14 @@ interface DecodeRequest {
   id: number;
   url: string;
   buffer?: ArrayBuffer;
+  trace?: boolean;
 }
 
 let canvas: OffscreenCanvas | null = null;
 let ctx: OffscreenCanvasRenderingContext2D | null = null;
 
-async function decode({ url, buffer }: DecodeRequest) {
+async function decode({ url, buffer, trace }: DecodeRequest) {
+  const start = trace ? performance.now() : 0;
   const response = await fetch(url);
 
   if (!response.ok) {
@@ -28,7 +30,10 @@ async function decode({ url, buffer }: DecodeRequest) {
 
   // Heights are split across bytes, so the image must arrive untouched:
   // no colour management, no premultiplication.
-  const bitmap = await createImageBitmap(await response.blob(), {
+  const blob = await response.blob();
+  const fetched = trace ? performance.now() : 0;
+
+  const bitmap = await createImageBitmap(blob, {
     colorSpaceConversion: "none",
     premultiplyAlpha: "none",
   });
@@ -71,18 +76,19 @@ async function decode({ url, buffer }: DecodeRequest) {
     roads.fill(255);
   }
 
-  return { heights, ground, roads };
+  const times = trace
+    ? { transfer: fetched - start, decode: performance.now() - fetched }
+    : undefined;
+
+  return { heights, ground, roads, times };
 }
 
 self.onmessage = async (event: MessageEvent<DecodeRequest>) => {
   const { id } = event.data;
 
   try {
-    const { heights, ground, roads } = await decode(event.data);
-    self.postMessage(
-      { id, heights, ground, roads },
-      { transfer: [heights.buffer] }
-    );
+    const result = await decode(event.data);
+    self.postMessage({ id, ...result }, { transfer: [result.heights.buffer] });
   } catch (e) {
     self.postMessage({ id, error: String(e) });
   }

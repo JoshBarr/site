@@ -38,6 +38,44 @@ Request the union of needed pages. Produce **separate draw sets** for each view.
 
 Avoid a global per-instance traversal. Candidate cells can hand spans to the existing typed loops. Track changed spans and reuse unchanged results. The child coverage mask and parent retirement must be updated together. A child that has decoded but whose shader is still queued cannot replace its parent.
 
+## Read and decode admission
+
+The main camera owns [read admission](../../src/components/scene/world/admission.ts). Each selector reports its outstanding tiles and offers only work eligible under its own capacity and fallback rules. At frame priority 0.9, after the mirror and building selections, the camera starts the most urgent reads. A declined foreground request stays in the family's queued count. The next selection considers it again only if still needed. A declined distant city preload returns to its queue. An unused forecast releases its reservation.
+
+After first paint, the existing six terrain slots, four building slots and six tree slots give a combined limit of 16 outstanding tiles. An admitted tile holds its slot until installation or failure. Recounting each frame includes decoded pages still waiting to upload and drops disposed caches. Each terrain or building worker fetches and decodes in one operation. The scheduler preserves those worker pools, the building fallback on the main thread, and the existing first-view concurrency. A standalone preview starts work immediately.
+
+1. Admit ordinary camera work, missing coverage first. Keep a slot for each idle family so a cut can introduce a new request.
+2. Lend spare slots to first tree bands whose packed page is already in memory. A copy from that page can go ahead even when the six regular slots are busy. An unresolved or failed page still needs a regular slot because it may fetch a fallback file.
+3. Admit secondary views, then background preparation. Loans and background work leave a camera slot in each partly occupied family. The local shadow and speculative limits still apply.
+
+Use `?off=admission` for independent starts with the same upload scheduler. The [recorder](../../scripts/perf/streamCapture.mjs) enables [stage timing](../../src/components/scene/world/readTrace.ts) with `?cost&readtrace` during each movement. To reproduce the comparison, run each capture in a fresh browser.
+
+```sh
+PORT=3000 DELAY=80 EXTRA='readtrace&off=admission' OUT=.cache/perf/reads-local node scripts/perf/cameraPaths.mjs --stream
+PORT=3000 DELAY=80 EXTRA=readtrace OUT=.cache/perf/reads-coordinated node scripts/perf/cameraPaths.mjs --stream
+node scripts/perf/reads.mjs .cache/perf/reads-local .cache/perf/reads-coordinated
+```
+
+**Wait** measures consecutive frames requesting the tile at its current urgency before it gets a slot. **Transfer** includes fetching and reading the response. **Decode** starts with the available file and includes bitmap conversion for terrain. **Service** runs from dispatch until the result reaches the main thread, including any worker messages. Tree service covers the page reader, including shared fetches and in-memory slices. **Installation** measures the wait for the upload queue plus the work to place the tile. Total time uses each completed request's own intervals before computing percentiles. The report lists unfinished reads separately.
+
+### Admission measurements on 18 December 2026
+
+Two pairs of Chrome WebGPU captures on M1 at 1,024 × 640, reversing the run order for the second pair. Each follows free flight, orbit, the harbour flight, a walk and cut, and map movement. The test adds 80 ms per tree file after startup. Gestures and page availability can vary. The table shows p95 milliseconds, with the two runs separated by a slash.
+
+| Measurement                                          | Independent starts | Shared admission |
+| ---------------------------------------------------- | -----------------: | ---------------: |
+| Harbour flight, missing coverage to installation     |          816 / 801 |        564 / 631 |
+| Free flight, missing coverage to installation        |          100 / 100 |          98 / 97 |
+| Walk and cut, missing coverage to installation       |            16 / 16 |          15 / 16 |
+| Tree coverage waiting for a slot, all routes         |          701 / 650 |        423 / 517 |
+| Terrain detail to installation, all routes           |          445 / 447 |        460 / 448 |
+| Building detail to installation, all routes          |          205 / 164 |        164 / 163 |
+| Secondary building views to installation, all routes |          199 / 281 |        214 / 428 |
+
+During the harbour flights 81 and 91 cached prefixes used spare slots. Terrain and building coverage had zero frames of admission wait in both pairs. Secondary building requests could wait longer, especially during the second shared run. The terrain and building p95 decode costs for detail stayed below 6 ms and 2 ms respectively. Keep fetch and decode together while the waits before dispatch dominate.
+
+The [Wellington flyover](migration.md#wellington-flyover) at 1,440 × 704 and 2× DPR kept render scale and AO at 1 throughout. The first pair of laps ran at 53.08 and 51.89 FPS. A control lap with `off=admission` ran at 53.20 FPS. A second pair with shared admission ran at 53.31 and 58.49 FPS. After system load dropped, the same build ran at 59.95 and 60.00 FPS with three frames over 20 ms out of 7,200 (0.04%). All three were in Miramar on lap one. The earlier slowdown remains [open](side-quests.md#open). The repeatable gain here is quicker camera coverage when tree transfers are delayed.
+
 ## Shared upload priorities
 
 The [arrival queue](../../src/components/scene/arrivals.ts) compares the current [reason for a request](../../src/components/scene/world/residency.ts) across all three tile families. Each selector keeps its own distance and LOD rules.
@@ -142,7 +180,7 @@ npx jiti scripts/perf/streamReplay.ts .cache/perf/streams .cache/perf/streams-80
 Open `.cache/perf/stream-review/review.html` and choose a capture, route and policy. The [report generator](../../scripts/perf/streamReplay.ts) also writes `results.json`. Each capture runs the five routes in sequence. Every comparison starts from the actual warm state at the start of that route. Speculative state never carries between routes. The delay adds 80 ms to each tree file request after warm-up. It does not impose a bandwidth limit.
 
 - **Recorded** reconstructs the shortfall from actual read starts and installation frames. **Current** reschedules from the same starting cache and camera demand. Check their agreement before interpreting any deltas. The selector records demand at its own frame phase. Predictions use only the camera and any known flight path at the end of that frame.
-- Each replay accounts for retained packed pages, shared downloads, road exclusions, cumulative band sizes, six slots held through installation and whole-tile eviction by last use. The recorder logs when each terrain and building page became ready, its byte and time costs, and its claim on each drain. The simulation supplies these to the same queue alongside simulated tree reads. If a simulated upload moves later, its last recorded claim still applies. The simulation keeps non-tree read timing fixed. Use the [live comparison](#check-the-order-in-motion) to test changes that affect those reads.
+- Each replay accounts for retained packed pages, shared downloads, road exclusions, cumulative band sizes, six regular slots held through installation and whole-tile eviction by last use. The simulation reuses a recorded spare slot only for the same tile with its packed page already available. The recorder logs when each terrain and building page became ready, its byte and time costs, and its claim on each drain. The simulation supplies these to the same queue alongside simulated tree reads. If a simulated upload moves later, its last recorded claim still applies. The simulation keeps non-tree read timing fixed. Use the [live comparison](#check-the-order-in-motion) to test changes that affect those reads.
 - Earlier layer-first captures use their original per-frame totals. A verification run on 18 December matched the browser's tree record shortfall on all 1,583 frames with the shared priorities and all 1,609 frames in the earlier capture.
 - **Adaptive** looks ahead 250 ms in exploration and 750 ms during a known flight. It skips forecasts below 0.15 confidence. After serving current demand it can start one background read at a time, leaving one more slot free. A current request can promote that read. Early installs must fit the tree target at admission, counting pending work. The reserve variant leaves a further 20% free. The fixed horizons apply the same rule to every move.
 - **Fetch only** waits for current demand to install, retaining packed pages and up to 1 MiB of staged fine files. **Cached pages** only brings forward installation from packed pages already in memory. Both use adaptive timing.

@@ -3,10 +3,12 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { exposeForCost } from "./cost";
 import { arrivals, ROOM, TIGHT } from "./arrivals";
 import { watchView } from "./frame/viewHistory";
+import { READ_PRIORITY } from "./frameOrder";
 import { hasFirstViewLoaded } from "./loading";
 import { longFrames, watchLongAnimationFrames } from "./longFrames";
 import { scheduleFor } from "./stagger";
 import { sceneShown } from "./visibility";
+import { admissionFor } from "./world/admission";
 
 /**
  * Ahead of everything else in the frame, the controls too (drei's are at
@@ -26,10 +28,11 @@ const FIRST = -100;
 export function usePacing() {
   const camera = useThree((state) => state.camera);
   const stagger = scheduleFor(camera);
+  const reads = admissionFor(camera);
   const view = useMemo(() => watchView(camera), [camera]);
 
   useEffect(() => {
-    exposeForCost({ refresh: stagger.inspect });
+    exposeForCost({ refresh: stagger.inspect, reads: reads.trace });
     const driven = stagger.drive();
     const drained = arrivals.drain();
     const unwatched = watchLongAnimationFrames();
@@ -38,9 +41,9 @@ export function usePacing() {
       driven();
       drained();
       unwatched();
-      exposeForCost({ refresh: undefined });
+      exposeForCost({ refresh: undefined, reads: undefined });
     };
-  }, [stagger]);
+  }, [stagger, reads]);
 
   useFrame(() => {
     const loading = !hasFirstViewLoaded();
@@ -55,6 +58,7 @@ export function usePacing() {
       sceneShown() && !loading
     );
     stagger.begin();
+    reads.begin(!loading);
 
     if (stagger.going) longFrames.note(`turn ${stagger.going}`);
 
@@ -63,4 +67,6 @@ export function usePacing() {
     view.accept();
     arrivals.settle(loading ? null : cut ? { ...room, cut } : room);
   }, FIRST);
+
+  useFrame(() => reads.dispatch(), READ_PRIORITY);
 }

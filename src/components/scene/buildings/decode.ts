@@ -1,5 +1,6 @@
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { VERTICAL_SCALE } from "../terrain/scale";
+import type { DecodeTimes } from "../world/readTrace";
 import { emitsLight } from "./seed";
 
 // A building tile's file into what the scene draws. Run in a worker
@@ -51,6 +52,7 @@ export interface LightData {
 
 /** A tile's file decoded: either may be missing. */
 export interface Decoded {
+  times?: DecodeTimes;
   buildingCount: number;
   data: BuildingData | null;
   lights: LightData | null;
@@ -224,6 +226,7 @@ export async function decodeTile(
 /** A tile to fetch and decode, asked of the worker. */
 export interface TileRequest {
   id: number;
+  trace?: boolean;
   /** Absolute: a worker has no page to resolve it against. */
   url: string;
   tile: TileFrame;
@@ -235,24 +238,36 @@ export type TileAnswer =
   | { id: number; error: string };
 
 /** Fetches a tile's file and decodes it. */
-export async function fetchTile(url: string, tile: TileFrame) {
+export async function fetchTile(url: string, tile: TileFrame, trace = false) {
+  const start = trace ? performance.now() : 0;
   const response = await fetch(url);
 
   if (!response.ok) throw new Error(`${response.status}`);
 
-  return decodeTile(await response.arrayBuffer(), tile);
+  const buffer = await response.arrayBuffer();
+
+  if (!trace) return decodeTile(buffer, tile);
+  const fetched = performance.now();
+  const result = await decodeTile(buffer, tile);
+  result.times = {
+    transfer: fetched - start,
+    decode: performance.now() - fetched,
+  };
+
+  return result;
 }
 
 /**
  * The worker's whole job: a request to its answer, and the buffers in it to
  * hand over, not copy.
  */
-export async function answer({ id, url, tile }: TileRequest): Promise<{
+export async function answer({ id, url, tile, trace }: TileRequest): Promise<{
   message: TileAnswer;
   transfer: ArrayBuffer[];
 }> {
   try {
-    const { buildingCount, data, lights } = await fetchTile(url, tile);
+    const decoded = await fetchTile(url, tile, trace);
+    const { data, lights } = decoded;
 
     const arrays = [
       data?.position,
@@ -263,7 +278,7 @@ export async function answer({ id, url, tile }: TileRequest): Promise<{
     ];
 
     return {
-      message: { id, buildingCount, data, lights },
+      message: { id, ...decoded },
       transfer: arrays.flatMap((array) =>
         array?.buffer instanceof ArrayBuffer ? [array.buffer] : []
       ),

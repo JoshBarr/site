@@ -8,6 +8,8 @@ import {
 } from "three/webgpu";
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
+import { TERRAIN_WORKERS, unpaced } from "../world/admission";
+import type { DecodeTimes, ReadTrace } from "../world/readTrace";
 import { byDemand, type Claim, Demand, Layer } from "../world/residency";
 import { TileIndex, TileInfo, tileKey } from "./manifest";
 import { clearWharves } from "./wharves";
@@ -90,11 +92,12 @@ export class TileCache {
       heights?: Uint8Array<ArrayBuffer>;
       ground?: Uint8Array;
       roads?: Uint8Array;
+      times?: DecodeTimes;
       error?: string;
     }) => void
   >();
 
-  constructor(index: TileIndex, slots: number, workers = 3) {
+  constructor(index: TileIndex, slots: number, workers = TERRAIN_WORKERS) {
     this.index = index;
     this.slots = slots;
     this.keyBySlot = Array.from({ length: slots }, () => null);
@@ -316,7 +319,9 @@ export class TileCache {
   }
 
   /** Call once per frame after all `use`/`request` calls. */
-  update() {
+  update(reads = unpaced) {
+    reads.occupy(Layer.Terrain, this.inFlight.size);
+
     for (const flight of this.inFlight.values()) {
       if (flight.frame !== this.frame) flight.demand = Demand.Preload;
     }
@@ -328,22 +333,33 @@ export class TileCache {
       return;
     }
 
+    if (reads.trace) {
+      for (const [key, claim] of this.wanted)
+        reads.trace.want(Layer.Terrain, key, claim);
+    }
+
     const queue = [...this.wanted.values()].sort(byDemand);
 
     this.wanted.clear();
 
     // Only start loads there's room for. When every layer is in use, a new
     // tile would be dropped on arrival and requested again: a reload loop.
-    const room = this.evictableSlots() - this.inFlight.size;
-    let started = 0;
+    const room =
+      Math.min(this.maxInFlight, this.evictableSlots()) - this.inFlight.size;
 
-    for (const pending of queue.slice(0, Math.max(0, room))) {
-      if (this.inFlight.size >= this.maxInFlight) break;
-      this.load(pending);
-      started++;
+    this.waiting = queue.length;
+
+    for (let i = 0; i < Math.min(queue.length, room); i++) {
+      const claim = queue[i];
+      reads.offer({
+        layer: Layer.Terrain,
+        claim,
+        start: () => {
+          this.waiting--;
+          this.load(claim, reads.trace);
+        },
+      });
     }
-
-    this.waiting = queue.length - started;
 
     this.frame++;
   }
@@ -383,9 +399,10 @@ export class TileCache {
     this.roads.dispose();
   }
 
-  private load(claim: Pending) {
+  private load(claim: Pending, trace?: ReadTrace) {
     const { tile } = claim;
     const key = tileKey(tile.level, tile.x, tile.y);
+    const sample = trace?.start(Layer.Terrain, key, claim);
     const id = this.nextId++;
 
     const url = new URL(
@@ -399,7 +416,9 @@ export class TileCache {
     };
 
     this.inFlight.set(key, claim);
-    this.callbacks.set(id, ({ heights, ground, roads, error }) => {
+    this.callbacks.set(id, ({ heights, ground, roads, error, times }) => {
+      sample?.ready(times);
+
       if (error || !heights || !ground || !roads) {
         landed();
         console.warn("[terrain]", error);
@@ -419,6 +438,7 @@ export class TileCache {
 
           if (this.disposed) return;
           this.store(key, tile, heights, ground, roads);
+          sample?.installed();
           this.spare.push(heights.buffer);
         },
       });
@@ -427,7 +447,10 @@ export class TileCache {
     const worker = this.workers[this.nextWorker];
     this.nextWorker = (this.nextWorker + 1) % this.workers.length;
     const buffer = this.spare.pop();
-    worker.postMessage({ id, url, buffer }, buffer ? [buffer] : []);
+    worker.postMessage(
+      { id, url, buffer, trace: !!sample },
+      buffer ? [buffer] : []
+    );
   }
 
   private store(

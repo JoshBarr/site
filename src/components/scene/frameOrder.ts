@@ -13,5 +13,8 @@ export const VIEW_PRIORITY = 0.75;
 /** The ocean has published the reflected view. All pass lists can now be built. */
 export const VISIBILITY_PRIORITY = 0.8;
 
+/** All tile families have offered this view's reads, including the mirror. */
+export const READ_PRIORITY = 0.9;
+
 /** Take over drawing from R3F, before the opening reveal at priority 2. */
 export const FRAME_PRIORITY = 1;

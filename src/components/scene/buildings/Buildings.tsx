@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
+import { admissionFor } from "../world/admission";
 import { WorldQuery } from "../world/sources";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Box3, type Camera, Frustum, Vector3 } from "three/webgpu";
@@ -196,6 +197,7 @@ function BuildingTiles({
 }) {
   const camera = useThree((state) => state.camera);
   const schedule = scheduleFor(camera);
+  const reads = admissionFor(camera);
   const world = useContext(WorldQuery);
   const renderer = useRenderer();
   const { midShadowLight, nearShadowLight } = lightsFor(renderer);
@@ -593,7 +595,7 @@ function BuildingTiles({
       }
 
       visible.current = next;
-      cache.update(hasFirstViewLoaded(), !!plan);
+      cache.update(hasFirstViewLoaded(), !!plan, reads);
 
       if (world)
         world.buildings = {

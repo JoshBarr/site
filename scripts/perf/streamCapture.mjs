@@ -121,6 +121,8 @@ function start(delay) {
     )
       throw Error("Lookahead used a reserved slot or passed the current view");
     jobs.push(task);
+
+    if (state.inFlight.size > slots) (frame.borrowed ??= []).push(task.id);
     tasks.set(tile.key, task);
     const before = performance.now();
     const result = await read(tile, band);
@@ -129,6 +131,8 @@ function start(delay) {
 
     return result;
   };
+
+  state.read.cached = read.cached;
 
   // The loader releases its slot synchronously inside the arrival's apply.
   state.inFlight.delete = function (key) {
@@ -212,6 +216,7 @@ function start(delay) {
   };
 
   window.__prediction.reset();
+  window.__cost.reads?.record();
   window.endStream = () => {
     const { samples } = window.__prediction.read();
     state.read = read;
@@ -240,6 +245,7 @@ function start(delay) {
 
     return {
       version: index.manifest.version,
+      reads: window.__cost.reads?.take(),
       byLayer:
         new URLSearchParams(location.search)
           .get("off")

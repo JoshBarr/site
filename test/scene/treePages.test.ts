@@ -45,7 +45,12 @@ it("shares the first two bands across neighbours and preserves original road ind
   });
 
   vi.stubGlobal("fetch", fetch);
-  const [a, b] = await Promise.all([read(tile, 0), read(small, 0)]);
+  const pending = read(tile, 0);
+  expect(read.cached(small)).toBe(false);
+  const [a, b] = await Promise.all([pending, read(small, 0)]);
+  expect(read.cached(tile)).toBe(true);
+  expect(read.cached(small)).toBe(true);
+  expect(read.cached(other)).toBe(false);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(a.bandsLoaded).toBe(2);
   expect(a.start).toBe(0);
@@ -78,6 +83,7 @@ it("reads the individual bands for a missing or truncated page and skips empty f
       bandsLoaded: 1,
     });
     expect((await read(small, 1)).added).toHaveLength(0);
+    expect(read.cached(small)).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(version ? 2 : 1);
   }
 });

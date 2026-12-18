@@ -15,6 +15,8 @@ import {
 } from "three/webgpu";
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
+import { STREAM_SLOTS, unpaced } from "../world/admission";
+import type { ReadTrace } from "../world/readTrace";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { byDemand, type Claim, Demand, Layer } from "../world/residency";
@@ -75,13 +77,18 @@ class TileDecoder {
     }
   }
 
-  decode(url: string, tile: TileFrame): Promise<Decoded> {
-    if (!this.workers.length) return fetchTile(url, tile);
+  decode(url: string, tile: TileFrame, trace: boolean): Promise<Decoded> {
+    if (!this.workers.length) return fetchTile(url, tile, trace);
 
     const href = new URL(url, location.href).href;
 
     return new Promise((resolve, reject) => {
-      const request: TileRequest = { id: this.nextId++, url: href, tile };
+      const request: TileRequest = {
+        id: this.nextId++,
+        url: href,
+        tile,
+        trace,
+      };
 
       this.waiting.set(request.id, { resolve, reject });
       this.workers[this.next].postMessage(request);
@@ -184,7 +191,7 @@ export class BuildingCache {
     lightsMaterial: SpriteNodeMaterial,
     {
       maxTriangles,
-      maxInFlight = 4,
+      maxInFlight = STREAM_SLOTS.buildings,
       preloadLevel = -1,
       setup = () => {},
       pool,
@@ -357,7 +364,10 @@ export class BuildingCache {
   }
 
   /** Starts the most wanted loads and evicts. Call once per frame. */
-  update(preload: boolean, reserveCameraSlot = false) {
+  update(preload: boolean, reserveCameraSlot = false, reads = unpaced) {
+    let offered = this.inFlight.size;
+    reads.occupy(Layer.Buildings, offered);
+
     // A turn must be able to start a visible load while every background
     // request is stalled. A single-slot cache still has to make progress.
     const backgroundLimit = reserveCameraSlot
@@ -369,6 +379,8 @@ export class BuildingCache {
     this.waiting = 0;
 
     for (const item of this.wanted.values()) {
+      reads.trace?.want(Layer.Buildings, item.tile.key, item);
+
       if (item.demand < Demand.Secondary) this.waiting++;
     }
 
@@ -376,22 +388,24 @@ export class BuildingCache {
       const queue = [...this.wanted.values()].sort(byDemand);
 
       for (const item of queue) {
-        if (this.inFlight.size >= this.maxInFlight) break;
+        if (offered >= this.maxInFlight) break;
         const background = item.demand >= Demand.Secondary;
 
-        if (background && this.inFlight.size >= backgroundLimit) break;
-        this.load(item.tile, item);
-
-        if (!background) this.waiting--;
+        if (background && offered >= backgroundLimit) break;
+        offered++;
+        reads.offer({
+          layer: Layer.Buildings,
+          claim: item,
+          start: () => {
+            if (!background) this.waiting--;
+            this.load(item.tile, item, reads.trace);
+          },
+        });
       }
     }
 
     // After the first view, use only spare slots for the distant city.
-    while (
-      preload &&
-      arrivals.canPreload &&
-      this.inFlight.size < backgroundLimit
-    ) {
+    while (preload && arrivals.canPreload && offered < backgroundLimit) {
       const light = this.loadLights && this.lightPreload.at(-1);
 
       const queue =
@@ -399,18 +413,31 @@ export class BuildingCache {
           ? this.lightPreload
           : this.preload;
 
-      const tile = queue.pop();
+      const tile = queue.at(-1);
 
       if (!tile) break;
+
+      // A same-frame offer has yet to enter inFlight. Keep this preload
+      // on the stack until the view has secured its slot.
+      if (this.wanted.has(tile.key) && !this.inFlight.has(tile.key)) break;
+      queue.pop();
 
       if (
         !this.resident.has(tile.key) &&
         !this.failed.has(tile.key) &&
         !this.inFlight.has(tile.key)
       ) {
-        this.load(tile, {
+        const claim = {
           demand: Demand.Preload,
           priority: PRELOAD_PRIORITY + tile.level * 1e6,
+        };
+
+        offered++;
+        reads.offer({
+          layer: Layer.Buildings,
+          claim,
+          start: () => this.load(tile, claim, reads.trace),
+          decline: () => queue.push(tile),
         });
       }
     }
@@ -420,19 +447,26 @@ export class BuildingCache {
     this.frame++;
   }
 
-  private async load(tile: BuildingTile, claim: Claim) {
+  private async load(tile: BuildingTile, claim: Claim, trace?: ReadTrace) {
+    const sample = trace?.start(Layer.Buildings, tile.key, claim);
     this.inFlight.set(tile.key, claim);
 
     try {
       const { minX, minZ, maxX, maxZ } = tile;
 
-      const decoded = await this.decoder.decode(this.index.url(tile), {
-        minX,
-        minZ,
-        maxX,
-        maxZ,
-        encoding: this.index.manifest.encoding,
-      });
+      const decoded = await this.decoder.decode(
+        this.index.url(tile),
+        {
+          minX,
+          minZ,
+          maxX,
+          maxZ,
+          encoding: this.index.manifest.encoding,
+        },
+        !!sample
+      );
+
+      sample?.ready(decoded.times);
 
       // Decoded, and put in the scene on a frame with room for it: on its
       // way until then, so it's neither asked for again nor counted loaded.
@@ -440,7 +474,10 @@ export class BuildingCache {
         rank: Layer.Buildings,
         claim,
         bytes: decoded.data ? PooledBuildings.bytes(decoded.data) : 0,
-        apply: () => this.place(tile, decoded),
+        apply: () => {
+          this.place(tile, decoded);
+          sample?.installed();
+        },
       });
     } catch (e) {
       this.fail(tile, String(e));

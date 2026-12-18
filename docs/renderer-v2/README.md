@@ -38,9 +38,9 @@ clock + observations ──► lighting      │       simulation + controls
 
 ## Next architecture step
 
-[World residency](world.md#shared-upload-priorities) now starts with the budget that terrain, buildings and trees already share. Each request carries its reason through decoding and installation. Missing camera coverage comes first. A camera cut lets the selectors renew their claims before the next upload.
+[World residency](world.md#read-and-decode-admission) now coordinates when terrain, buildings and trees start reading and decoding, as well as [which pages to install](world.md#shared-upload-priorities). Each family still owns its workers, fallback rules, resident data and draw lists.
 
-The next decision is which reads to start when several families compete. Measure time waiting for a worker separately from transfer, decode and upload. Preserve the camera slots, fixed terrain pool, building sibling groups and packed tree bands. Check the [flyover](migration.md#wellington-flyover), free flight and sudden cuts before changing any limits.
+The next question is how much memory a selected view commits across the three families. Account separately for fixed pools, retained pages, temporary decode buffers and work waiting to upload. Preserve the camera slots, terrain fallback, building sibling groups and packed tree bands. Check the [flyover](migration.md#wellington-flyover), free flight and sudden cuts before changing resident limits.
 
 ## First implementation agreement
 

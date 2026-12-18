@@ -31,6 +31,7 @@ import { CardTiles } from "../vsm/trees";
 import { storage } from "three/tsl";
 import { arrivals } from "../arrivals";
 import { Layer } from "../world/residency";
+import { admissionFor, STREAM_SLOTS } from "../world/admission";
 import { focalPixels } from "../landmarks/common";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, casterFrustum } from "../landmarks/nearShadow";
@@ -130,7 +131,7 @@ export const TREES_MOBILE: TreesQuality = {
 // The opening view needs hundreds of small bands. Overlap more round
 // trips while the camera is still, then keep panning responsive.
 const FIRST_VIEW_IN_FLIGHT = 24;
-const STREAMING_IN_FLIGHT = 6;
+const STREAMING_IN_FLIGHT = STREAM_SLOTS.trees;
 
 const options = octOption();
 
@@ -215,6 +216,7 @@ function TreeTiles({
   quality: TreesQuality;
 }) {
   const camera = useThree((state) => state.camera);
+  const reads = admissionFor(camera);
   const renderer = useRenderer();
   const query = useContext(WorldQuery);
   const schedule = scheduleFor(camera);
@@ -491,9 +493,16 @@ function TreeTiles({
     const read = ahead.stream.prepare(future, now);
 
     if (!read) return;
-    ahead.view.accept();
-    last.settled = false;
-    load(read, true);
+    reads.offer({
+      layer: Layer.Trees,
+      claim: read.claim,
+      start: () => {
+        ahead.view.accept();
+        last.settled = false;
+        load(read, true);
+      },
+      decline: () => ahead.stream.finish(read),
+    });
   });
 
   useEffect(() => {
@@ -526,6 +535,7 @@ function TreeTiles({
 
   useFrame((frame) => {
     const { resident, inFlight } = state;
+    reads.occupy(Layer.Trees, inFlight.size);
     camera.getWorldPosition(cameraPosition);
     treeViewer.value.copy(cameraPosition);
     projScreen.multiplyMatrices(
@@ -695,18 +705,38 @@ function TreeTiles({
     const limit = ready ? STREAMING_IN_FLIGHT : FIRST_VIEW_IN_FLIGHT;
 
     state.queued = 0;
+    let offered = inFlight.size;
 
     for (const part of wanted) {
+      reads.trace?.want(Layer.Trees, part.tile.key, part);
       const background = !part.camera;
 
-      // Leave a slot free for a camera cut. Background work never gates
-      // the reveal or progress indicator.
-      if (inFlight.size >= limit - Number(background)) {
-        if (!background) state.queued++;
-        continue;
-      }
+      if (!background) state.queued++;
 
-      load({ tile: part.tile, bands: part.bands, claim: part }, background);
+      // No extra network activity. A packed prefix already in memory can
+      // use spare capacity even when all six regular reads are busy.
+      const cached = offered >= limit;
+
+      if (background && offered >= limit - 1) continue;
+
+      if (
+        cached &&
+        (!reads.canBorrow(offered) ||
+          part.bands ||
+          !state.read.cached(part.tile))
+      )
+        continue;
+
+      offered++;
+      reads.offer({
+        layer: Layer.Trees,
+        claim: part,
+        cached,
+        start: () => {
+          if (!background) state.queued--;
+          load({ tile: part.tile, bands: part.bands, claim: part }, background);
+        },
+      });
     }
 
     // Over budget: drop the tiles unused longest, whole.
@@ -747,6 +777,7 @@ function TreeTiles({
 
   async function load(part: TreeRead, background: boolean) {
     const { tile, bands: band } = part;
+    const sample = reads.trace?.start(Layer.Trees, tile.key, part.claim);
     const { resident, inFlight, failed } = state;
     inFlight.add(tile.key);
 
@@ -813,6 +844,7 @@ function TreeTiles({
 
     try {
       const { added, start, bandsLoaded } = await state.read(tile, band);
+      sample?.ready();
 
       // Fetched, and put in the scene on a frame with room for it: on its
       // way until then (and so not dropped, nor its next band asked for).
@@ -841,6 +873,7 @@ function TreeTiles({
               ),
               bandsLoaded
             );
+            sample?.installed();
           } catch (e) {
             fail(String(e));
           } finally {

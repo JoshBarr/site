@@ -158,6 +158,21 @@ const left = [0, 24, 1],
 const both = [...left, ...right];
 
 describe("replaying the tree stream", () => {
+  it("only borrows a recorded spare slot for an already available packed page", () => {
+    const t = trace(both, both, both);
+    const s = t.stream;
+    s.slots = 1;
+    s.frames[0].borrowed = [1];
+    // With a cold pack the second tile waits for the regular slot.
+    expect(replayStream(index, t).run("current").timeline).toEqual([
+      49, 49, 25,
+    ]);
+    s.packed.push("pages/abc/1_0.bin");
+    expect(replayStream(index, t).run("current").timeline).toEqual([49, 0, 0]);
+    delete s.frames[0].borrowed;
+    expect(replayStream(index, t).run("current").timeline).toEqual([49, 25, 0]);
+  });
+
   it("replays a tree refinement in spare room while terrain is still queued", () => {
     const more = [0, 48, 1];
     const t = trace(more, more, more, more);

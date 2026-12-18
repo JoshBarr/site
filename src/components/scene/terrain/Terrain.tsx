@@ -74,6 +74,7 @@ import {
 import { AO, skySeenAt } from "../ao";
 import { modelled } from "../buildings/modelled";
 import { exposeForCost } from "../cost";
+import { admissionFor } from "../world/admission";
 import {
   createAirfieldMaps,
   disposeAirfieldMaps,
@@ -839,6 +840,7 @@ export function Terrain({
 }) {
   const camera = useThree((state) => state.camera);
   const schedule = scheduleFor(camera);
+  const reads = admissionFor(camera);
 
   const surface = useSurfaceMaps(index);
 
@@ -1058,7 +1060,7 @@ export function Terrain({
 
     if (settled && casterVersion.current === version) {
       caster.keep(cache);
-      cache.update();
+      cache.update(reads);
 
       return;
     }
@@ -1081,7 +1083,7 @@ export function Terrain({
         schedule.invalidate("far");
       }
     });
-    cache.update();
+    cache.update(reads);
   });
 
   return (

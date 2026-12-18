@@ -21,6 +21,8 @@ import { projectedTrees } from "../../src/components/scene/trees/ahead";
 
 interface Room {
   cut?: boolean;
+  /** Confirmed page slices granted spare slots during this selection. */
+  borrowed?: number[];
   installs?: { rank: number; demand: Demand; waited: number }[];
   inversion?: boolean;
   view: number;
@@ -493,7 +495,22 @@ export function replayStream(index: TreeIndex, trace: Recording) {
         wanted.sort((a, b) => a.priority - b.priority);
 
         for (const { id, priority } of wanted) {
-          if (pending.size >= s.slots) break;
+          if (pending.size >= s.slots) {
+            // Hold the other families' admissions fixed, just as for
+            // their decoded arrivals. A different tree policy must still
+            // have the shared page in memory to use this opportunity.
+            if (!room.borrowed) break;
+            const first = tiles[id][0];
+
+            if (
+              !room.borrowed.includes(id) ||
+              resident.has(id) ||
+              !first.packed ||
+              (packed.get(first.path) ?? Infinity) > samples[i].time * 1000
+            )
+              continue;
+          }
+
           load(id, priority, false);
         }
 

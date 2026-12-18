@@ -55,6 +55,7 @@ export function treePages({ manifest, tiles }: TreeIndex) {
 export function treeReader(index: TreeIndex) {
   const { ranges } = treePages(index);
   const loaded = new Map<Page, Promise<ArrayBuffer | null>>();
+  const ready = new Set<Page>();
   const { bands, version } = index.manifest;
 
   async function read(url: string, bytes: number) {
@@ -70,7 +71,7 @@ export function treeReader(index: TreeIndex) {
     return data;
   }
 
-  return async (tile: TreeTile, band: number) => {
+  async function bandData(tile: TreeTile, band: number) {
     const range = band === 0 && ranges.get(tile);
 
     if (range) {
@@ -88,12 +89,15 @@ export function treeReader(index: TreeIndex) {
       const data = await pending;
 
       // clearRoads edits in place. Keep the cached records intact for reloads.
-      if (data)
+      if (data) {
+        ready.add(page);
+
         return {
           added: new Uint16Array(data.slice(start, end)),
           start: 0,
           bandsLoaded: PACKED_BANDS,
         };
+      }
     }
 
     const start = band ? bandEnd(tile.count, bands[band - 1]) : 0;
@@ -106,5 +110,15 @@ export function treeReader(index: TreeIndex) {
       : new Uint16Array(0);
 
     return { added, start, bandsLoaded: band + 1 };
-  };
+  }
+
+  // A pending or failed page may still hit the network for a fallback.
+  // Only completed page slices can borrow an idle read slot.
+  return Object.assign(bandData, {
+    cached(tile: TreeTile) {
+      const range = ranges.get(tile);
+
+      return !!range && ready.has(range.page);
+    },
+  });
 }

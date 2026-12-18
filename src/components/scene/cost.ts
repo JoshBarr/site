@@ -46,6 +46,7 @@ interface CostParts {
   trees?: { full: { value: number } };
   /** Browser-only instrumentation for the offline tree streaming replay. */
   treeStream?: object;
+  reads?: object;
   /** Shadow maps outside the scene's lights (see cost.mjs). */
   vsm?: object;
   liveShadows?: { on: boolean };
