@@ -17,6 +17,7 @@ import {
 } from "../../src/components/scene/buildings/decode";
 import { PooledLights } from "../../src/components/scene/buildings/lights";
 import { PooledBuildings } from "../../src/components/scene/buildings/pool";
+import { TileStorage } from "../../src/components/scene/world/memory";
 
 // Every building tile in shared buffers, drawn as one object a pass: each
 // tile's vertices and indices in their own ranges, and a draw a tile shown.
@@ -175,6 +176,16 @@ describe("pooled buildings", () => {
     const index = on(pool, 0, range.chunk).geometry.index!.array;
     expect(index.slice(range.index, range.index + 3)).toEqual(large.index);
     expect(PooledBuildings.bytes(large)).toBe(70000 * 20 + 3 * 4);
+
+    const before = new TileStorage();
+    pool.measureStorage(before);
+    expect(before.report().pools.indices.payload).toBe(3 * 4 + 3 * 2);
+    expect(before.report().pools.vertices.payload).toBe(70003 * 20);
+    pool.remove(range);
+    const after = new TileStorage();
+    pool.measureStorage(after);
+    expect(after.report().payload).toBe(3 * 20 + 3 * 2);
+    expect(after.report().retained).toBe(before.report().retained);
   });
 
   it("draws a tile in the view, the mirror and each shadow map it's in", () => {
@@ -306,6 +317,13 @@ describe("pooled window lights", () => {
     const side = pool.add(lights(1, 1));
     const front = pool.add(lights(2, 2));
     const [main, mirror] = front.chunk.views;
+    const storage = new TileStorage();
+    pool.measureStorage(storage);
+    expect(storage.report().payload).toBe(3 * 20);
+    expect(storage.report().auxiliary).toBe(
+      main.list.attribute.array.byteLength +
+        mirror.list.attribute.array.byteLength
+    );
 
     pool.begin();
     // Traversal visits the higher range first.

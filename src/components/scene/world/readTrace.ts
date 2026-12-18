@@ -4,6 +4,8 @@ import type { Claim } from "./residency";
 export interface DecodeTimes {
   transfer: number;
   decode: number;
+  /** Input file and temporary typed arrays, excluding the returned payload. */
+  scratch?: number;
 }
 
 interface Sample {

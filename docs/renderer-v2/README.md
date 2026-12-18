@@ -38,9 +38,9 @@ clock + observations ──► lighting      │       simulation + controls
 
 ## Next architecture step
 
-[World residency](world.md#read-and-decode-admission) now coordinates when terrain, buildings and trees start reading and decoding, as well as [which pages to install](world.md#shared-upload-priorities). Each family still owns its workers, fallback rules, resident data and draw lists.
+[World residency](world.md#read-and-decode-admission) coordinates which tiles to read, decode and [install](world.md#shared-upload-priorities). The [memory report](world.md#tile-memory-accounting) shows what the caches retain and how much of each pool holds useful data.
 
-The next question is how much memory a selected view commits across the three families. Account separately for fixed pools, retained pages, temporary decode buffers and work waiting to upload. Preserve the camera slots, terrain fallback, building sibling groups and packed tree bands. Check the [flyover](migration.md#wellington-flyover), free flight and sudden cuts before changing resident limits.
+Next, coordinate residency under memory pressure. Preserve coverage and distinguish bytes released by eviction from space made available inside a pool. Building fragmentation and initial tree pool sizing are separate [side quests](side-quests.md#open).
 
 ## First implementation agreement
 

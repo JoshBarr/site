@@ -1,5 +1,6 @@
 import type { Camera } from "three/webgpu";
 import { switchedOff } from "../stats";
+import { WorldMemory } from "./memory";
 import { ReadTrace } from "./readTrace";
 import { type Claim, Demand, Layer } from "./residency";
 
@@ -51,7 +52,8 @@ export class ReadAdmission {
 
   constructor(
     private readonly enabled = true,
-    readonly trace?: ReadTrace
+    readonly trace?: ReadTrace,
+    readonly memory?: WorldMemory
   ) {}
 
   begin(streaming: boolean) {
@@ -125,7 +127,16 @@ export function admissionFor(camera: Camera) {
         ? new ReadTrace()
         : undefined;
 
-    reads = new ReadAdmission(!browser || !switchedOff("admission"), trace);
+    const memory =
+      params && params.has("cost") && params.has("memory")
+        ? new WorldMemory()
+        : undefined;
+
+    reads = new ReadAdmission(
+      !browser || !switchedOff("admission"),
+      trace,
+      memory
+    );
     admissions.set(camera, reads);
   }
 

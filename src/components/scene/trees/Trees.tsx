@@ -32,6 +32,7 @@ import { storage } from "three/tsl";
 import { arrivals } from "../arrivals";
 import { Layer } from "../world/residency";
 import { admissionFor, STREAM_SLOTS } from "../world/admission";
+import type { TileStorage } from "../world/memory";
 import { focalPixels } from "../landmarks/common";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, casterFrustum } from "../landmarks/nearShadow";
@@ -86,6 +87,7 @@ import { VERTICAL_SCALE } from "../terrain/scale";
 import {
   groundOf,
   clearRoads,
+  TREE_BYTES,
   loadTreeIndex,
   TreeIndex,
   TreeTile,
@@ -358,6 +360,34 @@ function TreeTiles({
       disposed: false,
     }),
     [index]
+  );
+
+  useEffect(
+    () =>
+      reads.memory?.watch(Layer.Trees, (storage) => {
+        storage.tiles = state.resident.size;
+        storage.pages = state.read.pageBytes();
+        let pooled = 0;
+
+        for (const entry of state.resident.values()) {
+          // Pooled records are views of the shared instance buffer. An
+          // unplaced prefix can still be retained for CPU queries.
+          if (entry.start !== undefined) pooled += entry.data.length / 4;
+          else storage.retain(entry.data, false);
+
+          if (entry.patches) storage.retain(entry.patches.order, false);
+
+          for (const mesh of entry.meshes ?? []) {
+            const { tree, treeOrder } = mesh.geometry.attributes;
+            storage.retain(tree.array);
+
+            if (treeOrder) storage.retain(treeOrder.array);
+          }
+        }
+
+        draws.measureStorage?.(storage, pooled);
+      }),
+    [reads, state, draws]
   );
 
   useEffect(() => {
@@ -845,6 +875,7 @@ function TreeTiles({
     try {
       const { added, start, bandsLoaded } = await state.read(tile, band);
       sample?.ready();
+      const release = reads.memory?.hold(Layer.Trees, added.buffer.byteLength);
 
       // Fetched, and put in the scene on a frame with room for it: on its
       // way until then (and so not dropped, nor its next band asked for).
@@ -859,6 +890,8 @@ function TreeTiles({
           ((resident.get(tile.key)?.data.byteLength ?? 0) + added.byteLength) *
           (patches ? 1.5 : 1),
         apply: () => {
+          release?.();
+
           try {
             if (
               ahead &&
@@ -940,6 +973,7 @@ function createTileMesh(
 
 /** How the tiles' trees get to the GPU and are drawn. */
 interface TileDraws {
+  measureStorage?(storage: TileStorage, records: number): void;
   /** In the scene for the whole time. */
   readonly object: Object3D;
   /** Join the new band in entry.data to the previous, just released prefix. */
@@ -1186,6 +1220,22 @@ class PooledTiles implements TileDraws {
     this.object.add(mesh);
 
     return mesh;
+  }
+
+  measureStorage(storage: TileStorage, records: number) {
+    const stride =
+      TREE_BYTES + (this.ranks ? Float32Array.BYTES_PER_ELEMENT : 0);
+
+    storage.pool(
+      "records",
+      this.pool.capacity * SLOT * stride,
+      this.pool.used * SLOT * stride,
+      records * stride
+    );
+    storage.auxiliary +=
+      this.tableArray.byteLength +
+      this.list.attribute.array.byteLength +
+      this.shadowList.attribute.array.byteLength;
   }
 
   /** A bigger buffer, the trees in it so far kept where they were. */

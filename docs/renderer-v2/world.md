@@ -38,6 +38,53 @@ Request the union of needed pages. Produce **separate draw sets** for each view.
 
 Avoid a global per-instance traversal. Candidate cells can hand spans to the existing typed loops. Track changed spans and reuse unchanged results. The child coverage mask and parent retirement must be updated together. A child that has decoded but whose shader is still queued cannot replace its parent.
 
+## Tile memory accounting
+
+Open the scene with `?cost&memory` and call `window.__cost.memory.snapshot()` for byte counts. Each cache reports the arrays it owns, even for tiles outside the current view. Inspecting a cache leaves its selection, eviction order and upload priorities alone. The [camera's recorder](../../src/components/scene/world/memory.ts) walks the caches only on request. The tool measures the three streaming caches. Other scene assets, render targets, object overhead and browser or driver internals are outside its scope.
+
+| Field                       | Interpretation                                                                                                                                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `capacity`                  | Bytes allocated for shared tile data. A terrain layer or building range remains allocated after eviction.                                                                                                                                  |
+| `reserved` and `payload`    | Bytes occupied inside that capacity and the data stored in those ranges. Tree tiles reserve whole 256-record slots. Their difference is padding. Free ranges can be scattered across chunks.                                               |
+| `retained`                  | CPU backing buffers for pools, standalone data, indirect draw lists and the tree slot table, packed tree pages and reusable terrain buffers. Each backing store counts once, including subarrays and shared shadow and mirror data.        |
+| `gpu`                       | Logical size of the corresponding textures, attributes and command buffers if uploaded. GPU allocations can be lazy, padded or shared. Keep this figure separate from CPU storage.                                                         |
+| `decoded` and `peakDecoded` | Actual decoded buffers awaiting installation now and the highest simultaneous total since the last reset. This includes window lights and just the newly arrived tree records. The upload budget can reserve a full prefix for relocation. |
+| `largestScratch`            | Largest temporary input and working arrays for one successful decode. Terrain counts the file and RGBA readback. Buildings count the file and raw vertex and light arrays. This excludes native image, canvas and codec storage.           |
+
+Reusable terrain buffers stay in `spare` during transfer to the worker. When the result arrives its single backing buffer moves to `decoded`, then back to `spare` after installation. A packed tree file enters `pages` only after validation. Individual slices enter the queue independently. On WebGL, standalone arrays can retain more CPU bytes than their visible views upload. Tiny shared primitive shapes, near-tree models and the experimental virtual shadow caches are excluded.
+
+Call `window.__cost.memory.resetPeaks()` to start another interval. Buffers already waiting stay counted. The capture scripts do this after the opening sample, then at each leg or gesture. Each `memory.json` contains byte counts. The report prints MiB. The largest sampled retained size can miss growth between inspections. The queue peak includes arrivals between inspections.
+
+```sh
+EXTRA=memory OUT=.cache/perf/memory-flyover node scripts/perf/flyover.mjs
+PHONE=1 EXTRA=memory OUT=.cache/perf/memory-phone node scripts/perf/flyover.mjs
+DELAY=80 EXTRA=memory OUT=.cache/perf/memory-webgpu node scripts/perf/cameraPaths.mjs --stream
+DELAY=80 EXTRA=memory OUT=.cache/perf/memory-webgl node scripts/perf/cameraPaths.mjs --stream --webgl
+node scripts/perf/memory.mjs .cache/perf/memory-{flyover,phone,webgpu,webgl}
+```
+
+### Memory measurements on 18 December 2026
+
+Two continuous WebGPU laps in Chrome on M1. Desktop used 1,440 × 704 at 2× DPR. The mobile profile used a 390 × 844 touch viewport at 3× DPR on the same computer. Both recorded 7,200 frames at 60 FPS, with no frames over 20 ms and scale and AO at 1. The mobile run tests the scene's quality settings. Device memory pressure and phone frame rates require a real handset.
+
+| Tile storage in MiB                                  | Desktop | Mobile profile |
+| ---------------------------------------------------- | ------: | -------------: |
+| CPU retained at the runway before movement           |  147.99 |          63.09 |
+| CPU retained after lap one                           |  229.34 |         100.51 |
+| CPU retained after lap two                           |  236.74 |         100.51 |
+| Terrain at finish, including reusable buffers        |   83.81 |          32.63 |
+| Buildings at finish, including lights and commands   |  127.04 |          54.59 |
+| Trees at finish, including packed pages and commands |   25.89 |          13.29 |
+| Logical GPU size at finish                           |  233.10 |          97.56 |
+| Peak decoded queue across all three families         |    4.20 |           2.94 |
+| Largest scratch measurement for a single job         |    0.83 |           0.83 |
+
+**Buildings account for the extra allocation on lap two.** A new geometry chunk first appeared in the Karori sample, adding 7 MiB plus draw lists. Across leg boundaries the highest building payload was 96.98 MiB on lap one and 97.03 MiB on lap two. At the finish, 96.54 MiB occupied 125.25 MiB of capacity. Of the 28.71 MiB free, 18.56 was in vertex ranges, 8.29 in index ranges and 1.86 in light ranges. A new tile needs compatible contiguous vertex and index ranges in the same chunk. Inspect the available runs at allocation time before treating that free space as recoverable.
+
+The terrain pool stayed fixed at 81.89 MiB for 256 slots and 30.71 MiB for 96 mobile slots. Six reusable buffers added up to 1.92 MiB. On desktop one of them was awaiting installation at the first lap boundary. The desktop tree pool held 11.52 MiB of records in 12.55 MiB of slots out of 23.84 MiB at the finish. Mobile used 9.03 MiB of 11.92 MiB. Neither run grew the tree pool.
+
+The separate free flight, orbit, harbour flight, walk and cut, and map captures used 1,024 × 640 with 80 ms extra delay on tree files. The final building payload was 97.02 MiB on both backends. WebGPU retained 104.46 MiB for those buildings with pools and commands. WebGL kept 97.02 MiB of standalone arrays. In all ten movement samples, the tree record bytes matched eight times the independent stream recorder's final record count.
+
 ## Read and decode admission
 
 The main camera owns [read admission](../../src/components/scene/world/admission.ts). Each selector reports its outstanding tiles and offers only work eligible under its own capacity and fallback rules. At frame priority 0.9, after the mirror and building selections, the camera starts the most urgent reads. A declined foreground request stays in the family's queued count. The next selection considers it again only if still needed. A declined distant city preload returns to its queue. An unused forecast releases its reservation.

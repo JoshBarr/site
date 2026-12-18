@@ -133,6 +133,7 @@ function start(delay) {
   };
 
   state.read.cached = read.cached;
+  state.read.pageBytes = read.pageBytes;
 
   // The loader releases its slot synchronously inside the arrival's apply.
   state.inFlight.delete = function (key) {

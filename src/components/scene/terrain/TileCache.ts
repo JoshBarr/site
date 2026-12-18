@@ -8,8 +8,13 @@ import {
 } from "three/webgpu";
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
-import { TERRAIN_WORKERS, unpaced } from "../world/admission";
-import type { DecodeTimes, ReadTrace } from "../world/readTrace";
+import {
+  type ReadAdmission,
+  TERRAIN_WORKERS,
+  unpaced,
+} from "../world/admission";
+import type { TileStorage } from "../world/memory";
+import type { DecodeTimes } from "../world/readTrace";
 import { byDemand, type Claim, Demand, Layer } from "../world/residency";
 import { TileIndex, TileInfo, tileKey } from "./manifest";
 import { clearWharves } from "./wharves";
@@ -83,6 +88,7 @@ export class TileCache {
   // One transferable buffer per in-flight tile at most. Keep it with
   // the arrival until all three layers have been copied into the cache.
   private spare: ArrayBuffer[] = [];
+  private recycling = 0;
   private workers: Worker[] = [];
   private nextWorker = 0;
   private nextId = 0;
@@ -356,7 +362,7 @@ export class TileCache {
         claim,
         start: () => {
           this.waiting--;
-          this.load(claim, reads.trace);
+          this.load(claim, reads);
         },
       });
     }
@@ -388,6 +394,27 @@ export class TileCache {
     return this.waiting;
   }
 
+  measureStorage(storage: TileStorage) {
+    storage.tiles = this.slotByKey.size;
+
+    for (const [name, data] of [
+      ["heights", this.heights],
+      ["ground", this.grounds],
+      ["roads", this.roadFields],
+    ] as const) {
+      storage.pool(
+        name,
+        data.byteLength,
+        (data.byteLength / this.slots) * storage.tiles
+      );
+    }
+
+    storage.spare = this.spare.reduce(
+      (sum, buffer) => sum + buffer.byteLength,
+      this.recycling
+    );
+  }
+
   dispose() {
     this.disposed = true;
 
@@ -399,7 +426,7 @@ export class TileCache {
     this.roads.dispose();
   }
 
-  private load(claim: Pending, trace?: ReadTrace) {
+  private load(claim: Pending, { trace, memory }: ReadAdmission) {
     const { tile } = claim;
     const key = tileKey(tile.level, tile.x, tile.y);
     const sample = trace?.start(Layer.Terrain, key, claim);
@@ -415,8 +442,13 @@ export class TileCache {
       countLoaded();
     };
 
+    const buffer = this.spare.pop();
+    // Transfer detaches the buffer here, but it is still held by the worker.
+    const reused = buffer?.byteLength ?? 0;
+    this.recycling += reused;
     this.inFlight.set(key, claim);
     this.callbacks.set(id, ({ heights, ground, roads, error, times }) => {
+      this.recycling -= reused;
       sample?.ready(times);
 
       if (error || !heights || !ground || !roads) {
@@ -429,11 +461,18 @@ export class TileCache {
 
       // Decoded, and sent to the GPU on a frame with room for it: on its
       // way until then, so the selection waits on it as it did.
+      const release = memory?.hold(
+        Layer.Terrain,
+        heights.buffer.byteLength,
+        times?.scratch
+      );
+
       arrivals.arrived({
         rank: Layer.Terrain,
         claim,
         bytes: heights.length + ground.length + roads.length,
         apply: () => {
+          release?.();
           landed();
 
           if (this.disposed) return;
@@ -446,9 +485,8 @@ export class TileCache {
 
     const worker = this.workers[this.nextWorker];
     this.nextWorker = (this.nextWorker + 1) % this.workers.length;
-    const buffer = this.spare.pop();
     worker.postMessage(
-      { id, url, buffer, trace: !!sample },
+      { id, url, buffer, trace: !!sample || !!memory },
       buffer ? [buffer] : []
     );
   }

@@ -10,6 +10,7 @@ import {
 } from "react";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { admissionFor } from "../world/admission";
+import { Layer } from "../world/residency";
 import { WorldQuery } from "../world/sources";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Box3, type Camera, Frustum, Vector3 } from "three/webgpu";
@@ -245,6 +246,14 @@ function BuildingTiles({
 
     return { cache, material, lightsMaterial, pool, lightPool };
   }, [index, quality, renderer]);
+
+  useEffect(
+    () =>
+      reads.memory?.watch(Layer.Buildings, (storage) =>
+        cache.measureStorage(storage)
+      ),
+    [reads, cache]
+  );
 
   useEffect(
     () =>

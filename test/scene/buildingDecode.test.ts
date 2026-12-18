@@ -132,11 +132,16 @@ describe("a building tile decoded", () => {
       id: 7,
       url: "https://tiles.test/7/tile.bin",
       tile: frame,
+      trace: true,
     });
 
     if ("error" in message) throw new Error(message.error);
 
     expect(message.id).toBe(7);
+    const header = new Uint32Array(file, 0, 8);
+    expect(message.times?.scratch).toBe(
+      file.byteLength + header[1] * 12 + header[6] * 16
+    );
     expect(message.data).not.toBeNull();
     expect(message.buildingCount).toBeGreaterThan(0);
     expect(message.buildingCount).toBeLessThan(

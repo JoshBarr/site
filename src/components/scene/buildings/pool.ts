@@ -12,6 +12,7 @@ import {
 } from "../environment";
 import { sendRange } from "../upload";
 import { longFrames } from "../longFrames";
+import type { TileStorage } from "../world/memory";
 import { DrawList, POOLED_ORDER, pooledBounds, RangePool } from "../multiDraw";
 import { type BuildingData, EXTRA_SIZE } from "./decode";
 
@@ -268,6 +269,32 @@ export class PooledBuildings {
 
   shadowBuffers(range: PoolRange) {
     return this.chunks[range.chunk];
+  }
+
+  measureStorage(storage: TileStorage) {
+    for (const {
+      vertices,
+      indices,
+      positions,
+      extras,
+      indexArray,
+      views,
+    } of this.chunks) {
+      const bytes = positions.byteLength + extras.byteLength;
+      storage.pool(
+        "vertices",
+        bytes,
+        vertices.used * (bytes / vertices.capacity)
+      );
+      storage.pool(
+        "indices",
+        indexArray.byteLength,
+        indices.used * indexArray.BYTES_PER_ELEMENT
+      );
+
+      for (const { list } of views)
+        storage.auxiliary += list.attribute.array.byteLength;
+    }
   }
 
   /** Each range has a unique first index within its chunk. */

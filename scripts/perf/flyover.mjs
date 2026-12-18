@@ -1,6 +1,8 @@
 // PORT=3000 node scripts/perf/flyover.mjs
 // One fresh browser, two continuous laps. LEGS=0,1,2 LAPS=1 for a local
 // check. Keep FRAMES=150 for comparisons, as it determines flight speed.
+// EXTRA=memory records tile storage at each leg. PHONE=1 runs the mobile
+// quality settings in a touch viewport on the same desktop GPU.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
@@ -55,7 +57,7 @@ assert.ok(legs.every((i) => Number.isInteger(i) && route[i]));
 assert.ok([laps, frames].every((n) => Number.isInteger(n) && n > 0));
 
 async function fly({ route, legs, laps, frames, east, north, late }) {
-  const { controls, renderer, scenePass, ao } = window.__cost;
+  const { controls, renderer, scenePass, ao, memory } = window.__cost;
   const log = window.__longFrames;
   const queue = renderer.backend.device.queue;
   const { submit } = queue;
@@ -63,6 +65,13 @@ async function fly({ route, legs, laps, frames, east, north, late }) {
   const tick = () => new Promise(requestAnimationFrame);
   const lerp = (a, b, t) => a + (b - a) * t;
   const data = [];
+  const storage = [];
+
+  const sample = (lap, name) => {
+    storage.push({ lap, name, ...memory.snapshot() });
+    memory.resetPeaks();
+  };
+
   let start, end;
 
   log.frame = (...args) => {
@@ -77,6 +86,7 @@ async function fly({ route, legs, laps, frames, east, north, late }) {
   };
 
   try {
+    if (memory) sample(0, "start");
     let previous = await tick();
     let callback = performance.now();
 
@@ -143,10 +153,12 @@ async function fly({ route, legs, laps, frames, east, north, late }) {
 
         const fps = ((1000 * frames) / (previous - from)).toFixed(2);
         console.log("leg", lap, p[0], fps, "fps,", missed, "late");
+
+        if (memory) sample(lap, p[0]);
       }
     }
 
-    return data;
+    return { rows: data, storage };
   } finally {
     log.frame = frame;
     queue.submit = submit;
@@ -193,8 +205,18 @@ const browser = await chromium.launch({
 });
 
 try {
-  const viewport = { width: 1440, height: 704 };
-  const page = await browser.newPage({ viewport, deviceScaleFactor: 2 });
+  const phone = process.env.PHONE === "1";
+
+  const viewport = phone
+    ? { width: 390, height: 844 }
+    : { width: 1440, height: 704 };
+
+  const page = await browser.newPage(
+    phone
+      ? { viewport, hasTouch: true, isMobile: true, deviceScaleFactor: 3 }
+      : { viewport, deviceScaleFactor: 2 }
+  );
+
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
@@ -230,8 +252,12 @@ try {
   if (INFO === "1")
     await page.getByRole("button", { name: "Scene info", exact: true }).click();
   await page.waitForTimeout(3500);
+  assert.equal(
+    await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+    phone
+  );
 
-  const rows = await page.evaluate(fly, {
+  const { rows, storage } = await page.evaluate(fly, {
     route,
     legs,
     laps,
@@ -242,6 +268,12 @@ try {
   });
 
   await writeFile(OUT + "/frames.json", JSON.stringify(rows));
+
+  if (new URL(url).searchParams.has("memory")) {
+    assert.equal(storage.length, legs.length * laps + 1);
+    await writeFile(OUT + "/memory.json", JSON.stringify(storage, null, 2));
+  }
+
   assert.deepEqual(errors.slice(0, 3), []);
   assert.equal(rows.length, legs.length * laps * frames);
 
@@ -257,6 +289,7 @@ try {
   const report = {
     url,
     viewport,
+    phone,
     info: INFO === "1",
     framesPerLeg: frames,
     lateAboveMs: late,

@@ -26,6 +26,7 @@ import { REFLECTION_LAYER } from "../environment";
 import { hazeTransmittance } from "../haze";
 import { devicePixelAngle, pixelAngle } from "../landmarks/common";
 import { InstanceRuns, RangePool } from "../multiDraw";
+import type { TileStorage } from "../world/memory";
 import { sendRange } from "../upload";
 import { switchedOff } from "../stats";
 import type { LightData, TileFrame } from "./decode";
@@ -244,6 +245,18 @@ export class PooledLights {
 
         if (sprite.visible) chunk.sent = true;
       }
+    }
+  }
+
+  measureStorage(storage: TileStorage) {
+    for (const { slots, buffer, views } of this.chunks) {
+      const bytes =
+        buffer.position.array.byteLength + buffer.info.array.byteLength;
+
+      storage.pool("lights", bytes, slots.used * (bytes / slots.capacity));
+
+      for (const { list } of views)
+        storage.auxiliary += list.attribute.array.byteLength;
     }
   }
 

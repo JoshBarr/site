@@ -47,6 +47,22 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
     { timeout: 90000 }
   );
 
+  const storage = [];
+
+  const sample = async (name) => {
+    if (!new URLSearchParams(process.env.EXTRA).has("memory")) return;
+
+    const row = await page.evaluate(() => {
+      const { memory } = window.__cost;
+      const snapshot = memory.snapshot();
+      memory.resetPeaks();
+
+      return snapshot;
+    });
+
+    storage.push({ name, ...row });
+  };
+
   const reset = () =>
     capture
       ? capture.begin()
@@ -73,6 +89,7 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
     });
 
     const { samples } = trace;
+    await sample(name);
 
     if (streaming) assert.equal(trace.stream.ahead, ahead);
     assert.ok(samples.length > 10);
@@ -101,6 +118,7 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
   };
 
   await wait(800);
+  await sample("start");
   await reset();
   await page.keyboard.down("w");
   await wait(2800);
@@ -175,4 +193,7 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
   await wait(1600);
   const map = await record("map");
   assert.ok(map.some(({ eye }) => Math.abs(eye[0] - map[0].eye[0]) > 50));
+
+  if (storage.length)
+    await writeFile(dir + "/memory.json", JSON.stringify(storage, null, 2));
 });

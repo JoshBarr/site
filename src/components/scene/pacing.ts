@@ -32,7 +32,11 @@ export function usePacing() {
   const view = useMemo(() => watchView(camera), [camera]);
 
   useEffect(() => {
-    exposeForCost({ refresh: stagger.inspect, reads: reads.trace });
+    exposeForCost({
+      refresh: stagger.inspect,
+      reads: reads.trace,
+      memory: reads.memory,
+    });
     const driven = stagger.drive();
     const drained = arrivals.drain();
     const unwatched = watchLongAnimationFrames();
@@ -41,7 +45,11 @@ export function usePacing() {
       driven();
       drained();
       unwatched();
-      exposeForCost({ refresh: undefined, reads: undefined });
+      exposeForCost({
+        refresh: undefined,
+        reads: undefined,
+        memory: undefined,
+      });
     };
   }, [stagger, reads]);
 

@@ -1,4 +1,5 @@
 import type { RefreshSchedule } from "./stagger";
+import type { WorldMemory } from "./world/memory";
 
 // What the cost table (scripts/perf/cost.mjs) needs from the page to switch
 // parts of the frame off one at a time: the renderer, the scene and the
@@ -47,6 +48,7 @@ interface CostParts {
   /** Browser-only instrumentation for the offline tree streaming replay. */
   treeStream?: object;
   reads?: object;
+  memory?: WorldMemory;
   /** Shadow maps outside the scene's lights (see cost.mjs). */
   vsm?: object;
   liveShadows?: { on: boolean };

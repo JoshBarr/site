@@ -249,9 +249,16 @@ export async function fetchTile(url: string, tile: TileFrame, trace = false) {
   if (!trace) return decodeTile(buffer, tile);
   const fetched = performance.now();
   const result = await decodeTile(buffer, tile);
+  // Raw quantised inputs are temporary. The decoded indices, attributes
+  // and filtered lights leave the worker and belong to the arrival.
+  const [, vertices, indices, , , , lights] = new Uint32Array(buffer, 0, 8);
   result.times = {
     transfer: fetched - start,
     decode: performance.now() - fetched,
+    scratch:
+      buffer.byteLength +
+      (indices ? vertices * VERTEX_BYTES : 0) +
+      lights * LIGHT_BYTES,
   };
 
   return result;

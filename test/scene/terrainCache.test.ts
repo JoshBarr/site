@@ -1,7 +1,9 @@
 import { Box3, PerspectiveCamera, Vector3 } from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
 import { arrivals } from "../../src/components/scene/arrivals";
-import { Demand } from "../../src/components/scene/world/residency";
+import { Demand, Layer } from "../../src/components/scene/world/residency";
+import { ReadAdmission } from "../../src/components/scene/world/admission";
+import { WorldMemory } from "../../src/components/scene/world/memory";
 import { TileIndex } from "../../src/components/scene/terrain/manifest";
 import {
   cutRoadbed,
@@ -69,6 +71,9 @@ it("returns a terrain buffer to the worker only after copying all three layers",
   vi.stubGlobal("Worker", Worker);
   vi.stubGlobal("location", new URL("http://localhost/"));
   const cache = new TileCache(index, 4, 1);
+  const memory = new WorldMemory();
+  const reads = new ReadAdmission(true, undefined, memory);
+  memory.watch(Layer.Terrain, (storage) => cache.measureStorage(storage));
   const stop = arrivals.drain();
 
   try {
@@ -76,7 +81,13 @@ it("returns a terrain buffer to the worker only after copying all three layers",
 
     cache.request(a, 0);
     cache.request(b, 1);
-    cache.update();
+    cache.update(reads);
+    expect(memory.snapshot().terrain).toMatchObject({
+      capacity: 180,
+      reserved: 0,
+      decoded: 90,
+      spare: 0,
+    });
 
     expect(received).toEqual([undefined, undefined]);
     expect(cache.loading).toBe(2);
@@ -85,13 +96,28 @@ it("returns a terrain buffer to the worker only after copying all three layers",
     cache.request(a, 1e9, Demand.Secondary);
     cache.update();
     arrivals.settle({ ms: 100, bytes: 45 });
+    expect(memory.snapshot().terrain).toMatchObject({
+      capacity: 180,
+      reserved: 45,
+      decoded: 45,
+      spare: 45,
+    });
     expect(cache.loading).toBe(1);
     expect(cache.heightAt(-12, -12, 2)).toBeDefined();
     expect(cache.heightAt(-12, -12, 3)).toBeUndefined();
     cache.request(c, 2);
-    cache.update();
+    cache.update(reads);
     expect(received[2]).toBe(45);
     arrivals.settle(null);
+    expect(memory.snapshot().terrain).toMatchObject({
+      capacity: 180,
+      reserved: 135,
+      decoded: 0,
+      peakDecoded: 90,
+      spare: 90,
+      retained: 270,
+      gpu: 180,
+    });
 
     // All three baked heights survive the shared buffer's reuse.
     const bytes = cache.texture.image.data!;

@@ -15,8 +15,8 @@ import {
 } from "three/webgpu";
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
-import { STREAM_SLOTS, unpaced } from "../world/admission";
-import type { ReadTrace } from "../world/readTrace";
+import { type ReadAdmission, STREAM_SLOTS, unpaced } from "../world/admission";
+import type { TileStorage } from "../world/memory";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { byDemand, type Claim, Demand, Layer } from "../world/residency";
@@ -398,7 +398,7 @@ export class BuildingCache {
           claim: item,
           start: () => {
             if (!background) this.waiting--;
-            this.load(item.tile, item, reads.trace);
+            this.load(item.tile, item, reads);
           },
         });
       }
@@ -436,7 +436,7 @@ export class BuildingCache {
         reads.offer({
           layer: Layer.Buildings,
           claim,
-          start: () => this.load(tile, claim, reads.trace),
+          start: () => this.load(tile, claim, reads),
           decline: () => queue.push(tile),
         });
       }
@@ -447,7 +447,11 @@ export class BuildingCache {
     this.frame++;
   }
 
-  private async load(tile: BuildingTile, claim: Claim, trace?: ReadTrace) {
+  private async load(
+    tile: BuildingTile,
+    claim: Claim,
+    { trace, memory }: ReadAdmission
+  ) {
     const sample = trace?.start(Layer.Buildings, tile.key, claim);
     this.inFlight.set(tile.key, claim);
 
@@ -463,18 +467,29 @@ export class BuildingCache {
           maxZ,
           encoding: this.index.manifest.encoding,
         },
-        !!sample
+        !!sample || !!memory
       );
 
       sample?.ready(decoded.times);
 
       // Decoded, and put in the scene on a frame with room for it: on its
       // way until then, so it's neither asked for again nor counted loaded.
+      const bytes = decoded.data ? PooledBuildings.bytes(decoded.data) : 0;
+      const lights = decoded.lights;
+
+      const release = memory?.hold(
+        Layer.Buildings,
+        bytes +
+          (lights ? lights.position.byteLength + lights.info.byteLength : 0),
+        decoded.times?.scratch
+      );
+
       arrivals.arrived({
         rank: Layer.Buildings,
         claim,
-        bytes: decoded.data ? PooledBuildings.bytes(decoded.data) : 0,
+        bytes,
         apply: () => {
+          release?.();
           this.place(tile, decoded);
           sample?.installed();
         },
@@ -576,6 +591,25 @@ export class BuildingCache {
       this.resident.delete(key);
       this.version++;
       this.residentTriangles -= entry.triangles;
+    }
+  }
+
+  measureStorage(storage: TileStorage) {
+    storage.tiles = this.resident.size;
+    this.pool?.measureStorage(storage);
+    this.lightPool?.measureStorage(storage);
+
+    for (const { mesh, lights } of this.resident.values()) {
+      if (mesh) {
+        storage.retain(mesh.geometry.attributes.position.array);
+        storage.retain(mesh.geometry.attributes.extra.array);
+        storage.retain(mesh.geometry.index!.array);
+      }
+
+      if (lights) {
+        storage.retain(lights.geometry.attributes.light.array);
+        storage.retain(lights.geometry.attributes.lightInfo.array);
+      }
     }
   }
 

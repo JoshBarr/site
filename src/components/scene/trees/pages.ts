@@ -115,6 +115,13 @@ export function treeReader(index: TreeIndex) {
   // A pending or failed page may still hit the network for a fallback.
   // Only completed page slices can borrow an idle read slot.
   return Object.assign(bandData, {
+    pageBytes() {
+      let bytes = 0;
+
+      for (const page of ready) bytes += page.bytes;
+
+      return bytes;
+    },
     cached(tile: TreeTile) {
       const range = ranges.get(tile);
 

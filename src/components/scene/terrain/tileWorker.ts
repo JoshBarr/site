@@ -77,7 +77,11 @@ async function decode({ url, buffer, trace }: DecodeRequest) {
   }
 
   const times = trace
-    ? { transfer: fetched - start, decode: performance.now() - fetched }
+    ? {
+        transfer: fetched - start,
+        decode: performance.now() - fetched,
+        scratch: blob.size + rgba.byteLength,
+      }
     : undefined;
 
   return { heights, ground, roads, times };

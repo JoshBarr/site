@@ -75,6 +75,7 @@ import { AO, skySeenAt } from "../ao";
 import { modelled } from "../buildings/modelled";
 import { exposeForCost } from "../cost";
 import { admissionFor } from "../world/admission";
+import { Layer } from "../world/residency";
 import {
   createAirfieldMaps,
   disposeAirfieldMaps,
@@ -944,6 +945,14 @@ export function Terrain({
 
   const { cache, main, airport, portals, airportPortals, reflection, caster } =
     batches;
+
+  useEffect(
+    () =>
+      reads.memory?.watch(Layer.Terrain, (storage) =>
+        cache.measureStorage(storage)
+      ),
+    [reads, cache]
+  );
 
   useEffect(() => {
     onHeightQuery?.((x, z) => {
