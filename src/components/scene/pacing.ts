@@ -25,7 +25,7 @@ const FIRST = -100;
  * stutter. With ?longframes, logs the frames that ran long and what was in
  * them (./longFrames.ts).
  */
-export function usePacing() {
+export function usePacing(mobile: boolean) {
   const camera = useThree((state) => state.camera);
   const stagger = scheduleFor(camera);
   const reads = admissionFor(camera);
@@ -35,7 +35,7 @@ export function usePacing() {
     exposeForCost({
       refresh: stagger.inspect,
       reads: reads.trace,
-      memory: reads.memory,
+      memory: reads.memory?.diagnostics ? reads.memory : undefined,
     });
     const driven = stagger.drive();
     const drained = arrivals.drain();
@@ -74,7 +74,11 @@ export function usePacing() {
     const cut = view.change() === "cut";
     view.accept();
     arrivals.settle(loading ? null : cut ? { ...room, cut } : room);
+    reads.memory?.begin(!loading, mobile);
   }, FIRST);
 
-  useFrame(() => reads.dispatch(), READ_PRIORITY);
+  useFrame(() => {
+    reads.dispatch();
+    reads.memory?.budget?.trim();
+  }, READ_PRIORITY);
 }

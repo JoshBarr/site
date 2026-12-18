@@ -948,8 +948,10 @@ export function Terrain({
 
   useEffect(
     () =>
-      reads.memory?.watch(Layer.Terrain, (storage) =>
-        cache.measureStorage(storage)
+      reads.memory?.watch(
+        Layer.Terrain,
+        (storage) => cache.measureStorage(storage),
+        cache
       ),
     [reads, cache]
   );

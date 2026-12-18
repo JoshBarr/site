@@ -137,6 +137,7 @@ export interface TileObjects {
 }
 
 interface Resident extends TileObjects {
+  standalone: number;
   installed: number;
   level: number;
   triangles: number;
@@ -163,6 +164,7 @@ export class BuildingCache {
 
   private resident = new Map<string, Resident>();
   private residentTriangles = 0;
+  private standalone = 0;
   private wanted = new Map<string, Claim & { tile: BuildingTile }>();
   private readonly preload: BuildingTile[] = [];
   private readonly lightPreload: BuildingTile[] = [];
@@ -405,7 +407,12 @@ export class BuildingCache {
     }
 
     // After the first view, use only spare slots for the distant city.
-    while (preload && arrivals.canPreload && offered < backgroundLimit) {
+    while (
+      preload &&
+      reads.canPreload &&
+      arrivals.canPreload &&
+      offered < backgroundLimit
+    ) {
       const light = this.loadLights && this.lightPreload.at(-1);
 
       const queue =
@@ -467,7 +474,7 @@ export class BuildingCache {
           maxZ,
           encoding: this.index.manifest.encoding,
         },
-        !!sample || !!memory
+        !!sample || !!memory?.diagnostics
       );
 
       sample?.ready(decoded.times);
@@ -554,7 +561,13 @@ export class BuildingCache {
         }
       }
 
+      const standalone =
+        (mesh && buildings ? PooledBuildings.bytes(buildings) : 0) +
+        (lights && data ? data.position.byteLength + data.info.byteLength : 0);
+
+      this.standalone += standalone;
       this.resident.set(tile.key, {
+        standalone,
         installed: this.frame,
         buildingCount,
         object,
@@ -575,23 +588,56 @@ export class BuildingCache {
     }
   }
 
-  private evict() {
-    if (this.residentTriangles <= this.maxTriangles) return;
+  get retainedBytes() {
+    return (
+      this.standalone +
+      (this.pool?.retainedBytes ?? 0) +
+      (this.lightPool?.retainedBytes ?? 0)
+    );
+  }
+
+  /** After update advanced the frame. Never trade a pooled-only range,
+   * a parent, or a requested sibling for imaginary byte savings. */
+  trim(bytes: number, count: number) {
+    if (!this.standalone) return 0;
+
+    return this.evict(bytes, count);
+  }
+
+  private evict(bytes = 0, count = Infinity) {
+    const pressure = bytes > 0;
+
+    if (!pressure && this.residentTriangles <= this.maxTriangles) return 0;
+    const frame = this.frame - Number(pressure);
 
     const idle = [...this.resident].filter(
       ([, entry]) =>
-        entry.lastUsed < this.frame && entry.level > this.preloadLevel
+        entry.lastUsed < frame &&
+        entry.level > this.preloadLevel &&
+        (!pressure || entry.standalone > 0)
     );
 
     idle.sort(([, a], [, b]) => a.lastUsed - b.lastUsed);
 
+    let removed = 0;
+
     for (const [key, entry] of idle) {
-      if (this.residentTriangles <= this.maxTriangles) break;
+      if (
+        pressure
+          ? bytes <= 0 || removed === count
+          : this.residentTriangles <= this.maxTriangles
+      )
+        break;
       this.remove(entry);
+      bytes -= entry.standalone;
+      this.standalone -= entry.standalone;
+      removed++;
       this.resident.delete(key);
       this.version++;
       this.residentTriangles -= entry.triangles;
     }
+
+    return removed;
   }
 
   measureStorage(storage: TileStorage) {
@@ -628,6 +674,7 @@ export class BuildingCache {
 
     for (const entry of this.resident.values()) this.remove(entry);
     this.resident.clear();
+    this.standalone = 0;
     this.pool?.dispose();
     this.lightPool?.dispose();
     this.decoder.dispose();

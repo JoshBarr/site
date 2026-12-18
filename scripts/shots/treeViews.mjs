@@ -1,4 +1,4 @@
-// PORT=3000 node scripts/shots/treeViews.mjs [--webgl] [--patches]
+// PORT=3000 node scripts/shots/treeViews.mjs [--webgl] [--patches] [--pressure]
 import assert from "node:assert/strict";
 import { statSync } from "node:fs";
 import { checkPage, replayScene } from "./browser.mjs";
@@ -24,6 +24,7 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
         sunset.query +
         (webgl ? "&webgl" : "") +
         (patches ? "&treepatches" : "") +
+        (process.argv.includes("--pressure") ? "&residencymb=1" : "") +
         params
     );
     await page.waitForSelector('[role=status][data-settled][data-loads="0"]', {

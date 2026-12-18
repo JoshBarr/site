@@ -50,12 +50,13 @@ export function treePages({ manifest, tiles }: TreeIndex) {
   return { pages, ranges, bands: PACKED_BANDS };
 }
 
-/** Share pending requests and keep the small prefixes for the lifetime
- * of this scene. All pages together are 1.8 MB for the current survey. */
+/** Share pending requests and keep the small prefixes until memory
+ * pressure. All pages together are 1.8 MB for the current survey. */
 export function treeReader(index: TreeIndex) {
   const { ranges } = treePages(index);
   const loaded = new Map<Page, Promise<ArrayBuffer | null>>();
   const ready = new Set<Page>();
+  let retained = 0;
   const { bands, version } = index.manifest;
 
   async function read(url: string, bytes: number) {
@@ -90,6 +91,8 @@ export function treeReader(index: TreeIndex) {
 
       // clearRoads edits in place. Keep the cached records intact for reloads.
       if (data) {
+        // Keep the least recently copied pages first.
+        if (!ready.delete(page)) retained += page.bytes;
         ready.add(page);
 
         return {
@@ -115,12 +118,23 @@ export function treeReader(index: TreeIndex) {
   // A pending or failed page may still hit the network for a fallback.
   // Only completed page slices can borrow an idle read slot.
   return Object.assign(bandData, {
-    pageBytes() {
-      let bytes = 0;
+    pageBytes: () => retained,
+    packed: () => Array.from(ready, (page) => page.path),
+    trim(bytes: number, count: number, keep: (tile: TreeTile) => boolean) {
+      let removed = 0;
 
-      for (const page of ready) bytes += page.bytes;
+      for (const page of ready) {
+        if (bytes <= 0 || removed >= count) break;
 
-      return bytes;
+        if (page.tiles.some(keep)) continue;
+        ready.delete(page);
+        loaded.delete(page);
+        bytes -= page.bytes;
+        retained -= page.bytes;
+        removed++;
+      }
+
+      return removed;
     },
     cached(tile: TreeTile) {
       const range = ranges.get(tile);

@@ -23,6 +23,9 @@ interface Room {
   cut?: boolean;
   /** Confirmed page slices granted spare slots during this selection. */
   borrowed?: number[];
+  droppedPages?: string[];
+  droppedTiles?: number[];
+  paused?: boolean;
   installs?: { rank: number; demand: Demand; waited: number }[];
   inversion?: boolean;
   view: number;
@@ -514,7 +517,7 @@ export function replayStream(index: TreeIndex, trace: Recording) {
           load(id, priority, false);
         }
 
-        if (policy !== "current" && queue.canPreload) prepare();
+        if (policy !== "current" && !room.paused && queue.canPreload) prepare();
       }
 
       if (count > s.cap) {
@@ -530,6 +533,17 @@ export function replayStream(index: TreeIndex, trace: Recording) {
           evictions++;
           count -= e.size;
         }
+      }
+
+      for (const path of room.droppedPages ?? []) packed.delete(path);
+
+      for (const id of room.droppedTiles ?? []) {
+        const entry = resident.get(id);
+
+        if (!entry || entry.last === i || pending.has(id)) continue;
+        count -= entry.size;
+        resident.delete(id);
+        evictions++;
       }
     }
 

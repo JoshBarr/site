@@ -46,6 +46,7 @@ it("shares the first two bands across neighbours and preserves original road ind
 
   vi.stubGlobal("fetch", fetch);
   const pending = read(tile, 0);
+  expect(read.trim(1024, 1, () => false)).toBe(0);
   expect(read.pageBytes()).toBe(0);
   expect(read.cached(small)).toBe(false);
   const [a, b] = await Promise.all([pending, read(small, 0)]);
@@ -63,6 +64,16 @@ it("shares the first two bands across neighbours and preserves original road ind
   expect((await read(tile, 2)).start).toBe(4);
   expect(read.pageBytes()).toBe(6 * 8);
   expect(fetch).toHaveBeenCalledTimes(3);
+  // A single active neighbour protects the entire packed page. A later
+  // request for a released page may use the network again.
+  expect(read.trim(1024, 2, (t) => t === small)).toBe(1);
+  expect(read.cached(other)).toBe(false);
+  expect(read.cached(tile)).toBe(true);
+  expect(read.pageBytes()).toBe(5 * 8);
+  expect((await read(other, 0)).added).toEqual(records(6));
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(read.trim(1, 1, () => false)).toBe(1);
+  expect(read.pageBytes()).toBe(8);
 });
 
 it("reads the individual bands for a missing or truncated page and skips empty files", async () => {

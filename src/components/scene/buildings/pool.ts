@@ -108,6 +108,7 @@ const megabytes = ({ positions, extras, indexArray }: Chunk) =>
   ).toFixed(1);
 
 export class PooledBuildings {
+  retainedBytes = 0;
   readonly object = new Group();
   private readonly passes: Pass[];
   private readonly chunks: Chunk[] = [];
@@ -187,6 +188,11 @@ export class PooledBuildings {
       sent: false,
     };
 
+    this.retainedBytes +=
+      positions.byteLength + extras.byteLength + indexArray.byteLength;
+
+    for (const { list } of views)
+      this.retainedBytes += list.attribute.array.byteLength;
     this.chunks.push(chunk);
 
     return chunk;
@@ -357,6 +363,7 @@ export class PooledBuildings {
     }
 
     this.chunks.length = 0;
+    this.retainedBytes = 0;
     this.object.clear();
   }
 }

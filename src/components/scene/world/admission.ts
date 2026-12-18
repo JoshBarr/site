@@ -1,6 +1,7 @@
 import type { Camera } from "three/webgpu";
 import { switchedOff } from "../stats";
 import { WorldMemory } from "./memory";
+import { ResidencyBudget } from "./budget";
 import { ReadTrace } from "./readTrace";
 import { type Claim, Demand, Layer } from "./residency";
 
@@ -71,6 +72,10 @@ export class ReadAdmission {
     return this.collecting && offered < TOTAL;
   }
 
+  get canPreload() {
+    return this.memory?.budget?.canPreload ?? true;
+  }
+
   offer(job: Offer) {
     if (this.collecting) this.offers.push(job);
     else job.start();
@@ -127,10 +132,15 @@ export function admissionFor(camera: Camera) {
         ? new ReadTrace()
         : undefined;
 
-    const memory =
-      params && params.has("cost") && params.has("memory")
-        ? new WorldMemory()
+    const diagnostics = !!params && params.has("cost") && params.has("memory");
+
+    const budget =
+      params && !switchedOff("budget")
+        ? new ResidencyBudget(Number(params.get("residencymb")))
         : undefined;
+
+    const memory =
+      budget || diagnostics ? new WorldMemory(budget, diagnostics) : undefined;
 
     reads = new ReadAdmission(
       !browser || !switchedOff("admission"),

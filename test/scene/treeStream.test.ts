@@ -158,6 +158,24 @@ const left = [0, 24, 1],
 const both = [...left, ...right];
 
 describe("replaying the tree stream", () => {
+  it("honours pressure pauses and reloads released tiles and packed pages", () => {
+    const t = trace([], left, left, left);
+    t.stream.initial.push(["4/3", 2, -1, 24]);
+    t.stream.packed.push("pages/abc/1_0.bin");
+    t.stream.frames[0].droppedTiles = [0];
+    t.stream.frames[0].droppedPages = ["pages/abc/1_0.bin"];
+    expect(replayStream(index, t).run("current")).toMatchObject({
+      requests: 1,
+      evictions: 1,
+      timeline: [0, 24, 24, 0],
+    });
+
+    const p = trace([], left, left, left);
+    p.samples[0].planned = [p.samples[1], p.samples[1], p.samples[1]];
+    p.stream.frames[0].paused = true;
+    expect(replayStream(index, p).run("install").prepared).toBe(0);
+  });
+
   it("only borrows a recorded spare slot for an already available packed page", () => {
     const t = trace(both, both, both);
     const s = t.stream;

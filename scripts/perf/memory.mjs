@@ -13,6 +13,18 @@ function report(folder) {
   assert.ok(last, "Expected at least one memory snapshot");
 
   for (const row of samples) {
+    if (row.budget) {
+      assert.equal(
+        row.budget.retained,
+        row.total.retained,
+        "Live budget disagrees with cache inspection at " + row.name
+      );
+      assert.equal(
+        row.budget.over,
+        Math.max(0, row.total.retained + row.total.decoded - row.budget.limit)
+      );
+    }
+
     for (const key of ["retained", "gpu", "decoded"])
       assert.equal(
         row.total[key],
@@ -32,7 +44,7 @@ function report(folder) {
 
   console.log(folder, "· MiB · GPU columns show logical sizes");
   console.table(
-    samples.map(({ lap, name, terrain, buildings, trees, total }) => ({
+    samples.map(({ lap, name, terrain, buildings, trees, total, budget }) => ({
       ...(lap !== undefined && { lap }),
       name,
       terrain: mib(terrain.retained),
@@ -43,6 +55,13 @@ function report(folder) {
       decoded: mib(total.decoded),
       "peak queued": mib(total.peakDecoded),
       "max scratch/job": mib(total.largestScratch),
+      ...(budget && {
+        limit: mib(budget.limit),
+        over: mib(budget.over),
+        "frames paused": budget.pressureFrames,
+        "released city": mib(budget.released.buildings),
+        "released trees": mib(budget.released.trees),
+      }),
     }))
   );
 

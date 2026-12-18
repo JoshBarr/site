@@ -2082,7 +2082,7 @@ export function Scene({
   }, [renderer, lighting]);
 
   useTide();
-  usePacing();
+  usePacing(mobile);
   useFrameReport(mobile ? "mobile" : "desktop");
   useEffect(() => clearAssetCounts, []);
 

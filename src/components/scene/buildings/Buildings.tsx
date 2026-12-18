@@ -249,8 +249,10 @@ function BuildingTiles({
 
   useEffect(
     () =>
-      reads.memory?.watch(Layer.Buildings, (storage) =>
-        cache.measureStorage(storage)
+      reads.memory?.watch(
+        Layer.Buildings,
+        (storage) => cache.measureStorage(storage),
+        cache
       ),
     [reads, cache]
   );

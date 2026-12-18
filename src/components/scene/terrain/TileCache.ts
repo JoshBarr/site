@@ -394,6 +394,17 @@ export class TileCache {
     return this.waiting;
   }
 
+  // The array texture layer is reused in place. Dropping the slot's key
+  // cannot release any bytes, so terrain has no pressure eviction callback.
+  get retainedBytes() {
+    const layers =
+      this.heights.byteLength +
+      this.grounds.byteLength +
+      this.roadFields.byteLength;
+
+    return layers + this.recycling + this.spare.length * (layers / this.slots);
+  }
+
   measureStorage(storage: TileStorage) {
     storage.tiles = this.slotByKey.size;
 
@@ -486,7 +497,7 @@ export class TileCache {
     const worker = this.workers[this.nextWorker];
     this.nextWorker = (this.nextWorker + 1) % this.workers.length;
     worker.postMessage(
-      { id, url, buffer, trace: !!sample || !!memory },
+      { id, url, buffer, trace: !!sample || !!memory?.diagnostics },
       buffer ? [buffer] : []
     );
   }

@@ -166,6 +166,27 @@ interface Resident {
   lastUsed: number;
 }
 
+/** A pooled entry borrows its record storage. Standalone meshes and
+ * filtered WebGL prefixes can retain the entire original buffer. */
+function standaloneBytes(entry: Resident) {
+  let bytes = entry.start === undefined ? entry.data.buffer.byteLength : 0;
+
+  if (entry.patches) bytes += entry.patches.order.byteLength;
+
+  if (entry.meshes && (OCT.copies > 1 || patches)) {
+    for (const { geometry } of entry.meshes) {
+      const { tree, treeOrder } = geometry.attributes;
+
+      if (tree.array.buffer !== entry.data.buffer)
+        bytes += tree.array.byteLength;
+
+      if (treeOrder && !entry.patches) bytes += treeOrder.array.byteLength;
+    }
+  }
+
+  return bytes;
+}
+
 /**
  * Trees found in the lidar (see scripts/trees/build_trees.py): every
  * street tree, back-yard tree and the town belt's pines, streamed in tiles
@@ -352,6 +373,7 @@ function TreeTiles({
       failedBackground: new Set<string>(),
       resident: new Map<string, Resident>(),
       loadedTrees: 0,
+      standalone: 0,
       inFlight: new Set<string>(),
       failed: new Set<string>(),
       /** Bands wanted last frame but not started. */
@@ -362,32 +384,95 @@ function TreeTiles({
     [index]
   );
 
-  useEffect(
-    () =>
-      reads.memory?.watch(Layer.Trees, (storage) => {
-        storage.tiles = state.resident.size;
-        storage.pages = state.read.pageBytes();
-        let pooled = 0;
+  const store = useMemo(() => {
+    const { resident, inFlight } = state;
 
-        for (const entry of state.resident.values()) {
-          // Pooled records are views of the shared instance buffer. An
-          // unplaced prefix can still be retained for CPU queries.
-          if (entry.start !== undefined) pooled += entry.data.length / 4;
-          else storage.retain(entry.data, false);
+    function drop(key: string, entry: Resident) {
+      state.loadedTrees -= entry.data.length / 4;
+      state.standalone -= standaloneBytes(entry);
+      draws.remove(entry);
+      near.invalidate(key);
+      resident.delete(key);
+    }
 
-          if (entry.patches) storage.retain(entry.patches.order, false);
+    return {
+      drop,
+      get retainedBytes() {
+        return (
+          (draws.retainedBytes ?? 0) + state.standalone + state.read.pageBytes()
+        );
+      },
+      trim(bytes: number, count: number) {
+        // The normal selector has advanced the frame. A settled view
+        // keeps its last selection's stamps, even if it skipped traversal.
+        const active = (key: string) =>
+          inFlight.has(key) ||
+          (resident.get(key)?.lastUsed ?? -Infinity) >= state.frame - 1;
 
-          for (const mesh of entry.meshes ?? []) {
-            const { tree, treeOrder } = mesh.geometry.attributes;
-            storage.retain(tree.array);
+        // A requested prefix waiting for a slot might have no resident
+        // records yet. Keep packed pages until the camera catches up.
+        let removed = 0;
 
-            if (treeOrder) storage.retain(treeOrder.array);
-          }
+        if (!state.queued) {
+          const before = state.read.pageBytes();
+          removed = state.read.trim(bytes, count, (tile) => active(tile.key));
+          bytes -= before - state.read.pageBytes();
         }
 
-        draws.measureStorage?.(storage, pooled);
-      }),
-    [reads, state, draws]
+        if (!state.standalone || removed === count || bytes <= 0)
+          return removed;
+
+        const idle = [...resident].filter(
+          ([key, entry]) =>
+            !active(key) &&
+            entry.start === undefined &&
+            standaloneBytes(entry) > 0
+        );
+
+        idle.sort(([, a], [, b]) => a.lastUsed - b.lastUsed);
+
+        for (const [key, entry] of idle) {
+          if (removed === count || bytes <= 0) break;
+          bytes -= standaloneBytes(entry);
+          drop(key, entry);
+          removed++;
+        }
+
+        return removed;
+      },
+    };
+  }, [state, draws, near]);
+
+  useEffect(
+    () =>
+      reads.memory?.watch(
+        Layer.Trees,
+        (storage) => {
+          storage.tiles = state.resident.size;
+          storage.pages = state.read.pageBytes();
+          let pooled = 0;
+
+          for (const entry of state.resident.values()) {
+            // Pooled records are views of the shared instance buffer. An
+            // unplaced prefix can still be retained for CPU queries.
+            if (entry.start !== undefined) pooled += entry.data.length / 4;
+            else storage.retain(entry.data, false);
+
+            if (entry.patches) storage.retain(entry.patches.order, false);
+
+            for (const mesh of entry.meshes ?? []) {
+              const { tree, treeOrder } = mesh.geometry.attributes;
+              storage.retain(tree.array);
+
+              if (treeOrder) storage.retain(treeOrder.array);
+            }
+          }
+
+          draws.measureStorage?.(storage, pooled);
+        },
+        store
+      ),
+    [reads, state, draws, store]
   );
 
   useEffect(() => {
@@ -474,6 +559,8 @@ function TreeTiles({
     exposeForCost({
       treeStream: {
         state,
+        store,
+        reads,
         index,
         limits,
         arrivals,
@@ -485,7 +572,7 @@ function TreeTiles({
     });
 
     return () => exposeForCost({ treeStream: undefined });
-  }, [state, index, limits, ahead]);
+  }, [state, index, limits, ahead, store, reads]);
 
   const last = useMemo(
     () => ({
@@ -519,7 +606,7 @@ function TreeTiles({
   const prepare = useEffectEvent<PrepareView>((future, now) => {
     if (!ahead || !hasFirstViewLoaded() || state.disposed) return;
 
-    if (future && !arrivals.canPreload) return;
+    if (future && (!reads.canPreload || !arrivals.canPreload)) return;
     const read = ahead.stream.prepare(future, now);
 
     if (!read) return;
@@ -779,10 +866,7 @@ function TreeTiles({
 
       for (const [key, entry] of idle) {
         if (state.loadedTrees <= limits.cap) break;
-        state.loadedTrees -= entry.data.length / 4;
-        draws.remove(entry);
-        near.invalidate(key);
-        resident.delete(key);
+        store.drop(key, entry);
       }
     }
 
@@ -852,7 +936,10 @@ function TreeTiles({
           previous?.data
         );
 
-      if (previous) draws.remove(previous);
+      if (previous) {
+        state.standalone -= standaloneBytes(previous);
+        draws.remove(previous);
+      }
 
       const entry: Resident = {
         ...(grouped || { data: added }),
@@ -868,6 +955,7 @@ function TreeTiles({
           grouped ? undefined : previous?.data
         );
       state.loadedTrees += added.length / 4;
+      state.standalone += standaloneBytes(entry);
       near.invalidate(tile.key);
       resident.set(tile.key, entry);
     };
@@ -973,6 +1061,7 @@ function createTileMesh(
 
 /** How the tiles' trees get to the GPU and are drawn. */
 interface TileDraws {
+  readonly retainedBytes?: number;
   measureStorage?(storage: TileStorage, records: number): void;
   /** In the scene for the whole time. */
   readonly object: Object3D;
@@ -1220,6 +1309,16 @@ class PooledTiles implements TileDraws {
     this.object.add(mesh);
 
     return mesh;
+  }
+
+  get retainedBytes() {
+    return (
+      (this.treeAttribute?.array.byteLength ?? 0) +
+      (this.ranks?.array.byteLength ?? 0) +
+      this.tableArray.byteLength +
+      this.list.attribute.array.byteLength +
+      this.shadowList.attribute.array.byteLength
+    );
   }
 
   measureStorage(storage: TileStorage, records: number) {

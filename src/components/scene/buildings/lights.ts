@@ -139,6 +139,7 @@ export interface LightRange {
  * beyond the frame, so it shares the light data but has its own draw list.
  */
 export class PooledLights {
+  retainedBytes = 0;
   readonly object = new Group();
   private readonly chunks: LightChunk[] = [];
 
@@ -176,6 +177,11 @@ export class PooledLights {
       sent: false,
     };
 
+    this.retainedBytes +=
+      buffer.position.array.byteLength + buffer.info.array.byteLength;
+
+    for (const { list } of views)
+      this.retainedBytes += list.attribute.array.byteLength;
     this.chunks.push(chunk);
 
     return chunk;
@@ -266,6 +272,7 @@ export class PooledLights {
     }
 
     this.chunks.length = 0;
+    this.retainedBytes = 0;
     this.object.clear();
   }
 }

@@ -1,9 +1,6 @@
 // Installed in a fresh ?cost&predict page by cameraPaths. Wrap only this
 // page's loader, never enqueue extra work or advance the camera.
 export async function streamCapture(page, delay) {
-  await page.addInitScript(() =>
-    performance.setResourceTimingBufferSize(65536)
-  );
   let running = false;
 
   if (delay)
@@ -35,8 +32,18 @@ export async function streamCapture(page, delay) {
 }
 
 function start(delay) {
-  const { state, index, limits, slots, rank, arrivals, lastPlan, ahead } =
-    window.__cost.treeStream;
+  const {
+    state,
+    store,
+    reads,
+    index,
+    limits,
+    slots,
+    rank,
+    arrivals,
+    lastPlan,
+    ahead,
+  } = window.__cost.treeStream;
 
   if (
     state.inFlight.size ||
@@ -53,12 +60,7 @@ function start(delay) {
     e.data.length / 4,
   ]);
 
-  const packed = performance.getEntriesByType("resource").flatMap((entry) => {
-    const path = new URL(entry.name).pathname;
-    const i = path.indexOf("/trees/pages/");
-
-    return i < 0 ? [] : [path.slice(i + 7)];
-  });
+  const packed = state.read.packed();
 
   const { read, plan } = state;
   const prepare = ahead?.prepare;
@@ -73,7 +75,26 @@ function start(delay) {
     views = [];
 
   const ids = new Map(index.tiles.map((tile, i) => [tile, i]));
+  const byKey = new Map(index.tiles.map((tile, i) => [tile.key, i]));
   let frame, job;
+
+  // Apply the shared budget's decisions at the same point in replay.
+  const trim = store.trim;
+  store.trim = (...args) => {
+    const pages = read.packed();
+    const keys = [...state.resident.keys()];
+    const removed = trim(...args);
+
+    if (removed) {
+      const retained = new Set(read.packed());
+      frame.droppedPages = pages.filter((path) => !retained.has(path));
+      frame.droppedTiles = keys.flatMap((key) =>
+        state.resident.has(key) ? [] : [byKey.get(key)]
+      );
+    }
+
+    return removed;
+  };
 
   // Use the camera actually seen by the tree layer (before the late
   // camera rig), including every requested prefix in manifest order.
@@ -115,7 +136,8 @@ function start(delay) {
 
     if (
       task.early &&
-      (state.inFlight.size >= slots ||
+      (!reads.canPreload ||
+        state.inFlight.size >= slots ||
         state.background.size > 1 ||
         state.queued)
     )
@@ -132,8 +154,7 @@ function start(delay) {
     return result;
   };
 
-  state.read.cached = read.cached;
-  state.read.pageBytes = read.pageBytes;
+  Object.assign(state.read, read);
 
   // The loader releases its slot synchronously inside the arrival's apply.
   state.inFlight.delete = function (key) {
@@ -180,6 +201,10 @@ function start(delay) {
 
   arrivals.settle = function (room, ...args) {
     if (!room) throw Error("Capture only after the first view");
+
+    // The budget changes immediately after this drain. Finish the last
+    // frame while its preload decision is still available.
+    if (frame && !reads.canPreload) frame.paused = true;
     frame = {
       view: current,
       time: Number(document.timeline.currentTime),
@@ -220,7 +245,10 @@ function start(delay) {
   window.__cost.reads?.record();
   window.endStream = () => {
     const { samples } = window.__prediction.read();
+
+    if (frame && !reads.canPreload) frame.paused = true;
     state.read = read;
+    store.trim = trim;
 
     if (ahead) ahead.prepare = prepare;
     state.plan = plan;

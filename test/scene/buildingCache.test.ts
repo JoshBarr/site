@@ -5,6 +5,72 @@ import * as decode from "../../src/components/scene/buildings/decode";
 import { BuildingIndex } from "../../src/components/scene/buildings/manifest";
 import { BuildingCache } from "../../src/components/scene/buildings/tiles";
 import { Demand, Layer } from "../../src/components/scene/world/residency";
+import { ReadAdmission } from "../../src/components/scene/world/admission";
+import { WorldMemory } from "../../src/components/scene/world/memory";
+import { ResidencyBudget } from "../../src/components/scene/world/budget";
+
+it("pauses preloads, protects requested siblings and frees only idle standalone data", async () => {
+  const index = new BuildingIndex({
+    origin: [0, 0],
+    rootSize: 2048,
+    attribution: "",
+    encoding: { rel: { min: 0, range: 1 }, ground: { min: 0, range: 1 } },
+    levels: [5, 6, 7].map((level) => ({
+      level,
+      error: 0,
+      tiles: [[0, 0, 0, 0, 1, 1, 0, 0, 1, 1]],
+    })),
+  });
+
+  const [city] = index.roots;
+  const [houses] = city.children;
+  const [detail] = houses.children;
+
+  const fetch = vi.spyOn(decode, "fetchTile").mockImplementation(async () => ({
+    buildingCount: 1,
+    data: {
+      position: new Float32Array(9),
+      extra: new Uint16Array(12),
+      index: new Uint16Array(3),
+    },
+    lights: { position: new Float32Array(3), info: new Uint16Array(4) },
+  }));
+
+  const cache = new BuildingCache(
+    index,
+    new MeshBasicNodeMaterial(),
+    new SpriteNodeMaterial(),
+    { maxTriangles: 100, preloadLevel: 5 }
+  );
+
+  const budget = new ResidencyBudget(1);
+  const memory = new WorldMemory(budget);
+  const reads = new ReadAdmission(true, undefined, memory);
+  memory.watch(Layer.Buildings, (s) => cache.measureStorage(s), cache);
+  budget.begin(true, false, 1024 * 1024);
+  cache.request(houses, 1);
+  cache.request(detail, 2);
+  cache.update(true, false, reads);
+  await vi.waitFor(() => expect(cache.ready(detail)).toBe(true));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(cache.ready(city)).toBe(false);
+  memory.begin(true, false);
+  cache.request(houses, 1);
+  cache.use(detail);
+  cache.update(true, false, reads);
+  await vi.waitFor(() => expect(cache.ready(city)).toBe(true));
+  expect(cache.retainedBytes).toBe(3 * 86);
+  expect(cache.trim(500, 4)).toBe(0);
+  cache.request(houses, 1, Demand.Secondary);
+  cache.update(true, false, reads);
+  expect(cache.trim(500, 4)).toBe(1);
+  expect(cache.ready(city)).toBe(true);
+  expect(cache.ready(houses)).toBe(true);
+  expect(cache.ready(detail)).toBe(false);
+  expect(memory.snapshot().budget?.retained).toBe(2 * 86);
+  expect(memory.snapshot().buildings.retained).toBe(2 * 86);
+  cache.dispose();
+});
 
 it("loads the distant city once, behind visible tiles, and promotes a pending load", async () => {
   const index = new BuildingIndex({

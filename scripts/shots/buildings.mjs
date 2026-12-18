@@ -1,10 +1,12 @@
-// PORT=3000 node scripts/shots/buildings.mjs [--webgl]
+// PORT=3000 node scripts/shots/buildings.mjs [--webgl] [--pressure]
 // Hold back an offscreen caster. The camera can refine while the shadow
 // map needs the parent. Check the real draw lists after each refresh.
 import assert from "node:assert/strict";
 import { checkPage, replayScene } from "./browser.mjs";
 
 await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
+  // Below even the terrain allocation. Keep pressure on through the cut.
+  const pressure = process.argv.includes("--pressure") ? "&residencymb=1" : "";
   await replayScene(page);
   const key = "7/67/65";
   const parent = "6/33/32";
@@ -65,7 +67,9 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
   };
 
   try {
-    await page.goto(base + "/scene?" + query + (webgl ? "&webgl" : ""));
+    await page.goto(
+      base + "/scene?" + query + pressure + (webgl ? "&webgl" : "")
+    );
     await Promise.race([
       intercepted.promise,
       page
@@ -138,7 +142,8 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
   try {
     await page.goto(
       base +
-        "/scene?worldQuery&cost&mirrorkeep=120&cam=1749410,5427590,80,1749370,5427400,4&t=2026-11-10T00:00:00Z&cloud=0&rain=0&freeze"
+        "/scene?worldQuery&cost&mirrorkeep=120&cam=1749410,5427590,80,1749370,5427400,4&t=2026-11-10T00:00:00Z&cloud=0&rain=0&freeze" +
+        pressure
     );
     await Promise.race([
       waiting.promise,

@@ -40,7 +40,7 @@ clock + observations ──► lighting      │       simulation + controls
 
 [World residency](world.md#read-and-decode-admission) coordinates which tiles to read, decode and [install](world.md#shared-upload-priorities). The [memory report](world.md#tile-memory-accounting) shows what the caches retain and how much of each pool holds useful data.
 
-Next, coordinate residency under memory pressure. Preserve coverage and distinguish bytes released by eviction from space made available inside a pool. Building fragmentation and initial tree pool sizing are separate [side quests](side-quests.md#open).
+The [residency budget](world.md#shared-residency-budget) sets a soft limit on retained CPU tile buffers and decoded arrivals. The next check is whether the mobile target leaves enough headroom on a physical device during long flights. Building fragmentation and initial tree pool sizing are separate [side quests](side-quests.md#open).
 
 ## First implementation agreement
 

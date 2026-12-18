@@ -1,4 +1,5 @@
 import { Layer } from "./residency";
+import type { ResidentStore, ResidencyBudget } from "./budget";
 
 type Family = (typeof Layer)[keyof typeof Layer];
 
@@ -80,24 +81,44 @@ function pending() {
 
 type Source = (storage: TileStorage) => void;
 
-/** Opt-in, camera-local. Walk pools only on inspection. Between inspections
- * count actual decoded bytes held by arrivals, including short-lived peaks. */
+/** Walk pools only on inspection. Normal frames use the owners' running
+ * totals and the bytes held by arrivals between decode and installation. */
 export class WorldMemory {
   private sources = new Map<Family, Source>();
   private queues = [pending(), pending(), pending()];
   private total = pending();
 
-  watch(layer: Family, source: Source) {
+  constructor(
+    readonly budget?: ResidencyBudget,
+    readonly diagnostics = true
+  ) {}
+
+  watch(layer: Family, source: Source, store?: ResidentStore) {
     this.sources.set(layer, source);
+    const stop = store && this.budget?.watch(layer, store);
 
     return () => {
+      stop?.();
+
       if (this.sources.get(layer) === source) this.sources.delete(layer);
     };
+  }
+
+  begin(streaming: boolean, mobile: boolean) {
+    this.budget?.begin(streaming, mobile, this.total.decoded);
   }
 
   /** One completed read. Scratch is a per-job measurement, never a sum
    * of potentially non-overlapping worker lifetimes. */
   hold(layer: Family, bytes: number, scratch = 0) {
+    if (!this.diagnostics) {
+      this.total.decoded += bytes;
+
+      return () => {
+        this.total.decoded -= bytes;
+      };
+    }
+
     const queue = this.queues[layer];
 
     for (const row of [queue, this.total]) {
@@ -135,6 +156,7 @@ export class WorldMemory {
       terrain,
       buildings,
       trees,
+      budget: this.budget?.inspect(this.total.decoded),
       total: {
         retained: terrain.retained + buildings.retained + trees.retained,
         gpu: terrain.gpu + buildings.gpu + trees.gpu,

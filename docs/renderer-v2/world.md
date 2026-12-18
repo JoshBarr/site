@@ -38,6 +38,49 @@ Request the union of needed pages. Produce **separate draw sets** for each view.
 
 Avoid a global per-instance traversal. Candidate cells can hand spans to the existing typed loops. Track changed spans and reuse unchanged results. The child coverage mask and parent retirement must be updated together. A child that has decoded but whose shader is still queued cannot replace its parent.
 
+## Shared residency budget
+
+The [camera's budget](../../src/components/scene/world/budget.ts) is on by default. It uses **256 MiB on desktop** and **112 MiB on mobile**, picked to leave roughly 8–11% headroom over the [two-lap measurements](#memory-measurements-on-18-december-2026). These are provisional soft limits on CPU tile buffers. The browser, driver and other scene assets need additional memory. The mobile setting follows the scene's quality profile.
+
+1. After the first view, [frame pacing](../../src/components/scene/pacing.ts) checks the three stores' running byte totals plus buffers still awaiting upload after the drain. A normal frame reads counters in constant time. The full [cache inspection](#tile-memory-accounting) runs only on request.
+2. At the limit, pause distant building preloads and speculative tree preparation. Resume below 98% to avoid toggling on every arrival. Camera requests, shadow and mirror selection, and already admitted work continue. A brief decode backlog alone cannot evict a tile.
+3. After selection and read dispatch, if retained storage itself exceeds the limit, ask owners in rotating order to release cold data. Each pass removes at most four entries across all owners. Wait four frames between successful passes and thirty frames after a pass finds nothing. Count bytes from the actual drop in backing storage.
+
+| Owner     | What can be released                                                                           | What stays protected                                                                                                                                               |
+| --------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Terrain   | Normal tile replacement reuses slots in place.                                                 | Fixed array textures, pinned ancestors and reusable worker buffers.                                                                                                |
+| Buildings | Idle standalone geometry and lights, oldest first.                                             | Preloaded levels, active views, held parents, requested siblings and shared chunks.                                                                                |
+| Trees     | Validated packed pages in order of last copy, then idle standalone tiles in order of last use. | Camera and shadow selections, reads in progress, shared instance buffers and any pack with a protected neighbour. Keep packs while the camera has queued requests. |
+
+Each family still applies its own triangle, instance or slot limit. Evicting a pooled tile makes a range reusable without reducing allocated capacity. When the active or fixed footprint is too large the report keeps showing the excess. The budget never lowers resolution, shortens view distances or changes fallback rules.
+
+Use `?off=budget` for the previous local limits, or `?residencymb=170` to exercise pressure. With `?cost&memory`, `window.__cost.memory.snapshot().budget` gives the limit, retained bytes, excess including the decoded queue, preload pause state, and cumulative pressure frames and released bytes. Releases describe turnover over time. A page can be loaded and released again. The [memory report](../../scripts/perf/memory.mjs) checks the running totals against an independent inspection at each sample.
+
+```sh
+EXTRA='memory&residencymb=170&readtrace' DELAY=80 OUT=.cache/perf/budget-tight node scripts/perf/cameraPaths.mjs --stream
+EXTRA='memory&residencymb=170&readtrace' DELAY=80 OUT=.cache/perf/budget-tight-gl node scripts/perf/cameraPaths.mjs --stream --webgl
+EXTRA='memory&residencymb=170&readtrace' DELAY=80 OUT=.cache/perf/budget-ahead node scripts/perf/cameraPaths.mjs --ahead
+node scripts/perf/memory.mjs .cache/perf/budget-tight .cache/perf/budget-tight-gl .cache/perf/budget-ahead
+npx jiti scripts/perf/liveStream.ts .cache/perf/budget-tight .cache/perf/budget-ahead
+```
+
+The tree recorder starts with the packed pages actually retained, then records pressure pauses and releases. The offline replay holds those decisions fixed alongside the other families' recorded work. Use live runs to compare different byte limits.
+
+### Residency checks on 18 December 2026
+
+Chrome WebGPU on M1, with `EXTRA=memory` on the [standard flyover](migration.md#wellington-flyover). The independent cache inspection matched the running budget at every leg boundary. No default run paused preloads or triggered a budget eviction. Frame scale and AO both stayed at 1.
+
+| Quality profile                            | Frames | FPS | Over 20 ms | Final retained |   Limit |
+| ------------------------------------------ | -----: | --: | ---------: | -------------: | ------: |
+| Desktop, two laps                          |  7,200 |  60 |          0 |     236.74 MiB | 256 MiB |
+| Mobile settings in desktop Chrome, one lap |  3,600 |  60 |          0 |     100.51 MiB | 112 MiB |
+
+For a coverage check use `node scripts/shots/buildings.mjs --pressure` and `node scripts/shots/treeViews.mjs --pressure`. Repeat both with `--webgl`. These tests force a 1 MiB limit, below the terrain allocation alone. On both backends the lower detail remained drawable while the response was held, the finer data appeared after release and the camera cut rebuilt the view lists. The WebGPU mirror also refined before its scheduled expiry.
+
+With the 170 MiB override and an 80 ms delay per tree file, the five-move WebGL run ended at **169.66 MiB**. It released 31.36 MiB of standalone building buffers and 1.61 MiB of tree data cumulatively. WebGPU ended at **212.44 MiB**, still 42.44 MiB over the test limit. It released 1.54 MiB of packed tree pages. Its shared allocations remained in place. The stress test shows why a hard cap would require a separate decision about pool sizes or geometry quality.
+
+Across these two captures the offline camera-only replay reproduced the observed tree record shortfall on all 3,217 frames. In the additional WebGPU run with prediction enabled, 54 forecast reads started while there was room. None started during the 1,428 recorded frames under pressure.
+
 ## Tile memory accounting
 
 Open the scene with `?cost&memory` and call `window.__cost.memory.snapshot()` for byte counts. Each cache reports the arrays it owns, even for tiles outside the current view. Inspecting a cache leaves its selection, eviction order and upload priorities alone. The [camera's recorder](../../src/components/scene/world/memory.ts) walks the caches only on request. The tool measures the three streaming caches. Other scene assets, render targets, object overhead and browser or driver internals are outside its scope.
