@@ -3,6 +3,11 @@
 import assert from "node:assert/strict";
 import { createArrivals } from "../../src/components/scene/arrivals";
 import {
+  type Claim,
+  Demand,
+  Layer,
+} from "../../src/components/scene/world/residency";
+import {
   bandEnd,
   TREE_BYTES,
   type TreeIndex,
@@ -12,21 +17,31 @@ import {
   createPredictor,
   type ViewSample,
 } from "../../src/components/scene/world/prediction";
-import { projectedTrees } from "./cameraReplay";
+import { projectedTrees } from "../../src/components/scene/trees/ahead";
 
 interface Room {
+  cut?: boolean;
+  installs?: { rank: number; demand: Demand; waited: number }[];
+  inversion?: boolean;
   view: number;
+  time?: number;
+  prepare?: number;
   ms: number;
   bytes: number;
-  otherCount: number;
-  otherBytes: number;
-  otherMs: number;
+  others?: { rank: number; bytes: number; cost: number; claims: Claim[] }[];
+  /** Legacy layer-first recordings only priced the whole frame. */
+  otherCount?: number;
+  otherBytes?: number;
+  otherMs?: number;
   blocked: boolean;
 }
 
 interface Read {
   id: number;
   band: number;
+  early?: boolean;
+  installed?: boolean;
+  promoted?: boolean;
   start: number;
   ready: number;
   install: number;
@@ -38,6 +53,8 @@ interface Read {
 export interface Recording {
   samples: ViewSample[];
   stream: {
+    ahead?: boolean;
+    byLayer?: boolean;
     version: string;
     delay: number;
     cap: number;
@@ -99,6 +116,7 @@ interface Entry {
 }
 
 interface Task {
+  demand: Demand;
   id: number;
   part: Band;
   ready: number;
@@ -167,12 +185,18 @@ export function replayStream(index: TreeIndex, trace: Recording) {
 
   function run(policy: Policy) {
     const measured = policy === "observed";
+    assert.ok(
+      measured || !s.ahead,
+      "Use a camera-only recording for offline policy replay"
+    );
     const resident = new Map<number, Entry>();
     const pending = new Map<number, Task>();
     const packed = new Map(s.packed.map((path) => [path, 0]));
     // Fetch-only trials keep at most 1 MiB of uninstalled fine files.
     const staged = new Map<string, number>();
-    const queue = createArrivals({ on: true });
+    // Legacy traces were all captured with layer-first uploads.
+    const byLayer = s.byLayer ?? true;
+    const queue = createArrivals({ on: true, byLayer });
     queue.drain();
 
     let count = 0,
@@ -191,6 +215,19 @@ export function replayStream(index: TreeIndex, trace: Recording) {
       spent = 0;
 
     const timeline: number[] = [];
+    // Bounds may be occluded. Count only the newly delivered records
+    // requested both before and after installation as potential pop-in.
+    let lateRecords = 0;
+
+    function requested(i: number, id: number) {
+      const view = s.views[s.frames[i].view];
+
+      for (let k = 0; k < view.length; k += 3) {
+        if (view[k] === id) return view[k + 1];
+      }
+
+      return 0;
+    }
 
     for (const [key, band, last, size] of s.initial) {
       const id = byKey.get(key);
@@ -206,7 +243,19 @@ export function replayStream(index: TreeIndex, trace: Recording) {
 
     function install(task: Task) {
       const { id, part } = task;
-      count += part.records - (resident.get(id)?.size ?? 0);
+      const old = resident.get(id)?.size ?? 0;
+
+      if (frame > 0) {
+        const common = Math.min(
+          requested(frame - 1, id),
+          requested(frame, id),
+          part.records
+        );
+
+        lateRecords += Math.max(0, common - old);
+      }
+
+      count += part.records - old;
       resident.set(id, { band: part.next, size: part.records, last: frame });
       pending.delete(id);
       uploads += part.upload;
@@ -236,7 +285,22 @@ export function replayStream(index: TreeIndex, trace: Recording) {
       }
 
       reads++;
-      pending.set(id, { id, part, priority, background, ready, queued: false });
+
+      const demand = background
+        ? Demand.Preload
+        : resident.get(id)?.size
+          ? Demand.Detail
+          : Demand.Coverage;
+
+      pending.set(id, {
+        id,
+        part,
+        demand,
+        priority,
+        background,
+        ready,
+        queued: false,
+      });
     }
 
     function settle(room: Room) {
@@ -263,27 +327,39 @@ export function replayStream(index: TreeIndex, trace: Recording) {
 
         task.queued = true;
         queue.arrived({
-          rank: 2,
-          get priority() {
-            return task.priority;
-          },
+          rank: Layer.Trees,
+          claim: task,
           bytes: part.upload,
           apply: () => install(task),
         });
       }
 
-      // Reuse the real queue's first-arrival exception, sorting and byte
-      // and time limits. A blocked higher rank leaves no room for trees.
-      if (room.blocked) return;
       spent = 0;
 
-      if (room.otherCount)
+      if (room.others) {
+        // Hold non-tree readiness fixed while varying the tree policy.
+        // Beyond a recorded installation, retain its last known claim.
+        const ready = frame;
+
+        for (const { rank, bytes, claims, cost } of room.others)
+          queue.arrived({
+            rank,
+            bytes,
+            get claim() {
+              return claims[Math.min(frame - ready, claims.length - 1)];
+            },
+            apply: () => {
+              spent += cost;
+            },
+          });
+      } else if (room.blocked) return;
+      else if (room.otherCount)
         queue.arrived({
-          rank: 0,
-          priority: 0,
-          bytes: room.otherBytes,
+          rank: Layer.Terrain,
+          claim: { demand: Demand.Coverage, priority: 0 },
+          bytes: room.otherBytes!,
           apply: () => {
-            spent += room.otherMs;
+            spent += room.otherMs!;
           },
         });
       queue.settle(room, () => spent);
@@ -355,8 +431,13 @@ export function replayStream(index: TreeIndex, trace: Recording) {
       frame = i;
 
       if (measured) {
-        for (const job of installs[i]) install(pending.get(job.id)!);
+        for (const job of installs[i]) {
+          if (job.installed === false) pending.delete(job.id);
+          else install(pending.get(job.id)!);
+        }
       } else settle(room);
+
+      for (const task of pending.values()) task.demand = Demand.Preload;
 
       const wanted: { id: number; priority: number }[] = [];
       const view = s.views[room.view];
@@ -383,6 +464,7 @@ export function replayStream(index: TreeIndex, trace: Recording) {
         const task = pending.get(id);
 
         if (task && available < target) {
+          task.demand = available ? Demand.Detail : Demand.Coverage;
           task.background = false;
           task.priority = priority;
         }
@@ -405,7 +487,7 @@ export function replayStream(index: TreeIndex, trace: Recording) {
       if (measured) {
         for (const job of starts[i]) {
           assert.equal(resident.get(job.id)?.band ?? 0, job.band);
-          load(job.id, 0, false);
+          load(job.id, 0, !!job.early);
         }
       } else {
         wanted.sort((a, b) => a.priority - b.priority);
@@ -415,7 +497,7 @@ export function replayStream(index: TreeIndex, trace: Recording) {
           load(id, priority, false);
         }
 
-        if (policy !== "current") prepare();
+        if (policy !== "current" && queue.canPreload) prepare();
       }
 
       if (count > s.cap) {
@@ -448,6 +530,7 @@ export function replayStream(index: TreeIndex, trace: Recording) {
       final: count,
       waiting,
       gaps,
+      lateRecords,
       missing,
       demand,
       timeline,

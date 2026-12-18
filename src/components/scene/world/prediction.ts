@@ -54,6 +54,21 @@ export function discontinuity(a: ViewSample, b: ViewSample) {
   );
 }
 
+/** Keep the lead short during exploration. Only a known flight has a
+ * reliable destination beyond the next quarter second. */
+export function preparationHint(
+  previous: ViewSample | undefined,
+  now: ViewSample,
+  forecasts: Forecast[],
+  map: boolean
+) {
+  if (map || !previous || discontinuity(previous, now)) return null;
+  const [short, long] = forecasts;
+  const guess = short.source === "flight" ? long : short;
+
+  return guess.confidence >= 0.15 ? guess : null;
+}
+
 const vector = (v: Vector3Tuple) => new Vector3().fromArray(v);
 const rotation = (q: QuaternionTuple) => new Quaternion().fromArray(q);
 

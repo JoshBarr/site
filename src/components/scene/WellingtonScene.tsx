@@ -45,6 +45,7 @@ import { scheduleFor } from "./stagger";
 import { SceneReveal, type Reveal } from "./SceneReveal";
 import { SceneLoading } from "./SceneLoading";
 import { WorldQuery, useWorldQuery } from "./world/sources";
+import { ForecastConsumers, type PrepareView } from "./world/forecast";
 import { CompileInBackground } from "./pipelines";
 import { Travelling } from "./time/Travelling";
 import {
@@ -257,9 +258,10 @@ const MAX_POLAR_ANGLE = Math.PI * 0.5;
  */
 const CAMERA_PRIORITY = 0.5;
 
+const trials = new URLSearchParams(globalThis.location?.search);
+
 const PredictionRecorder =
-  typeof location !== "undefined" &&
-  new URLSearchParams(location.search).has("predict")
+  trials.has("predict") || trials.has("treeahead")
     ? React.lazy(() => import("./world/PredictionRecorder"))
     : null;
 
@@ -1833,6 +1835,7 @@ function Controls({
       {PredictionRecorder && (
         <Suspense fallback={null}>
           <PredictionRecorder
+            record={trials.has("predict")}
             controls={controls}
             flight={flight}
             ceiling={ceiling}
@@ -2111,6 +2114,12 @@ export function Scene({
   const plants = useMemo(() => new VegetationLayer(), []);
   const vegetation = shown("vegetation") ? plants : null;
   const world = useWorldQuery(index, plants);
+
+  const consumers = useMemo(
+    () => (trials.has("treeahead") ? new Set<PrepareView>() : null),
+    []
+  );
+
   const reflection = useRef<Camera | null>(null);
   const buildingViews = !switchedOff("buildingviews");
 
@@ -2291,10 +2300,18 @@ export function Scene({
     </TerrainHorizonContext.Provider>
   );
 
-  return world ? (
+  const observed = world ? (
     <WorldQuery.Provider value={world}>{layers}</WorldQuery.Provider>
   ) : (
     layers
+  );
+
+  return consumers ? (
+    <ForecastConsumers.Provider value={consumers}>
+      {observed}
+    </ForecastConsumers.Provider>
+  ) : (
+    observed
   );
 }
 

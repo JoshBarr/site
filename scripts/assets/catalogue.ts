@@ -1,10 +1,5 @@
-import {
-  shipAtlas,
-  shrubAtlas,
-  wetlandAtlas,
-} from "../../src/components/scene/assets/atlas";
-import { shrubs } from "../../src/components/scene/vegetation/shrubs";
-import { wetlandGrass } from "../../src/components/scene/vegetation/wetlandGrass";
+import { shipAtlas } from "../../src/components/scene/assets/atlas";
+import { plantSheets } from "../../src/components/scene/vegetation/plantSheets";
 import {
   createShipModel,
   shipLOD,
@@ -14,20 +9,14 @@ import type { AtlasRecipe } from "./impostors";
 
 // One entry per independently published set. Keep the surveyed species in
 // their original order. A new ship design gets all resolutions automatically.
-export const plants: AtlasRecipe[] = [
-  {
-    id: "shrubs",
+export const plants: AtlasRecipe[] = plantSheets.map(
+  ({ id, path, species }) => ({
+    id,
     kind: "octahedral",
-    species: shrubs,
-    path: "trees" + shrubAtlas,
-  },
-  {
-    id: "wetland",
-    kind: "octahedral",
-    species: [wetlandGrass],
-    path: "trees" + wetlandAtlas,
-  },
-];
+    species,
+    path: "trees" + path,
+  })
+);
 
 export const ships: AtlasRecipe[] = designs.map((spec) => ({
   id: spec.id,

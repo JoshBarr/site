@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { Matrix4, Vector3, type Mesh } from "three/webgpu";
-import { frameSize, views } from "./shipBake";
+import { Matrix4, Vector3, type Mesh, type UniformNode } from "three/webgpu";
+import { designForCard } from "./shipDesigns";
+import { frameSize, views, FRAME_SIZES } from "./shipBake";
 import { FERRY_PAINT } from "./ferryPaint";
 import { shipMaterial } from "./shipMaterial";
 import { fleet } from "./harbourShips";
@@ -19,11 +20,13 @@ const identity = new Matrix4();
 const usePaint = previewPaint(FERRY_PAINT);
 
 function FerryFinish({
+  lit,
   wire,
   level,
   triangles,
   report,
 }: {
+  lit?: UniformNode<"float">;
   wire: boolean;
   level: Detail;
   triangles: number;
@@ -33,8 +36,8 @@ function FerryFinish({
   const close = level === "Close";
 
   const material = useMemo(
-    () => shipMaterial(undefined, map, close),
-    [map, close]
+    () => shipMaterial(lit, map, close),
+    [map, close, lit]
   );
 
   useEffect(() => () => material.dispose(), [material]);
@@ -43,18 +46,27 @@ function FerryFinish({
 }
 
 function FarShip({
+  chooseFrame,
+  lit,
   spec,
   wire,
   pixels,
   report,
 }: {
+  lit?: UniformNode<"float">;
+  chooseFrame: typeof frameSize;
   spec: ShipSpec;
   wire: boolean;
   pixels: number;
   report: Report;
 }) {
   const invalidate = useThree((s) => s.invalidate);
-  const cards = useMemo(() => createShipCards(1, invalidate), [invalidate]);
+
+  const cards = useMemo(
+    () => createShipCards(1, invalidate, chooseFrame),
+    [invalidate, chooseFrame]
+  );
+
   const eye = useMemo(() => new Vector3(), []);
   const hull = useRef<Mesh>(null);
   const fallback = useMemo(() => createShipModel(spec, true).geometry, [spec]);
@@ -69,7 +81,7 @@ function FarShip({
     if ("isOrthographicCamera" in camera && camera.isOrthographicCamera)
       camera.getWorldDirection(eye).negate();
     else cards.group.worldToLocal(eye.copy(camera.position));
-    cards.begin(0, wire);
+    cards.begin(lit?.value ?? 0, wire);
     const ready = !!cards.add(spec, identity, eye, pixels * viewport.dpr);
     cards.end();
 
@@ -93,7 +105,10 @@ function FarShip({
   );
 }
 
-export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
+function shipPreview(
+  ship: (typeof fleet)[number],
+  chooseFrame = frameSize
+): PreviewModel {
   const { name, length, beam } = ship;
   const spec = { ...ship, mmsi: 512000001, antenna: null };
 
@@ -113,17 +128,35 @@ export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
     scale: name === "Hikitia" ? 0.78 : ship.kind === "tug" ? 0.86 : 1,
     thresholds: shipThresholds,
     select: shipLevel,
+    atlas: {
+      recipe: designForCard(spec).id,
+      frames: FRAME_SIZES,
+      withFrame(size) {
+        const frame = FRAME_SIZES.find((n) => n === size);
+
+        if (!frame) throw Error("Invalid ship frame");
+
+        return shipPreview(ship, () => frame);
+      },
+    },
     bakeInfo(pixels) {
-      const size = frameSize(pixels);
+      const size = chooseFrame(pixels);
 
       return { size, views: views[size].directions.length };
     },
-    build(level) {
+    build(level, _gear, _registration, lit) {
       if (level === "Far")
         return {
           triangles: 2,
           draw: (wire, pixels, _rolling, report) => (
-            <FarShip spec={spec} wire={wire} pixels={pixels} report={report} />
+            <FarShip
+              lit={lit}
+              spec={spec}
+              chooseFrame={chooseFrame}
+              wire={wire}
+              pixels={pixels}
+              report={report}
+            />
           ),
         };
       const { geometry, mediumCount } = createShipModel(spec, level === "Low");
@@ -137,7 +170,7 @@ export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
 
       const material = geometry.attributes.uv
         ? null
-        : shipMaterial(undefined, undefined, close);
+        : shipMaterial(lit, undefined, close);
 
       return {
         triangles: count / 3,
@@ -151,6 +184,7 @@ export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
               <primitive object={material} attach="material" wireframe={wire} />
             ) : (
               <FerryFinish
+                lit={lit}
                 wire={wire}
                 level={level}
                 triangles={count / 3}
@@ -162,4 +196,6 @@ export const shipPreviews: PreviewModel[] = fleet.map((ship) => {
       };
     },
   };
-});
+}
+
+export const shipPreviews = fleet.map((ship) => shipPreview(ship));

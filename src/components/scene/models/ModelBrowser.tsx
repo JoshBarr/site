@@ -7,7 +7,7 @@ import { aircraftPreviews } from "../flights/AircraftPreview";
 import { vehiclePreviews, VehicleFloor } from "../traffic/VehiclePreview";
 import { shipPreviews } from "../vessels/ShipPreview";
 import { kanukaPreview } from "../trees/TreePreview";
-import { grassPreview } from "../vegetation/PlantPreview";
+import { plantPreviews } from "../vegetation/PlantPreview";
 import {
   PreviewLights,
   PreviewFacade,
@@ -45,7 +45,7 @@ const categories = [
   { name: "Aircraft", items: aircraftPreviews },
   { name: "Ships", items: shipPreviews },
   { name: "Vehicles", items: vehiclePreviews },
-  { name: "Plants", items: [grassPreview, kanukaPreview] },
+  { name: "Plants", items: [...plantPreviews, kanukaPreview] },
 ];
 
 function useDrawing(

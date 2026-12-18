@@ -1,10 +1,4 @@
-import {
-  Frustum,
-  Matrix4,
-  PerspectiveCamera,
-  Quaternion,
-  Vector3,
-} from "three/webgpu";
+import { Quaternion, Vector3 } from "three/webgpu";
 import {
   createPredictor,
   discontinuity,
@@ -18,7 +12,7 @@ import {
   type TreeIndex,
 } from "../../src/components/scene/trees/manifest";
 import { treePages } from "../../src/components/scene/trees/pages";
-import { createTreeViews } from "../../src/components/scene/trees/views";
+import { projectedTrees } from "../../src/components/scene/trees/ahead";
 
 const position = (p: Pose) => new Vector3().fromArray(p.eye);
 const rotation = (p: Pose) => new Quaternion().fromArray(p.rotation);
@@ -92,53 +86,6 @@ export function* replay(samples: ViewSample[]) {
 type Projection = Pick<ViewSample, "aspect" | "near" | "far">;
 
 type Pages = Map<string, number>;
-
-/** Counterfactual desktop camera demand from the local survey. Same
- * prefix, road exclusions and packed pages as the live loader. No I/O. */
-export function projectedTrees(index: TreeIndex, full = 2500, most = 20000) {
-  const plan = createTreeViews(index);
-  const camera = new PerspectiveCamera();
-  const matrix = new Matrix4();
-  const frustum = new Frustum();
-
-  const empty = {
-    resident: new Map(),
-    failed: new Set<string>(),
-    failedBackground: new Set<string>(),
-    inFlight: new Set<string>(),
-  };
-
-  const sun = new Vector3();
-
-  return (pose: Pose, lens: Projection) => {
-    camera.position.fromArray(pose.eye);
-    camera.quaternion.fromArray(pose.rotation);
-    camera.fov = pose.fov;
-    camera.near = lens.near;
-    camera.far = lens.far;
-    camera.aspect = lens.aspect;
-    camera.updateProjectionMatrix();
-    camera.updateMatrixWorld();
-    matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    frustum.setFromProjectionMatrix(matrix, camera.coordinateSystem);
-
-    const demand = plan(empty, {
-      eye: camera.position,
-      camera: frustum,
-      near: null,
-      sun,
-      focal: 0,
-      full,
-      most,
-      cap: Infinity,
-      compare: false,
-      inspect: true,
-    });
-
-    // Borrowed until the next projection.
-    return demand.camera;
-  };
-}
 
 export function treeDemand(index: TreeIndex) {
   const project = projectedTrees(index);

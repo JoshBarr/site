@@ -5,9 +5,10 @@ import type { LOD } from "../../src/components/scene/assets/lod";
 import { FRAMES } from "../../src/components/scene/trees/impostor";
 import {
   bakePlant,
-  PLANT_BYTES,
+  plantBytes,
   PLANT_FRAME_SIZE,
 } from "../../src/components/scene/vegetation/cards";
+import { plantFrames } from "../../src/components/scene/vegetation/plantSheets";
 import type { Species } from "../../src/components/scene/vegetation/planting";
 import type { Lights } from "../../src/components/scene/vessels/models";
 import {
@@ -94,9 +95,13 @@ function coverage(bytes: Uint8Array, first: number) {
   return sum / (255 * Math.ceil((bytes.length - first) / 4));
 }
 
-function sheet(recipe: Sheet) {
+function sheet(recipe: Sheet, frame = PLANT_FRAME_SIZE) {
+  if (!plantFrames.includes(frame))
+    throw Error("Unsupported plant frame " + frame);
+
   if (!recipe.species.length) throw new Error("Empty atlas " + recipe.id);
-  const data = Buffer.alloc(PLANT_BYTES * recipe.species.length);
+  const bytes = plantBytes(frame);
+  const data = Buffer.alloc(bytes * recipe.species.length);
 
   const layers = recipe.species.map((species, index) => {
     const mesh = species.geometry();
@@ -117,8 +122,8 @@ function sheet(recipe: Sheet) {
           throw new Error(species.name + " extends outside its card bounds");
       }
 
-      const pixels = bakePlant(mesh, species);
-      const offset = index * PLANT_BYTES;
+      const pixels = bakePlant(mesh, species, frame);
+      const offset = index * bytes;
       data.set(pixels, offset);
 
       return {
@@ -136,7 +141,7 @@ function sheet(recipe: Sheet) {
 
   return {
     path: recipe.path,
-    frameSize: PLANT_FRAME_SIZE,
+    frameSize: frame,
     views: FRAMES ** 2,
     layers,
     data,
@@ -145,7 +150,12 @@ function sheet(recipe: Sheet) {
 
 // One header and independently compressed, range-readable views. Preserve
 // the original reader's source hash and byte layout, including the lights.
-function* rings(recipe: Rings, paint: Uint8Array) {
+function* rings(recipe: Rings, paint: Uint8Array, frame?: number) {
+  const sizes = FRAME_SIZES.filter(
+    (size) => frame === undefined || frame === size
+  );
+
+  if (!sizes.length) throw Error("Unsupported ship frame " + frame);
   const { geometry, lights } = recipe.build();
 
   try {
@@ -156,7 +166,7 @@ function* rings(recipe: Rings, paint: Uint8Array) {
 
     const source = shipSource(geometry, paint);
 
-    for (const size of FRAME_SIZES) {
+    for (const size of sizes) {
       const { directions } = views[size];
       const blocks: Buffer[] = [];
       let covered = 0;
@@ -226,14 +236,17 @@ export function indexRecipes(recipes: readonly AtlasRecipe[]) {
 }
 
 /** Stream one file at a time. Always finish a shared sheet as a unit. */
-export async function* bakeImpostors(recipes: readonly AtlasRecipe[]) {
+export async function* bakeImpostors(
+  recipes: readonly AtlasRecipe[],
+  frame?: number
+) {
   let paint: Uint8Array | undefined;
 
   for (const recipe of recipes) {
     const files =
       recipe.kind === "octahedral"
-        ? [sheet(recipe)]
-        : rings(recipe, (paint ??= await loadPaint()));
+        ? [sheet(recipe, frame)]
+        : rings(recipe, (paint ??= await loadPaint()), frame);
 
     for (const { data, ...layout } of files) {
       for (const layer of layout.layers)

@@ -7,6 +7,7 @@ import {
 import {
   createPredictor,
   HORIZONS,
+  preparationHint,
   type ViewSample,
 } from "../../src/components/scene/world/prediction";
 
@@ -23,6 +24,36 @@ const sample = (time: number, x = 0): ViewSample => ({
 });
 
 describe("a camera's future views", () => {
+  it("issues short exploration hints, longer flight hints and none at a break", () => {
+    const predict = createPredictor();
+
+    for (let i = 0; i < 5; i++) predict(sample(i / 10, i * 10));
+    const previous = sample(0.4, 40);
+    const now = sample(0.5, 50);
+    const moving = predict(now);
+    expect(preparationHint(previous, now, moving, false)).toBe(moving[0]);
+    const reversal = sample(0.6, 40);
+    expect(preparationHint(now, reversal, predict(reversal), false)).toBeNull();
+
+    const flying = {
+      ...sample(0.7, 30),
+      planned: HORIZONS.map((t) => sample(0.7 + t, 30 - t * 100)),
+    };
+
+    const forecasts = predict(flying);
+    expect(preparationHint(reversal, flying, forecasts, false)).toBe(
+      forecasts[1]
+    );
+    expect(preparationHint(reversal, flying, forecasts, true)).toBeNull();
+    expect(
+      preparationHint(reversal, { ...flying, change: "cut" }, forecasts, false)
+    ).toBeNull();
+    expect(
+      preparationHint(reversal, { ...flying, time: 10 }, forecasts, false)
+    ).toBeNull();
+    expect(preparationHint(undefined, flying, forecasts, false)).toBeNull();
+  });
+
   it("uses elapsed time, including irregular ticks and a stationary camera", () => {
     const predict = createPredictor();
     expect(predict(sample(0, 7)).every((p) => p.source === "hold")).toBe(true);

@@ -1,6 +1,7 @@
 import { Box3, PerspectiveCamera, Vector3 } from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
 import { arrivals } from "../../src/components/scene/arrivals";
+import { Demand } from "../../src/components/scene/world/residency";
 import { TileIndex } from "../../src/components/scene/terrain/manifest";
 import {
   cutRoadbed,
@@ -79,6 +80,10 @@ it("returns a terrain buffer to the worker only after copying all three layers",
 
     expect(received).toEqual([undefined, undefined]);
     expect(cache.loading).toBe(2);
+    // A cut puts b out of view. Only a still has a claim, even though
+    // its shadow request has a much worse local priority than b had.
+    cache.request(a, 1e9, Demand.Secondary);
+    cache.update();
     arrivals.settle({ ms: 100, bytes: 45 });
     expect(cache.loading).toBe(1);
     expect(cache.heightAt(-12, -12, 2)).toBeDefined();
@@ -160,8 +165,14 @@ it("requests missing ancestors only while they can improve the selected patches"
   };
 
   expect(draw()).toEqual([0, 1, 2]);
+  expect(
+    request.mock.calls.every(([, , need]) => need === Demand.Coverage)
+  ).toBe(true);
   use.mockImplementation((tile) => (tile.level === 0 ? 0 : undefined));
   expect(draw()).toEqual([1, 2]);
+  expect(request.mock.calls.every(([, , need]) => need === Demand.Detail)).toBe(
+    true
+  );
   use.mockImplementation((tile) => (tile.level === 2 ? 1 : undefined));
   expect(draw()).toEqual([]);
   cache.dispose();

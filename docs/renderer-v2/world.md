@@ -38,11 +38,61 @@ Request the union of needed pages. Produce **separate draw sets** for each view.
 
 Avoid a global per-instance traversal. Candidate cells can hand spans to the existing typed loops. Track changed spans and reuse unchanged results. The child coverage mask and parent retirement must be updated together. A child that has decoded but whose shader is still queued cannot replace its parent.
 
+## Shared upload priorities
+
+The [arrival queue](../../src/components/scene/arrivals.ts) compares the current [reason for a request](../../src/components/scene/world/residency.ts) across all three tile families. Each selector keeps its own distance and LOD rules.
+
+| Order                   | Terrain                              | Buildings                                     | Trees                                                  |
+| ----------------------- | ------------------------------------ | --------------------------------------------- | ------------------------------------------------------ |
+| Missing camera coverage | A patch has no usable height source  | No drawable parent covers the requested group | The camera needs a tile with no usable records         |
+| Visible detail          | A patch borrows an ancestor          | A parent covers the group while siblings load | The camera needs more records than the resident prefix |
+| Other views             | Regional shadow map                  | Near shadow, sea reflection, mid shadow       | Admitted offscreen casters in the `?treeviews` trial   |
+| Preload                 | A previous request has lost its view | Distant city preload or a withdrawn request   | Forecast or a band no longer needed                    |
+
+Among equally urgent pages the ground goes first, then buildings, then trees. Only pages in the same family and class compare local priorities. A tile keeps its claim through decoding. Repeated selection can promote or demote it right up to installation. For instance, a shadow read that comes into the camera can fill a gap before a terrain refinement. A held building parent still waits for the full set of visible children. The terrain mirror borrows resident data without issuing reads.
+
+[Frame pacing](../../src/components/scene/pacing.ts) drains the queue before building any draw lists. Normal motion uses the latest completed selections. On a marked camera cut, one selection runs before the next budgeted drain so the new views can reclaim pending work. Late pages can warm the caches. Each view still decides what to draw.
+
+The first view drains everything. Each subsequent upload budget allows 2 ms and 1 MiB, halved on frames with a scheduled refresh. The first tile can exceed either limit. Consecutive cuts can defer at most one drain in a row. If a refinement exceeds the remaining bytes, try the first refinement of each other family. This preserves sibling order and never bypasses missing coverage. Pending uploads keep their existing read slots, which bounds the decoded backlog. Distant city preloads and speculative tree reads pause while any uploads remain queued. Worker counts, resident memory limits and eviction policies stay local to each family.
+
+### Check the order in motion
+
+Use `?off=residency` for the layer-first upload order without cut deferral or preload throttling. Both runs use the current selectors. `?off=arrivals` bypasses the queue entirely.
+
+```sh
+PORT=3000 DELAY=80 EXTRA=off=residency OUT=.cache/perf/residency-layer node scripts/perf/cameraPaths.mjs --stream
+PORT=3000 DELAY=80 OUT=.cache/perf/residency-demand node scripts/perf/cameraPaths.mjs --stream
+npx jiti scripts/perf/liveStream.ts --residency .cache/perf/residency-layer .cache/perf/residency-demand
+```
+
+An **inversion** is a frame that installed a less urgent page while a more urgent page was still waiting at the end of the drain. **Waits** sum the extra frames between the first possible installation and the actual installation across pages with camera demand at installation. A tile arriving between frames and going in on the next frame adds zero. The foreground p95 and [unmet demand](#live-tree-preparation) columns describe trees only. The gestures run independently and can produce different paths and request counts.
+
+### Movement results on 18 December 2026
+
+Chrome WebGPU on M1, 1,024 × 640, two runs per order with 80 ms extra delay per tree file after startup. Each run covers free flight, orbit, the harbour flight, a walk and cut, and map movement. Across 3,210 frames per order, both had two intervals over 20 ms.
+
+| Across both runs                                      |   Layer first |  Demand first |
+| ----------------------------------------------------- | ------------: | ------------: |
+| Frames with an inversion                              |           266 |             0 |
+| Camera uploads                                        |         2,152 |         2,248 |
+| Extra frames waiting for uncovered pages              |           322 |            10 |
+| Extra frames waiting for terrain, all camera demand   |           544 |           575 |
+| Extra frames waiting for buildings, all camera demand |           301 |           218 |
+| Extra frames waiting for trees, all camera demand     |           731 |            48 |
+| Free flight tree read to installation, p95            |  249 / 300 ms |  101 / 102 ms |
+| Harbour flight unmet tree demand                      | 7.12% / 6.94% | 4.80% / 4.44% |
+
+The tradeoff was a small increase in terrain waits. The sums count queued pages, so several pages can accrue a wait on the same frame. A camera request can also be hidden by hills. These measurements describe availability before final culling.
+
+At the Mt Victoria cut, terrain refinements of about 328 KiB each left space in a 512 KiB frame. With strict ordering within the detail class, tree tiles `34/32` and `34/33` waited 23–24 frames after decoding. Letting the next equally urgent family use the space reduced this to five frames in the run that needed both bands. The repeat already held them after the harbour flight. The [mixed queue tests](../../test/scene/arrivals.test.ts) cover this case independently of route timing.
+
+The final [Wellington flyover](migration.md#wellington-flyover) matched all 7,200 archived camera positions at full scene scale and AO. Both laps ran at 60 FPS with zero intervals over 20 ms. Main-thread p95 through submission was 7.1 and 7.2 ms. An [earlier run](side-quests.md#open) had a burst of stalls on the opening legs which did not recur on the repeat or the final run.
+
 ## Camera prediction
 
-The [recorder](../../src/components/scene/world/PredictionRecorder.tsx) mounts only with `?predict`. It samples the root camera at priority 0.75, after the rig, ground clearance and lens at 0.5. It uses elapsed frame time, so a frozen scene can still have a moving camera. It makes no requests for scene data, changes no draw lists and leaves the current selection order alone.
+The [camera observer](../../src/components/scene/world/PredictionRecorder.tsx) mounts with `?predict` or `?treeahead`. It samples the root camera at priority 0.75, after the rig, ground clearance and lens at 0.5. It uses elapsed frame time, so a frozen scene can still have a moving camera. Only `?predict` saves the trace in memory and exposes the recording controls. Recording by itself makes no requests for scene data.
 
-The [predictor](../../src/components/scene/world/prediction.ts) produces eye position, orientation and vertical field of view 250, 750 and 1,500 ms ahead. The horizons are experimental. Confidence is a relative weight based on recent consistency and forecast duration. It has no effect on streaming.
+The [predictor](../../src/components/scene/world/prediction.ts) produces eye position, orientation and vertical field of view 250, 750 and 1,500 ms ahead. The horizons are experimental. Confidence is a relative weight based on recent consistency and forecast duration. Only the [live trial](#live-tree-preparation) uses this weight to start work.
 
 - **Free motion and following.** Estimate translation and angular velocity from consecutive poses. Walk and the controls already ease movement. Smoothing speed again lagged behind turns and stops in the first replay. Reduce the forecast distance on inconsistent movement, bound turns and drop momentum immediately on a reversal.
 - **Orbit and zoom.** When rotation around a fixed target explains the observed eye movement, continue the arc around that target. The controls also know the requested distance during a dolly. Limit radial motion to that endpoint while allowing the target to pan.
@@ -92,7 +142,8 @@ npx jiti scripts/perf/streamReplay.ts .cache/perf/streams .cache/perf/streams-80
 Open `.cache/perf/stream-review/review.html` and choose a capture, route and policy. The [report generator](../../scripts/perf/streamReplay.ts) also writes `results.json`. Each capture runs the five routes in sequence. Every comparison starts from the actual warm state at the start of that route. Speculative state never carries between routes. The delay adds 80 ms to each tree file request after warm-up. It does not impose a bandwidth limit.
 
 - **Recorded** reconstructs the shortfall from actual read starts and installation frames. **Current** reschedules from the same starting cache and camera demand. Check their agreement before interpreting any deltas. The selector records demand at its own frame phase. Predictions use only the camera and any known flight path at the end of that frame.
-- Each replay accounts for retained packed pages, shared downloads, road exclusions, cumulative band sizes, six slots held through installation and whole-tile eviction by last use. It uses the real arrival queue with the recorded frame budget and the work taken by higher priority layers. A frame with higher priority work still queued has no tree budget left.
+- Each replay accounts for retained packed pages, shared downloads, road exclusions, cumulative band sizes, six slots held through installation and whole-tile eviction by last use. The recorder logs when each terrain and building page became ready, its byte and time costs, and its claim on each drain. The simulation supplies these to the same queue alongside simulated tree reads. If a simulated upload moves later, its last recorded claim still applies. The simulation keeps non-tree read timing fixed. Use the [live comparison](#check-the-order-in-motion) to test changes that affect those reads.
+- Earlier layer-first captures use their original per-frame totals. A verification run on 18 December matched the browser's tree record shortfall on all 1,583 frames with the shared priorities and all 1,609 frames in the earlier capture.
 - **Adaptive** looks ahead 250 ms in exploration and 750 ms during a known flight. It skips forecasts below 0.15 confidence. After serving current demand it can start one background read at a time, leaving one more slot free. A current request can promote that read. Early installs must fit the tree target at admission, counting pending work. The reserve variant leaves a further 20% free. The fixed horizons apply the same rule to every move.
 - **Fetch only** waits for current demand to install, retaining packed pages and up to 1 MiB of staged fine files. **Cached pages** only brings forward installation from packed pages already in memory. Both use adaptive timing.
 - **Unmet demand** is the sum of missing tree records multiplied by frame duration, divided by the equivalent total requested. Each tile's demand is capped at its usable records after road clearing. The selector requests trees even behind hills. The metric measures availability before occlusion. A worse frame has more missing records than the simulated current policy.
@@ -115,7 +166,45 @@ The absolute effect was largest on the harbour flight. With +80 ms on WebGPU, ad
 
 With the smaller cache, the harbour flight evicted eight more tiles and made 21 frames worse. Leaving 20% free avoided those regressions by giving up all early work on that flight. The subsequent cut needed 81 band reads at the smaller target and 10 at the normal target, even without speculation.
 
-These are single recordings per condition. The model holds the camera, frame intervals and other layers fixed. It uses measured read times per file and installation costs per band, falling back to the route median read time and mean installation cost for unseen work. File bytes are raw payloads and upload bytes are reservations. A live trial still needs to measure contention, predictor and selector CPU cost, actual frame times and visible pop-in. Start with one spare slot and a cache reserve, and skip map motion and discontinuities.
+These are single recordings per condition. The model holds the camera, frame intervals and other layers fixed. It uses measured read times per file and installation costs per band, falling back to the route median read time and mean installation cost for unseen work. File bytes are raw payloads and upload bytes are reservations. This led to testing one spare slot and a cache reserve in the live scene, skipping map motion and discontinuities.
+
+## Live tree preparation
+
+Use `?treeahead` on the scene. Once the first view has loaded, the [camera observer](../../src/components/scene/world/PredictionRecorder.tsx) sends each interested layer in this scene one forecast alongside the final pose. It selects 250 ms of lead in exploration or 750 ms along a known flight. Map motion, cuts, seeks, unreliable movement and breaks in the trace withdraw the hint. A forecast has no authority over the current draw lists.
+
+The [tree planner](../../src/components/scene/trees/ahead.ts) uses a separate frustum and selection buffer for the forecast. The ordinary camera and any offscreen casters go first. With no backlog, it can start one extra band, leaving one of six slots immediately available. Count the raw incoming records of all pending bands, including packed prefixes, and reserve the last fifth of the cache. Check again before installation through the usual arrival queue. A cut or withdrawn hint can discard a speculative result. If the current view actually needs that density, it takes over the existing read and its queue priority. A failed speculative request leaves the regular loader free to retry.
+
+To compare actual reads, replay the same control gestures in two fresh browsers. Use `--webgl` on both commands for the fallback path, `CAP=500000` to exercise a tight cache, or omit `DELAY` for local file timing.
+
+```sh
+PORT=3000 DELAY=80 OUT=.cache/perf/live-current node scripts/perf/cameraPaths.mjs --stream
+PORT=3000 DELAY=80 OUT=.cache/perf/live-ahead node scripts/perf/cameraPaths.mjs --ahead
+npx jiti scripts/perf/liveStream.ts .cache/perf/live-current .cache/perf/live-ahead
+```
+
+The [live comparison](../../scripts/perf/liveStream.ts) reconstructs the installations recorded in each browser, checks the final resident count and reports each route separately. **Unmet demand** integrates missing tree records over time and divides by requested records integrated over the same interval. **Gap time** counts time with any requested tile completely absent. **Late records** counts new records that the camera requested on both sides of an installation. These quantities describe how much detail arrives late. Occlusion, thinning inside the shader and distance from the camera affect how much of it a viewer can see.
+
+The foreground 95th percentile measures elapsed time from a regular request to its installation. Prepared bands can remove work from this population, so compare this with unmet demand. Planning time measures just the additional selection and admission check. Both runs record the camera. File sizes are raw payloads and uploads are reservations.
+
+### Live comparison on 18 December 2026
+
+Chrome WebGPU on M1, 1,024 × 640, an extra 80 ms per tree file after startup and the desktop target of 2.5 million trees. Each pair shows the regular loader followed by the live trial. These runs issue the same gestures independently, so paths, durations and cache contents vary.
+
+| Motion         |    Unmet demand | Gap time (ms) |    Late records | Foreground p95 (ms) | Extra selection (µs/frame) |
+| -------------- | --------------: | ------------: | --------------: | ------------------: | -------------------------: |
+| Free flight    | 0.105% → 0.062% |   2,461 → 678 |  10,069 → 4,766 |           235 → 265 |                         22 |
+| Orbit          | 1.173% → 0.765% |   2,286 → 739 | 62,188 → 41,773 |           115 → 117 |                         15 |
+| Up the harbour | 6.826% → 5.933% | 2,229 → 1,667 | 52,720 → 34,927 |           167 → 167 |                         13 |
+| Walk then cut  | 2.368% → 2.059% |        68 → 0 | 12,159 → 10,215 |           517 → 583 |                         21 |
+| Map            | 0.077% → 0.073% |         0 → 0 |           0 → 0 |           283 → 250 |                          1 |
+
+The free flight read the same 1,103 KiB in both runs. Orbit read 12 KiB more and the harbour flight read 21 KiB more. Both harbour flights had one interval over 20 ms. The other routes had none. No speculative requests started on the map.
+
+At a 500,000-tree target the reserve stopped all early reads during the harbour flight and the subsequent cut. Unmet demand on that flight was 8.08% and 8.11%, and on the cut it rose from 7.44% to 8.15%. Earlier motion can still change what is available later. Keep the trial opt-in pending repeated comparisons of foreground delays and visually checking the late arrivals on a phone.
+
+The first WebGL baseline had long stalls. A repeat with the trial first gave similar route durations. With the desktop target and 80 ms delay, unmet demand fell from 0.082% to 0.051% during free flight, 1.173% to 0.732% in orbit and 6.506% to 4.790% on the harbour flight. Both loaders recorded two late intervals during the flight and three on the cut.
+
+The [airport loop](migration.md#wellington-flyover) with `EXTRA=treeahead` used local files at the original viewport and quality. With and without the trial the same 7,200 camera samples yielded 60.00 FPS, zero intervals above 20 ms and 7.1 ms p95 CPU time through submission.
 
 ## Building selection and residency
 

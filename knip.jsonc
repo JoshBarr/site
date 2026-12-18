@@ -8,6 +8,8 @@
         // Run by scripts/build_assets.sh, or by hand.
         "scripts/**/*.mjs",
         "scripts/**/*.ts",
+        // Bundled by evaluate.mjs for the isolated model renderer.
+        "scripts/assets/lodProbe.tsx",
       ],
       "ignore": [
         // Vendored, unchanged: see tools/oxlint/anti-slop/UPSTREAM.md.

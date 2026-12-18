@@ -1,5 +1,9 @@
 import { useMemo, useEffect } from "react";
-import { MeshStandardMaterial, type BufferGeometry } from "three/webgpu";
+import {
+  MeshStandardMaterial,
+  type BufferGeometry,
+  type UniformNode,
+} from "three/webgpu";
 import { createAircraft } from "./aircraftModels";
 import { aircraftMaterial, PAINT_URL } from "./aircraftMaterial";
 import {
@@ -22,6 +26,7 @@ import { previewPaint } from "../models/previewPaint";
 const usePaint = previewPaint(PAINT_URL);
 
 function Body({
+  lit,
   geometry,
   wire,
   neutral,
@@ -29,6 +34,7 @@ function Body({
   triangles,
   report,
 }: {
+  lit?: UniformNode<"float">;
   geometry: BufferGeometry;
   wire: boolean;
   neutral: boolean;
@@ -41,9 +47,9 @@ function Body({
   const material = useMemo(
     () =>
       map
-        ? aircraftMaterial(map, undefined, neutral ? "neutral" : "reference")
+        ? aircraftMaterial(map, lit, neutral ? "neutral" : "reference")
         : new MeshStandardMaterial({ vertexColors: true }),
-    [map, neutral]
+    [map, neutral, lit]
   );
 
   useEffect(() => () => material.dispose(), [material]);
@@ -132,7 +138,7 @@ function preview(id: DesignId, neutral = false): PreviewModel {
     retracts,
     airborne: true,
     registrations: registrations[id],
-    build(level, gear, code) {
+    build(level, gear, code, lit) {
       const body = createAircraft(id, level, gear, code);
 
       const moving = rotors
@@ -168,6 +174,7 @@ function preview(id: DesignId, neutral = false): PreviewModel {
           return (
             <group scale={length}>
               <Body
+                lit={lit}
                 geometry={body}
                 wire={wire}
                 neutral={neutral}

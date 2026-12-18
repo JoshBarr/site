@@ -6,6 +6,7 @@ import {
 } from "../../src/components/scene/buildings/manifest";
 import { createBuildingViews } from "../../src/components/scene/buildings/views";
 import { viewFrustum } from "../../src/components/scene/world/coverage";
+import { Demand } from "../../src/components/scene/world/residency";
 
 function setup(maxTriangles = 100) {
   const index = new BuildingIndex({
@@ -34,9 +35,7 @@ function setup(maxTriangles = 100) {
     loadLights: false,
     ready: (tile: BuildingTile) => loaded.has(tile),
     request:
-      vi.fn<
-        (tile: BuildingTile, priority: number, background?: boolean) => void
-      >(),
+      vi.fn<(tile: BuildingTile, priority: number, demand?: Demand) => void>(),
   };
 
   const plan = createBuildingViews(index, {
@@ -70,14 +69,11 @@ it("keeps independent camera, mirror and shadow cuts while coalescing their requ
   expect(initial.fallback).toBe(3);
   expect(initial.missing).toBe(0);
   expect(
-    reader.request.mock.calls.map(([tile, , background]) => [
-      tile.key,
-      background,
-    ])
+    reader.request.mock.calls.map(([tile, , demand]) => [tile.key, demand])
   ).toEqual([
-    [left.key, false],
-    [right.key, true],
-    [parent.key, true],
+    [left.key, Demand.Coverage],
+    [right.key, Demand.Secondary],
+    [parent.key, Demand.Secondary],
   ]);
   expect(plan(reader, views).nearChanged).toBe(false);
   loaded.add(right);
@@ -115,7 +111,6 @@ it("never hides ready children behind an empty placeholder", () => {
 it("drops old demand on a cut, promotes a new camera page and ignores a late arrival", () => {
   const { plan, views, left, right, reader, loaded, parent } = setup();
   plan(reader, views);
-  loaded.delete(parent);
   views.camera.position.x = 20;
   reader.request.mockClear();
 
@@ -126,11 +121,24 @@ it("drops old demand on a cut, promotes a new camera page and ignores a late arr
     mirror: null,
   };
 
+  const held = plan(reader, mainOnly);
+  expect([...held.main]).toEqual([parent]);
+  expect(reader.request).toHaveBeenCalledWith(
+    right,
+    expect.any(Number),
+    Demand.Detail
+  );
+  reader.request.mockClear();
+  loaded.delete(parent);
   const cold = plan(reader, mainOnly);
   expect(cold.cameraMissing).toBe(true);
   expect(cold.main.size).toBe(0);
   expect(cold.demand.has(left)).toBe(false);
-  expect(reader.request).toHaveBeenCalledWith(right, expect.any(Number), false);
+  expect(reader.request).toHaveBeenCalledWith(
+    right,
+    expect.any(Number),
+    Demand.Coverage
+  );
   views.camera.position.x = -20;
   loaded.add(right);
   const back = plan(reader, mainOnly);

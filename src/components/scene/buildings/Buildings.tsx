@@ -392,7 +392,7 @@ function BuildingTiles({
 
       if (midOn) casterFrustum(midShadowLight, midFrustum);
 
-      if (planViews) cache.beginViews();
+      cache.beginViews();
 
       const plan = planViews?.(cache, {
         camera,

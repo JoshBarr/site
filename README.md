@@ -8,7 +8,9 @@ The [renderer design and migration notes](docs/renderer-v2/README.md) describe h
 
 The scene and model browser use directional skylight by default. Use `/scene?off=directionalsky` to compare the old hemisphere at the same time and weather.
 
-Open `/models` in development to compare adjacent levels of detail at the same size and light. Use `npm run bake:impostors -- --list` to see the supported plant sheets and ship designs. Run `npm run bake:impostors -- --check wetland kaitaki` to reproduce both atlas formats and compare them with the published files. See [asset authoring](docs/renderer-v2/assets.md) for the full workflow.
+Open `/models` in development to compare adjacent levels of detail at the same size and light. Run `npm run evaluate:lod` for an [offline comparison](docs/renderer-v2/assets.md#automatic-lod-evaluation) across sizes, angles and lighting. Use `npm run bake:impostors -- --list` to see the supported plant sheets and ship designs. Run `npm run bake:impostors -- --check wetland kaitaki` to reproduce both atlas formats and compare them with the published files. See [asset authoring](docs/renderer-v2/assets.md) for the full workflow.
+
+For a [draft comparison](docs/renderer-v2/assets.md#trying-a-draft), run `npm run author:lod -- wetland --frame 64` and open the printed review. Use `npm run author:watch -- wetland --frame 64 --sizes 60` to rerun a single size on save. Both commands leave the published files alone.
 
 ## Rebuilding the scene's assets
 

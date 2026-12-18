@@ -1,5 +1,6 @@
 import { Box3, type Camera, Frustum, Vector3 } from "three/webgpu";
 import { coverageQuery, viewFrustum } from "../world/coverage";
+import { Demand } from "../world/residency";
 import type { BuildingIndex, BuildingTile } from "./manifest";
 import { type BuildingCache, type SelectOptions, tileBounds } from "./tiles";
 
@@ -64,6 +65,7 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
   let oldNear = new Set<Tile>();
   let oldMid = new Set<Tile>();
   const demand = new Map<Tile, number>();
+  const covered = new Set<Tile>();
   const reserved = new Set<Tile>();
   const all = new Set<Tile>();
   const previousEye = new Vector3();
@@ -97,6 +99,7 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
     near.clear();
     mid.clear();
     demand.clear();
+    covered.clear();
     reserved.clear();
     all.clear();
     let triangles = coarse;
@@ -170,8 +173,12 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
           draws.add(tile);
           all.add(tile);
         },
-        hold() {
+        hold(_parent, children) {
           fallback++;
+
+          if (draws === main) {
+            for (const child of children) covered.add(child);
+          }
         },
         gap() {
           missing++;
@@ -243,8 +250,16 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
 
     // Even a reused plan must promote in-flight pages, touch retained
     // parents and requeue any requests that did not get a slot last frame.
-    for (const [tile, priority] of demand)
-      cache.request(tile, priority, priority >= SECONDARY);
+    for (const [tile, priority] of demand) {
+      const need =
+        priority >= SECONDARY
+          ? Demand.Secondary
+          : covered.has(tile)
+            ? Demand.Detail
+            : Demand.Coverage;
+
+      cache.request(tile, priority, need);
+    }
 
     return previous;
   };

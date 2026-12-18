@@ -17,6 +17,7 @@ import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
+import { byDemand, type Claim, Demand, Layer } from "../world/residency";
 import {
   type BuildingData,
   type Decoded,
@@ -32,9 +33,6 @@ import { PooledBuildings, PoolRange } from "./pool";
 
 /** Workers decoding tiles: the cache has four on their way at most. */
 const WORKERS = 2;
-
-/** Among what's arrived, buildings go in after the ground (../arrivals.ts). */
-const ARRIVAL_RANK = 1;
 
 /** Background arrivals go behind anything in view. */
 const PRELOAD_PRIORITY = 1e9;
@@ -158,10 +156,7 @@ export class BuildingCache {
 
   private resident = new Map<string, Resident>();
   private residentTriangles = 0;
-  private wanted = new Map<
-    string,
-    { tile: BuildingTile; priority: number; background: boolean }
-  >();
+  private wanted = new Map<string, Claim & { tile: BuildingTile }>();
   private readonly preload: BuildingTile[] = [];
   private readonly lightPreload: BuildingTile[] = [];
   private readonly preloadLevel: number;
@@ -171,10 +166,7 @@ export class BuildingCache {
    * refined when the clock jumps to night and its lights are still loading. */
   private readonly skippedLights = new Set<BuildingTile>();
   /** Also used by a queued upload if a cut changes its priority. */
-  private inFlight = new Map<
-    string,
-    { background: boolean; priority: number }
-  >();
+  private inFlight = new Map<string, Claim>();
   /** For the view, asked for last frame but not started. */
   private waiting = 0;
   private failed = new Set<string>();
@@ -248,8 +240,8 @@ export class BuildingCache {
   get loading() {
     let count = 0;
 
-    for (const { background } of this.inFlight.values()) {
-      if (!background) count++;
+    for (const { demand } of this.inFlight.values()) {
+      if (demand < Demand.Secondary) count++;
     }
 
     return count;
@@ -264,7 +256,7 @@ export class BuildingCache {
    * can still warm the cache without holding up the new view's reveal. */
   beginViews() {
     for (const flight of this.inFlight.values()) {
-      flight.background = true;
+      flight.demand = Demand.Preload;
       flight.priority = PRELOAD_PRIORITY;
     }
   }
@@ -280,7 +272,11 @@ export class BuildingCache {
   }
 
   /** Request a tile in view. Lower priority numbers load first. */
-  request(tile: BuildingTile, priority: number, background = false) {
+  request(
+    tile: BuildingTile,
+    priority: number,
+    demand: Demand = Demand.Coverage
+  ) {
     // Loaded but waiting on its siblings to be drawn: don't evict it, or
     // a view over budget would never finish loading.
     const entry = this.resident.get(tile.key);
@@ -303,24 +299,16 @@ export class BuildingCache {
       }
     }
 
-    // Loading in the background, and now the view's waiting on it too.
-    const flight = this.inFlight.get(tile.key);
+    const claim = this.inFlight.get(tile.key) ?? this.wanted.get(tile.key);
 
-    if (flight) {
-      if (!background) flight.background = false;
-      flight.priority = Math.min(flight.priority, priority);
-
-      return;
-    }
-
-    const pending = this.wanted.get(tile.key);
-
-    if (
-      !pending ||
-      (pending.background && !background) ||
-      (pending.background === background && priority < pending.priority)
+    if (!claim) {
+      this.wanted.set(tile.key, { tile, priority, demand });
+    } else if (
+      demand < claim.demand ||
+      (demand === claim.demand && priority < claim.priority)
     ) {
-      this.wanted.set(tile.key, { tile, priority, background });
+      claim.demand = demand;
+      claim.priority = priority;
     }
   }
 
@@ -381,27 +369,29 @@ export class BuildingCache {
     this.waiting = 0;
 
     for (const item of this.wanted.values()) {
-      if (!item.background) this.waiting++;
+      if (item.demand < Demand.Secondary) this.waiting++;
     }
 
     if (this.wanted.size && this.inFlight.size < this.maxInFlight) {
-      const queue = [...this.wanted.values()].sort(
-        (a, b) =>
-          Number(a.background) - Number(b.background) || a.priority - b.priority
-      );
+      const queue = [...this.wanted.values()].sort(byDemand);
 
-      for (const { tile, priority, background } of queue) {
+      for (const item of queue) {
         if (this.inFlight.size >= this.maxInFlight) break;
+        const background = item.demand >= Demand.Secondary;
 
         if (background && this.inFlight.size >= backgroundLimit) break;
-        this.load(tile, background, priority);
+        this.load(item.tile, item);
 
         if (!background) this.waiting--;
       }
     }
 
     // After the first view, use only spare slots for the distant city.
-    while (preload && this.inFlight.size < backgroundLimit) {
+    while (
+      preload &&
+      arrivals.canPreload &&
+      this.inFlight.size < backgroundLimit
+    ) {
       const light = this.loadLights && this.lightPreload.at(-1);
 
       const queue =
@@ -418,7 +408,10 @@ export class BuildingCache {
         !this.failed.has(tile.key) &&
         !this.inFlight.has(tile.key)
       ) {
-        this.load(tile, true, PRELOAD_PRIORITY + tile.level * 1e6);
+        this.load(tile, {
+          demand: Demand.Preload,
+          priority: PRELOAD_PRIORITY + tile.level * 1e6,
+        });
       }
     }
 
@@ -427,13 +420,8 @@ export class BuildingCache {
     this.frame++;
   }
 
-  private async load(
-    tile: BuildingTile,
-    background: boolean,
-    priority: number
-  ) {
-    const flight = { background, priority };
-    this.inFlight.set(tile.key, flight);
+  private async load(tile: BuildingTile, claim: Claim) {
+    this.inFlight.set(tile.key, claim);
 
     try {
       const { minX, minZ, maxX, maxZ } = tile;
@@ -449,10 +437,8 @@ export class BuildingCache {
       // Decoded, and put in the scene on a frame with room for it: on its
       // way until then, so it's neither asked for again nor counted loaded.
       arrivals.arrived({
-        rank: ARRIVAL_RANK,
-        get priority() {
-          return flight.priority;
-        },
+        rank: Layer.Buildings,
+        claim,
         bytes: decoded.data ? PooledBuildings.bytes(decoded.data) : 0,
         apply: () => this.place(tile, decoded),
       });
@@ -470,7 +456,7 @@ export class BuildingCache {
 
   /** No longer on its way, whether it worked or not. */
   private landed(tile: BuildingTile) {
-    if (!this.inFlight.get(tile.key)?.background) countLoaded();
+    if (this.inFlight.get(tile.key)!.demand < Demand.Secondary) countLoaded();
     this.inFlight.delete(tile.key);
     this.skippedLights.delete(tile);
   }
@@ -643,10 +629,11 @@ export function selectTiles(
       distance < index.tileSize(tile.level) * lodFactor
     ) {
       const children = tile.children.filter(inView);
+      const need = cache.ready(tile, false) ? Demand.Detail : Demand.Coverage;
 
       for (const child of children) {
         const d = setBox(child).distanceToPoint(cameraPosition);
-        cache.request(child, child.level * 1e6 + d);
+        cache.request(child, child.level * 1e6 + d, need);
       }
 
       if (children.every((child) => cache.ready(child))) {

@@ -1,7 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { exposeForCost } from "./cost";
 import { arrivals, ROOM, TIGHT } from "./arrivals";
+import { watchView } from "./frame/viewHistory";
 import { hasFirstViewLoaded } from "./loading";
 import { longFrames, watchLongAnimationFrames } from "./longFrames";
 import { scheduleFor } from "./stagger";
@@ -23,7 +24,9 @@ const FIRST = -100;
  * them (./longFrames.ts).
  */
 export function usePacing() {
-  const stagger = scheduleFor(useThree((state) => state.camera));
+  const camera = useThree((state) => state.camera);
+  const stagger = scheduleFor(camera);
+  const view = useMemo(() => watchView(camera), [camera]);
 
   useEffect(() => {
     exposeForCost({ refresh: stagger.inspect });
@@ -56,6 +59,8 @@ export function usePacing() {
     if (stagger.going) longFrames.note(`turn ${stagger.going}`);
 
     const room = stagger.busy ? TIGHT : ROOM;
-    arrivals.settle(loading ? null : room);
+    const cut = view.change() === "cut";
+    view.accept();
+    arrivals.settle(loading ? null : cut ? { ...room, cut } : room);
   }, FIRST);
 }

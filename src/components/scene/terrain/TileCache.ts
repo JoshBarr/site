@@ -8,13 +8,14 @@ import {
 } from "three/webgpu";
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
+import { byDemand, type Claim, Demand, Layer } from "../world/residency";
 import { TileIndex, TileInfo, tileKey } from "./manifest";
 import { clearWharves } from "./wharves";
 import { sampleHeight } from "./sampleHeight";
 
-interface Pending {
+interface Pending extends Claim {
   tile: TileInfo;
-  priority: number;
+  frame: number;
 }
 
 /**
@@ -30,9 +31,6 @@ export function decodeHeight(
     .add(texel.g.mul(255 / scale))
     .sub(offset);
 }
-
-/** Among what's arrived, the ground goes in first (../arrivals.ts). */
-const ARRIVAL_RANK = 0;
 
 /** Tiles at or below this level are never evicted, so there is always a fallback. */
 const PINNED_LEVEL = 1;
@@ -75,7 +73,7 @@ export class TileCache {
   private wanted = new Map<number, Pending>();
   /** Asked for last frame, but not started. */
   private waiting = 0;
-  private inFlight = new Set<number>();
+  private inFlight = new Map<number, Pending>();
   private failed = new Set<number>();
   private maxInFlight: number;
   private disposed = false;
@@ -297,26 +295,32 @@ export class TileCache {
   }
 
   /** Ask for a tile this frame. Lower priority values load first. */
-  request(tile: TileInfo, priority: number) {
+  request(tile: TileInfo, priority: number, demand: Demand = Demand.Coverage) {
     const key = tileKey(tile.level, tile.x, tile.y);
 
-    if (
-      this.slotByKey.has(key) ||
-      this.inFlight.has(key) ||
-      this.failed.has(key)
+    if (this.slotByKey.has(key) || this.failed.has(key)) return;
+
+    const existing = this.inFlight.get(key) ?? this.wanted.get(key);
+
+    if (!existing) {
+      this.wanted.set(key, { tile, priority, demand, frame: this.frame });
+    } else if (
+      existing.frame !== this.frame ||
+      demand < existing.demand ||
+      (demand === existing.demand && priority < existing.priority)
     ) {
-      return;
-    }
-
-    const existing = this.wanted.get(key);
-
-    if (!existing || priority < existing.priority) {
-      this.wanted.set(key, { tile, priority });
+      existing.frame = this.frame;
+      existing.demand = demand;
+      existing.priority = priority;
     }
   }
 
   /** Call once per frame after all `use`/`request` calls. */
   update() {
+    for (const flight of this.inFlight.values()) {
+      if (flight.frame !== this.frame) flight.demand = Demand.Preload;
+    }
+
     if (!this.wanted.size) {
       this.waiting = 0;
       this.frame++;
@@ -324,9 +328,7 @@ export class TileCache {
       return;
     }
 
-    const queue = [...this.wanted.values()].sort(
-      (a, b) => a.priority - b.priority
-    );
+    const queue = [...this.wanted.values()].sort(byDemand);
 
     this.wanted.clear();
 
@@ -335,9 +337,9 @@ export class TileCache {
     const room = this.evictableSlots() - this.inFlight.size;
     let started = 0;
 
-    for (const { tile, priority } of queue.slice(0, Math.max(0, room))) {
+    for (const pending of queue.slice(0, Math.max(0, room))) {
       if (this.inFlight.size >= this.maxInFlight) break;
-      this.load(tile, priority);
+      this.load(pending);
       started++;
     }
 
@@ -381,7 +383,8 @@ export class TileCache {
     this.roads.dispose();
   }
 
-  private load(tile: TileInfo, priority: number) {
+  private load(claim: Pending) {
+    const { tile } = claim;
     const key = tileKey(tile.level, tile.x, tile.y);
     const id = this.nextId++;
 
@@ -395,7 +398,7 @@ export class TileCache {
       countLoaded();
     };
 
-    this.inFlight.add(key);
+    this.inFlight.set(key, claim);
     this.callbacks.set(id, ({ heights, ground, roads, error }) => {
       if (error || !heights || !ground || !roads) {
         landed();
@@ -408,8 +411,8 @@ export class TileCache {
       // Decoded, and sent to the GPU on a frame with room for it: on its
       // way until then, so the selection waits on it as it did.
       arrivals.arrived({
-        rank: ARRIVAL_RANK,
-        priority,
+        rank: Layer.Terrain,
+        claim,
         bytes: heights.length + ground.length + roads.length,
         apply: () => {
           landed();

@@ -28,12 +28,19 @@ clock + observations ──► lighting      │       simulation + controls
 
 ## Reading order
 
-- [Asset representations](assets.md) covers authoring, LOD selection, baking, instancing and the model browser.
+- [Asset representations](assets.md) covers authoring, LOD selection, baking, instancing, the model browser and [automatic LOD evaluation](assets.md#automatic-lod-evaluation).
 - [Frame graph](frame.md) defines ordering, resource ownership, invalidation and the boundary with Three.
 - [Lighting](lighting.md) describes scene units, the sky, cloud transfer and directionality.
 - [Atmosphere and camera](composition.md) traces the image from forward haze through weather, optics and output.
 - [World data](world.md) covers compilation, visibility, shadows and reflections.
 - [Migration and verification](migration.md) records which pieces are implemented, how to review them, and which changes remain experimental.
+- [Side quests](side-quests.md) tracks smaller tuning opportunities, the evidence behind them and when to revisit earlier experiments.
+
+## Next architecture step
+
+[World residency](world.md#shared-upload-priorities) now starts with the budget that terrain, buildings and trees already share. Each request carries its reason through decoding and installation. Missing camera coverage comes first. A camera cut lets the selectors renew their claims before the next upload.
+
+The next decision is which reads to start when several families compete. Measure time waiting for a worker separately from transfer, decode and upload. Preserve the camera slots, fixed terrain pool, building sibling groups and packed tree bands. Check the [flyover](migration.md#wellington-flyover), free flight and sudden cuts before changing any limits.
 
 ## First implementation agreement
 
@@ -95,7 +102,7 @@ The [signed lens](composition.md#signed-depth-of-field) keeps foreground and bac
 
 ## Camera prediction trial
 
-[Record and replay camera movement](world.md#camera-prediction) with `?predict`. The recorder observes the final camera pose and any known set-view flight. The offline review compares forecasts with the subsequent view and estimates how many newly needed tree bytes each forecast would have anticipated. The [tree streaming replay](world.md#tree-streaming-replay) adds measured cache state, read times and frame budgets. It compares fetching early with installing early. Live streaming priorities and residency are unchanged.
+[Record and replay camera movement](world.md#camera-prediction) with `?predict`. The recorder observes the final camera pose and any known set-view flight. The offline review compares forecasts with the subsequent view and estimates how many newly needed tree bytes each forecast would have anticipated. The [tree streaming replay](world.md#tree-streaming-replay) adds measured cache state, read times and frame budgets. It compares fetching early with installing early. Use [live tree preparation](world.md#live-tree-preparation) with `?treeahead` to try the same forecasts in the scene. Both features are off by default.
 
 ## What would justify more machinery?
 

@@ -6,6 +6,7 @@ import {
   treeCasters,
 } from "../../src/components/scene/trees/views";
 import { viewFrustum } from "../../src/components/scene/world/coverage";
+import { Demand } from "../../src/components/scene/world/residency";
 
 function frustum(left: number, right: number) {
   const camera = new OrthographicCamera(left, right, 500, -500, 1, 5000);
@@ -83,6 +84,24 @@ it("keeps camera demand unchanged and rejects a tile casting away from the eye",
   expect(plan(cache, { ...view, most: 400 }).offscreen).toEqual([]);
   view.sun.x = 1;
   expect(plan(cache, view).offscreen[0].tile).toBe(index.tiles[2]);
+});
+
+it("renews the same pending band for camera, shadow and withdrawn views", () => {
+  const { index, cache, view } = trial();
+  const plan = createTreeViews(index);
+  cache.inFlight.add("1/2");
+  const [claim] = plan(cache, view).offscreen;
+  expect(claim.demand).toBe(Demand.Preload);
+  plan(cache, { ...view, independent: true });
+  expect(claim.demand).toBe(Demand.Secondary);
+  const camera = frustum(-900, -100);
+  plan(cache, { ...view, camera });
+  expect(claim.demand).toBe(Demand.Coverage);
+  cache.resident.set("1/2", { data: new Uint16Array(16), bands: 2 });
+  plan(cache, { ...view, camera });
+  expect(claim.demand).toBe(Demand.Detail);
+  plan(cache, { ...view, compare: false });
+  expect(claim.demand).toBe(Demand.Preload);
 });
 
 it("reserves camera bands first, treating a packed prefix as one allocation", () => {

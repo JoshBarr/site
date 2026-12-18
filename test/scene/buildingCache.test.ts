@@ -1,8 +1,10 @@
 import { MeshBasicNodeMaterial, SpriteNodeMaterial } from "three/webgpu";
 import { expect, it, vi } from "vitest";
+import { arrivals } from "../../src/components/scene/arrivals";
 import * as decode from "../../src/components/scene/buildings/decode";
 import { BuildingIndex } from "../../src/components/scene/buildings/manifest";
 import { BuildingCache } from "../../src/components/scene/buildings/tiles";
+import { Demand, Layer } from "../../src/components/scene/world/residency";
 
 it("loads the distant city once, behind visible tiles, and promotes a pending load", async () => {
   const index = new BuildingIndex({
@@ -44,11 +46,40 @@ it("loads the distant city once, behind visible tiles, and promotes a pending lo
   expect(cache.queued).toBe(0);
   await vi.waitFor(() => expect(cache.ready(fine)).toBe(true));
 
-  cache.update(true);
-  expect(cache.loading).toBe(0);
-  cache.request(coarse, 1);
-  expect(cache.loading).toBe(1);
-  await vi.waitFor(() => expect(cache.ready(coarse)).toBe(true));
+  const stop = arrivals.drain();
+  const forest = vi.fn();
+
+  try {
+    arrivals.arrived({
+      rank: Layer.Trees,
+      claim: { demand: Demand.Detail, priority: 0 },
+      bytes: 100,
+      apply: forest,
+    });
+    cache.update(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    arrivals.settle(null);
+    expect(forest).toHaveBeenCalledOnce();
+
+    cache.update(true);
+    expect(cache.loading).toBe(0);
+    await vi.waitFor(() => expect(arrivals.waiting).toBe(1));
+    // Promote the decoded preload before the next upload. Only one
+    // installation fits, and the terrain already has a fallback.
+    arrivals.arrived({
+      rank: Layer.Terrain,
+      claim: { demand: Demand.Detail, priority: 0 },
+      bytes: 100,
+      apply: vi.fn(),
+    });
+    cache.beginViews();
+    cache.request(coarse, 1);
+    expect(cache.loading).toBe(1);
+    expect(arrivals.settle({ ms: 1, bytes: 50 }, () => 0)).toBe(1);
+    expect(cache.ready(coarse)).toBe(true);
+  } finally {
+    stop();
+  }
 
   cache.update(true);
   await vi.waitFor(() => expect(cache.ready(mid)).toBe(true));
@@ -216,8 +247,8 @@ it("reserves a camera slot, promotes a stalled page and keeps a failed page from
 
   try {
     cache.beginViews();
-    cache.request(side, 1, true);
-    cache.request(deferred, 2, true);
+    cache.request(side, 1, Demand.Secondary);
+    cache.request(deferred, 2, Demand.Secondary);
     cache.update(false, true);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(cache.inspect(side).pending).toBe(true);

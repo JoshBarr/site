@@ -1,4 +1,5 @@
 import { Box3, Camera, Frustum, Matrix4, Vector3 } from "three/webgpu";
+import { Demand } from "../world/residency";
 import { type TerrainManifest, TileIndex, TileInfo } from "./manifest";
 import { VERTICAL_SCALE } from "./scale";
 import { TileCache } from "./TileCache";
@@ -130,7 +131,7 @@ export function selectLevel(
 
   for (const tile of index.tilesAt(level)) {
     // After everything the camera needs.
-    cache.request(tile, 1e9 + level);
+    cache.request(tile, 1e9 + level, Demand.Secondary);
     pushNode(index, cache, level, tile.x, tile.y, tile, out);
   }
 
@@ -219,7 +220,11 @@ export function selectNodes(
         : split(level, x, y, tile, !!borrowed);
 
     if (request && !borrowed && source < level) {
-      cache.request(tile, level * 1e6 + distance);
+      cache.request(
+        tile,
+        level * 1e6 + distance,
+        source < 0 ? Demand.Coverage : Demand.Detail
+      );
     }
 
     return source;

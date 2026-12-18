@@ -2,26 +2,36 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Vector3 } from "three/webgpu";
 import { uniform } from "three/tsl";
-import { wetlandAtlas } from "../assets/atlas";
+import { plantFrames, plantSheets, type PlantSheet } from "./plantSheets";
+import type { Species } from "./planting";
 import type { PreviewModel, Report } from "../models/preview";
 import { FRAMES } from "../trees/impostor";
 import { TREES_URL } from "../trees/manifest";
 import {
   cardMaterial,
   plantCards,
-  PLANT_BYTES,
+  plantBytes,
   PLANT_FRAME_SIZE,
 } from "./cards";
 import { createPlantMesh } from "./layer";
 import { writeCardPose } from "./pose";
-import { wetlandGrass as grass } from "./wetlandGrass";
 
-const centre = grass.height * 0.5 - grass.root;
+function PlantCard({
+  bytes,
+  wire,
+  frame,
+  species,
+}: {
+  bytes: Uint8Array;
+  wire: boolean;
+  frame: number;
+  species: Species;
+}) {
+  const centre = species.height * 0.5 - species.root;
 
-function GrassCard({ bytes, wire }: { bytes: Uint8Array; wire: boolean }) {
   const card = useMemo(() => {
     const eye = uniform(new Vector3());
-    const cards = cardMaterial(grass, bytes, eye);
+    const cards = cardMaterial(species, bytes, eye, frame);
     const { mesh, sites, shapes } = plantCards(cards.material, 1);
     mesh.frustumCulled = false;
     mesh.geometry.instanceCount = 1;
@@ -33,7 +43,7 @@ function GrassCard({ bytes, wire }: { bytes: Uint8Array; wire: boolean }) {
     );
 
     return { mesh, eye, cards };
-  }, [bytes]);
+  }, [bytes, species, frame]);
 
   useEffect(
     () => () => {
@@ -70,39 +80,43 @@ function GrassCard({ bytes, wire }: { bytes: Uint8Array; wire: boolean }) {
   return <primitive object={card.mesh} />;
 }
 
-let cached: Uint8Array | undefined;
-
-function GrassAtlas({
+function PlantAtlas({
+  sheet,
+  layer,
+  frame,
   wire,
   report,
   triangles,
   children,
 }: {
+  sheet: PlantSheet;
+  layer: number;
+  frame: number;
   wire: boolean;
   report: Report;
   triangles: number;
   children: ReactNode;
 }) {
-  const [bytes, setBytes] = useState<Uint8Array | null | undefined>(cached);
+  const [bytes, setBytes] = useState<Uint8Array | null>();
 
   useEffect(() => {
-    if (bytes !== undefined) return;
     const controller = new AbortController();
     const { signal } = controller;
 
     async function load() {
       try {
-        const response = await fetch(TREES_URL + wetlandAtlas, { signal });
+        const response = await fetch(TREES_URL + sheet.path, { signal });
 
         if (!response.ok) throw new Error(response.statusText);
         const atlas = new Uint8Array(await response.arrayBuffer());
 
-        if (atlas.length !== PLANT_BYTES)
-          throw new Error("Invalid grass atlas");
+        const size = plantBytes(frame);
+
+        if (atlas.length !== sheet.species.length * size)
+          throw new Error("Invalid plant atlas " + sheet.id);
 
         if (signal.aborted) return;
-        cached = atlas;
-        setBytes(atlas);
+        setBytes(atlas.subarray(layer * size, (layer + 1) * size));
       } catch {
         if (!signal.aborted) setBytes(null);
       }
@@ -111,7 +125,7 @@ function GrassAtlas({
     void load();
 
     return () => controller.abort();
-  }, [bytes]);
+  }, [sheet, layer, frame]);
 
   useEffect(() => {
     report(
@@ -120,7 +134,7 @@ function GrassAtlas({
             drawn: "Far",
             state: "ready",
             triangles: 2,
-            frame: PLANT_FRAME_SIZE,
+            frame,
           }
         : {
             drawn: "Close",
@@ -128,61 +142,102 @@ function GrassAtlas({
             triangles,
           }
     );
-  }, [bytes, report, triangles]);
+  }, [bytes, report, triangles, frame]);
 
-  return bytes ? <GrassCard bytes={bytes} wire={wire} /> : children;
+  return bytes ? (
+    <PlantCard
+      bytes={bytes}
+      wire={wire}
+      species={sheet.species[layer]}
+      frame={frame}
+    />
+  ) : (
+    children
+  );
 }
 
-export const grassPreview: PreviewModel = {
-  name: grass.name,
-  reference: "wetland grass",
-  search: "vegetation planting grass clump wetland",
-  plant: true,
-  length: grass.height,
-  width: 2 * grass.radius,
-  centre: centre / grass.height,
-  scale: 0.52,
-  thresholds(angle) {
-    const [mesh, card] = grass.lod.levels;
+function plantPreview(
+  sheet: PlantSheet,
+  layer: number,
+  frame = PLANT_FRAME_SIZE
+): PreviewModel {
+  const species = sheet.species[layer];
+  const { height, root, radius, lod, name } = species;
+  const hidden = lod.levels.some((level) => level.kind === "cull");
 
-    return [
-      grass.height / card.maxMetresPerPixel!,
-      grass.height /
-        Math.min(mesh.maxMetresPerPixel!, grass.lod.meshReach * angle),
-    ];
-  },
-  select(pixels, angle) {
-    const distance = grass.height / (pixels * angle);
-    const level = grass.lod.select(distance, angle);
+  return {
+    name,
+    reference: name.toLowerCase(),
+    search:
+      "vegetation planting " +
+      (sheet.id === "wetland" ? "grass clump wetland" : sheet.id),
+    plant: true,
+    levels: hidden ? ["Close", "Far", "Hidden"] : ["Close", "Far"],
+    length: height,
+    width: 2 * radius,
+    centre: 0.5 - root / height,
+    scale: 0.52,
+    atlas: {
+      recipe: sheet.id,
+      frames: plantFrames,
+      withFrame: (size) => plantPreview(sheet, layer, size),
+    },
+    thresholds(angle) {
+      const [mesh, card] = lod.levels;
 
-    return level === "mesh" ? "Close" : level === "card" ? "Far" : "Hidden";
-  },
-  bakeInfo: () => ({ size: PLANT_FRAME_SIZE, views: FRAMES ** 2 }),
-  build(level) {
-    const { geometry, material } = createPlantMesh(grass);
-    const triangles = geometry.attributes.position.count / 3;
+      const cut =
+        height / Math.min(mesh.maxMetresPerPixel!, lod.meshReach * angle);
 
-    return {
-      triangles: level === "Far" ? 2 : triangles,
-      dispose() {
-        geometry.dispose();
-        material.dispose();
-      },
-      draw(wire, _pixels, _rolling, report) {
-        const mesh = (
-          <mesh geometry={geometry}>
-            <primitive object={material} attach="material" wireframe={wire} />
-          </mesh>
-        );
+      return hidden ? [height / card.maxMetresPerPixel!, cut] : [cut];
+    },
+    select(pixels, angle) {
+      const level = lod.select(height / (pixels * angle), angle);
 
-        return level === "Far" ? (
-          <GrassAtlas wire={wire} triangles={triangles} report={report}>
-            {mesh}
-          </GrassAtlas>
-        ) : (
-          mesh
-        );
-      },
-    };
-  },
-};
+      return level === "mesh" ? "Close" : level === "card" ? "Far" : "Hidden";
+    },
+    bakeInfo: () => ({ size: frame, views: FRAMES ** 2 }),
+    build(level) {
+      const { geometry, material } = createPlantMesh(species);
+      const triangles = geometry.attributes.position.count / 3;
+
+      return {
+        triangles: level === "Far" ? 2 : triangles,
+        dispose() {
+          geometry.dispose();
+          material.dispose();
+        },
+        draw(wire, _pixels, _rolling, report) {
+          const mesh = (
+            <mesh geometry={geometry}>
+              <primitive object={material} attach="material" wireframe={wire} />
+            </mesh>
+          );
+
+          return level === "Far" ? (
+            <PlantAtlas
+              key={[sheet.id, layer, frame].join("-")}
+              sheet={sheet}
+              frame={frame}
+              layer={layer}
+              wire={wire}
+              triangles={triangles}
+              report={report}
+            >
+              {mesh}
+            </PlantAtlas>
+          ) : (
+            mesh
+          );
+        },
+      };
+    },
+  };
+}
+
+export const plantPreviews = plantSheets.flatMap((sheet) =>
+  sheet.species.map((_, layer) => plantPreview(sheet, layer))
+);
+
+export const grassPreview = plantPreviews.find(
+  (model) => model.atlas?.recipe === "wetland"
+)!;

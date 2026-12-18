@@ -35,7 +35,7 @@ export async function streamCapture(page, delay) {
 }
 
 function start(delay) {
-  const { state, index, limits, slots, rank, arrivals, lastPlan } =
+  const { state, index, limits, slots, rank, arrivals, lastPlan, ahead } =
     window.__cost.treeStream;
 
   if (
@@ -61,18 +61,19 @@ function start(delay) {
   });
 
   const { read, plan } = state;
+  const prepare = ahead?.prepare;
   const { settle, arrived } = arrivals;
   const remove = state.inFlight.delete;
 
   const tasks = new Map(),
-    pending = new Set();
+    pending = new Map();
 
   const frames = [],
     jobs = [],
     views = [];
 
   const ids = new Map(index.tiles.map((tile, i) => [tile, i]));
-  let frame, job, started;
+  let frame, job;
 
   // Use the camera actually seen by the tree layer (before the late
   // camera rig), including every requested prefix in manifest order.
@@ -85,6 +86,17 @@ function start(delay) {
   }
 
   let current = view(lastPlan.current.camera);
+
+  if (ahead) {
+    ahead.prepare = (...args) => {
+      const start = performance.now();
+      const result = prepare(...args);
+      frame.prepare = performance.now() - start;
+
+      return result;
+    };
+  }
+
   state.plan = (...args) => {
     const result = plan(...args);
     current = view(result.camera);
@@ -94,7 +106,20 @@ function start(delay) {
   };
 
   state.read = async (tile, band) => {
-    const task = { id: ids.get(tile), band, start: frames.length - 1 };
+    const task = {
+      id: ids.get(tile),
+      band,
+      start: frames.length - 1,
+      early: state.background.has(tile.key),
+    };
+
+    if (
+      task.early &&
+      (state.inFlight.size >= slots ||
+        state.background.size > 1 ||
+        state.queued)
+    )
+      throw Error("Lookahead used a reserved slot or passed the current view");
     jobs.push(task);
     tasks.set(tile.key, task);
     const before = performance.now();
@@ -108,26 +133,37 @@ function start(delay) {
   // The loader releases its slot synchronously inside the arrival's apply.
   state.inFlight.delete = function (key) {
     job = tasks.get(key);
+    job.installed = (state.resident.get(key)?.bands ?? 0) > job.band;
+    job.promoted = job.early && !state.background.has(key);
     tasks.delete(key);
 
     return remove.call(this, key);
   };
 
   arrivals.arrived = function (item) {
-    if (item.rank < rank) pending.add(item);
+    const ready = frames.length;
+
+    const other =
+      item.rank < rank
+        ? { rank: item.rank, bytes: item.bytes, claims: [], cost: 0 }
+        : null;
+
+    pending.set(item, other);
     const { apply } = item;
     item.apply = () => {
+      pending.delete(item);
+      frame.installs.push({
+        rank: item.rank,
+        demand: item.claim.demand,
+        waited: frames.length - 1 - ready,
+      });
       const before = performance.now();
       job = null;
       apply();
       const end = performance.now();
 
-      if (item.rank < rank) {
-        pending.delete(item);
-        frame.otherBytes += item.bytes;
-        frame.otherMs = end - started;
-        frame.otherCount++;
-      } else if (job) {
+      if (other) other.cost = end - before;
+      else if (job) {
         job.install = frames.length - 1;
         job.cost = end - before;
         job.bytes = item.bytes;
@@ -141,16 +177,36 @@ function start(delay) {
     if (!room) throw Error("Capture only after the first view");
     frame = {
       view: current,
+      time: Number(document.timeline.currentTime),
       ms: room.ms,
       bytes: room.bytes,
-      otherCount: 0,
-      otherBytes: 0,
-      otherMs: 0,
+      cut: room.cut,
+      installs: [],
+      others: [],
     };
     frames.push(frame);
-    started = performance.now();
+
+    // Record each non-tree arrival once, with the claims the real queue
+    // saw on successive drains. Never retain the decoded payload.
+    for (const [item, other] of pending) {
+      if (!other) continue;
+
+      if (!other.claims.length) frame.others.push(other);
+      const { demand, priority } = item.claim;
+      other.claims.push({ demand, priority });
+    }
+
     const count = settle.call(this, room, ...args);
-    frame.blocked = pending.size > 0;
+    frame.blocked = false;
+
+    // An order difference only costs a frame if more urgent work is
+    // still waiting at the end of this drain.
+    for (const item of pending.keys()) {
+      if (item.rank < rank) frame.blocked = true;
+
+      if (frame.installs.some((a) => a.demand > item.claim.demand))
+        frame.inversion = true;
+    }
 
     return count;
   };
@@ -159,6 +215,8 @@ function start(delay) {
   window.endStream = () => {
     const { samples } = window.__prediction.read();
     state.read = read;
+
+    if (ahead) ahead.prepare = prepare;
     state.plan = plan;
     state.inFlight.delete = remove;
     arrivals.arrived = arrived;
@@ -182,6 +240,12 @@ function start(delay) {
 
     return {
       version: index.manifest.version,
+      byLayer:
+        new URLSearchParams(location.search)
+          .get("off")
+          ?.split(",")
+          .includes("residency") ?? false,
+      ahead: !!ahead,
       delay,
       initial,
       packed,

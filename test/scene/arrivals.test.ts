@@ -1,19 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { createArrivals } from "../../src/components/scene/arrivals";
+import {
+  type Claim,
+  Demand,
+  Layer,
+} from "../../src/components/scene/world/residency";
 
 // Tiles that have arrived, put in the scene a frame's worth at a time.
 
 const KB = 1024;
 
 /** A queue with a frame loop draining it, and what's been put in, in order. */
-function draining() {
-  const arrivals = createArrivals({ on: true });
+function draining(byLayer = false) {
+  const arrivals = createArrivals({ on: true, byLayer });
   const put: string[] = [];
 
   arrivals.drain();
 
-  const arrive = (name: string, rank: number, priority: number, bytes = KB) =>
-    arrivals.arrived({ rank, priority, bytes, apply: () => put.push(name) });
+  function arrive(
+    name: string,
+    rank: number,
+    priority: number,
+    bytes = KB,
+    demand: Demand = Demand.Coverage
+  ) {
+    const claim: Claim = { priority, demand };
+    arrivals.arrived({ rank, claim, bytes, apply: () => put.push(name) });
+
+    return claim;
+  }
 
   return { arrivals, put, arrive };
 }
@@ -26,6 +41,81 @@ function ticking(step: number) {
 }
 
 describe("arrived tiles", () => {
+  it("fills gaps across families before refining, serving other views or warming caches", () => {
+    const { arrivals, put, arrive } = draining();
+    arrive("city preload", Layer.Buildings, 1, KB, Demand.Preload);
+    arrive("far shadow", Layer.Terrain, 1, KB, Demand.Secondary);
+    arrive("building siblings", Layer.Buildings, 2, KB, Demand.Detail);
+    arrive("denser prefix", Layer.Trees, 1, KB, Demand.Detail);
+    arrive("finer ground", Layer.Terrain, 3, KB, Demand.Detail);
+    arrive("forest", Layer.Trees, 30);
+    arrive("city", Layer.Buildings, 50);
+    arrive("ground", Layer.Terrain, 100);
+    expect(arrivals.canPreload).toBe(false);
+    const room = { ms: 2, bytes: 3 * KB };
+    arrivals.settle(room, () => 0);
+    expect(put).toEqual(["ground", "city", "forest"]);
+    arrivals.settle(room, () => 0);
+    expect(put.slice(3)).toEqual([
+      "finer ground",
+      "building siblings",
+      "denser prefix",
+    ]);
+    expect(arrivals.canPreload).toBe(false);
+    arrivals.settle(room, () => 0);
+    expect(put.slice(6)).toEqual(["far shadow", "city preload"]);
+    expect(arrivals.canPreload).toBe(true);
+  });
+
+  it("lets a cut refresh queued claims before spending the next tight frame", () => {
+    const { arrivals, put, arrive } = draining();
+    const old = arrive("old ground", Layer.Terrain, 0);
+    const next = arrive("new forest", Layer.Trees, 10, KB, Demand.Preload);
+    arrive("mirror", Layer.Buildings, 1, KB, Demand.Secondary);
+    const room = { ms: 1, bytes: KB };
+    expect(arrivals.settle({ ...room, cut: true })).toBe(0);
+    expect(arrivals.waiting).toBe(3);
+    next.demand = Demand.Coverage;
+    old.demand = Demand.Preload;
+
+    while (arrivals.waiting) arrivals.settle(room, () => 0);
+    expect(put).toEqual(["new forest", "mirror", "old ground"]);
+  });
+
+  it("retains the layer-first comparison path", () => {
+    const { arrivals, put, arrive } = draining(true);
+    arrive("forest", Layer.Trees, 0);
+    arrive("preload", Layer.Buildings, 99, KB, Demand.Preload);
+    expect(arrivals.canPreload).toBe(true);
+    arrivals.settle({ ms: 1, bytes: KB, cut: true }, () => 0);
+    expect(put).toEqual(["preload"]);
+  });
+
+  it("fits equal refinements into the tail without jumping a sibling or spending on preloads", () => {
+    const { arrivals, put, arrive } = draining();
+    arrive("ground 1", Layer.Terrain, 1, 328 * KB, Demand.Detail);
+    arrive("ground 2", Layer.Terrain, 2, 328 * KB, Demand.Detail);
+    arrive("city 1", Layer.Buildings, 1, 200 * KB, Demand.Detail);
+    arrive("city 2", Layer.Buildings, 2, 20 * KB, Demand.Detail);
+    arrive("trees 1", Layer.Trees, 1, 72 * KB, Demand.Detail);
+    arrive("trees 2", Layer.Trees, 2, 36 * KB, Demand.Detail);
+    arrive("preload", Layer.Buildings, 3, KB, Demand.Preload);
+    arrivals.settle({ ms: 1, bytes: 512 * KB }, () => 0);
+    expect(put).toEqual(["ground 1", "trees 1", "trees 2"]);
+    expect(arrivals.waiting).toBe(4);
+  });
+
+  it("never passes uncovered ground, even on repeated cuts", () => {
+    const { arrivals, put, arrive } = draining();
+    arrive("ground 1", Layer.Terrain, 1, 328 * KB);
+    arrive("ground 2", Layer.Terrain, 2, 328 * KB);
+    arrive("trees", Layer.Trees, 1, KB);
+    const room = { ms: 1, bytes: 512 * KB, cut: true };
+    expect(arrivals.settle(room, () => 0)).toBe(0);
+    expect(arrivals.settle(room, () => 0)).toBe(1);
+    expect(put).toEqual(["ground 1"]);
+  });
+
   it("wait for a frame, and go in the most wanted first", () => {
     const { arrivals, put, arrive } = draining();
 
@@ -96,7 +186,7 @@ describe("arrived tiles", () => {
 
     arrivals.arrived({
       rank: 0,
-      priority: 0,
+      claim: { demand: Demand.Coverage, priority: 0 },
       bytes: 0,
       apply: () => put.push("a"),
     });
@@ -107,7 +197,7 @@ describe("arrived tiles", () => {
 
     arrivals.arrived({
       rank: 0,
-      priority: 0,
+      claim: { demand: Demand.Coverage, priority: 0 },
       bytes: 0,
       apply: () => put.push("b"),
     });
@@ -123,7 +213,7 @@ describe("arrived tiles", () => {
     arrivals.drain();
     arrivals.arrived({
       rank: 0,
-      priority: 0,
+      claim: { demand: Demand.Coverage, priority: 0 },
       bytes: 0,
       apply: () => put.push("a"),
     });

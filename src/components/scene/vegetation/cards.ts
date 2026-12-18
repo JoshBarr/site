@@ -28,12 +28,17 @@ import { bend } from "./wind";
 // The tree baker expects a model one unit high. Bake the same triangles
 // as the close mesh, including the portion buried below ground.
 export const PLANT_FRAME_SIZE = 32;
-export const PLANT_BYTES = (PLANT_FRAME_SIZE * FRAMES) ** 2 * 4;
+export const plantBytes = (frame: number) => (frame * FRAMES) ** 2 * 4;
+export const PLANT_BYTES = plantBytes(PLANT_FRAME_SIZE);
 
-export function bakePlant(geometry: BufferGeometry, species: Species) {
+export function bakePlant(
+  geometry: BufferGeometry,
+  species: Species,
+  frame = PLANT_FRAME_SIZE
+) {
   const { height, root, radius } = species;
-  const layout = plantLayout(species);
-  const data = new Uint8Array(PLANT_BYTES);
+  const layout = plantLayout(species, frame);
+  const data = new Uint8Array(plantBytes(frame));
   const at = new Float32Array(geometry.attributes.position.array);
   const facing = new Float32Array(geometry.attributes.normal.array);
 
@@ -67,12 +72,12 @@ export function bakePlant(geometry: BufferGeometry, species: Species) {
   return data;
 }
 
-function plantLayout(species: Species): AtlasLayout {
+function plantLayout(species: Species, frame: number): AtlasLayout {
   return {
-    frameSize: PLANT_FRAME_SIZE,
+    frameSize: frame,
     columns: 1,
     rows: 1,
-    levels: 4,
+    levels: Math.log2(frame) - 1, // Stop at four texels per view.
     albedoScale: 1,
     cut: species.cut,
   };
@@ -81,11 +86,12 @@ function plantLayout(species: Species): AtlasLayout {
 export function cardMaterial(
   species: Species,
   baked: Uint8Array,
-  previewEye?: Node<"vec3">
+  previewEye?: Node<"vec3">,
+  frame = PLANT_FRAME_SIZE
 ) {
   const { height, root, radius } = species;
-  const layout = plantLayout(species);
-  const width = PLANT_FRAME_SIZE * FRAMES;
+  const layout = plantLayout(species, frame);
+  const width = frame * FRAMES;
   const map = new DataTexture(baked, width, width);
   map.generateMipmaps = true;
   map.minFilter = LinearMipmapLinearFilter;

@@ -264,7 +264,11 @@ interface Slot {
 
 // Keep a single GPU layer per contact. Contacts of the same design share
 // the downloaded, compressed views until the fleet is disposed.
-export function createShipCards(capacity: number, invalidate?: () => void) {
+export function createShipCards(
+  capacity: number,
+  invalidate?: () => void,
+  chooseFrame = frameSize
+) {
   const group = new Group();
   const batches = new Map<FrameSize, ReturnType<typeof createBatch>>();
   const packs = new Map<string, ReturnType<typeof loadPack>>();
@@ -404,7 +408,7 @@ export function createShipCards(capacity: number, invalidate?: () => void) {
     const { view, scale } = slot;
     matrix.copy(ship).scale(scale);
     toward.copy(eye).applyMatrix4(inverse.copy(matrix).invert()).normalize();
-    const size = frameSize(pixels);
+    const size = chooseFrame(pixels);
     views[size].blend(toward, blend);
 
     if (

@@ -1,0 +1,745 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LOD review · Wellington</title>
+    <style>
+      :root {
+        --ink: #172b2a;
+        --teal: #096357;
+        --muted: #526360;
+        --line: #d2dbd6;
+        --paper: #fbfbf6;
+        --rust: #93411e;
+        font:
+          14px/1.5 system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+        color: var(--ink);
+        background: var(--paper);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0 auto;
+        max-width: 1220px;
+        padding: 18px 3vw 48px;
+      }
+      header,
+      nav,
+      .row,
+      footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      header,
+      footer {
+        padding: 14px 0;
+        border-bottom: 1px solid var(--line);
+        color: var(--muted);
+      }
+      header strong {
+        font:
+          bold 13px ui-monospace,
+          monospace;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--teal);
+      }
+      nav {
+        justify-content: flex-start;
+        margin: 24px 0 14px;
+      }
+      select,
+      button {
+        font: inherit;
+        color: inherit;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: white;
+        padding: 7px 12px;
+        cursor: pointer;
+      }
+      select {
+        font-weight: 600;
+        font-size: 17px;
+        max-width: 100%;
+      }
+      button:hover,
+      select:hover {
+        border-color: var(--teal);
+      }
+      button[aria-pressed="true"] {
+        color: white;
+        background: var(--teal);
+        border-color: var(--teal);
+      }
+      h1 {
+        font-size: 24px;
+        letter-spacing: -0.03em;
+        line-height: 1.2;
+        margin: 0 auto 0 0;
+      }
+      h2 {
+        font-size: 16px;
+        margin: 0;
+      }
+      p {
+        margin: 6px 0;
+        color: var(--muted);
+      }
+      a {
+        color: var(--teal);
+      }
+      #sizes {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin: 18px 0;
+      }
+      #sizes button {
+        font-weight: 600;
+        flex: 1;
+        white-space: nowrap;
+      }
+      button small {
+        display: block;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .flag {
+        color: var(--rust);
+        background: #fff0e5;
+      }
+      .pass {
+        color: var(--teal);
+        background: #e9f4eb;
+      }
+      figure {
+        margin: 0;
+        background: #142827;
+        border-radius: 8px;
+        overflow: hidden;
+        color: white;
+      }
+      figcaption {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        text-align: center;
+        padding: 10px 0;
+      }
+      #stage {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 180px;
+        overflow: auto;
+        background: #757575;
+      }
+      #stage img {
+        display: block;
+        width: 100%;
+        image-rendering: pixelated;
+      }
+      #stage.native {
+        background: #4c5351;
+        justify-content: safe center;
+      }
+      #stage.native img {
+        width: var(--size);
+        flex: none;
+        image-rendering: auto;
+      }
+      figure .row {
+        padding: 10px 16px;
+        font-size: 13px;
+      }
+      figure label {
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      figure input {
+        vertical-align: middle;
+        accent-color: #78d9c3;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 28px;
+        margin: 22px 0;
+      }
+      .grid section {
+        min-width: 0;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 8px 0 12px;
+        text-align: right;
+      }
+      th,
+      td {
+        padding: 6px;
+        border-bottom: 1px solid var(--line);
+        font-weight: normal;
+      }
+      th:first-child {
+        text-align: left;
+        padding-left: 0;
+      }
+      thead th {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      td button {
+        width: 100%;
+        font-size: 13px;
+        padding: 5px;
+      }
+      #poses td {
+        border: none;
+        padding: 2px;
+      }
+      #poses th {
+        padding-bottom: 2px;
+      }
+      #poses thead th {
+        text-align: center;
+      }
+      #poses table {
+        table-layout: fixed;
+      }
+      #trial {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+      }
+      #trial[hidden] {
+        display: none;
+      }
+      #trial span {
+        margin-left: auto;
+        color: var(--muted);
+      }
+      #trial button {
+        font-weight: 600;
+      }
+      .active {
+        font-weight: 700;
+        color: var(--teal);
+      }
+      #metrics td:last-child {
+        color: var(--muted);
+      }
+      details {
+        margin-top: 10px;
+      }
+      summary {
+        color: var(--teal);
+        cursor: pointer;
+        font-weight: 600;
+      }
+      #limits {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: 12px;
+        margin: 12px 0;
+      }
+      #limits input {
+        display: block;
+        width: 112px;
+        margin-top: 4px;
+        padding: 5px;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        font: inherit;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        border-bottom: 0;
+        font-size: 13px;
+      }
+      @media (max-width: 720px) {
+        .grid {
+          grid-template-columns: 1fr;
+          gap: 16px;
+        }
+        nav h1 {
+          width: 100%;
+        }
+        select {
+          font-size: 14px;
+        }
+        body {
+          padding-top: 4px;
+        }
+        #sizes button {
+          padding: 6px;
+        }
+        td button {
+          font-size: 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Wellington / Asset review</strong><span id="setup"></span>
+    </header>
+    <main>
+      <nav aria-label="Asset transition">
+        <h1>Level of detail</h1>
+        <select id="model" aria-label="Asset"></select>
+        <select id="cut" aria-label="Transition"></select>
+      </nav>
+      <div id="trial" hidden>
+        <button id="reference"></button><button id="draft"></button>
+        <span id="impact"></span>
+      </div>
+      <p id="range" aria-live="polite"></p>
+      <details>
+        <summary id="adjust">Adjust review limits</summary>
+        <div id="limits"><button id="reset">Reset limits</button></div>
+        <p>
+          Apply to every asset in this review. The saved measurements and live
+          cutoffs stay unchanged.
+        </p>
+      </details>
+      <div id="sizes" aria-label="Projected CSS size"></div>
+      <figure>
+        <figcaption>
+          <span id="fine"></span><span id="coarse"></span
+          ><span>Difference</span>
+        </figcaption>
+        <div id="stage">
+          <img
+            id="sheet"
+            alt="Fine and coarse renders with their difference map"
+          />
+        </div>
+        <div class="row">
+          <span id="key"></span>
+          <label id="light"
+            ><input type="checkbox" id="night" /> Emission only</label
+          >
+          <label><input type="checkbox" id="actual" /> Actual CSS size</label>
+        </div>
+      </figure>
+      <div class="grid">
+        <section>
+          <div class="row">
+            <h2>Angle and lighting</h2>
+            <span id="cell"></span>
+          </div>
+          <div id="poses"></div>
+          <p id="summary"></p>
+        </section>
+        <section>
+          <h2>Screen error</h2>
+          <div id="metrics"></div>
+          <p id="detail"></p>
+        </section>
+        <section>
+          <h2>Cost per representation</h2>
+          <div id="cost"></div>
+          <p id="bake"></p>
+        </section>
+        <section>
+          <h2>Reading the results</h2>
+          <p id="comparisonHelp">
+            Reference and draft use the same fine draw, pose, size and light.
+            Switch between them to compare the second draw. The highlighted
+            column controls the images, flags and worst values.
+          </p>
+          <p>
+            Each size combines four angles and three skies. Select a cell to
+            inspect it. The worst column shows each measure’s maximum at this
+            size.
+          </p>
+          <p>
+            Emission is measured once per angle with scene lights off. Select a
+            noon view to inspect it. A dash means unavailable or no light
+            signal.
+          </p>
+          <p>
+            Limits are provisional. A passing range stops at the first flagged
+            sample. Check movement and fades in the scene before changing a cut.
+          </p>
+          <p>
+            Buffers and textures include shared resources. Warm pass times
+            include clearing the target at the noon quarter view. Compare within
+            a pair only.
+          </p>
+        </section>
+      </div>
+    </main>
+    <footer>
+      <span>Isolated model captures · Live settings unchanged</span
+      ><a href="report.json">View measurements (JSON)</a>
+    </footer>
+    <script id="report" type="application/json">
+      /*REPORT*/
+    </script>
+    <script type="module">
+      /*GRADE*/
+      const $ = (id) => document.getElementById(id);
+      const data = JSON.parse($("report").textContent);
+      const px = (v) => (v == null ? "none" : Number(v.toFixed(2)) + " px");
+      const percent = (v) => (v * 100).toFixed(1) + "%";
+      const bytes = (v) =>
+        v >= 1048576
+          ? (v / 1048576).toFixed(2) + " MiB"
+          : (v / 1024).toFixed(2) + " KiB";
+      const us = (v) => (v == null ? "—" : Math.round(v) + " µs");
+      const names = {
+        edge95: "Outline p95",
+        edgeMax: "Peak outline",
+        coverage: "Coverage",
+        colour: "Colour",
+        emission: "Emission",
+      };
+      const label = (s) => s[0].toUpperCase() + s.slice(1);
+      const options = (id, list) =>
+        $(id).replaceChildren(...list.map((name, i) => new Option(name, i)));
+      const table = (header, rows) =>
+        "<table><thead><tr>" +
+        header.map((v) => "<th>" + v + "</th>").join("") +
+        "</tr></thead><tbody>" +
+        rows.join("") +
+        "</tbody></table>";
+      const row = (title, ...cells) =>
+        "<tr><th scope='row'>" +
+        title +
+        "</th>" +
+        cells.map((v) => "<td>" + v + "</td>").join("") +
+        "</tr>";
+      let model, cut, sample, selected;
+      let reference = false;
+      const variants = () =>
+        model.reference
+          ? [model.reference, model.results[0]]
+          : [model.results[$("cut").selectedIndex]];
+      const trialSamples = () =>
+        variants().map((r) =>
+          r.samples.find((s) => s.pixels === sample.pixels)
+        );
+
+      function trialLabel(result, sample) {
+        return (
+          result.label.split(" → ")[1] +
+          (sample.atlas ? " · " + sample.atlas.size + " texels" : "")
+        );
+      }
+
+      function compare() {
+        if (!model.reference) return;
+        const [a, b] = trialSamples();
+        $("reference").textContent =
+          "Reference · " + trialLabel(model.reference, a);
+        $("draft").textContent = "Draft · " + trialLabel(model.results[0], b);
+        $("reference").setAttribute("aria-pressed", reference);
+        $("draft").setAttribute("aria-pressed", !reference);
+        const passing = (s) =>
+          s.cases.filter((c) => !failures(c.metrics, budget).length).length;
+        $("impact").textContent =
+          "Within limits at " +
+          px(sample.pixels) +
+          "　" +
+          passing(a) +
+          " → " +
+          passing(b) +
+          " of " +
+          a.cases.length;
+      }
+
+      $("reference").onclick = () => {
+        reference = true;
+        transition(true);
+      };
+      $("draft").onclick = () => {
+        reference = false;
+        transition(true);
+      };
+
+      function showImage() {
+        const night = selected.night && $("night").checked;
+        $("light").hidden = !selected.night;
+        $("sheet").src = night ? selected.night : selected.strip;
+        $("key").textContent = night
+          ? "Absolute difference in emitted light"
+          : "Orange · missing　 Blue · added　 Grey · colour　 Pink · emission";
+        $("stage").classList.toggle("native", $("actual").checked);
+      }
+      $("sheet").onload = () =>
+        $("stage").style.setProperty(
+          "--size",
+          $("sheet").naturalWidth / data.dpr + "px"
+        );
+      $("actual").onchange = $("night").onchange = showImage;
+
+      function inspect(entry) {
+        selected = entry;
+        const { sky, view, metrics: m, fine, coarse } = entry;
+        const { cases, timing } = sample;
+        $("cell").textContent = view + " · " + label(sky);
+        $("poses")
+          .querySelectorAll("button")
+          .forEach((b, i) =>
+            b.setAttribute("aria-pressed", cases[i] === entry)
+          );
+        const samples = trialSamples();
+        const entries = samples.map((s) =>
+          s.cases.find((c) => c.sky === sky && c.view === view)
+        );
+        const fields = Object.keys(budget).filter((k) =>
+          samples.some((s) => s.cases.some((c) => c.metrics[k] != null))
+        );
+        const headers = model.reference
+          ? ["Reference", "Draft"].map((label, i) =>
+              i === Number(!reference)
+                ? "<strong class='active'>" + label + "</strong>"
+                : label
+            )
+          : ["Selected"];
+        $("metrics").innerHTML = table(
+          ["Measure", ...headers, "Worst", "Limit"],
+          fields.map((k) => {
+            const fmt = k.startsWith("edge") ? px : percent;
+            const signals = cases
+              .map((c) => c.metrics[k])
+              .filter((v) => v != null);
+            const value = (v) =>
+              v == null
+                ? "—"
+                : "<span class='" +
+                  (v > budget[k] ? "flag" : "") +
+                  "'>" +
+                  fmt(v) +
+                  "</span>";
+            return row(
+              names[k],
+              ...entries.map((e) => value(e.metrics[k])),
+              value(signals.length ? Math.max(...signals) : null),
+              fmt(budget[k])
+            );
+          })
+        );
+        $("detail").textContent =
+          percent(m.lost) +
+          " lost · " +
+          percent(m.gained) +
+          " added relative to the fine shape" +
+          (m.emissionArea == null
+            ? ""
+            : " · " +
+              m.emissionArea.toFixed(2) +
+              " equivalent white pixels of emission error");
+        const draws = [fine, ...entries.map((e) => e.coarse)];
+        const times = [timing[0], ...samples.map((s) => s.timing[1])];
+        const costs = (name, format) => row(name, ...draws.map(format));
+        $("cost").innerHTML = table(
+          ["Resource", cut.fine, ...(model.reference ? headers : [cut.coarse])],
+          [
+            costs("Triangles", (d) => Number(d.triangles).toLocaleString()),
+            costs("Draw calls", (d) => Number(d.drawCalls)),
+            costs("Geometry", (d) => bytes(d.geometryBytes)),
+            costs("Textures (est.)", (d) => bytes(d.textureBytes)),
+            row("CPU submission", ...times.map((t) => us(t.cpu))),
+            row("GPU pass", ...times.map((t) => us(t.gpu))),
+          ]
+        );
+        const file =
+          !(reference && data.savedReference) &&
+          sample.atlas &&
+          data.drafts?.find(
+            (f) => f.id === model.recipe && f.frameSize === sample.atlas.size
+          );
+        $("bake").textContent = file
+          ? "Fresh bake · " +
+            file.frameSize +
+            " texels per view · " +
+            file.views +
+            " views · " +
+            bytes(file.bytes) +
+            " for the complete file"
+          : "";
+        showImage();
+      }
+
+      function choose(s) {
+        sample = s;
+        compare();
+        const { cases } = s;
+        $("sizes")
+          .querySelectorAll("button")
+          .forEach((b, i) =>
+            b.setAttribute("aria-pressed", cut.samples[i] === s)
+          );
+        $("poses").innerHTML = table(
+          ["", ...model.views.map((v) => v.name)],
+          model.skies.map((sky) =>
+            row(
+              label(sky),
+              ...cases
+                .filter((c) => c.sky === sky)
+                .map((c) =>
+                  c.failed.length
+                    ? "<button class='flag'>" +
+                      c.failed.length +
+                      " flagged</button>"
+                    : "<button class='pass'>Pass</button>"
+                )
+            )
+          )
+        );
+        $("poses")
+          .querySelectorAll("button")
+          .forEach((b, i) => {
+            b.onclick = () => inspect(cases[i]);
+            b.title =
+              cases[i].failed.map((k) => names[k]).join(", ") ||
+              "Within limits";
+          });
+        const worst = cases.reduce((a, b) =>
+          a.failed.length >= b.failed.length ? a : b
+        );
+        $("summary").textContent =
+          cases.filter((c) => !c.failed.length).length +
+          " of " +
+          cases.length +
+          " cases within limits at " +
+          px(s.pixels) +
+          ".";
+        inspect(
+          cases.find(
+            (c) =>
+              selected && c.sky === selected.sky && c.view === selected.view
+          ) ?? worst
+        );
+      }
+
+      let budget = { ...data.budget };
+
+      function transition(keepView = false) {
+        cut = grade(
+          reference ? model.reference : model.results[$("cut").selectedIndex],
+          budget
+        );
+        const { start, end, samples } = cut;
+        const range =
+          start === end
+            ? "Authored cut " + px(start)
+            : "Authored fade " + px(start) + " – " + px(end);
+        const notes = [range];
+        notes.push(
+          cut.largest == null
+            ? "No passing range"
+            : "Passes through " + px(cut.largest)
+        );
+        if (cut.firstFailure != null)
+          notes.push("First flag " + px(cut.firstFailure));
+        if (cut.daylight.largest !== cut.largest)
+          notes.push("Daylight passes through " + px(cut.daylight.largest));
+        $("range").textContent = notes.join("　·　");
+        [$("fine").textContent, $("coarse").textContent] =
+          cut.label.split(" → ");
+        $("sizes").replaceChildren(
+          ...samples.map((s) => {
+            const b = document.createElement("button");
+            b.className = s.failed.length ? "flag" : "pass";
+            b.innerHTML =
+              px(s.pixels) +
+              "<small>" +
+              (s.pixels >= start && s.pixels <= end ? "Authored · " : "") +
+              (s.failed.length ? "Review" : "Pass") +
+              "</small>";
+            b.onclick = () => choose(s);
+            return b;
+          })
+        );
+        if (!keepView) selected = null;
+        const size = keepView ? sample.pixels : start;
+        choose(
+          samples.reduce((a, b) =>
+            Math.abs(a.pixels - size) <= Math.abs(b.pixels - size) ? a : b
+          )
+        );
+      }
+
+      function asset() {
+        model = data.models[$("model").selectedIndex];
+        reference = false;
+        $("trial").hidden = !model.reference;
+        $("comparisonHelp").hidden = !model.reference;
+        $("cut").hidden = !!model.reference;
+        options(
+          "cut",
+          model.results.map((r) => r.label)
+        );
+        transition();
+      }
+
+      if (data.savedReference)
+        $("comparisonHelp").textContent =
+          "Reference shows the saved build. Draft shows the edited source at the same pose, size and light. Each column measures its own transition. The highlighted column controls the images, flags, fine costs and worst values.";
+      if (data.drafts)
+        document.querySelector("h1").textContent = "Asset authoring";
+      $("setup").textContent =
+        data.backend +
+        "　/　" +
+        data.dpr +
+        "× DPR　/　" +
+        data.height +
+        " CSS px high";
+      options(
+        "model",
+        data.models.map((m) => m.name + " · " + m.id)
+      );
+      $("model").onchange = asset;
+      $("cut").onchange = () => transition();
+      for (const key of Object.keys(budget)) {
+        const scale = key.startsWith("edge") ? 1 : 100;
+        const control = document.createElement("label");
+        control.textContent = names[key] + (scale === 1 ? " (px)" : " (%)");
+        const input = document.createElement("input");
+        input.type = "number";
+        input.name = key;
+        input.min = 0;
+        input.step = "any";
+        input.required = true;
+        if (scale === 100) input.max = 100;
+        input.value = input.defaultValue = data.budget[key] * scale;
+        input.onchange = () => {
+          if (!input.reportValidity()) return;
+          budget[key] = input.valueAsNumber / scale;
+          const changed = Object.keys(budget).some(
+            (k) => budget[k] !== data.budget[k]
+          );
+          $("adjust").textContent = changed
+            ? "Custom review limits"
+            : "Adjust review limits";
+          transition(true);
+        };
+        control.append(input);
+        $("reset").before(control);
+      }
+      $("reset").onclick = () => {
+        budget = { ...data.budget };
+        $("adjust").textContent = "Adjust review limits";
+        $("limits")
+          .querySelectorAll("input")
+          .forEach((input) => (input.value = input.defaultValue));
+        transition(true);
+      };
+      asset();
+    </script>
+  </body>
+</html>

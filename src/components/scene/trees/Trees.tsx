@@ -1,6 +1,13 @@
 import { castersFor } from "../landmarks/liveShadow";
 import { useTerrainHorizon } from "../terrain/horizon";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   Box3,
@@ -23,6 +30,7 @@ import { VIRTUAL } from "../vsm/receiver";
 import { CardTiles } from "../vsm/trees";
 import { storage } from "three/tsl";
 import { arrivals } from "../arrivals";
+import { Layer } from "../world/residency";
 import { focalPixels } from "../landmarks/common";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, casterFrustum } from "../landmarks/nearShadow";
@@ -54,6 +62,10 @@ import {
   type TreeSelection,
 } from "./views";
 import { WorldQuery } from "../world/sources";
+import { ForecastConsumers, type PrepareView } from "../world/forecast";
+import { watchView } from "../frame/viewHistory";
+import { getMapView } from "../mapView";
+import { createTreeAhead, type TreeRead } from "./ahead";
 import { scheduleFor } from "../stagger";
 import { joinBands, TreeRecords } from "./treeRecords";
 import { treeDistances } from "./lod";
@@ -119,9 +131,6 @@ export const TREES_MOBILE: TreesQuality = {
 // trips while the camera is still, then keep panning responsive.
 const FIRST_VIEW_IN_FLIGHT = 24;
 const STREAMING_IN_FLIGHT = 6;
-
-/** Among what's arrived, trees go in last (../arrivals.ts). */
-const ARRIVAL_RANK = 2;
 
 const options = octOption();
 
@@ -416,6 +425,16 @@ function TreeTiles({
   // Reuse the draw lists only after all requests and evictions settle.
   // The shadow camera can move independently of the viewer.
   const horizon = useTerrainHorizon();
+  const forecasts = useContext(ForecastConsumers);
+
+  const ahead = useMemo(
+    () =>
+      forecasts && {
+        view: watchView(camera),
+        stream: createTreeAhead(index, state, limits, STREAMING_IN_FLIGHT),
+      },
+    [forecasts, camera, index, state, limits]
+  );
 
   const lastPlan = useRef<TreePlan | null>(null);
 
@@ -426,14 +445,15 @@ function TreeTiles({
         index,
         limits,
         arrivals,
+        ahead: ahead?.stream,
         lastPlan,
         slots: STREAMING_IN_FLIGHT,
-        rank: ARRIVAL_RANK,
+        rank: Layer.Trees,
       },
     });
 
     return () => exposeForCost({ treeStream: undefined });
-  }, [state, index, limits]);
+  }, [state, index, limits, ahead]);
 
   const last = useMemo(
     () => ({
@@ -461,6 +481,30 @@ function TreeTiles({
       treeNearDistance.value,
       frustum
     );
+
+  // The rig publishes the final pose after this layer has served the
+  // current camera and shadows. No speculative work gates first paint.
+  const prepare = useEffectEvent<PrepareView>((future, now) => {
+    if (!ahead || !hasFirstViewLoaded() || state.disposed) return;
+
+    if (future && !arrivals.canPreload) return;
+    const read = ahead.stream.prepare(future, now);
+
+    if (!read) return;
+    ahead.view.accept();
+    last.settled = false;
+    load(read, true);
+  });
+
+  useEffect(() => {
+    if (!forecasts) return;
+    const listener: PrepareView = (future, now) => prepare(future, now);
+    forecasts.add(listener);
+
+    return () => {
+      forecasts.delete(listener);
+    };
+  }, [forecasts]);
 
   function publish(plan: TreePlan, independent: boolean) {
     if (query) {
@@ -539,6 +583,7 @@ function TreeTiles({
       cap: limits.cap,
       inspect: !!query,
       compare,
+      independent,
     });
 
     lastPlan.current = plan;
@@ -562,7 +607,8 @@ function TreeTiles({
 
       if (background && !part.target) return;
 
-      if (!background) state.background.delete(tile.key);
+      if (!background && (!ahead || ahead.stream.foreground(part)))
+        state.background.delete(tile.key);
 
       if (part.request) wanted.push(part);
 
@@ -660,7 +706,7 @@ function TreeTiles({
         continue;
       }
 
-      load(part, background);
+      load({ tile: part.tile, bands: part.bands, claim: part }, background);
     }
 
     // Over budget: drop the tiles unused longest, whole.
@@ -699,7 +745,7 @@ function TreeTiles({
     }
   });
 
-  async function load(part: TreeSelection, background: boolean) {
+  async function load(part: TreeRead, background: boolean) {
     const { tile, bands: band } = part;
     const { resident, inFlight, failed } = state;
     inFlight.add(tile.key);
@@ -707,6 +753,7 @@ function TreeTiles({
     if (background) state.background.add(tile.key);
 
     const landed = () => {
+      ahead?.stream.finish(part);
       inFlight.delete(tile.key);
 
       if (!state.background.delete(tile.key)) countLoaded();
@@ -771,17 +818,21 @@ function TreeTiles({
       // way until then (and so not dropped, nor its next band asked for).
       // Budget for a relocation even if the prefix can stay in place.
       arrivals.arrived({
-        rank: ARRIVAL_RANK,
-        // The tile owns this selection across walks. A cut can promote a
-        // pending shadow band while it waits in the upload queue.
-        get priority() {
-          return part.priority;
+        rank: Layer.Trees,
+        // A predicted read can acquire the live tile's claim after decode.
+        get claim() {
+          return part.claim;
         },
         bytes:
           ((resident.get(tile.key)?.data.byteLength ?? 0) + added.byteLength) *
           (patches ? 1.5 : 1),
         apply: () => {
           try {
+            if (
+              ahead &&
+              !ahead.stream.accept(part, !!ahead.view.change() || getMapView())
+            )
+              return;
             place(
               clearRoads(
                 added,

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { UniformNode } from "three/webgpu";
 
 const fleetLevels = ["Close", "Medium", "Low", "Far"] as const;
 const plantLevels = ["Close", "Far", "Hidden"] as const;
@@ -32,6 +33,12 @@ export interface PreviewModel {
   select?: (pixels: number, pixelAngle: number) => Detail;
   overlap?: (distance: number) => readonly Level[];
   bakeInfo?: (renderedPixels: number) => { size: number; views: number };
+  /** File set to rebuild offline and a matching reader for a trial frame size. */
+  atlas?: {
+    recipe: string;
+    frames: readonly number[];
+    withFrame: (size: number) => PreviewModel;
+  };
   plant?: boolean;
   airborne?: boolean;
   retracts?: boolean;
@@ -43,7 +50,9 @@ export interface PreviewModel {
   build: (
     level: Level,
     gear: boolean,
-    registration: number
+    registration: number,
+    /** A separate unlit capture can isolate windows and baked glow. */
+    lit?: UniformNode<"float">
   ) => {
     triangles: number;
     draw: (

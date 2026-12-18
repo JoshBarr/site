@@ -1,6 +1,7 @@
-// PORT=3000 node scripts/perf/cameraPaths.mjs [--webgl] [--stream]
+// PORT=3000 node scripts/perf/cameraPaths.mjs [--webgl] [--stream | --ahead]
 // --stream also records tree residency, reads and upload budgets. DELAY
 // adds milliseconds per tree file after startup. CAP overrides treecap.
+// EXTRA=off=residency compares the layer-first upload queue.
 // Record actual camera poses. Offline scoring never drives the scene.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -8,13 +9,16 @@ import { streamCapture } from "./streamCapture.mjs";
 import { checkPage, replayScene } from "../shots/browser.mjs";
 
 await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
-  const streaming = process.argv.includes("--stream");
+  const ahead = process.argv.includes("--ahead");
+  const streaming = ahead || process.argv.includes("--stream");
 
   const dir =
     process.env.OUT ??
-    (streaming
-      ? ".cache/perf/streams"
-      : ".cache/perf/camera-" + (webgl ? "webgl" : "webgpu"));
+    (ahead
+      ? ".cache/perf/streams-ahead"
+      : streaming
+        ? ".cache/perf/streams"
+        : ".cache/perf/camera-" + (webgl ? "webgl" : "webgpu"));
 
   await mkdir(dir, { recursive: true });
   await replayScene(page);
@@ -29,7 +33,11 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
   const params =
     "cam=1744530,5426490,554,1745417,5427550,150&t=2026-11-10T00:00:00Z&cloud=0&rain=0&wind=8,340&freeze&cost&predict";
 
-  await page.goto(base + "/scene?" + params + cap + (webgl ? "&webgl" : ""));
+  const trial = ahead ? "&treeahead" : "";
+  const extra = process.env.EXTRA ? "&" + process.env.EXTRA : "";
+  await page.goto(
+    base + "/scene?" + params + cap + trial + extra + (webgl ? "&webgl" : "")
+  );
   await page.waitForFunction(
     () =>
       window.__prediction?.latest.length &&
@@ -65,6 +73,8 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
     });
 
     const { samples } = trace;
+
+    if (streaming) assert.equal(trace.stream.ahead, ahead);
     assert.ok(samples.length > 10);
     assert.ok(samples.every((s, i) => !i || s.time > samples[i - 1].time));
     await writeFile(dir + "/" + name + ".json", JSON.stringify(trace));

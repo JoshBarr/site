@@ -1,5 +1,6 @@
 import { Box3, type Frustum, type Vector3 } from "three/webgpu";
 import { VERTICAL_SCALE } from "../terrain/scale";
+import { type Claim, Demand } from "../world/residency";
 import { shadowCards } from "./cards";
 import { bandEnd, type TreeIndex, type TreeTile } from "./manifest";
 import { PACKED_BANDS } from "./pages";
@@ -15,11 +16,13 @@ interface Views {
   cap: number;
   /** Also plan the demand outside the main view, without doing any I/O. */
   compare: boolean;
+  /** Only real shadow requests can promote a queued band. */
+  independent?: boolean;
   /** Include camera reservations even when this quality has no shadows. */
   inspect?: boolean;
 }
 
-interface Cache {
+export interface TreeViewCache {
   resident: ReadonlyMap<string, { data: Uint16Array; bands: number }>;
   inFlight: ReadonlySet<string>;
   failed: ReadonlySet<string>;
@@ -65,7 +68,18 @@ export function reachesCamera(
   return camera.intersectsBox(box);
 }
 
-function part(tile: TreeTile) {
+export interface TreeSelection extends Claim {
+  tile: TreeTile;
+  distance: number;
+  camera: number;
+  near: number;
+  loaded: number;
+  bands: number;
+  target: number;
+  request: boolean;
+}
+
+function part(tile: TreeTile): TreeSelection {
   return {
     tile,
     distance: 0,
@@ -74,12 +88,11 @@ function part(tile: TreeTile) {
     loaded: 0,
     bands: 0,
     target: 0,
+    demand: Demand.Preload,
     priority: 0,
     request: false,
   };
 }
-
-export type TreeSelection = ReturnType<typeof part>;
 
 /**
  * One prefix of a tile satisfies both views. Keep the camera's original
@@ -124,13 +137,16 @@ export function createTreeViews(index: TreeIndex) {
     return records;
   }
 
-  return (cache: Cache, view: Views) => {
+  return (cache: TreeViewCache, view: Views) => {
     camera.length = offscreen.length = 0;
     let reserved = 0;
     let limited = 0;
     let rejected = 0;
 
     for (const p of parts) {
+      // The queue borrows this row until installation. A tile outside
+      // the new frustum or already dense enough loses its camera claim.
+      p.demand = Demand.Preload;
       const { tile } = p;
       const distance = treeBounds(tile, bounds).distanceToPoint(view.eye);
 
@@ -173,6 +189,8 @@ export function createTreeViews(index: TreeIndex) {
         !failed;
 
       if (visible) {
+        if (p.loaded < count)
+          p.demand = p.loaded ? Demand.Detail : Demand.Coverage;
         camera.push(p);
 
         if (view.compare || view.inspect)
@@ -200,6 +218,8 @@ export function createTreeViews(index: TreeIndex) {
       )
         limited++;
       p.request &&= p.target > p.bands;
+
+      if (view.independent && p.target > p.bands) p.demand = Demand.Secondary;
     }
 
     return { camera, offscreen, cameraRecords, reserved, rejected, limited };

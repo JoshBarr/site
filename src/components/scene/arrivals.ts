@@ -1,5 +1,6 @@
 import { longFrames } from "./longFrames";
 import { switchedOff } from "./stats";
+import { type Claim, Demand } from "./world/residency";
 
 // A tile that's been fetched and decoded still has to be put in the scene:
 // copied into shared buffers, sent to the GPU, lights made for it. Done as
@@ -7,17 +8,17 @@ import { switchedOff } from "./stats";
 // of whatever the next frame holds: a stutter as tiles stream in. So what's
 // arrived waits here, and a frame puts in as much as it has room for: what's
 // most wanted first, until its time or the bytes it sends are spent. One a
-// frame at least, so it always moves.
+// budgeted frame at least, apart from one selection on a camera cut.
 //
 // ?off=arrivals: each is put in as it lands, as it was. ?arrivalms= and
-// ?arrivalkb= try other budgets.
+// ?arrivalkb= try other budgets. ?off=residency keeps layer-first uploads.
 
 /** A tile that's arrived, and what puts it in the scene. */
 export interface Arrival {
-  /** Which layer's: lower goes first (the ground, then what stands on it). */
+  /** Break ties between equally urgent layers. */
   rank: number;
-  /** Within a layer, lower goes first: as it was asked for. */
-  priority: number;
+  /** Live even while waiting for room to upload. */
+  claim: Claim;
   /** What putting it in sends to the GPU. */
   bytes: number;
   apply: () => void;
@@ -27,6 +28,8 @@ export interface Arrival {
 export interface Room {
   ms: number;
   bytes: number;
+  /** The selectors haven't seen the camera cut yet. */
+  cut?: boolean;
 }
 
 function given(name: string) {
@@ -52,12 +55,51 @@ export const TIGHT: Room = { ms: MS / 2, bytes: BYTES / 2 };
 const queued = () =>
   typeof location === "undefined" || !switchedOff("arrivals");
 
-export function createArrivals({ on = queued() }: { on?: boolean } = {}) {
+export function createArrivals({
+  on = queued(),
+  byLayer = typeof location !== "undefined" && switchedOff("residency"),
+} = {}) {
   const waiting: Arrival[] = [];
   let drains = 0;
+  let deferred = false;
+
+  function order(a: Arrival, b: Arrival) {
+    return (
+      (!byLayer && a.claim.demand - b.claim.demand) ||
+      a.rank - b.rank ||
+      a.claim.priority - b.claim.priority
+    );
+  }
+
+  // A second terrain refinement can be too large for the remaining
+  // space for many consecutive frames. Check the first refinement of
+  // each other family. Never jump a gap or reorder siblings in a family.
+  function fitting(bytes: number) {
+    const first = waiting[0];
+
+    if (first.bytes <= bytes) return 0;
+
+    if (byLayer || first.claim.demand !== Demand.Detail) return -1;
+    let rank = first.rank;
+
+    for (let i = 1; i < waiting.length; i++) {
+      const item = waiting[i];
+
+      if (item.claim.demand !== Demand.Detail) break;
+
+      if (item.rank === rank) continue;
+
+      if (item.bytes <= bytes) return i;
+      rank = item.rank;
+    }
+
+    return -1;
+  }
 
   /** Everything waiting, put in now. */
   const flush = () => {
+    deferred = false;
+
     for (const { apply } of waiting.splice(0)) apply();
   };
 
@@ -65,6 +107,12 @@ export function createArrivals({ on = queued() }: { on?: boolean } = {}) {
     /** How many wait. */
     get waiting() {
       return waiting.length;
+    },
+
+    /** Don't start speculative reads while decoded pages from any family
+     * are still waiting for upload space. Always allow real view demand. */
+    get canPreload() {
+      return byLayer || waiting.length === 0;
     },
 
     /**
@@ -103,17 +151,30 @@ export function createArrivals({ on = queued() }: { on?: boolean } = {}) {
         return count;
       }
 
-      waiting.sort((a, b) => a.rank - b.rank || a.priority - b.priority);
+      // Leave the pool untouched for one selection on a cut. The next
+      // drain sees the new claims, including work decoded before the cut.
+      if (room.cut && !byLayer && !deferred) {
+        deferred = true;
+
+        return 0;
+      }
+
+      deferred = false;
+      waiting.sort(order);
 
       const started = now();
       let sent = 0;
       let count = 0;
 
       while (waiting.length) {
-        const next = waiting[0];
+        const index = count ? fitting(room.bytes - sent) : 0;
 
-        if (count > 0 && sent + next.bytes > room.bytes) break;
-        waiting.shift();
+        if (index < 0) break;
+        const next = waiting[index];
+
+        if (index) waiting.splice(index, 1);
+        else waiting.shift();
+
         next.apply();
         sent += next.bytes;
         count++;
