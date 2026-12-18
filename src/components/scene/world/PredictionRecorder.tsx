@@ -9,7 +9,7 @@ import {
 } from "three/webgpu";
 import { flightAt, type ViewFlight } from "../frame/flight";
 import { watchView } from "../frame/viewHistory";
-import { VIEW_PRIORITY } from "../frameOrder";
+import { FORECAST_PRIORITY } from "../frameOrder";
 import { getMapView } from "../mapView";
 import { ForecastConsumers, type PrepareView } from "./forecast";
 import {
@@ -178,7 +178,7 @@ export default function PredictionRecorder({
       flight.current,
       ceiling.current
     );
-  }, VIEW_PRIORITY);
+  }, FORECAST_PRIORITY);
 
   return null;
 }

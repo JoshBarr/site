@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -234,7 +235,7 @@ export function Fountain({
     }
 
     spray.mesh.visible = shown;
-  });
+  }, VISIBILITY_PRIORITY);
 
   // Autofocus can land on the pontoon, and the jet while it's running.
   useEffect(

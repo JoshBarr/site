@@ -30,7 +30,7 @@ import {
   joinGeometries,
   POOLED_ORDER,
 } from "../multiDraw";
-import { VIEW_PRIORITY } from "../frameOrder";
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { viewFrustum } from "../geometryPool";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
@@ -176,7 +176,7 @@ export function WindTurbines({
     state.current = null;
   }, [turbines]);
 
-  useFrame((_, delta) => {
+  useFrame(({ camera }, delta) => {
     if (nearShadowLight.shadow.needsUpdate)
       turbines.selectCasters?.(nearShadowLight);
     const dt = Math.min(delta, 0.1) * timeScaleRef.current;
@@ -310,9 +310,8 @@ export function WindTurbines({
         if (count) blades.site.needsUpdate = blades.pose.needsUpdate = true;
       }
     });
-  });
-
-  useFrame(({ camera }) => turbines.selectView?.(camera), VIEW_PRIORITY);
+    turbines.selectView?.(camera);
+  }, VISIBILITY_PRIORITY);
 
   return <primitive object={turbines.object} />;
 }
@@ -386,6 +385,7 @@ function turbineViews(
       mesh.visible = select(shadow);
     },
     selectView(camera: Camera) {
+      // The object can also be driven directly, outside the canvas schedule.
       camera.updateMatrixWorld();
       viewFrustum(camera, frustum);
       source.visible = select(view, camera);

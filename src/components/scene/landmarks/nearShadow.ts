@@ -1,3 +1,4 @@
+import { VIEW_PRIORITY } from "../frameOrder";
 import { canMultiDraw } from "../multiDraw";
 import { VIRTUAL } from "../vsm/receiver";
 import { SIDE, WORLD } from "../vsm/pages";
@@ -524,8 +525,7 @@ export function useNearShadow(farms: TurbineFarm[]) {
   const mid = useRef(newFit());
   const liveEnabled = useRef(dynamic.on);
 
-  // After controls (-1), before the vehicles and turbines pack instances.
-  const priority = LIVE_SHADOWS ? -0.1 : 0;
+  // Fit the resolved camera before any live or cached casters are packed.
   useFrame(({ camera, gl }, delta) => {
     const nearOff = switchedOff("nearshadow");
 
@@ -552,7 +552,6 @@ export function useNearShadow(farms: TurbineFarm[]) {
     basis.lookAt(toward, ORIGIN, UP);
     inverse.copy(basis).invert();
     aim.copy(target).applyMatrix4(inverse);
-    camera.updateMatrixWorld();
 
     if (!nearOff) {
       const wanted = Math.min(
@@ -603,9 +602,8 @@ export function useNearShadow(farms: TurbineFarm[]) {
             )
           : REFRESH;
 
-      // A follow cut can happen after this fit. This observer keeps it
-      // pending until the first fit with the new pose, independently of
-      // the cloud history and the sea.
+      // Acknowledge a follow cut on this fit, independently of the sea
+      // and cloud histories.
       const mode = CSM && liveEnabled.current !== dynamic.on ? "mode" : null;
       const timed = last.sinceRender + ahead >= refresh;
 
@@ -672,5 +670,5 @@ export function useNearShadow(farms: TurbineFarm[]) {
         aimLight(state, midShadowLight, midCentre, extent);
       }
     }
-  }, priority);
+  }, VIEW_PRIORITY);
 }

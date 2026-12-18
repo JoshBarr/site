@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -126,7 +127,7 @@ export function Waterfront({ index }: { index: TileIndex }) {
     stairs.setTide(seaLevel.value);
 
     wharves.update(camera.position, pixelAngle.value, view);
-  });
+  }, VISIBILITY_PRIORITY);
 
   return (
     <group name="Wellington waterfront" position={[x, 0, z]}>

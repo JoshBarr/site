@@ -18,7 +18,7 @@ import {
   uniform,
   varying,
 } from "three/tsl";
-import { VIEW_PRIORITY } from "../frameOrder";
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { devicePixelAngle, focalPixels } from "../landmarks/common";
 import { canMultiDraw, InstanceRuns } from "../multiDraw";
 import { bindingsFor } from "../lighting/bindings";
@@ -274,8 +274,6 @@ export function Wires({
   useFrame((state) => {
     if (!squares) return;
 
-    camera.updateMatrixWorld();
-
     const eye = lookFrom(camera);
 
     // Use the finer of the shader's pixel angle and the current lens.
@@ -298,7 +296,7 @@ export function Wires({
     }
 
     mesh.visible = squares.list.end() > 0;
-  }, VIEW_PRIORITY);
+  }, VISIBILITY_PRIORITY);
 
   return (
     <primitive

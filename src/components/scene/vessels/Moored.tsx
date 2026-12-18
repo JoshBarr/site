@@ -10,7 +10,7 @@ import {
 } from "three/webgpu";
 import { attribute, mix, vec3 } from "three/tsl";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { VIEW_PRIORITY } from "../frameOrder";
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { viewFrustum } from "../geometryPool";
 import { precompileHidden } from "../pipelines";
 import { focalPixels, random } from "../landmarks/common";
@@ -312,7 +312,6 @@ export function Moored({
 
   useFrame((state) => {
     const { camera } = state;
-    camera.updateMatrixWorld();
     viewFrustum(camera, frustum);
     const focal = focalPixels(state);
     const { hulls, parts } = simple;
@@ -355,7 +354,7 @@ export function Moored({
     parts.finish();
     sailing.end();
     launch.end();
-  }, VIEW_PRIORITY);
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

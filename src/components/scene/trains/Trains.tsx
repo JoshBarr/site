@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -493,7 +494,10 @@ export function Trains({
   const renderer = useRenderer();
   const { castsLive, nearShadowLight, movingCaster } = castersFor(renderer);
 
-  useFrame(({ camera }, delta) => {
+  // Sample each run once. Only carriage placement depends on the final view.
+  const heads = useMemo(() => new Float64Array(MAX_TRAINS), []);
+  const speeds = useMemo(() => new Float64Array(MAX_TRAINS), []);
+  useFrame((_, delta) => {
     const target = (sceneNow() - DELAY - epoch) / 1000;
     const { light, tint } = sprites;
     let lit = 0;
@@ -505,11 +509,7 @@ export function Trains({
       lit++;
     };
 
-    cars.simple.begin();
     const watched = followed("train");
-    spots.begin();
-
-    for (const model of Object.values(detailed.models)) model.begin();
     watch?.begin();
     runs.forEach((run, i) => {
       const { train, fixes } = run;
@@ -537,6 +537,45 @@ export function Trains({
       const at = distanceAt(run, playhead);
       const head = at + run.length / 2;
       const speed = distanceAt(run, playhead + 1) - at;
+      heads[i] = head;
+      speeds[i] = speed;
+
+      if (train.id === watched) {
+        pointAt(run, head, nose);
+        pointAt(run, head - run.length, tail);
+        centre.addVectors(nose, tail).multiplyScalar(0.5);
+        publish({
+          x: centre.x,
+          y: centre.y + RAIL_TOP,
+          z: centre.z,
+          heading: Math.atan2(nose.x - tail.x, -(nose.z - tail.z)),
+          length: run.length,
+          speed,
+        });
+      }
+
+      if (lights > run.switchOn) {
+        show(pointAt(run, head + 0.2, front), HEAD, 1);
+        show(pointAt(run, head - run.length - 0.2, back), TAIL, 0.8);
+      }
+    });
+
+    watch?.settle(target + DELAY / 1000);
+    sprites.sprite.count = lit;
+    sprites.sprite.visible = lit > 0;
+    send(light, lit);
+    send(tint, lit);
+  });
+
+  useFrame(({ camera }) => {
+    cars.simple.begin();
+    spots.begin();
+
+    for (const model of Object.values(detailed.models)) model.begin();
+    runs.forEach((run, i) => {
+      const { train } = run;
+      const head = heads[i];
+      const speed = speeds[i];
       const moving = LIVE_SHADOWS && speed > 0.1;
       let offset = 0;
 
@@ -578,38 +617,14 @@ export function Trains({
         color.setHex(car.tint).toArray(cars.tints.array, cars.simple.size * 3);
         cars.simple.add(matrix, live);
       }
-
-      if (train.id === watched) {
-        pointAt(run, head, nose);
-        pointAt(run, head - run.length, tail);
-        centre.addVectors(nose, tail).multiplyScalar(0.5);
-        publish({
-          x: centre.x,
-          y: centre.y + RAIL_TOP,
-          z: centre.z,
-          heading: Math.atan2(nose.x - tail.x, -(nose.z - tail.z)),
-          length: run.length,
-          speed,
-        });
-      }
-
-      if (lights > run.switchOn) {
-        show(pointAt(run, head + 0.2, front), HEAD, 1);
-        show(pointAt(run, head - run.length - 0.2, back), TAIL, 0.8);
-      }
     });
 
     for (const model of Object.values(detailed.models))
       model.end(nearShadowLight.shadow.needsUpdate);
-    watch?.settle(target + DELAY / 1000);
 
     cars.simple.end(nearShadowLight.shadow.needsUpdate);
     send(cars.tints, cars.simple.size);
-    sprites.sprite.count = lit;
-    sprites.sprite.visible = lit > 0;
-    send(light, lit);
-    send(tint, lit);
-  });
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

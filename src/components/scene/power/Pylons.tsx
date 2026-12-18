@@ -5,7 +5,7 @@ import {
   InstancedBufferAttribute,
   Mesh,
 } from "three/webgpu";
-import { VIEW_PRIORITY } from "../frameOrder";
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { gridGlowing } from "./energise";
 import { towerReach } from "./lod";
 import { focalPixels } from "../landmarks/common";
@@ -216,7 +216,6 @@ export function Pylons({
   useFrame((state) => {
     if (!squares) return;
 
-    camera.updateMatrixWorld();
     const eye = lookFrom(camera);
     const focal = focalPixels(state);
     squares.list.begin();
@@ -234,7 +233,7 @@ export function Pylons({
     }
 
     meshes[0].visible = squares.list.end() > 0;
-  }, VIEW_PRIORITY);
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

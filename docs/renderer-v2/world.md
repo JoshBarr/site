@@ -21,7 +21,7 @@ The first implementation does not rewrite survey data. A useful next addition is
 
 ## A shared view query
 
-Select after the view is final. Express each query with a projection, viewport, frustum, pass type and error allowance. Start with the family's current frustum checks. For terrain, bound projected error conservatively by `geometricError × focalPixels / nearestPositiveDepth`. Refine cells touching the eye instead of dividing by zero. For orthographic views use projected scale directly. Apply the same horizon convention to geometry and its bounds.
+The [frame schedule](frame.md#per-frame-visibility) resolves the eye, projection, horizon and secondary views before selection. Express each query with a projection, viewport, frustum, pass type and error allowance. Start with the family's current frustum checks. For terrain, bound projected error conservatively by `geometricError × focalPixels / nearestPositiveDepth`. Refine cells touching the eye instead of dividing by zero. For orthographic views use projected scale directly. Apply the same horizon convention to geometry and its bounds.
 
 | View                | What earns work                                                                          | What must survive                                                 |
 | ------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -218,7 +218,7 @@ The final [Wellington flyover](migration.md#wellington-flyover) matched all 7,20
 
 ## Camera prediction
 
-The [camera observer](../../src/components/scene/world/PredictionRecorder.tsx) mounts with `?predict` or `?treeahead`. It samples the root camera at priority 0.75, after the rig, ground clearance and lens at 0.5. It uses elapsed frame time, so a frozen scene can still have a moving camera. Only `?predict` saves the trace in memory and exposes the recording controls. Recording by itself makes no requests for scene data.
+The [camera observer](../../src/components/scene/world/PredictionRecorder.tsx) mounts with `?predict` or `?treeahead`. It samples the root camera at priority 0.85, after current tile selection at 0.8 and before dispatch at 0.9. It uses elapsed frame time, so a frozen scene can still have a moving camera. Only `?predict` saves the trace in memory and exposes the recording controls. Recording by itself makes no requests for scene data.
 
 The [predictor](../../src/components/scene/world/prediction.ts) produces eye position, orientation and vertical field of view 250, 750 and 1,500 ms ahead. The horizons are experimental. Confidence is a relative weight based on recent consistency and forecast duration. Only the [live trial](#live-tree-preparation) uses this weight to start work.
 

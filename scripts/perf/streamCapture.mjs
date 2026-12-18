@@ -96,8 +96,8 @@ function start(delay) {
     return removed;
   };
 
-  // Use the camera actually seen by the tree layer (before the late
-  // camera rig), including every requested prefix in manifest order.
+  // Record the final camera's complete demand in manifest order, including
+  // the frames where selection can reuse the settled list.
   function view(camera) {
     const demand = [];
 

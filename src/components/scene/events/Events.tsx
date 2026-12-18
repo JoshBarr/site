@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import type { VenueKey } from "../../../lib/events";
 import { sceneNow } from "../clock";
-import { usePixelAngle } from "../landmarks/common";
 import { floodlitGround } from "../skyglow";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
 import { lightVenue, type VenueLighting } from "./glow";
@@ -36,8 +35,6 @@ const EVERY = 1_000;
 const VENUES = Object.keys(VENUE_SITES) as VenueKey[];
 
 export function Events({ index }: { index: TileIndex }) {
-  usePixelAngle();
-
   const events = useEvents();
   const states = useRef(new Map<VenueKey, VenueState>());
   const worked = useRef(-Infinity);

@@ -375,255 +375,250 @@ function BuildingTiles({
     [cached, planViews]
   );
 
-  useFrame(
-    (_, delta) => {
-      cache.loadLights = loadLights;
-      const lit = windowLights.value > 0;
+  useFrame((_, delta) => {
+    cache.loadLights = loadLights;
+    const lit = windowLights.value > 0;
 
-      const mirrored =
-        quality.reflections &&
-        (alwaysMirrored || windowLights.value < MIRRORED_UNTIL);
+    const mirrored =
+      quality.reflections &&
+      (alwaysMirrored || windowLights.value < MIRRORED_UNTIL);
 
-      const next = new Set<TileObjects>();
-      const order = pooled.current;
-      lightPool?.begin();
+    const next = new Set<TileObjects>();
+    const order = pooled.current;
+    lightPool?.begin();
 
-      order.length = 0;
+    order.length = 0;
 
-      const shadowsOn = !virtual.current && (!planViews || shadows);
-      const midOn = shadowsOn && !switchedOff("midshadow");
-      const nearOn = shadowsOn && (!planViews || !switchedOff("nearshadow"));
+    const shadowsOn = !virtual.current && (!planViews || shadows);
+    const midOn = shadowsOn && !switchedOff("midshadow");
+    const nearOn = shadowsOn && (!planViews || !switchedOff("nearshadow"));
 
-      const drawNear =
-        nearOn && (!cached || nearShadowLight.shadow.needsUpdate);
+    const drawNear = nearOn && (!cached || nearShadowLight.shadow.needsUpdate);
 
-      const drawMid = midOn && (!cached || midShadowLight.shadow.needsUpdate);
-      coverage?.begin();
+    const drawMid = midOn && (!cached || midShadowLight.shadow.needsUpdate);
+    coverage?.begin();
 
-      if (drawNear || (planViews && nearOn))
-        casterFrustum(nearShadowLight, nearFrustum);
+    if (drawNear || (planViews && nearOn))
+      casterFrustum(nearShadowLight, nearFrustum);
 
-      if (midOn) casterFrustum(midShadowLight, midFrustum);
+    if (midOn) casterFrustum(midShadowLight, midFrustum);
 
-      cache.beginViews();
+    cache.beginViews();
 
-      const plan = planViews?.(cache, {
+    const plan = planViews?.(cache, {
+      camera,
+      mirror: quality.reflections ? reflection.current : null,
+      near: nearOn ? nearFrustum : null,
+      mid: midOn ? midFrustum : null,
+    });
+
+    if (plan) {
+      selected.current.length = 0;
+      beside.current.clear();
+
+      for (const tile of plan.main) selected.current.push(tile);
+
+      for (const tile of plan.mirror) {
+        if (!plan.main.has(tile)) beside.current.add(tile);
+      }
+
+      if (plan.nearChanged && nearOn && !nearShadowLight.shadow.needsUpdate)
+        schedule.invalidate("near");
+    } else {
+      selectTiles(
+        index,
+        cache,
         camera,
-        mirror: quality.reflections ? reflection.current : null,
-        near: nearOn ? nearFrustum : null,
-        mid: midOn ? midFrustum : null,
-      });
+        options,
+        selected.current,
+        beside.current
+      );
+    }
 
-      if (plan) {
-        selected.current.length = 0;
-        beside.current.clear();
+    let sum = 0;
+    let buildingCount = 0;
 
-        for (const tile of plan.main) selected.current.push(tile);
+    // How near the nearest tile is that leaves buildings out: one of a
+    // coarser level, or one not in yet. Nearer than it, every building's a
+    // model, and the terrain needn't paint their footprints (./modelled.ts).
+    let leftOut = plan?.cameraMissing ? 0 : Infinity;
 
-        for (const tile of plan.mirror) {
-          if (!plan.main.has(tile)) beside.current.add(tile);
-        }
+    eye.setFromMatrixPosition(camera.matrixWorld);
 
-        if (plan.nearChanged && nearOn && !nearShadowLight.shadow.needsUpdate)
-          schedule.invalidate("near");
-      } else {
-        selectTiles(
-          index,
-          cache,
-          camera,
-          options,
-          selected.current,
-          beside.current
-        );
+    for (const tile of plan?.all ?? selected.current) {
+      const objects = cache.use(tile);
+      const main = plan ? plan.main.has(tile) : !beside.current.has(tile);
+
+      if ((!plan || main) && (!objects || tile.level < index.maxLevel)) {
+        const { minX, maxX, minZ, maxZ } = tile.bounds;
+        const dx = Math.max(minX - eye.x, 0, eye.x - maxX);
+        const dz = Math.max(minZ - eye.z, 0, eye.z - maxZ);
+
+        leftOut = Math.min(leftOut, Math.hypot(dx, dz));
       }
 
-      let sum = 0;
-      let buildingCount = 0;
+      // A coarse tile can contain only lights, or be an empty placeholder.
+      // It still replaces any finer casters we retained in this branch.
+      if (!objects && !coverage) continue;
+      tileBounds(tile, bounds);
 
-      // How near the nearest tile is that leaves buildings out: one of a
-      // coarser level, or one not in yet. Nearer than it, every building's a
-      // model, and the terrain needn't paint their footprints (./modelled.ts).
-      let leftOut = plan?.cameraMissing ? 0 : Infinity;
+      const mid = plan
+        ? plan.mid.has(tile)
+        : midOn && midFrustum.intersectsBox(bounds);
 
-      camera.getWorldPosition(eye);
+      if (mid) coverage?.include(tile);
 
-      for (const tile of plan?.all ?? selected.current) {
-        const objects = cache.use(tile);
-        const main = plan ? plan.main.has(tile) : !beside.current.has(tile);
+      if (!objects) continue;
 
-        if ((!plan || main) && (!objects || tile.level < index.maxLevel)) {
-          const { minX, maxX, minZ, maxZ } = tile.bounds;
-          const dx = Math.max(minX - eye.x, 0, eye.x - maxX);
-          const dz = Math.max(minZ - eye.z, 0, eye.z - maxZ);
+      const seen = main && !horizon?.hidesBox(bounds, eye);
+      const reflected = plan ? plan.mirror.has(tile) : quality.reflections;
 
-          leftOut = Math.min(leftOut, Math.hypot(dx, dz));
-        }
-
-        // A coarse tile can contain only lights, or be an empty placeholder.
-        // It still replaces any finer casters we retained in this branch.
-        if (!objects && !coverage) continue;
-        tileBounds(tile, bounds);
-
-        const mid = plan
-          ? plan.mid.has(tile)
-          : midOn && midFrustum.intersectsBox(bounds);
-
-        if (mid) coverage?.include(tile);
-
-        if (!objects) continue;
-
-        const seen = main && !horizon?.hidesBox(bounds, eye);
-        const reflected = plan ? plan.mirror.has(tile) : quality.reflections;
-
-        // A late page can refine the reflected city while the camera is
-        // fixed. Turning past an already resident page needs no refresh.
-        if (
-          kept &&
-          plan &&
-          reflected &&
-          cache.arrived(objects) &&
-          ((mirrored && (objects.mesh || objects.range)) ||
-            (lit && (objects.lights || objects.lightRange)))
-        )
-          schedule.invalidate("picture");
-
-        const near = plan
-          ? plan.near.has(tile)
-          : main && nearFrustum.intersectsBox(bounds);
-
-        if (seen) buildingCount += objects.buildingCount;
-
-        if (lit && objects.lightRange)
-          lightPool?.draw(objects.lightRange, seen, reflected);
-
-        // Only standalone meshes and sprites need a group per tile.
-        if (objects.mesh || (lit && objects.lights)) {
-          next.add(objects);
-
-          const { mesh, lights } = objects;
-
-          if (seen) {
-            mesh?.layers.enable(0);
-            lights?.layers.enable(0);
-          } else {
-            mesh?.layers.disable(0);
-            lights?.layers.disable(0);
-          }
-
-          if (plan) {
-            if (near) mesh?.layers.enable(NEAR_SHADOW_LAYER);
-            else mesh?.layers.disable(NEAR_SHADOW_LAYER);
-
-            if (mid) mesh?.layers.enable(MID_SHADOW_LAYER);
-            else mesh?.layers.disable(MID_SHADOW_LAYER);
-          } else if (wide > 1) {
-            if (main) mesh?.layers.enable(NEAR_SHADOW_LAYER);
-            else mesh?.layers.disable(NEAR_SHADOW_LAYER);
-          }
-
-          if (mirrored && reflected) mesh?.layers.enable(REFLECTION_LAYER);
-          else mesh?.layers.disable(REFLECTION_LAYER);
-
-          if (reflected) lights?.layers.enable(REFLECTION_LAYER);
-          else lights?.layers.disable(REFLECTION_LAYER);
-
-          if (lights) lights.visible = lit;
-        }
-
-        // Its place stands for it: a tile's the only one at its level there.
-        if (mid && !coverage && !plan) {
-          sum += Math.round(tile.minX) * 3 + Math.round(tile.minZ) * 7;
-          sum += tile.level * 11 + 1;
-        }
-
-        if (objects.range) {
-          const dx = (tile.minX + tile.maxX) / 2 - camera.position.x;
-          const dz = (tile.minZ + tile.maxZ) / 2 - camera.position.z;
-          order.push({
-            range: objects.range,
-            seen,
-            mirrored: mirrored && reflected,
-            near: drawNear && near,
-            mid: drawMid && mid,
-            far: dx * dx + dz * dz,
-          });
-        }
-      }
-
-      drawnAssets.Buildings = buildingCount;
-      lightPool?.end();
-
+      // A late page can refine the reflected city while the camera is
+      // fixed. Turning past an already resident page needs no refresh.
       if (
-        plan
-          ? midOn && plan.midChanged && (!cached || !drawMid)
-          : coverage
-            ? midOn && !drawMid && coverage.missing
-            : sum !== midSum.current
-      ) {
-        midSum.current = sum;
-        schedule.invalidate("mid");
-      }
+        kept &&
+        plan &&
+        reflected &&
+        cache.arrived(objects) &&
+        ((mirrored && (objects.mesh || objects.range)) ||
+          (lit && (objects.lights || objects.lightRange)))
+      )
+        schedule.invalidate("picture");
 
-      for (const objects of visible.current) {
-        if (!next.has(objects)) cache.show(objects, false);
-      }
+      const near = plan
+        ? plan.near.has(tile)
+        : main && nearFrustum.intersectsBox(bounds);
 
-      for (const objects of next) {
-        cache.show(objects, true);
-      }
+      if (seen) buildingCount += objects.buildingCount;
 
-      if (pool) {
-        // Nearest first, as three sorts objects: what's behind is hidden
-        // before it's shaded.
-        order.sort((a, b) => a.far - b.far);
-        pool.begin();
+      if (lit && objects.lightRange)
+        lightPool?.draw(objects.lightRange, seen, reflected);
 
-        for (const draw of order) {
-          pool.draw(draw.range, draw);
+      // Only standalone meshes and sprites need a group per tile.
+      if (objects.mesh || (lit && objects.lights)) {
+        next.add(objects);
+
+        const { mesh, lights } = objects;
+
+        if (seen) {
+          mesh?.layers.enable(0);
+          lights?.layers.enable(0);
+        } else {
+          mesh?.layers.disable(0);
+          lights?.layers.disable(0);
         }
 
-        if (coverage && drawMid) {
-          coverage.refresh((tile) => {
-            if (!midFrustum.intersectsBox(tileBounds(tile, bounds)))
-              return false;
+        if (plan) {
+          if (near) mesh?.layers.enable(NEAR_SHADOW_LAYER);
+          else mesh?.layers.disable(NEAR_SHADOW_LAYER);
 
-            // A placeholder covers an empty branch without using a draw slot.
-            if (tile.triangles === 0) return true;
-            const range = cache.use(tile)?.range;
+          if (mid) mesh?.layers.enable(MID_SHADOW_LAYER);
+          else mesh?.layers.disable(MID_SHADOW_LAYER);
+        } else if (wide > 1) {
+          if (main) mesh?.layers.enable(NEAR_SHADOW_LAYER);
+          else mesh?.layers.disable(NEAR_SHADOW_LAYER);
+        }
 
-            if (!range) return false;
+        if (mirrored && reflected) mesh?.layers.enable(REFLECTION_LAYER);
+        else mesh?.layers.disable(REFLECTION_LAYER);
 
-            return pool.draw(range, {
-              seen: false,
-              mirrored: false,
-              near: false,
-              mid: true,
-            });
+        if (reflected) lights?.layers.enable(REFLECTION_LAYER);
+        else lights?.layers.disable(REFLECTION_LAYER);
+
+        if (lights) lights.visible = lit;
+      }
+
+      // Its place stands for it: a tile's the only one at its level there.
+      if (mid && !coverage && !plan) {
+        sum += Math.round(tile.minX) * 3 + Math.round(tile.minZ) * 7;
+        sum += tile.level * 11 + 1;
+      }
+
+      if (objects.range) {
+        const dx = (tile.minX + tile.maxX) / 2 - camera.position.x;
+        const dz = (tile.minZ + tile.maxZ) / 2 - camera.position.z;
+        order.push({
+          range: objects.range,
+          seen,
+          mirrored: mirrored && reflected,
+          near: drawNear && near,
+          mid: drawMid && mid,
+          far: dx * dx + dz * dz,
+        });
+      }
+    }
+
+    drawnAssets.Buildings = buildingCount;
+    lightPool?.end();
+
+    if (
+      plan
+        ? midOn && plan.midChanged && (!cached || !drawMid)
+        : coverage
+          ? midOn && !drawMid && coverage.missing
+          : sum !== midSum.current
+    ) {
+      midSum.current = sum;
+      schedule.invalidate("mid");
+    }
+
+    for (const objects of visible.current) {
+      if (!next.has(objects)) cache.show(objects, false);
+    }
+
+    for (const objects of next) {
+      cache.show(objects, true);
+    }
+
+    if (pool) {
+      // Nearest first, as three sorts objects: what's behind is hidden
+      // before it's shaded.
+      order.sort((a, b) => a.far - b.far);
+      pool.begin();
+
+      for (const draw of order) {
+        pool.draw(draw.range, draw);
+      }
+
+      if (coverage && drawMid) {
+        coverage.refresh((tile) => {
+          if (!midFrustum.intersectsBox(tileBounds(tile, bounds))) return false;
+
+          // A placeholder covers an empty branch without using a draw slot.
+          if (tile.triangles === 0) return true;
+          const range = cache.use(tile)?.range;
+
+          if (!range) return false;
+
+          return pool.draw(range, {
+            seen: false,
+            mirrored: false,
+            near: false,
+            mid: true,
           });
-        }
-
-        pool.end();
+        });
       }
 
-      visible.current = next;
-      cache.update(hasFirstViewLoaded(), !!plan, reads);
+      pool.end();
+    }
 
-      if (world)
-        world.buildings = {
-          index,
-          cache,
-          pool,
-          options,
-          mirrored,
-          beside: beside.current,
-          selected: selected.current,
-          plan,
-        };
+    visible.current = next;
+    cache.update(hasFirstViewLoaded(), !!plan, reads);
 
-      setModelled(eye, selected.current.length ? leftOut : 0, delta);
-    },
-    planViews ? VISIBILITY_PRIORITY : 0
-  );
+    if (world)
+      world.buildings = {
+        index,
+        cache,
+        pool,
+        options,
+        mirrored,
+        beside: beside.current,
+        selected: selected.current,
+        plan,
+      };
+
+    setModelled(eye, selected.current.length ? leftOut : 0, delta);
+  }, VISIBILITY_PRIORITY);
 
   useEffect(() => clearModelled, []);
 

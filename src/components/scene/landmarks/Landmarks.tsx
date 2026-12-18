@@ -28,7 +28,7 @@ import { Fountain } from "../fountain/Fountain";
 import { Playground } from "../playground/Playground";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
-import { obstructionLights, usePixelAngle } from "./common";
+import { obstructionLights } from "./common";
 import { LatticeTower, towerLights } from "./LatticeTower";
 import { Lighthouses, PlacedLighthouse } from "./Lighthouses";
 import {
@@ -162,8 +162,6 @@ export function Landmarks({
   wind: Wind;
   lights?: number;
 }) {
-  usePixelAngle();
-
   useEffect(() => {
     obstructionLights.value = lights;
   }, [lights]);

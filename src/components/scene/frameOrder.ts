@@ -1,17 +1,24 @@
-// When in a frame a layer does its work (react-three-fiber runs useFrame
-// callbacks lowest priority first): the layers move what they draw at 0,
-// the camera's put where the frame's drawn from at 0.5 (CAMERA_PRIORITY in
-// ./WellingtonScene.tsx), and FrameRenderer draws the frame at 1.
+// R3F runs callbacks lowest first. Controls, simulation and follow targets
+// run at or below zero. A dependency must cross a priority boundary so
+// lazily mounted layers can never change the result by mounting last.
 
-/**
- * For what's chosen by the view: after the camera's where the frame's drawn
- * from, before it's drawn. A frame sooner, and a cut to another view would
- * be drawn with the last view's choice.
- */
+/** Resolve follow, scripted flight, lens and ground clearance. */
+export const CAMERA_PRIORITY = 0.5;
+
+/** Apply the last projection offset and place the followed tunnel cut. */
+export const PROJECTION_PRIORITY = 0.55;
+
+/** Publish the final world/inverse matrices and screen scale. */
+export const CAMERA_READY_PRIORITY = 0.6;
+
+/** Derive shadow fits, reflected camera, portal cuts and terrain horizon. */
 export const VIEW_PRIORITY = 0.75;
 
-/** The ocean has published the reflected view. All pass lists can now be built. */
+/** All views are ready. Select tiles, LODs and casters for this draw. */
 export const VISIBILITY_PRIORITY = 0.8;
+
+/** Only offer speculative work once foreground demand is known. */
+export const FORECAST_PRIORITY = 0.85;
 
 /** All tile families have offered this view's reads, including the mirror. */
 export const READ_PRIORITY = 0.9;

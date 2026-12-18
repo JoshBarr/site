@@ -1,3 +1,4 @@
+import { PROJECTION_PRIORITY, VIEW_PRIORITY } from "../frameOrder";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -41,12 +42,6 @@ import { createCutaway, cutaway, cutRadius, LINING_ORDER } from "./reveal";
  * pixel or two, and would only glint.
  */
 const PORTAL_RANGE = 9000;
-
-/**
- * After the camera's on what it follows (0.5), and before the frame's
- * drawn (1): the cut's round where the vehicle is now.
- */
-const CUT_PRIORITY = 0.75;
 
 /**
  * How bright a lining is under its lamps, as a share of its own tone: by
@@ -245,9 +240,9 @@ export function Bores({
     [group, pool, lining, materials, interior, cut]
   );
 
-  // Choose the two active cuts before terrain patches are batched at 0.
+  // Choose the two active cuts before terrain patches are batched.
   useFrame(() => {
-    camera.getWorldPosition(cameraPosition);
+    cameraPosition.setFromMatrixPosition(camera.matrixWorld);
     cut?.(cameraPosition);
     viewFrustum(camera, frustum);
     pool.begin();
@@ -262,7 +257,7 @@ export function Bores({
     }
 
     pool.end();
-  }, -0.1);
+  }, VIEW_PRIORITY);
 
   return <primitive object={group} name={name} />;
 }
@@ -273,7 +268,7 @@ function Cutaway() {
 
   useEffect(() => cut.dispose, [cut]);
 
-  useFrame((_, delta) => cut.update(delta), CUT_PRIORITY);
+  useFrame((_, delta) => cut.update(delta), PROJECTION_PRIORITY);
 
   return <primitive object={cut.mesh} name="tunnel cutaway" />;
 }

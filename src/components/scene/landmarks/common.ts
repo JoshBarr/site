@@ -1,5 +1,4 @@
-import { type RootState, useFrame } from "@react-three/fiber";
-import { PerspectiveCamera } from "three/webgpu";
+import type { RootState } from "@react-three/fiber";
 import { cos, sin, uniform, vec3 } from "three/tsl";
 
 // State and helpers shared by the landmark assets.
@@ -29,16 +28,6 @@ export function focalPixels({
 
 /** 0..1: how far through lighting-up; each obstruction light has its moment. */
 export const obstructionLights = uniform(0);
-
-/** Keeps pixelAngle current. Mount once per canvas. */
-export function usePixelAngle() {
-  useFrame(({ camera, size, viewport }) => {
-    const fov = camera instanceof PerspectiveCamera ? camera.fov : 50;
-    pixelAngle.value =
-      (2 * Math.tan((fov * Math.PI) / 360)) / Math.max(size.height, 1);
-    devicePixelAngle.value = pixelAngle.value / viewport.dpr;
-  });
-}
 
 // Rotations about the axes, right-handed, for node vectors.
 

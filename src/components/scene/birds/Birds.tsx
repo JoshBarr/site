@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Frustum, Matrix4, Sphere, Vector3 } from "three/webgpu";
@@ -240,12 +241,30 @@ export function Birds({
 
   useFollowCandidates("bird", candidates);
 
-  useFrame(({ camera }) => {
-    const now = sceneNow();
-    const time = now / 1000;
-    const dt = last.current === null ? Infinity : time - last.current;
-    last.current = time;
+  // Only the followed flock must step before the camera. Spend the rest of
+  // the same work and instance budgets on flocks in the resulting view.
+  const budget = useRef<{
+    now: number;
+    dt: number;
+    room: number;
+    effort: number;
+    flown: Set<string>;
+    watched: string | null;
+    subject: { sim: FlockSim; leading: number; perched: boolean } | null;
+  }>({
+    now: 0,
+    dt: 0,
+    room: 0,
+    effort: 0,
+    flown: new Set(),
+    watched: null,
+    subject: null,
+  });
 
+  function advance(flock: Flock, watching: boolean) {
+    const frame = budget.current;
+    const { now, dt, flown } = frame;
+    const time = now / 1000;
     const ground = heightAt.current;
     const sea = seaLevel.value;
 
@@ -262,82 +281,49 @@ export function Birds({
     // The same, without the buildings: hoppers' trees stand among them.
     const bare = (x: number, z: number) => Math.max(ground?.(x, z) ?? sea, sea);
 
-    camera.getWorldPosition(eye);
-    viewProjection.multiplyMatrices(
-      camera.projectionMatrix,
-      camera.matrixWorldInverse
-    );
-    frustum.setFromProjectionMatrix(viewProjection);
+    if (flock.birds > frame.room) return null;
 
-    // The flocks to fly: those about, nearest first, and the one followed.
-    const watched = followed("bird");
-    const near: { flock: Flock; distance: number }[] = [];
+    const { habit } = flock;
+    planAt(flock, now, sunAltitude, plan);
+    let sim = sims.current.get(flock.id);
 
-    for (const flock of flocks) {
-      const distance = Math.hypot(flock.x - eye.x, flock.z - eye.z);
-      const reach = RANGE + flock.habit.roam;
+    // Not flown for a moment (off screen, or a stalled frame): out of
+    // date, so put back where it'd be now rather than flown on.
+    const gap = sim ? time - sim.stepped : Infinity;
+    const stale = !(gap >= 0 && gap <= STALE);
 
-      if (flock.id === watched) near.push({ flock, distance: -1 });
-      else if (distance < reach && isAbout(flock, now)) {
-        near.push({ flock, distance });
-      }
+    // Down, and not coming down: nothing to see.
+    if (!plan.flying && (!sim || stale)) {
+      if (watching) next();
+
+      return null;
     }
 
-    near.sort((a, b) => a.distance - b.distance);
+    // Hoppers are where the trees are: none till they're read, and none
+    // at a site without any.
+    let trees: PerchGrid | undefined;
 
-    const flown = new Set<string>();
-    let room = flight.capacity;
-    let effort = EFFORT;
-    let drawn = 0;
-    const counts = shapedCount.current.fill(0);
-    let laid = 0;
-    const lines = trails.segments.array;
-    const ages = trails.ages.array;
-    const trailLength = TRAIL_POINTS * TRAIL_EVERY;
-    spots.begin();
+    if (habit.hops) {
+      const grid =
+        perches.current?.around(
+          flock.id,
+          flock.x,
+          flock.z,
+          habit.roam + habit.hops.patch
+        ) ?? null;
 
-    for (const { flock } of near) {
-      if (flock.birds > room) continue;
+      if (!grid?.count) {
+        if (watching && grid) next();
 
-      const { habit } = flock;
-      const watching = flock.id === watched;
-      planAt(flock, now, sunAltitude, plan);
-      let sim = sims.current.get(flock.id);
-
-      // Not flown for a moment (off screen, or a stalled frame): out of
-      // date, so put back where it'd be now rather than flown on.
-      const gap = sim ? time - sim.stepped : Infinity;
-      const stale = !(gap >= 0 && gap <= STALE);
-
-      // Down, and not coming down: nothing to see.
-      if (!plan.flying && (!sim || stale)) {
-        if (watching) next();
-        continue;
+        return null;
       }
 
-      // Hoppers are where the trees are: none till they're read, and none
-      // at a site without any.
-      let trees: PerchGrid | undefined;
+      trees = grid;
+    }
 
-      if (habit.hops) {
-        const grid =
-          perches.current?.around(
-            flock.id,
-            flock.x,
-            flock.z,
-            habit.roam + habit.hops.patch
-          ) ?? null;
-
-        if (!grid?.count) {
-          if (watching && grid) next();
-          continue;
-        }
-
-        trees = grid;
-      }
-
-      // On screen? Where it is, or one not flown yet (or still being flown
-      // up to now), where it'd be.
+    // On screen? Where it is, or one not flown yet (or still being flown
+    // up to now), where it'd be.
+    if (!watching) {
       if (sim && !sim.arriving) {
         sphere.center.set(sim.middle.x, sim.middle.y, sim.middle.z);
         sphere.radius = sim.extent / 2 + habit.span * 12 + 20;
@@ -352,141 +338,205 @@ export function Birds({
         sphere.radius = habit.spacing * Math.sqrt(flock.birds) + 50;
       }
 
-      const seen = frustum.intersectsSphere(sphere);
-
       // Off screen, and not followed: left as it is, unflown.
-      if (!seen && !watching) {
+      if (!frustum.intersectsSphere(sphere)) {
         if (sim) {
-          room -= flock.birds;
+          frame.room -= flock.birds;
           flown.add(flock.id);
         }
 
-        continue;
+        return null;
+      }
+    }
+
+    // One being flown up to now is behind by design; left half done (it
+    // went out of sight), it's begun again.
+    const begun = sim?.arriving === true && gap <= WARM + 1;
+
+    // Its plan at any moment: written over `plan`, as the one for now is.
+    const planOf = (t: number) => planAt(flock, t * 1000, sunAltitude, plan);
+
+    if (!sim || (stale && !begun)) {
+      // Just up, and not seen before: off the ground, as it's seen.
+      // Hoppers start in trees.
+      const justUp = !sim && plan.since < TAKING_OFF && !habit.hops;
+
+      sim ??= new FlockSim(
+        flock,
+        justUp ? restingAt(flock, rest) : plan,
+        surface,
+        trees,
+        time
+      );
+
+      sims.current.set(flock.id, sim);
+
+      if (justUp) {
+        sim.step(Math.min(Math.max(dt, 0), 0.1), plan, surface, time, bare);
+      } else {
+        // As it would be had it been flown all along: the one followed,
+        // seen close, for longer.
+        sim.arrive(planOf, surface, time, watching ? WARM : GLANCE);
+      }
+    } else if (!sim.arriving) {
+      sim.step(gap, plan, surface, time, bare);
+    }
+
+    // Flown up to now a few steps a frame, as many as the frame can
+    // spare, and not shown till it's there: a big flock's a few frames
+    // late, and no frame's held up.
+    if (sim.arriving) {
+      if (frame.effort > 0) {
+        const steps = Math.max(Math.floor(frame.effort / sim.n), 1);
+
+        frame.effort -= steps * sim.n;
+        sim.catchUp(planOf, surface, time, steps, bare);
       }
 
-      // One being flown up to now is behind by design; left half done (it
-      // went out of sight), it's begun again.
-      const begun = sim?.arriving === true && gap <= WARM + 1;
-
-      // Its plan at any moment: written over `plan`, as the one for now is.
-      const planOf = (t: number) => planAt(flock, t * 1000, sunAltitude, plan);
-
-      if (!sim || (stale && !begun)) {
-        // Just up, and not seen before: off the ground, as it's seen.
-        // Hoppers start in trees.
-        const justUp = !sim && plan.since < TAKING_OFF && !habit.hops;
-
-        sim ??= new FlockSim(
-          flock,
-          justUp ? restingAt(flock, rest) : plan,
-          surface,
-          trees,
-          time
-        );
-
-        sims.current.set(flock.id, sim);
-
-        if (justUp) {
-          sim.step(Math.min(Math.max(dt, 0), 0.1), plan, surface, time, bare);
-        } else {
-          // As it would be had it been flown all along: the one followed,
-          // seen close, for longer.
-          sim.arrive(planOf, surface, time, watching ? WARM : GLANCE);
-        }
-      } else if (!sim.arriving) {
-        sim.step(gap, plan, surface, time, bare);
-      }
-
-      // Flown up to now a few steps a frame, as many as the frame can
-      // spare, and not shown till it's there: a big flock's a few frames
-      // late, and no frame's held up.
       if (sim.arriving) {
-        if (effort > 0) {
-          const steps = Math.max(Math.floor(effort / sim.n), 1);
+        frame.room -= flock.birds;
+        flown.add(flock.id);
 
-          effort -= steps * sim.n;
-          sim.catchUp(planOf, surface, time, steps, bare);
-        }
+        return null;
+      }
+    }
 
-        if (sim.arriving) {
-          room -= flock.birds;
-          flown.add(flock.id);
+    // All down and staying down: gone, and following it, on to another.
+    if (!plan.flying && sim.down() === sim.n) {
+      if (watching) next();
 
-          continue;
-        }
+      return null;
+    }
+
+    frame.room -= flock.birds;
+    flown.add(flock.id);
+
+    const { middle, extent } = sim;
+    spots.add(flock.id, middle.x, middle.y, middle.z, Math.max(extent, 10));
+
+    let leading = -1;
+
+    if (watching && habit.hops) {
+      // One bird of it, close: its flock's spread through the trees,
+      // too far apart to see together. The first found flying.
+      const on = lead.current;
+
+      if (on.id !== flock.id) {
+        on.id = flock.id;
+        on.bird = Math.max(sim.settled.indexOf(0), 0);
+        on.heading = plan.heading;
       }
 
-      // All down and staying down: gone, and following it, on to another.
-      if (!plan.flying && sim.down() === sim.n) {
-        if (watching) next();
-        continue;
+      leading = on.bird;
+
+      const at = sim.position.subarray(leading * 3, leading * 3 + 3);
+      const going = sim.velocity.subarray(leading * 3, leading * 3 + 3);
+      const flat = Math.hypot(going[0], going[2]);
+
+      // Clockwise from north (-z); sitting, the way it came.
+      if (flat > 0.3) on.heading = Math.atan2(going[0], -going[2]);
+
+      publish({
+        x: at[0],
+        y: at[1],
+        z: at[2],
+        heading: on.heading,
+        length: habit.span * 12,
+        speed: flat,
+        climb: going[1],
+        ground: Boolean(sim.settled[leading]),
+        height: Math.max(at[1] - bare(at[0], at[2]), 0),
+        steady: true,
+      });
+    } else if (watching) {
+      const mean = sim.mean();
+      const flat = Math.hypot(mean.x, mean.z);
+      const down = sim.down() > sim.n / 2;
+
+      publish({
+        x: middle.x,
+        y: middle.y,
+        z: middle.z,
+        // Clockwise from north (-z).
+        heading: flat > 0.3 ? Math.atan2(mean.x, -mean.z) : plan.heading,
+        length: Math.max(extent * 0.6, habit.span * 12, 6),
+        speed: flat,
+        climb: mean.y,
+        ground: down,
+        height: Math.max(middle.y - surface(middle.x, middle.z), 0),
+      });
+    }
+
+    return { sim, leading, perched: Boolean(habit.hops) && plan.flying };
+  }
+
+  useFrame(() => {
+    const frame = budget.current;
+    frame.now = sceneNow();
+    const time = frame.now / 1000;
+    frame.dt = last.current === null ? Infinity : time - last.current;
+    last.current = time;
+    frame.room = flight.capacity;
+    frame.effort = EFFORT;
+    frame.flown.clear();
+    spots.begin();
+    frame.watched = followed("bird");
+    const subject = frame.watched && flocks.find((f) => f.id === frame.watched);
+    frame.subject = subject ? advance(subject, true) : null;
+  });
+
+  useFrame(({ camera }) => {
+    const { now, watched, subject, flown } = budget.current;
+    const time = now / 1000;
+    eye.setFromMatrixPosition(camera.matrixWorld);
+    viewProjection.multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse
+    );
+    frustum.setFromProjectionMatrix(
+      viewProjection,
+      camera.coordinateSystem,
+      camera.reversedDepth
+    );
+
+    // The flocks to fly: those about, nearest first, and the one followed.
+    const near: { flock: Flock; distance: number }[] = [];
+
+    for (const flock of flocks) {
+      const distance = Math.hypot(flock.x - eye.x, flock.z - eye.z);
+      const reach = RANGE + flock.habit.roam;
+
+      if (flock.id === watched) near.push({ flock, distance: -1 });
+      else if (distance < reach && isAbout(flock, now)) {
+        near.push({ flock, distance });
       }
+    }
 
-      room -= flock.birds;
-      flown.add(flock.id);
+    near.sort((a, b) => a.distance - b.distance);
 
-      const { middle, extent } = sim;
-      spots.add(flock.id, middle.x, middle.y, middle.z, Math.max(extent, 10));
+    let drawn = 0;
+    const counts = shapedCount.current.fill(0);
+    let laid = 0;
+    const lines = trails.segments.array;
+    const ages = trails.ages.array;
+    const trailLength = TRAIL_POINTS * TRAIL_EVERY;
 
-      let leading = -1;
+    for (const { flock } of near) {
+      const watching = flock.id === watched;
+      const visible = watching ? subject : advance(flock, false);
 
-      if (watching && habit.hops) {
-        // One bird of it, close: its flock's spread through the trees,
-        // too far apart to see together. The first found flying.
-        const on = lead.current;
+      if (!visible) continue;
+      const { sim, leading, perched } = visible;
+      const { habit } = flock;
 
-        if (on.id !== flock.id) {
-          on.id = flock.id;
-          on.bird = Math.max(sim.settled.indexOf(0), 0);
-          on.heading = plan.heading;
-        }
+      if (watching) {
+        sphere.center.set(sim.middle.x, sim.middle.y, sim.middle.z);
+        sphere.radius = sim.extent / 2 + habit.span * 12 + 20;
 
-        leading = on.bird;
-
-        const at = sim.position.subarray(leading * 3, leading * 3 + 3);
-        const going = sim.velocity.subarray(leading * 3, leading * 3 + 3);
-        const flat = Math.hypot(going[0], going[2]);
-
-        // Clockwise from north (-z); sitting, the way it came.
-        if (flat > 0.3) on.heading = Math.atan2(going[0], -going[2]);
-
-        publish({
-          x: at[0],
-          y: at[1],
-          z: at[2],
-          heading: on.heading,
-          length: habit.span * 12,
-          speed: flat,
-          climb: going[1],
-          ground: Boolean(sim.settled[leading]),
-          height: Math.max(at[1] - bare(at[0], at[2]), 0),
-          steady: true,
-        });
-      } else if (watching) {
-        const mean = sim.mean();
-        const flat = Math.hypot(mean.x, mean.z);
-        const down = sim.down() > sim.n / 2;
-
-        publish({
-          x: middle.x,
-          y: middle.y,
-          z: middle.z,
-          // Clockwise from north (-z).
-          heading: flat > 0.3 ? Math.atan2(mean.x, -mean.z) : plan.heading,
-          length: Math.max(extent * 0.6, habit.span * 12, 6),
-          speed: flat,
-          climb: mean.y,
-          ground: down,
-          height: Math.max(middle.y - surface(middle.x, middle.z), 0),
-        });
+        if (!frustum.intersectsSphere(sphere)) continue;
       }
-
-      if (!seen) continue;
 
       const tones = Math.round(habit.body * 100) + Math.min(habit.wing, 0.99);
-      // Hoppers sitting between hops are about still; others down are not.
-      const perched = Boolean(habit.hops) && plan.flying;
-
       const span = habit.span * (watching && habit.hops ? LICENCE : 1);
 
       // In its own shape, if it has one, while there's room among them.
@@ -594,7 +644,7 @@ export function Birds({
     trails.ages.needsUpdate = true;
     trails.lines.geometry.instanceCount = laid;
     trails.lines.visible = laid > 0;
-  });
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

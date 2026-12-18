@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { lightsFor } from "../environment";
 import { outsidePortals } from "../tunnels/portals";
 import { useEffect, useMemo, useState } from "react";
@@ -258,7 +259,7 @@ export function Fences({
     const { pool, loaded, tileSize, wanted, built } = layer;
     const range = MAX_REACH * quality.range;
 
-    camera.getWorldPosition(cameraPosition);
+    cameraPosition.setFromMatrixPosition(camera.matrixWorld);
     viewer.value.copy(cameraPosition);
     rangeScale.value = quality.range;
     const { x, z } = cameraPosition;
@@ -330,7 +331,7 @@ export function Fences({
     }
 
     pool.end();
-  });
+  }, VISIBILITY_PRIORITY);
 
   if (!layer) return null;
 

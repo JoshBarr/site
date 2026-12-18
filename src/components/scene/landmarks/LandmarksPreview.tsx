@@ -1,10 +1,12 @@
 import { PreviewResources } from "../renderer";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Canvas, useThree } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { CameraControls } from "@react-three/drei";
 import { Color, WebGPURenderer } from "three/webgpu";
 import GUI from "lil-gui";
-import { obstructionLights, usePixelAngle } from "./common";
+import { useFrameCamera } from "../frame/camera";
+import { FRAME_PRIORITY } from "../frameOrder";
+import { obstructionLights } from "./common";
 import { LatticeTower, towerLights } from "./LatticeTower";
 import { KAUKAU_TOWER, MT_VICTORIA_TOWER } from "./latticeGeometry";
 import { ObstructionLights } from "./ObstructionLights";
@@ -218,7 +220,10 @@ function View({ view }: { view: string }) {
 }
 
 function Assets({ settings }: { settings: Settings }) {
-  usePixelAngle();
+  useFrameCamera();
+  // The shared visibility callbacks have positive priorities, so R3F leaves
+  // the draw to this canvas just as it does in Wellington.
+  useFrame(({ gl, scene, camera }) => gl.render(scene, camera), FRAME_PRIORITY);
 
   const wind: Wind = useMemo(
     () => ({ speed: settings.windSpeed, direction: settings.windDirection }),

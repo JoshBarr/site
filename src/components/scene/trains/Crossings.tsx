@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -383,7 +384,7 @@ export function Crossings({ watch }: { watch: Watch }) {
     let nearest = Infinity;
     let lit = false;
 
-    camera.getWorldPosition(eye);
+    eye.setFromMatrixPosition(camera.matrixWorld);
     signals.clock.value = now;
 
     for (const [i, { on, off }] of watch.signals.entries()) {
@@ -397,7 +398,7 @@ export function Crossings({ watch }: { watch: Watch }) {
 
     masts.visible = decks.visible = nearest < RANGE;
     glow.visible = lit && nearest < GLOW_RANGE;
-  });
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

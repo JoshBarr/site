@@ -82,6 +82,12 @@ import { FarLand, useFarLand } from "./farland/FarLand";
 import { Landmarks } from "./landmarks/Landmarks";
 import { VegetationLayer } from "./vegetation/layer";
 import { treeWind } from "./trees/material";
+import {
+  CAMERA_PRIORITY,
+  VIEW_PRIORITY,
+  VISIBILITY_PRIORITY,
+} from "./frameOrder";
+import { useFrameCamera } from "./frame/camera";
 import { pixelAngle } from "./landmarks/common";
 import { WaitangiPark } from "./waitangi/WaitangiPark";
 import { toggleGrid, towersAt } from "./power/energise";
@@ -251,12 +257,6 @@ const CEILING = 4000;
 const MIN_DISTANCE = 10;
 const MAX_DISTANCE = 14000;
 const MAX_POLAR_ANGLE = Math.PI * 0.5;
-
-/**
- * After the layers have put their vehicles where they are this frame, so a
- * followed one sits still in the shot, and before the clouds render it.
- */
-const CAMERA_PRIORITY = 0.5;
 
 const trials = new URLSearchParams(globalThis.location?.search);
 
@@ -2083,6 +2083,7 @@ export function Scene({
 
   useTide();
   usePacing(mobile);
+  useFrameCamera();
   useFrameReport(mobile ? "mobile" : "desktop");
   useEffect(() => clearAssetCounts, []);
 
@@ -2150,8 +2151,6 @@ export function Scene({
   );
 
   useFrame(({ camera, clock }) => {
-    vegetation?.update(camera, pixelAngle.value);
-
     if (cache)
       horizon?.update(
         camera.position,
@@ -2159,7 +2158,11 @@ export function Scene({
         clock.elapsedTime,
         !cutRadius.value
       );
-  });
+  }, VIEW_PRIORITY);
+
+  useFrame(({ camera }) => {
+    vegetation?.update(camera, pixelAngle.value);
+  }, VISIBILITY_PRIORITY);
 
   const layers = (
     <TerrainHorizonContext.Provider value={horizon}>

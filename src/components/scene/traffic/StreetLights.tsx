@@ -25,7 +25,7 @@ import { hazeTransmittance } from "../haze";
 import { lampGlow } from "../lamps";
 import { featureLOD } from "../assets/featureLOD";
 import { viewFrustum } from "../geometryPool";
-import { VIEW_PRIORITY } from "../frameOrder";
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { precompileHidden } from "../pipelines";
 import { focalPixels, pixelAngle } from "../landmarks/common";
 import { ModelBuilder } from "../models/builder";
@@ -176,7 +176,6 @@ function createLamps(data: ArrayBuffer) {
   return {
     group,
     update(camera: Camera, lights: number, focal: number) {
-      camera.updateMatrixWorld();
       viewFrustum(camera, frustum);
       const eye = camera.position;
       const reach = shaft.reach(2 * SHAFT_RADIUS, focal);
@@ -234,7 +233,7 @@ export function StreetLights({ lights }: { lights: number }) {
   useEffect(() => () => lamps?.dispose(), [lamps]);
   useFrame(
     (state) => lamps?.update(state.camera, lights, focalPixels(state)),
-    VIEW_PRIORITY
+    VISIBILITY_PRIORITY
   );
 
   return lamps && <primitive object={lamps.group} name="street lights" />;

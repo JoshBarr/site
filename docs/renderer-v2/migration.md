@@ -9,7 +9,7 @@ The starting point is the shipped optimisation pass at `f4c61d12`. The public as
 | Work                          | Running now                                                                                                                                                                                                          | Still to prove                                                            |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | [Assets](assets.md)           | Compiled LODs for plants, aircraft, ships, vehicles and infrastructure. Tree transitions share ranges with the GPU masks. [Drafts](assets.md#trying-a-draft) compare bakes, mesh tiers and saved captures.           | Check tolerances in motion and compare candidate cards with cheap meshes. |
-| [Frame](frame.md)             | The main camera schedules cached shadows and reflections. Each renderer owns its depth history, shadows, cloud fields and lens. Sweeps only pause feedback on their own renderer.                                    | Multiple independent main cameras on one renderer.                        |
+| [Frame](frame.md)             | The [final camera](frame.md#per-frame-visibility) drives visibility, shadow fits and reflections. Each renderer owns its depth history, shadows, cloud fields and lens.                                              | Multiple independent main cameras on one renderer.                        |
 | [Lighting](lighting.md)       | Each renderer publishes calibrated daylight and meters its own sky. Meshes, cards and the distant ranges share a directional probe.                                                                                  | —                                                                         |
 | [Composition](composition.md) | Weather accounts for haze at each contributing sample. WebGPU shares the volume with the forward image. The signed lens resolves foreground edges. Compare with `?off=airtransport` and `?off=signeddof` separately. | A new air and geometry boundary.                                          |
 | [World](world.md)             | Terrain, buildings and trees share [read admission](world.md#read-and-decode-admission), [upload priorities](world.md#shared-upload-priorities) and a [residency budget](world.md#shared-residency-budget).          | Validate the soft limit on a physical phone.                              |
@@ -137,6 +137,27 @@ BENCH_60HZ=1 MOVE=1 SWEEPS=3 MS=9900 OUT=.cache/perf/motion-triple node scripts/
 BENCH_60HZ=1 GOVERNOR=1 MOVE=1 MS=6500 OUT=.cache/perf/motion-adaptive node scripts/perf/city.mjs 3000
 BENCH_60HZ=1 MOVE=1 CAM=1750420.75,5422605.67,1048.71,1750152.74,5427582.92,150 WIDTH=1512 HEIGHT=828 SWEEPS=2 MS=6700 OUT=.cache/perf/motion-larger node scripts/perf/city.mjs 3000:glowpyramid 3000
 ```
+
+## Per-frame visibility
+
+The [camera path check](../../scripts/perf/cameraPaths.mjs) observes each tile family when it reports its occupied read slots, including on a settled frame. It compares the inverse world and projection matrices with the main scene pass, and checks that each family ran once before dispatch. The routes exercise free flight, orbit, a scripted flight, a cut and the map. The extra checks run only with `--visibility`. Use the ordinary flyover for timings.
+
+```sh
+PORT=3000 DELAY=80 OUT=.cache/perf/visibility-final node scripts/perf/cameraPaths.mjs --visibility --stream
+PORT=3000 DELAY=80 OUT=.cache/perf/visibility-final-gl node scripts/perf/cameraPaths.mjs --visibility --stream --webgl
+PORT=3000 EXTRA='off=ocean,landmarks,buildingviews' OUT=.cache/perf/visibility-no-sea node scripts/perf/cameraPaths.mjs --visibility
+```
+
+On 18 December 2026 the selectors agreed with the main pass on all 1,813 WebGPU draws and 1,841 WebGL draws with an 80 ms delay on tree requests. Another 1,729 WebGPU draws agreed with the ocean, landmarks and independent building views disabled. This checks the camera inputs even when no secondary pass updates the camera. The [follow test](../../test/scene/scene.test.tsx) checks the tree and building uniforms, pixel scale and near shadow refresh on the first draw of a cut to an aircraft.
+
+The final WebGPU flyovers used `EXTRA=memory`, with `PHONE=1` for the mobile profile. Both ran the same 7,200 positions as the desktop residency baseline. Render scale and AO stayed at 1. Neither profile triggered the residency budget. The independent memory checks matched the running totals at all 49 samples per run.
+
+| M1 Chrome, two laps | FPS | Over 20 ms | Longest interval | CPU p95 | Peak sampled retained tile data |
+| ------------------- | --: | ---------: | ---------------: | ------: | ------------------------------: |
+| Desktop             |  60 |          0 |          18.7 ms |  7.0 ms |                      236.74 MiB |
+| Mobile profile      |  60 |          0 |          18.8 ms |  5.1 ms |                      100.51 MiB |
+
+An earlier desktop run had two late frames near Johnsonville on lap two (59.98 FPS overall). These runs check pacing at the existing quality settings. A physical phone still needs a long-flight check.
 
 ### Wellington flyover
 

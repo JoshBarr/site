@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import {
@@ -368,7 +369,7 @@ export function BucketFountain({
     spray.mesh.visible = true;
     spray.eye.value.copy(group.worldToLocal(eye.current.copy(camera.position)));
     spray.update(Math.min(delta, 0.05), tipping, blowing);
-  });
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

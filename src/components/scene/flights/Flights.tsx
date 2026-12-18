@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { RefObject, useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -108,9 +109,6 @@ import {
 
 const SHAPES: Shape[] = ["jet", "prop", "twin", "light", "helicopter"];
 const MAX_PER_SHAPE = 64;
-
-// After the near shadow map is scheduled (0), before the follow camera (0.5).
-const FLIGHT_PRIORITY = 0.25;
 
 /**
  * Planes are drawn this far behind live, ms, so there's nearly always a fix
@@ -795,6 +793,10 @@ function createLights() {
 }
 
 interface Plane {
+  pose: Pose;
+  active: boolean;
+  ground: number;
+  ride: number;
   aircraft: Aircraft;
   airframe: Airframe;
   design: DesignId | null;
@@ -981,6 +983,10 @@ export function Flights({
       return [
         {
           aircraft: a,
+          pose: { ...pose },
+          active: false,
+          ground: 0,
+          ride: design ? fleet[design].ride : RIDE_HEIGHT[airframe.shape],
           airframe,
           design,
           // Symmetric panels contain neutral detailing and no operator marks.
@@ -1195,16 +1201,47 @@ export function Flights({
     [planes, trails, sprites]
   );
 
-  useFrame(({ camera }, dt) => {
+  useFrame(() => {
     const now = drawnTime(skew, epoch);
     trailNow.value = now;
+    const watched = followed("plane");
+
+    for (const plane of flying) {
+      const { pose, path, aircraft, airframe, ride } = plane;
+      plane.active = poseAt(path, now, pose);
+
+      if (!plane.active) continue;
+
+      // Follow the physical airframe. Magnifying a distant silhouette must
+      // never move the subject that determines the camera in the first place.
+      plane.ground = Math.max(
+        heightAt.current?.(pose.x, pose.z) ?? pose.y - pose.height,
+        0
+      );
+
+      if (aircraft.hex !== watched) continue;
+      const wheels = plane.ground + airframe.length * ride;
+      publish({
+        x: pose.x,
+        y: pose.ground ? wheels : Math.max(pose.y, wheels),
+        z: pose.z,
+        heading: pose.heading,
+        length: airframe.length,
+        ground: pose.ground,
+        height: pose.height,
+        ...motionAt(path, now, pose),
+      });
+    }
+  });
+
+  useFrame(({ camera }, dt) => {
+    const now = trailNow.value;
     const { light, style, extra } = sprites;
     exhaust.begin(camera);
     shadows.begin();
     const discs = planes.discs;
     let lit = 0;
     let blurs = 0;
-    const watched = followed("plane");
     spots.begin();
 
     for (const near of Object.values(planes.near)) near.begin();
@@ -1221,13 +1258,17 @@ export function Flights({
       registration,
       lightSpecs,
       path,
+      pose,
+      active,
+      ground,
+      ride,
       slot,
       phase,
       switchOn,
     } of flying) {
       const mesh = planes.far[airframe.shape];
 
-      if (!poseAt(path, now, pose)) {
+      if (!active) {
         mesh.setMatrixAt(slot, HIDDEN);
         continue;
       }
@@ -1246,12 +1287,7 @@ export function Flights({
       // was built: finer tiles load after. Airborne fixes on the flare and
       // dead reckoning past the last one can sit at or below the runway,
       // which would sink the fuselage into it.
-      const ground = heightAt.current?.(pose.x, pose.z) ?? pose.y - pose.height;
-
-      const wheels =
-        Math.max(ground, 0) +
-        size * (design ? fleet[design].ride : RIDE_HEIGHT[airframe.shape]);
-
+      const wheels = ground + size * ride;
       position.y = pose.ground ? wheels : Math.max(pose.y, wheels);
       euler.set(pose.pitch, -pose.heading, pose.bank);
       rotation.setFromEuler(euler);
@@ -1337,19 +1373,6 @@ export function Flights({
         airframe.length
       );
 
-      if (aircraft.hex === watched) {
-        publish({
-          x: position.x,
-          y: position.y,
-          z: position.z,
-          heading: pose.heading,
-          length: airframe.length,
-          ground: pose.ground,
-          height: pose.height,
-          ...motionAt(path, now, pose),
-        });
-      }
-
       // Landing lights are brightest pointed at you.
       forward.set(0, 0, -1).applyQuaternion(rotation);
       toCamera.copy(camera.position).sub(position).normalize();
@@ -1412,7 +1435,7 @@ export function Flights({
     send(light, lit);
     send(style, lit);
     send(extra, lit);
-  }, FLIGHT_PRIORITY);
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

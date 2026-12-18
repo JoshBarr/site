@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
 import { Group, Mesh, Vector3 } from "three/webgpu";
@@ -67,7 +68,7 @@ export function Tracks({ network }: { network: RailNetwork }) {
   );
 
   useFrame(() => {
-    camera.getWorldPosition(cameraPosition);
+    cameraPosition.setFromMatrixPosition(camera.matrixWorld);
     let next: (typeof chunks)[number] | null = null;
     let nearest = TRACK_RANGE;
 
@@ -93,7 +94,7 @@ export function Tracks({ network }: { network: RailNetwork }) {
       next.mesh.receiveShadow = true;
       group.add(next.mesh);
     }
-  });
+  }, VISIBILITY_PRIORITY);
 
   return <primitive object={group} name="railway track" />;
 }

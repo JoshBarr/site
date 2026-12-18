@@ -1,12 +1,82 @@
 // PORT=3000 node scripts/perf/cameraPaths.mjs [--webgl] [--stream | --ahead]
 // --stream also records tree residency, reads and upload budgets. DELAY
 // adds milliseconds per tree file after startup. CAP overrides treecap.
+// --visibility checks all three tile selectors against each main draw.
 // EXTRA=off=residency compares the layer-first upload queue.
 // Record actual camera poses. Offline scoring never drives the scene.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { streamCapture } from "./streamCapture.mjs";
 import { checkPage, replayScene } from "../shots/browser.mjs";
+
+// Each selector reports its occupied slots once, including when it reuses a
+// settled list. Observe that boundary without advancing the camera or asking
+// a selector to traverse twice. Skip shadow, mirror and precompile draws.
+function checkVisibility() {
+  const { camera, scenePass, treeStream } = window.__cost;
+  const { reads } = treeStream;
+  const { occupy, dispatch } = reads;
+  const { updateBefore } = scenePass;
+
+  const views = ["terrain", "buildings", "trees"].map((name) => ({
+    name,
+    inverse: camera.matrixWorldInverse.clone(),
+    lens: camera.projectionMatrix.clone(),
+    seen: false,
+  }));
+
+  let ready = false;
+  let frames = 0;
+  let failure;
+
+  reads.occupy = function (layer, count) {
+    const view = views[layer];
+
+    if (ready || view.seen) failure ??= view.name + " out of order";
+    view.inverse.copy(camera.matrixWorldInverse);
+    view.lens.copy(camera.projectionMatrix);
+    view.seen = true;
+
+    return occupy.call(this, layer, count);
+  };
+
+  reads.dispatch = function () {
+    if (ready) failure ??= "missing main draw";
+    ready = true;
+
+    return dispatch.call(this);
+  };
+
+  scenePass.updateBefore = function (frame) {
+    const result = updateBefore.call(this, frame);
+    frames++;
+
+    if (!ready) failure ??= "draw before dispatch";
+
+    for (const view of views) {
+      if (!view.seen) failure ??= view.name + " missed selection";
+
+      if (
+        !view.inverse.equals(camera.matrixWorldInverse) ||
+        !view.lens.equals(camera.projectionMatrix)
+      )
+        failure ??= view.name + " used a stale camera at frame " + frames;
+      view.seen = false;
+    }
+
+    ready = false;
+
+    return result;
+  };
+
+  window.checkVisibility = () => {
+    if (failure) throw Error(failure);
+    const checked = frames;
+    frames = 0;
+
+    return checked;
+  };
+}
 
 await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
   const ahead = process.argv.includes("--ahead");
@@ -48,6 +118,9 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
   );
 
   const storage = [];
+  const visibility = process.argv.includes("--visibility");
+
+  if (visibility) await page.evaluate(checkVisibility);
 
   const sample = async (name) => {
     if (!new URLSearchParams(process.env.EXTRA).has("memory")) return;
@@ -89,6 +162,13 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
     });
 
     const { samples } = trace;
+
+    if (visibility) {
+      const checked = await page.evaluate(() => window.checkVisibility());
+      assert.ok(checked >= samples.length, name + " missed main draws");
+      console.log(name, checked, "main draws checked");
+    }
+
     await sample(name);
 
     if (streaming) assert.equal(trace.stream.ahead, ahead);

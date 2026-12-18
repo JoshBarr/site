@@ -11,7 +11,7 @@ import {
 import { fleeceGeometry, headGeometry, legGeometry } from "./model";
 import { sceneNow } from "../clock";
 import { drawnAssets } from "../sceneInfo";
-import { VIEW_PRIORITY } from "../frameOrder";
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import type { TileIndex } from "../terrain/manifest";
 import type { HeightQuery } from "../terrain/Terrain";
 import { flocks, gait } from "./flocks";
@@ -182,7 +182,7 @@ export function Sheep({
     update(distant.current, far);
     update(head.current, heads);
     update(legs.current, feet);
-  }, VIEW_PRIORITY);
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

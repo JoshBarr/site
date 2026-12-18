@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { addLoadingSource } from "../loading";
@@ -1053,7 +1054,7 @@ export function Terrain({
     }
 
     // It asks for nothing, so needn't wait on the cache.
-    camera.getWorldPosition(eye);
+    eye.setFromMatrixPosition(camera.matrixWorld);
 
     if (
       keeping &&
@@ -1095,7 +1096,7 @@ export function Terrain({
       }
     });
     cache.update(reads);
-  });
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

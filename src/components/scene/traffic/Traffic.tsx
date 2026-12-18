@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { lightsFor } from "../environment";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { WorldQuery } from "../world/sources";
@@ -195,7 +196,7 @@ function Surfaces({ roads, merges }: { roads: Roads; merges: RampMerges }) {
   );
 
   useFrame(() => {
-    camera.getWorldPosition(eye);
+    eye.setFromMatrixPosition(camera.matrixWorld);
     viewFrustum(camera, roadView);
     casterFrustum(nearShadowLight, roadShadow);
     let next: (typeof chunks)[number] | null = null;
@@ -250,7 +251,7 @@ function Surfaces({ roads, merges }: { roads: Roads; merges: RampMerges }) {
     }
 
     pool.end();
-  });
+  }, VISIBILITY_PRIORITY);
 
   return <primitive object={pool.object} />;
 }
@@ -755,12 +756,16 @@ function Vehicles({
   }, [fleet]);
 
   useFrame(({ camera, clock }, delta) => {
-    camera.getWorldPosition(eye);
+    eye.setFromMatrixPosition(camera.matrixWorld);
     viewProjection.multiplyMatrices(
       camera.projectionMatrix,
       camera.matrixWorldInverse
     );
-    frustum.setFromProjectionMatrix(viewProjection);
+    frustum.setFromProjectionMatrix(
+      viewProjection,
+      camera.coordinateSystem,
+      camera.reversedDepth
+    );
 
     if (cull) {
       // At this scale a six-metre car is under nine pixels. Keep the
@@ -841,7 +846,7 @@ function Vehicles({
         cache
       );
     }
-  });
+  }, VISIBILITY_PRIORITY);
 
   return (
     <group name="traffic">

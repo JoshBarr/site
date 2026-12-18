@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../../frameOrder";
 import { useEffect, useMemo, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Vector3 } from "three/webgpu";
@@ -131,7 +132,7 @@ function Standing({
   useEffect(() => () => signs.dispose(), [signs]);
 
   useFrame(({ camera }) => {
-    camera.getWorldPosition(eye);
+    eye.setFromMatrixPosition(camera.matrixWorld);
 
     for (const mesh of signs.meshes) {
       mesh.visible = mesh.geometry.boundingBox!.distanceToPoint(eye) < RANGE;
@@ -139,7 +140,7 @@ function Standing({
 
     // Two-page messages take turns, on the scene's clock.
     signs.page.value = Math.floor(sceneNow() / (PAGE_TIME * 1000)) % 2;
-  });
+  }, VISIBILITY_PRIORITY);
 
   return <primitive object={signs.group} name="signs" />;
 }

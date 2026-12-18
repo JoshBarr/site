@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Color, Matrix4, Quaternion, Vector3 } from "three/webgpu";
@@ -37,7 +38,6 @@ import {
 import { createTerminal } from "./terminal";
 import { Schedule, useTimetable } from "./useTimetable";
 
-const matrix = new Matrix4();
 const rotation = new Quaternion();
 const front = new Vector3();
 const back = new Vector3();
@@ -180,6 +180,7 @@ function Cars({
   const [motion, setMotion] = useState<Motion>({ moving: false, down: 0 });
   /** What the list was last told, as the frames see it. */
   const told = useRef(motion);
+  const poses = useMemo(() => [new Matrix4(), new Matrix4()], []);
 
   useFollowCandidates(
     "cablecar",
@@ -291,16 +292,11 @@ function Cars({
     const later = carsAt(day.runs, now + 1000);
     spots.begin();
 
-    cars.models.begin();
     carsAt(day.runs, now).forEach((at, car) => {
       const way = line.ways[car];
       place(way, at);
       orient(along.subVectors(front, back), rotation);
-      cars.models.add(
-        matrix.compose(centre, rotation, ONE),
-        LIVE_SHADOWS &&
-          castsLive("cable:" + car, centre, CAR.length * 0.6, moving)
-      );
+      poses[car].compose(centre, rotation, ONE);
 
       const id = String(car + 1);
       spots.add(id, centre.x, centre.y, centre.z, CAR.length);
@@ -322,9 +318,25 @@ function Cars({
         grade: (sign * along.y) / flat,
       });
     });
-
-    cars.models.end(nearShadowLight.shadow.needsUpdate);
   });
+
+  useFrame(() => {
+    cars.models.begin();
+    poses.forEach((matrix, car) => {
+      centre.setFromMatrixPosition(matrix);
+      cars.models.add(
+        matrix,
+        LIVE_SHADOWS &&
+          castsLive(
+            "cable:" + car,
+            centre,
+            CAR.length * 0.6,
+            told.current.moving
+          )
+      );
+    });
+    cars.models.end(nearShadowLight.shadow.needsUpdate);
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

@@ -11,7 +11,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Aircraft } from "../../src/lib/flights";
 import type { Train } from "../../src/lib/trains";
 import { LIVE_SHADOW_LAYER } from "../../src/components/scene/environment";
+import { modelled } from "../../src/components/scene/buildings/modelled";
+import { pixelAngle } from "../../src/components/scene/landmarks/common";
 import { drawnAssets } from "../../src/components/scene/sceneInfo";
+import { scheduleFor } from "../../src/components/scene/stagger";
+import { treeViewer } from "../../src/components/scene/trees/material";
 import {
   currentView,
   goTo,
@@ -269,6 +273,31 @@ describe("the scene", { timeout: 30_000 }, () => {
 
     expect(strobes).toBe(2);
     expect(lit(drawn, "aircraft lights")).toBeGreaterThan(strobes);
+  });
+
+  it("uses the new eye and lens on the first draw of a follow cut", async () => {
+    const { state, until } = await settled(NOON, [cruising()]);
+    await until(() => getSnapshot().counts.plane > 0);
+    const { camera, size } = state();
+    const previous = camera.position.clone();
+    const schedule = scheduleFor(camera);
+    const cuts = schedule.inspect().jobs.near.counts.cut ?? 0;
+
+    setCut(true);
+    await act(async () => follow("plane"));
+    // The subject can arrive asynchronously. Stop on the very first frame
+    // the rig places the camera over the harbour, before a second selection.
+    await until(() => camera.position.distanceTo(previous) > 1000);
+
+    expect(treeViewer.value).toEqual(camera.position);
+    expect(modelled.from.value).toEqual(camera.position);
+    expect(pixelAngle.value).toBeCloseTo(
+      2 / (camera.projectionMatrix.elements[5] * size.height),
+      10
+    );
+    const { frame, jobs } = schedule.inspect();
+    expect(jobs.near.counts.cut).toBe(cuts + 1);
+    expect(jobs.near.last).toBe(frame);
   });
 
   it("looks around a followed plane by hand, then lets go", async () => {

@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { castersFor } from "../landmarks/liveShadow";
 import { useTerrainHorizon } from "../terrain/horizon";
 import {
@@ -653,7 +654,7 @@ function TreeTiles({
   useFrame((frame) => {
     const { resident, inFlight } = state;
     reads.occupy(Layer.Trees, inFlight.size);
-    camera.getWorldPosition(cameraPosition);
+    cameraPosition.setFromMatrixPosition(camera.matrixWorld);
     treeViewer.value.copy(cameraPosition);
     projScreen.multiplyMatrices(
       camera.projectionMatrix,
@@ -887,7 +888,7 @@ function TreeTiles({
       last.full = treeFullDistance.value;
       last.most = treeMaxDistance.value;
     }
-  });
+  }, VISIBILITY_PRIORITY);
 
   async function load(part: TreeRead, background: boolean) {
     const { tile, bands: band } = part;

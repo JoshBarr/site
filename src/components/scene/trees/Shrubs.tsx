@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { lightsFor } from "../environment";
 import { useRenderer } from "../renderer";
 import { useEffect, useMemo, useState } from "react";
@@ -398,7 +399,7 @@ function ShrubChunks({
       }
     }
 
-    camera.getWorldPosition(cameraPosition);
+    cameraPosition.setFromMatrixPosition(camera.matrixWorld);
     projScreen.multiplyMatrices(
       camera.projectionMatrix,
       camera.matrixWorldInverse
@@ -523,7 +524,7 @@ function ShrubChunks({
         chunks.delete(chunk.key);
       }
     }
-  });
+  }, VISIBILITY_PRIORITY);
 
   function build(cx: number, cz: number) {
     const key = chunkKey(cx, cz);

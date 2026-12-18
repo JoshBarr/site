@@ -36,7 +36,9 @@ clock + observations ──► lighting      │       simulation + controls
 - [Migration and verification](migration.md) records which pieces are implemented, how to review them, and which changes remain experimental.
 - [Side quests](side-quests.md) tracks smaller tuning opportunities, the evidence behind them and when to revisit earlier experiments.
 
-## Next architecture step
+## Runtime foundation
+
+The [frame schedule](frame.md#per-frame-visibility) now resolves the camera after subject movement and before visibility. Terrain, buildings and trees use the same eye and lens for the current draw. Secondary views retain their own projections and refresh schedules. The [verification guide](migration.md#per-frame-visibility) covers free flight, scripted moves, map movement and the first frame after a cut.
 
 [World residency](world.md#read-and-decode-admission) coordinates which tiles to read, decode and [install](world.md#shared-upload-priorities). The [memory report](world.md#tile-memory-accounting) shows what the caches retain and how much of each pool holds useful data.
 

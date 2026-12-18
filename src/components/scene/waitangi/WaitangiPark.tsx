@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useContext, useEffect, useMemo } from "react";
 import { WorldQuery } from "../world/sources";
 import { useFrame } from "@react-three/fiber";
@@ -321,7 +322,7 @@ export function WaitangiPark({
       0,
       pixel < 0.2 ? Infinity : recreation.geometry.equipment
     );
-  });
+  }, VISIBILITY_PRIORITY);
 
   return <primitive object={park.group} />;
 }

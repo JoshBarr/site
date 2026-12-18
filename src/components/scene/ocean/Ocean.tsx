@@ -1076,10 +1076,6 @@ export function Ocean({
   useFrame((state) => {
     mirror.target.position.y = seaLevel.value;
 
-    // The waves are a function of the time, not of the frame before: left
-    // alone while there's no sea in view, they're right the frame there is.
-    camera.updateMatrixWorld();
-
     // Not before the first view's in: the sea's shaders are made ready
     // under that, drawn or not. Nor without the kept mirror, which squares
     // three's account of a frame with no mirror drawn in it (see

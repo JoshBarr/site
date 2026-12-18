@@ -1,3 +1,4 @@
+import { PROJECTION_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { PerspectiveCamera } from "three/webgpu";
@@ -113,7 +114,7 @@ export function Quakes({ index }: { index: TileIndex }) {
     } else if (camera.view?.enabled) {
       camera.clearViewOffset();
     }
-  });
+  }, PROJECTION_PRIORITY);
 
   return null;
 }

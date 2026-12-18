@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -428,7 +429,10 @@ function Fleet({
   const renderer = useRenderer();
   const { castsLive, nearShadowLight, movingCaster } = castersFor(renderer);
 
-  useFrame(({ camera }, delta) => {
+  // Publish the very same poses the camera and both shadow passes will see.
+  const centres = useMemo(() => new Float64Array(MAX_BUSES * 3), []);
+  const rotations = useMemo(() => new Float64Array(MAX_BUSES * 4), []);
+  useFrame((_, delta) => {
     const target = (sceneNow() - DELAY - epoch) / 1000;
     const { light, tint } = sprites;
     let lit = 0;
@@ -482,10 +486,7 @@ function Fleet({
     // Then any bus in the back of another is held back behind it.
     const push = spacing.resolve(runs.length, BUS.length, GAP);
 
-    fleet.simple.begin();
     const watched = followed("bus");
-    fleet.detailed.begin();
-    fleet.signs.begin();
     spots.begin();
     streetBuses.count = 0;
     runs.forEach((run, i) => {
@@ -528,6 +529,43 @@ function Fleet({
       orient(along, rotation);
       spots.add(bus.id, centre.x, centre.y, centre.z, BUS.length);
 
+      centre.toArray(centres, i * 3);
+      rotation.toArray(rotations, i * 4);
+
+      if (bus.id === watched) {
+        publish({
+          x: centre.x,
+          y: centre.y,
+          z: centre.z,
+          heading:
+            along.lengthSq() > 1e-6
+              ? Math.atan2(along.x, -along.z)
+              : subject.heading,
+          length: BUS.length,
+          speed: speeds[i],
+        });
+      }
+
+      if (lights > run.switchOn) {
+        show(front, HEAD, 1);
+        show(back, TAIL, 0.8);
+      }
+    });
+
+    sprites.sprite.count = lit;
+    sprites.sprite.visible = lit > 0;
+    send(light, lit);
+    send(tint, lit);
+  });
+
+  useFrame(({ camera }) => {
+    fleet.simple.begin();
+    fleet.detailed.begin();
+    fleet.signs.begin();
+    runs.forEach((run, i) => {
+      const { bus } = run;
+      centre.fromArray(centres, i * 3);
+      rotation.fromArray(rotations, i * 4);
       const detail = isNear(BUS.length, camera.position.distanceTo(centre));
       const moving = speeds[i] > 0.1;
       const radius = BUS.length * 0.6;
@@ -559,25 +597,6 @@ function Fleet({
           fleet.bands.needsUpdate = true;
         }
       }
-
-      if (bus.id === watched) {
-        publish({
-          x: centre.x,
-          y: centre.y,
-          z: centre.z,
-          heading:
-            along.lengthSq() > 1e-6
-              ? Math.atan2(along.x, -along.z)
-              : subject.heading,
-          length: BUS.length,
-          speed: speeds[i],
-        });
-      }
-
-      if (lights > run.switchOn) {
-        show(front, HEAD, 1);
-        show(back, TAIL, 0.8);
-      }
     });
 
     fleet.detailed.end(nearShadowLight.shadow.needsUpdate);
@@ -588,11 +607,7 @@ function Fleet({
     }
 
     fleet.simple.end(nearShadowLight.shadow.needsUpdate);
-    sprites.sprite.count = lit;
-    sprites.sprite.visible = lit > 0;
-    send(light, lit);
-    send(tint, lit);
-  });
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

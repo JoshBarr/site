@@ -1,3 +1,4 @@
+import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -628,6 +629,8 @@ export function Vessels({
           {
             vessel,
             hull,
+            underWay,
+            pose: { matrix: new Matrix4(), afloat: false, sin: 0, cos: 1 },
             spec: {
               mmsi: vessel.mmsi,
               name: vessel.name,
@@ -774,38 +777,19 @@ export function Vessels({
   const renderer = useRenderer();
   const { castsLive } = castersFor(renderer);
 
-  useFrame(({ camera, clock, viewport }, delta) => {
+  useFrame(({ clock }, delta) => {
     if (!shore) return;
-    const { hulls, parts, wakes } = meshes;
+    const { wakes } = meshes;
     const now = sceneNow();
     // Everything afloat rides the tide.
     const sea = seaLevel.value;
     const decay = Math.exp(-delta / SETTLE);
-    let partCount = 0;
     let wakeCount = 0;
     trailNow.value = (now - epoch) / 1000;
     const heads = trails.heads.segments.array;
-    const { light, tint } = sprites;
-    let lit = 0;
     const watched = followed("ship");
     spots.begin();
-    viewFrustum(camera, frustum);
-    cards.begin(lights);
-    let fallback = false;
-    const budget = { builds: BUILDS_PER_FRAME };
-    let prepare: ShipSpec | undefined;
-    let largest = shipThresholds[0] * 0.7;
-    const shown = new Set<number>();
-
-    const show = (at: Point, tone: Color, intensity: number) => {
-      if (intensity <= 0 || lit >= MAX_LIGHTS) return;
-      point.set(...at).applyMatrix4(ship);
-      light.setXYZW(lit, point.x, point.y, point.z, intensity);
-      tint.setXYZ(lit, tone.r, tone.g, tone.b);
-      lit++;
-    };
-
-    ships.forEach(({ vessel, hull, spec, at, reach, head }, i) => {
+    ships.forEach(({ vessel, hull, pose, at, reach, head }, i) => {
       const { course: reported } = vessel;
       const underWay = vessel.speed > UNDER_WAY && reported !== null;
       let track = tracks.current.get(vessel.mmsi);
@@ -892,14 +876,7 @@ export function Vessels({
       }
 
       if (!water) {
-        // Nowhere at sea to put it: keep its instances, out of sight.
-        matrix.makeScale(0, 0, 0);
-        hulls.setMatrixAt(i, matrix);
-
-        for (let p = 0; p < hull.parts.length; p++) {
-          parts.setMatrixAt(partCount++, matrix);
-        }
-
+        pose.afloat = false;
         const [hx, hz] = head ?? [track.x, track.z];
         heads.set([hx, TRAIL_HEIGHT, hz, hx, TRAIL_HEIGHT, hz], i * 6);
 
@@ -939,12 +916,86 @@ export function Vessels({
       yaw.setFromAxisAngle(UP, -h);
       tilt.setFromEuler(euler.set(pitch, 0, roll));
       rotation.multiplyQuaternions(yaw, tilt);
-      ship.compose(
+      pose.afloat = true;
+      pose.sin = forward[0];
+      pose.cos = starboard[0];
+      pose.matrix.compose(
         position.set(cx, sea + heave, cz),
         rotation,
         scale.set(1, 1, 1)
       );
 
+      spots.add(String(vessel.mmsi), cx, sea + heave + freeboard, cz, length);
+
+      if (String(vessel.mmsi) === watched) {
+        publish({
+          x: cx,
+          y: sea + heave + freeboard,
+          z: cz,
+          heading: h,
+          length,
+          speed: underWay ? vessel.speed : 0,
+        });
+      }
+
+      if (underWay) {
+        const wake = Math.min(vessel.speed * WAKE_SECONDS, length * 5 + 40);
+        matrix.compose(
+          position.set(
+            cx - forward[0] * (length / 2),
+            sea + 0.3,
+            cz - forward[1] * (length / 2)
+          ),
+          yaw,
+          scale.set(beam, 1, wake)
+        );
+        wakes.setMatrixAt(wakeCount++, matrix);
+      }
+    });
+
+    wakes.count = wakeCount;
+    send(wakes.instanceMatrix, wakeCount);
+    send(trails.heads.segments, ships.length);
+    trails.heads.lines.geometry.instanceCount = ships.length;
+    trails.past.lines.position.y = trails.heads.lines.position.y = sea;
+  });
+
+  useFrame(({ camera, viewport }) => {
+    if (!shore) return;
+    const { hulls, parts } = meshes;
+    let partCount = 0;
+    const { light, tint } = sprites;
+    let lit = 0;
+    viewFrustum(camera, frustum);
+    cards.begin(lights);
+    let fallback = false;
+    const budget = { builds: BUILDS_PER_FRAME };
+    let prepare: ShipSpec | undefined;
+    let largest = shipThresholds[0] * 0.7;
+    const shown = new Set<number>();
+
+    const show = (at: Point, tone: Color, intensity: number) => {
+      if (intensity <= 0 || lit >= MAX_LIGHTS) return;
+      point.set(...at).applyMatrix4(ship);
+      light.setXYZW(lit, point.x, point.y, point.z, intensity);
+      tint.setXYZ(lit, tone.r, tone.g, tone.b);
+      lit++;
+    };
+
+    ships.forEach(({ vessel, hull, spec, pose, underWay }, i) => {
+      if (!pose.afloat) {
+        hulls.setMatrixAt(i, HIDDEN);
+
+        for (let p = 0; p < hull.parts.length; p++)
+          parts.setMatrixAt(partCount++, HIDDEN);
+
+        return;
+      }
+
+      const { length, beam, freeboard } = hull;
+      ship.copy(pose.matrix);
+      position.setFromMatrixPosition(ship);
+      const { x: cx, z: cz } = position;
       const distance = camera.position.distanceTo(position);
 
       const pixels = length / (distance * pixelAngle.value);
@@ -1006,18 +1057,6 @@ export function Vessels({
       if (simple)
         matrix.multiplyMatrices(ship, local.makeScale(beam, freeboard, length));
       hulls.setMatrixAt(i, simple ? matrix : HIDDEN);
-      spots.add(String(vessel.mmsi), cx, sea + heave + freeboard, cz, length);
-
-      if (String(vessel.mmsi) === watched) {
-        publish({
-          x: cx,
-          y: sea + heave + freeboard,
-          z: cz,
-          heading: h,
-          length,
-          speed: underWay ? vessel.speed : 0,
-        });
-      }
 
       for (const { from, to, width, height } of hull.parts) {
         if (!simple) {
@@ -1042,8 +1081,8 @@ export function Vessels({
         const dz = camera.position.z - cz;
 
         const bearing = Math.atan2(
-          dx * starboard[0] + dz * starboard[1],
-          dx * forward[0] + dz * forward[1]
+          dx * pose.cos + dz * pose.sin,
+          dx * pose.sin - dz * pose.cos
         );
 
         const at = model?.lights ?? card ?? hull.lights;
@@ -1065,20 +1104,6 @@ export function Vessels({
           show(at.anchor, NAV_WHITE, on * ANCHOR_LIGHT);
         }
       }
-
-      if (underWay) {
-        const wake = Math.min(vessel.speed * WAKE_SECONDS, length * 5 + 40);
-        matrix.compose(
-          position.set(
-            cx - forward[0] * (length / 2),
-            sea + 0.3,
-            cz - forward[1] * (length / 2)
-          ),
-          yaw,
-          scale.set(beam, 1, wake)
-        );
-        wakes.setMatrixAt(wakeCount++, matrix);
-      }
     });
 
     if (prepare && budget.builds) {
@@ -1094,20 +1119,13 @@ export function Vessels({
     cards.end();
     hulls.count = fallback ? ships.length : 0;
     parts.count = fallback ? partCount : 0;
-    wakes.count = wakeCount;
-
-    for (const mesh of [hulls, parts, wakes]) {
-      send(mesh.instanceMatrix, mesh.count);
-    }
-
+    send(hulls.instanceMatrix, hulls.count);
+    send(parts.instanceMatrix, parts.count);
     sprites.sprite.count = lit;
     sprites.sprite.visible = lit > 0;
     send(light, lit);
     send(tint, lit);
-    send(trails.heads.segments, ships.length);
-    trails.heads.lines.geometry.instanceCount = ships.length;
-    trails.past.lines.position.y = trails.heads.lines.position.y = sea;
-  });
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>

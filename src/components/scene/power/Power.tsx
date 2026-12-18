@@ -1,6 +1,5 @@
 import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
-import { usePixelAngle } from "../landmarks/common";
 import { addFocusSubjects, FocusSubject } from "../lens";
 import { switchedOff } from "../stats";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
@@ -42,7 +41,6 @@ const startsLit = () =>
  */
 export function Power({ index }: { index: TileIndex }) {
   // The landmarks keep this too, but either layer may be off.
-  usePixelAngle();
 
   const network = useMemo(
     () =>
