@@ -19,6 +19,7 @@ import bake from "../../src/components/scene/trees/impostorBake.json";
 // loads with it.
 
 describe("the baked impostor atlas", () => {
+  // The full CPU bake and frame checks took 36.5 s on Vercel's two-core builder.
   it("matches the shipped atlas and keeps each tree inside its frame", () => {
     const levels = bakeAtlas();
     const hash = createHash("sha256");
@@ -65,7 +66,7 @@ describe("the baked impostor atlas", () => {
         }
       }
     }
-  }, 30_000);
+  }, 60_000);
 
   it("is the file the bake wrote", () => {
     const file = readFileSync("public/trees/impostors.ktx2");
