@@ -24,7 +24,7 @@ import { foliageMap } from "../trees/octMaterial";
 import { SHADE_SCALE } from "../trees/foliage";
 import { send } from "../upload";
 import { random } from "../random";
-import { cardMaterial, plantCards } from "./cards";
+import { cardMaterial, faceUp, plantCards } from "./cards";
 import type { PlantSite, Species } from "./planting";
 import { writeCardPose, writeMeshPose } from "./pose";
 import { bend, MAX_WIND } from "./wind";
@@ -144,7 +144,10 @@ export function createPlantMesh(species: Species) {
 
   // The atlas shades both sides of a thin blade with the same normal.
   // Keep Three's instance transform and skip its camera-facing reversal.
-  if (species.thinBlades) material.normalNode = normalViewGeometry;
+  if (species.thinBlades) {
+    faceUp(geometry.attributes.normal.array);
+    material.normalNode = normalViewGeometry;
+  }
 
   material.positionNode = bend(positionLocal, positionGeometry.y, species);
 

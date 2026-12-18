@@ -1,8 +1,8 @@
 # Renderer side quests
 
-[Architecture plan](README.md#next-architecture-step) · [How to run a trial](assets.md#trying-a-draft)
+[Architecture plan](README.md#runtime-foundation) · [How to run a trial](assets.md#trying-a-draft)
 
-Keep small tuning ideas here while the architecture work continues. Add the observation, the smallest useful check and the date. Move an item to **Decisions** when the evidence is enough to adopt or park it.
+Keep small tuning ideas here. Add the observation, the smallest useful check and the date. Move an item to **Decisions** when the evidence is enough to adopt or park it.
 
 ## Open
 
@@ -11,8 +11,7 @@ Keep small tuning ideas here while the architecture work continues. Add the obse
 The asset measurements below use WebGPU at 2× DPR and an 800 CSS pixel reference height. Errors are the worst across sampled views at the indicated size. The [review limits](assets.md#automatic-lod-evaluation) are provisional.
 
 - [ ] **Kaitaki atlas resolution.** At 50 CSS px, moving from 256 to 128 texels per view cut the full pack from 2.14 MB to 0.54 MB. Coverage error rose from 13.8% to 14.8%. Check window glow and heading changes at night, then measure actual range requests and resident texture memory with several ferries visible.
-- [ ] **Grass and flax tips.** Doubling frames from 32 to 64 texels quadrupled texture memory. Coverage error fell from 30.9% to 27.1% for wetland grass at 67.4 px and from 30.5% to 25.9% for flax at 59.2 px. Try preserving thin tips at 32 texels first. Check moving views in `wetland-close` and `scrub-close`.
-- [ ] **Shrub brightness.** At 59.2 px, broadleaf colour error barely changed with resolution, from 25.2% to 25.0%. Compare mesh and card shading under low sun with the same pose and tint. Test card tone independently of atlas size.
+- [ ] ★ **Shrub brightness.** At 59.2 px, broadleaf colour error barely changed with resolution, from 25.2% to 25.0%. Compare mesh and card shading under low sun with the same pose and tint. Check the difference between lit leaf faces and the upward normals in the bake before adjusting card tone. Use `scrub-close` for broadleaf.
 - [ ] **A320 cabin lights.** The Low → Far daylight comparison passed through 48 px. At the current 32 px cut, two views exceeded the emission limit despite less than 0.13 equivalent white CSS pixels of error in any view. Inspect the windows in motion at night before changing the cut or scoring rule.
 - [ ] **Kānuka fade.** Forced Low and Card draws differed by 48.9% in coverage at the 63.4 px edge of the desktop fade. Compare the actual blended transition on approach and retreat before using isolated foliage scores to set distances.
 - [ ] **Tree preparation under cache pressure.** The [live trial](world.md#live-tree-preparation) improved some flights but regressed the cut after the harbour flight at a 500,000-tree target. Keep it opt-in. Repeat with free flight, a sudden reversal and a cut on a phone, checking delayed foreground trees.
@@ -25,14 +24,32 @@ The asset measurements below use WebGPU at 2× DPR and an 800 CSS pixel referenc
 
 ## Decisions
 
+- **18 December 2026 · Match flax lighting across the cut.** Keep the 32-texel atlas and the existing distances. [Blade lighting and coverage](#blade-lighting-and-coverage) improved on WebGPU and WebGL. Keep the existing grass settings.
 - **18 December 2026 · Keep the RAV4 Low mesh.** Skipping it at 22 px saved 12 triangles per car but raised coverage error from 12.5% to 25.1%. Revisit if a different shared silhouette becomes available.
 - **18 December 2026 · Keep whole tree tiles.** The [patch trial](world.md#spatial-tree-patches) found little reduction in alpha discards for the extra draws. Revisit if batching or the instance format changes.
+
+### Blade lighting and coverage
+
+At 59.2 CSS px on WebGPU, doubling flax frames to 64 texels reduced coverage error from 30.5% to 25.9% for four times the texture memory. Using the grass coverage settings at 32 texels brought it to 29.4%, but left colour error at 25.9%. The close mesh reversed its normals on back faces and 207 of 1,911 vertex normals pointed down. The bake always stores the upward side. Sharing that orientation and the grass lighting model reduced the colour change without altering the atlas bytes. The table compares the 32-texel results against `f4a11f6a`.
+
+| Flax at the cut | Colour error  | Coverage error | 95th percentile edge distance |
+| --------------- | ------------- | -------------- | ----------------------------- |
+| WebGPU 2×       | 25.2% → 10.2% | 30.5% → 29.4%  | 6.40 → 4.92 CSS px            |
+| WebGPU 1×       | 25.6% → 10.2% | 30.4% → 27.5%  | 4.47 → 4.24 CSS px            |
+| WebGL 2×        | 25.1% → 10.3% | 30.3% → 29.5%  | 6.08 → 4.61 CSS px            |
+
+The cut still exceeds the provisional review limits. The moving `scrub-close` view submitted zero flax. The new [`flax-close` view](../../scripts/shots/views.mjs) at 1280 × 800, moving 9 m either way along the view, submitted 29–44 mesh plants and 201–257 cards. Both versions exercised both representations. With the change, the standard two-lap desktop flyover held 60.00 FPS with full resolution and AO. None of 7,200 frames exceeded 20 ms.
+
+For grass at 67.4 CSS px, 64 texels reduced coverage error from 30.9% to 27.1%. Narrowing the 32-texel coverage ramp from 0.15–0.75 to 0.25–0.65 at the finest level reduced it to 29.4%, but worsened the 95th percentile edge distance from 7.83 to 11.41 CSS px. Keep the wider ramp in `wetland-close` to preserve long tips.
 
 ## Reproduce the asset comparisons
 
 ```sh
 npm run author:lod -- kaitaki --frame 128 --out .cache/lod/author/ferry
 npm run author:lod -- wetland broadleaf-shrub fine-scrub flax --frame 64 --out .cache/lod/author/plants
+npm run evaluate:lod -- flax wetland --out .cache/lod/flax-webgpu
+npm run evaluate:lod -- flax --webgl --out .cache/lod/flax-webgl
+npm run evaluate:lod -- flax --dpr 1 --out .cache/lod/flax-1x
 npm run author:lod -- rav4 --pair Medium-Low --candidate Far --out .cache/lod/author/car
 npm run evaluate:lod -- a320 kanuka --pair Low-Far --out .cache/lod/side-quests
 ```

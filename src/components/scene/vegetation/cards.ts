@@ -3,6 +3,7 @@ import {
   DoubleSide,
   type BufferGeometry,
   type Node,
+  type TypedArray,
   DataTexture,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
@@ -31,6 +32,18 @@ export const PLANT_FRAME_SIZE = 32;
 export const plantBytes = (frame: number) => (frame * FRAMES) ** 2 * 4;
 export const PLANT_BYTES = plantBytes(PLANT_FRAME_SIZE);
 
+/** The atlas stores only the upward hemisphere. A two-sided blade needs
+ * the same normal on both faces, including where its tip folds over. */
+export function faceUp(normals: TypedArray) {
+  for (let i = 0; i < normals.length; i += 3) {
+    if (normals[i + 1] < 0) {
+      normals[i] *= -1;
+      normals[i + 1] *= -1;
+      normals[i + 2] *= -1;
+    }
+  }
+}
+
 export function bakePlant(
   geometry: BufferGeometry,
   species: Species,
@@ -41,18 +54,12 @@ export function bakePlant(
   const data = new Uint8Array(plantBytes(frame));
   const at = new Float32Array(geometry.attributes.position.array);
   const facing = new Float32Array(geometry.attributes.normal.array);
+  faceUp(facing);
 
   for (let i = 0; i < at.length; i += 3) {
     at[i] /= height;
     at[i + 1] = (at[i + 1] + root) / height;
     at[i + 2] /= height;
-
-    // The atlas stores the upward-facing side of a two-sided leaf.
-    if (facing[i + 1] < 0) {
-      facing[i] *= -1;
-      facing[i + 1] *= -1;
-      facing[i + 2] *= -1;
-    }
   }
 
   const bake = frameBaker(data, layout);

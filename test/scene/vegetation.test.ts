@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
-import { bakePlant } from "../../src/components/scene/vegetation/cards";
+import {
+  bakePlant,
+  PLANT_BYTES,
+} from "../../src/components/scene/vegetation/cards";
 import {
   InstancedMesh,
   InstancedBufferGeometry,
@@ -15,6 +18,7 @@ import {
   VegetationLayer,
 } from "../../src/components/scene/vegetation/layer";
 import { wetlandGrass } from "../../src/components/scene/vegetation/wetlandGrass";
+import { shrubs } from "../../src/components/scene/vegetation/shrubs";
 import { scatter } from "../../src/components/scene/vegetation/planting";
 
 const atlas = readFileSync("public/trees/shrubs/wetland.bin");
@@ -55,6 +59,28 @@ it("ships the wetland grass atlas baked from the current geometry", () => {
   const mesh = wetlandGrass.geometry();
   expect(atlas.equals(bakePlant(mesh, wetlandGrass))).toBe(true);
   mesh.dispose();
+});
+
+it("shades folded flax tips with the upward normals in the shipped card", () => {
+  const index = shrubs.findIndex((species) => species.name === "Flax");
+  expect(index).toBeGreaterThanOrEqual(0);
+  const sheet = readFileSync("public/trees/shrubs/atlas.bin");
+  const bytes = sheet.subarray(index * PLANT_BYTES, (index + 1) * PLANT_BYTES);
+  const model = createModel(shrubs[index], bytes);
+
+  try {
+    expect(model.material).toBeInstanceOf(MeshLambertNodeMaterial);
+    expect(model.material.normalNode).toBe(normalViewGeometry);
+    expect(model.cards.material.alphaToCoverage).toBe(true);
+    const { normal } = model.geometry.attributes;
+
+    for (let i = 0; i < normal.count; i++)
+      expect(normal.getY(i)).toBeGreaterThanOrEqual(0);
+
+    expect(bytes.equals(bakePlant(model.geometry, shrubs[index]))).toBe(true);
+  } finally {
+    model.dispose();
+  }
 });
 
 it("selects whole patches at strict cutoffs and retains uploads outside the bed", () => {

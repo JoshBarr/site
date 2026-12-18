@@ -270,6 +270,7 @@ const LIST = [
   // Look along Waitangi Park's western beds, then check surveyed scrub.
   ["wetland-close", "cam=1749397,5427344,9,1749370,5427400,4", NOON, FINE],
   ["scrub-close", "cam=1749478,5427265,5.6,1749472,5427262,4.5", NOON, FINE],
+  ["flax-close", "cam=1755904,5420964,26,1755904,5420992,23.2", NOON, FINE],
   ["scrub-hill", "cam=1755670,5445460,95,1755569,5445569,48", NOON, FINE],
 ];
 

@@ -162,5 +162,5 @@ const common: Omit<Species, "name" | "geometry"> = {
 export const shrubs: Species[] = [
   { ...common, name: "Broadleaf shrub", geometry: () => woody(false) },
   { ...common, name: "Fine scrub", geometry: () => woody(true), radius: 1.05 },
-  { ...common, name: "Flax", geometry: flax, sway: 0.008 },
+  { ...common, name: "Flax", geometry: flax, thinBlades: true, sway: 0.008 },
 ];
