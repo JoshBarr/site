@@ -7,7 +7,7 @@
 //   node scripts/perf/pass.mjs "as it is=" "no substeps=off=cloudsteps"
 //
 // Env: PART which pass, by its name in src/components/scene/cost.ts (clouds
-// the march, history, soft the blur), VIEW the view's query (the city view
+// the march, history, soft the blur, volume the haze compute pass), VIEW the view's query (the city view
 // under 2026-11-30's two broken layers), TIMES (4), CYCLES (4), PHASE ms a
 // spell (2500), PORT (3100).
 //
@@ -79,9 +79,17 @@ for (const arg of process.argv.slice(2).length
     console.log("pageerror", e.message.slice(0, 300))
   );
 
-  await page.goto(
-    `http://localhost:${PORT}/scene?${VIEW}${extra ? `&${extra}` : ""}&cost`
-  );
+  const params = new URLSearchParams(VIEW + "&" + extra);
+
+  if (PART === "volume") {
+    // A stationary camera can otherwise reuse three out of four fills.
+    params.set(
+      "off",
+      [...params.getAll("off"), "stillhaze"].filter(Boolean).join(",")
+    );
+  }
+
+  await page.goto(`http://localhost:${PORT}/scene?${params}&cost`);
 
   await page.waitForFunction(
     (quiet) => {
@@ -127,19 +135,35 @@ for (const arg of process.argv.slice(2).length
 
   await page.waitForTimeout(1500);
 
+  if (PART === "volume") {
+    const state = await page.evaluate(() =>
+      globalThis.__cost.volume?.inspect()
+    );
+
+    if (!state?.ready) throw Error("No active haze compute pass");
+    console.log(label, state);
+  }
+
   /** Has the pass drawn `times` times a frame. */
   const draw = (times) =>
     page.evaluate(
       ([times, part]) => {
         const C = globalThis.__cost;
         const node = C[part];
-        const once = (C.once ??= node.updateBefore);
+        const method = part === "volume" ? "update" : "updateBefore";
 
-        node.updateBefore =
+        if (!node?.[method]) throw new Error(`No active ${part} pass`);
+        const once = (C.once ??= node[method]);
+
+        node[method] =
           times === 1
             ? once
-            : (frame) => {
-                for (let i = 0; i < times; i++) once.call(node, frame);
+            : (...args) => {
+                let result;
+
+                for (let i = 0; i < times; i++) result = once.apply(node, args);
+
+                return result;
               };
       },
       [times, PART]

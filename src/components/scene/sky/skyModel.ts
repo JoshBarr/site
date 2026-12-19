@@ -6,6 +6,7 @@ import {
   DataUtils,
   HalfFloatType,
   LinearFilter,
+  type Node,
   RGBAFormat,
   Vector2,
   Vector3,
@@ -24,6 +25,7 @@ import {
 } from "three/tsl";
 import { sunOnDeck, sunUnderCloud } from "../cloudLight";
 import { overcast, overcastFor, skyHorizon, skyZenith } from "../environment";
+import { switchedOff } from "../stats";
 import type { Sky } from "../lighting/daylight";
 import {
   airPhase as airPhaseOf,
@@ -326,14 +328,14 @@ export const stopDown = rendererNode(
 );
 
 /** The air's phase function, by the cosine of the angle from the sun. */
-const airPhase = (cosine) =>
+const airPhase = (cosine: Node<"float">) =>
   cosine
     .mul(cosine)
     .add(1)
     .mul(3 / (16 * Math.PI));
 
 /** Henyey-Greenstein's phase function, of forwardness g. */
-const lobe = (cosine, g: number) =>
+const lobe = (cosine: Node<"float">, g: number) =>
   float(1 - g ** 2).div(
     pow(float(1 + g ** 2).sub(cosine.mul(2 * g)), 1.5).mul(4 * Math.PI)
   );
@@ -406,16 +408,29 @@ function towards(direction, level: boolean) {
   };
 }
 
-const both = ({ sun, even }: ReturnType<typeof towards>) => sun.add(even);
+// The daylight lookup feeds fog on every surface. At full night both
+// multipliers are zero. Keep moonlight and city light in their own terms.
+function both(
+  { sun, even }: ReturnType<typeof towards>,
+  ambient: typeof daylight
+) {
+  const light = sun.add(even);
+
+  return switchedOff("nightlookup")
+    ? light
+    : daylight.equal(0).and(ambient.equal(0)).select(float(0), light);
+}
 
 /** The sky's radiance toward `direction`, by day; below the horizon, its. */
-export const skyRadiance = (direction) => both(towards(direction, false));
+export const skyRadiance = (direction) =>
+  both(towards(direction, false), aroundSky);
 
 /**
  * What haze glows with along `direction`, by day: enough of it and it's the
  * sky at the horizon that way, but lit from the angle it's seen at.
  */
-export const hazeRadiance = (direction) => both(towards(direction, true));
+export const hazeRadiance = (direction) =>
+  both(towards(direction, true), aroundHaze);
 
 /**
  * What the sun's own light in it would be with the sun on all of the air

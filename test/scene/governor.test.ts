@@ -86,6 +86,19 @@ describe("createGovernor", () => {
     expect(scales.extras.at(-1)).toBe(false);
   });
 
+  it("responds to the repeating misses of a saturated 58 FPS view", () => {
+    let frame = 0;
+
+    const scales = run(governed(), 8, (scale) => {
+      frame++;
+
+      return scale === 1 && frame % 29 === 0 ? 18 : 12;
+    });
+
+    expect([...new Set(scales)]).toEqual([1, 0.93]);
+    expect(scales.extras.at(-1)).toBe(false);
+  });
+
   it("keeps AO through a single long stall or a rare missed refresh", () => {
     const governor = governed();
     let frame = 0;

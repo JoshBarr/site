@@ -111,6 +111,62 @@ it("reprojects orbits and smooth lens changes, distinguishing scene scale from b
   expect(view.gridChange(800, 400, 1)).toBe("projection");
 });
 
+it("preserves the settled weather for one draw and rejects even small camera changes", () => {
+  const renderer = new WebGPURenderer();
+  vi.spyOn(renderer, "render").mockImplementation(() => {});
+  const frame = new NodeFrame();
+  frame.renderer = renderer;
+  const camera = new PerspectiveCamera();
+  const target = new RenderTarget(8, 4, { count: 2 });
+  const offset = uniform(0);
+  const sub = uniform(new Vector2());
+
+  const history = cloudHistory(
+    texture(target.texture),
+    texture(target.textures[1]),
+    camera,
+    offset,
+    sub
+  );
+
+  try {
+    expect(history.canHold()).toBe(false);
+
+    for (let i = 0; i < 16; i++) history.updateBefore(frame);
+
+    expect(history.canHold()).toBe(true);
+    const last = history.getTextureNode().value;
+    const phase = sub.value.clone();
+    const jitter = offset.value;
+    history.held = true;
+    history.updateBefore(frame);
+    expect(history.canHold()).toBe(false);
+    expect(history.getTextureNode().value).toBe(last);
+    expect(offset.value).toBe(jitter);
+    expect(sub.value).toEqual(phase);
+    history.held = false;
+    history.updateBefore(frame);
+    expect(history.resetCount).toBe(1);
+    expect(offset.value).not.toBe(jitter);
+    camera.position.x = 0.001;
+    camera.updateMatrixWorld();
+    expect(history.canHold()).toBe(false);
+    camera.position.x = 0;
+    camera.updateMatrixWorld();
+    expect(history.canHold()).toBe(true);
+    camera.zoom = 1.001;
+    camera.updateProjectionMatrix();
+    expect(history.canHold()).toBe(false);
+    history.held = true;
+    history.invalidate("seek");
+    expect(history.held).toBe(false);
+  } finally {
+    history.dispose();
+    target.dispose();
+    renderer.dispose();
+  }
+});
+
 it("restarts the quarter march before a cut and after rest, without advancing through a precompile", async () => {
   const renderer = new WebGPURenderer();
   vi.spyOn(renderer, "render").mockImplementation(() => {});

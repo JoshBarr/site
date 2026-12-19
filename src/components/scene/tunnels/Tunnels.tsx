@@ -1,4 +1,10 @@
-import { PROJECTION_PRIORITY, VIEW_PRIORITY } from "../frameOrder";
+import { wallIndex } from "../air/lightOcclusion";
+import { localLightsFor, spill } from "../air/localLights";
+import {
+  PROJECTION_PRIORITY,
+  VIEW_PRIORITY,
+  VISIBILITY_PRIORITY,
+} from "../frameOrder";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -111,7 +117,9 @@ function createLiningMaterial(throughGround = true) {
     material.colorNode = select(
       isPart(LAMP),
       vec3(1.3),
-      material.colorNode.mul(0.36)
+      material.colorNode
+        .mul(0.36)
+        .add(spill(select(isPart(ROAD), roadColor(mark), tone)))
     );
 
     return material;
@@ -239,6 +247,17 @@ export function Bores({
     },
     [group, pool, lining, materials, interior, cut]
   );
+
+  const { grid } = localLightsFor(renderer);
+  useFrame(() => {
+    if (!grid.enabled || !grid.occlusion || !interior) return;
+    const geometry = interior.geometry;
+    grid.walls.push(
+      wallIndex(geometry, () => ({
+        position: geometry.attributes.position.array,
+      }))
+    );
+  }, VISIBILITY_PRIORITY);
 
   // Choose the two active cuts before terrain patches are batched.
   useFrame(() => {

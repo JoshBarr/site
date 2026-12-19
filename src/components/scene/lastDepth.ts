@@ -15,7 +15,7 @@ import {
 } from "three/webgpu";
 import { ivec2, screenCoordinate, textureLoad, uniform, vec4 } from "three/tsl";
 import { perRenderer } from "./rendererResources";
-import { precompiling } from "./pipelines";
+import { compilingDraw, precompiling } from "./pipelines";
 import { switchedOff } from "./stats";
 
 // The scene's depth as the last frame left it, for what's drawn in this one
@@ -158,8 +158,9 @@ export const lastDepthFor = perRenderer(
     function keep(target: RenderTarget, camera: Camera) {
       const source = target.depthTexture;
 
-      // Neither copy path can publish a precompile as a producer.
-      if (precompiling(renderer)) return;
+      // A real scene can finish while async compilation is pending. Only
+      // Three's suppressed draw has no depth to resolve for the lens.
+      if (compilingDraw(renderer)) return;
       forget();
 
       if (!wanted || !source || !renderer.hasInitialized()) return;
@@ -237,5 +238,5 @@ export function keepLastDepth(
   target: RenderTarget,
   camera: Camera
 ) {
-  lastDepthFor(renderer).keep(target, camera);
+  if (!precompiling(renderer)) lastDepthFor(renderer).keep(target, camera);
 }

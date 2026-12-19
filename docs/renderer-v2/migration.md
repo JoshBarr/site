@@ -177,3 +177,90 @@ On the M1 the [shared terrain horizon](world.md#a-shared-view-query) went from s
 | On demand    |   2 | 60.00 |          0 |          18.7 ms |     5.4 ms |  7.0 ms |
 
 Occasional stalls vary between runs. Both separate CPU profiling laps had zero late frames. The repeatable gain was time on the main thread. In those profiles the estimated cost of the horizon update and visibility checks together fell from 0.56 to 0.16 ms per frame. Median CPU time through submission fell from 6.1 to 5.5 ms.
+
+## Rainy night overview, 20 December 2026
+
+[The wet-night-overview view](../../scripts/shots/views.mjs) looks north from 402 m with heavy traffic, 80% cloud, 3 mm/h rain and 3.5 km visibility. The local light grid is empty. At rest the volume fills every fourth frame. The original orbit filled it every frame.
+
+On the M1 in Chrome WebGPU at 1728 × 982 CSS pixels and DPR 2 (2592 × 1473 canvas), the original adaptive run averaged 58.18 FPS over 670 intervals, with 21 above 21 ms. Two stationary runs after the change held 60 FPS over 511 intervals each with full scene scale and building AO. Neither recorded an interval over 21 ms. Device utilisation still approached 100%. A separate 8.5 second orbit averaged 58 FPS as the governor reduced the scene scale to 93%. Moving with a running clock and wet lens was heavier still. These numbers apply to this view and GPU load.
+
+In a separate stationary run, Chrome's compositor presented 361 frames and dropped none. The [pacing script](../../scripts/perf/pacing.mjs) captures these events and a blank control. Run it separately from other GPU work.
+
+```sh
+WIDTH=1728 HEIGHT=982 DPR=2 GOVERNOR=1 PORT=3000 node scripts/perf/pacing.mjs wet-night-overview
+```
+
+### Moving the rainy overview
+
+`MOVE=1` sweeps the camera through ±7.5° over 8.5 seconds. The first command keeps the linked shot's frozen clock. The second advances the clock and lets rain accumulate on the lens. WebDriver leaves the governor off for both. Check the reported scene size and MSAA alongside the frame intervals.
+
+```sh
+WIDTH=1728 HEIGHT=982 DPR=2 MOVE=1 PORT=3000 node scripts/perf/pacing.mjs wet-night-overview
+WIDTH=1728 HEIGHT=982 DPR=2 MOVE=1 LIVE=1 PORT=3000 node scripts/perf/pacing.mjs wet-night-overview
+```
+
+In a paired live orbit on the M1 with the same public assets, `f4c61d12` reached 46.38 FPS and the working tree before these optimisations reached 46.04 FPS. That comparison did not isolate a regression in the refactor. The historical 60 FPS city run above used a smaller canvas and different cameras. Other GPU activity on this machine varied substantially between runs.
+
+At the overview, culling whole lamp neighbourhoods outside the view or glow range reduced submitted street light sprites from 35,285 to 2,561. At full night, omitting building tiles whose maximum haze transmission was below 1/2048 reduced submitted window sprites from 101,066 to 44,628. These counts come from a separate draw inspection. The city glow map remains independent of tile culling.
+
+With the clock frozen, the optimised scene still averaged 58.60 and 58.70 FPS when filling the full volume every moving frame. Bounded reuse of the smooth glow brought the same orbit to 60.00 FPS. Chrome reported 512 presented animation frames, zero drops and no display gap above 25 ms. The median CPU time through submission was 5.8 ms. The scene and canvas both stayed at 2592 × 1473 with 4× geometry MSAA. The froxel grid stayed at 192 × 120 × 64.
+
+The live clock remains over budget. At fixed resolution two traces measured 56.13 and 53.18 FPS with 33 and 58 dropped animation frames. The separate live governor run measured 58.47 FPS with 13 drops and stepped through 100%, 93% and 85% scene scale. Treat these results as whole-frame timings. These traces included both weather drift and water on the lens. The GPU was shared with other work.
+
+### What the clock adds in rain
+
+Run `PORT=3000 WARM=28000 ROUNDS=2 node scripts/perf/clock.mjs` on the same M1 view. The [clock comparison](../../scripts/perf/clock.mjs) alternates five modes across ten orbits of one loaded scene. Each mode visits every part of the camera path. It discards the first 140 ms after each switch. It keeps the canvas and scene at 2592 × 1473 with 4× geometry MSAA. Traffic and rain streaks keep running throughout. Holding scene time stops cloud drift and freezes water already on the lens. Starting with `?freeze` leaves that lens empty.
+
+| Mode   | Scene clock | Water on the lens                                 |   FPS | Mean frame interval | Median CPU to last submit |
+| ------ | ----------- | ------------------------------------------------- | ----: | ------------------: | ------------------------: |
+| frozen | Held        | None                                              | 58.40 |            17.12 ms |                    6.1 ms |
+| dry    | Running     | None                                              | 58.17 |            17.19 ms |                    6.1 ms |
+| field  | Held        | Draw stationary drops and trails into the texture | 54.73 |            18.27 ms |                    6.7 ms |
+| held   | Held        | Also refract the scene through that texture       | 52.65 |            18.99 ms |                    6.7 ms |
+| live   | Running     | Simulate, draw and refract                        | 52.97 |            18.88 ms |                    7.5 ms |
+
+The wet lens accounts for most of the change. Drawing the field added about 1.15 ms to the mean frame interval and refraction another 0.72 ms in the held comparison. These are differences between browser frame intervals on a shared GPU. The live simulation averaged 0.98 ms of CPU work per frame with 1,367 drops and 2,572 trail segments. CPU work overlaps GPU execution. A separate Chrome CPU profile of 1,750 water steps with the last wind and rain sample attributed 73% of samples to `merge` in [lensWater.ts](../../src/components/scene/clouds/lensWater.ts).
+
+### Wet lens optimisation
+
+The water simulation now sorts drops into buckets by left edge, finishes the ordering within each bucket and stops the collision search once the remaining drops are out of reach. A drop that absorbed another can grow across that boundary, so the search includes any such drop still ahead. A seeded replay matched the old simulation across 6,750 frames. The 1,400-drop and 3,000-segment limits are unchanged.
+
+The field draw lets the renderer clear its target once. On the M1 the seeded field matched byte for byte with 1,400 drops and 602 trail segments. The composite skips refraction wherever edge coverage is zero. The four refracted taps now reuse Lens bokeh, including haze and city glow, with close rain streaks still composited over it. With depth of field disabled they use the original scene and cloud taps.
+
+Repeating the ten-orbit comparison above on the M1 at the same resolution and MSAA gave the following results. A late interval exceeds 25 ms.
+
+| Mode   |   FPS | Mean frame interval | Late intervals | Median CPU to last submit |
+| ------ | ----: | ------------------: | -------------: | ------------------------: |
+| frozen | 57.03 |            17.53 ms |       38 / 734 |                    6.1 ms |
+| dry    | 57.67 |            17.34 ms |       29 / 741 |                    6.0 ms |
+| field  | 57.11 |            17.51 ms |       37 / 734 |                    6.1 ms |
+| held   | 57.24 |            17.47 ms |       35 / 735 |                    6.1 ms |
+| live   | 57.14 |            17.50 ms |       36 / 731 |                    6.6 ms |
+
+Live simulation averaged 0.39 ms with 1,365 drops and 2,558 trail segments, down from 0.98 ms. The gap in mean frame interval between live and dry was 0.16 ms in this run, previously 1.69 ms. The dry controls varied and the held and field measurements were within 0.04 ms of one another. Treat the small differences as noise on a shared GPU.
+
+For a continuous live orbit, allow the lens to fill before tracing.
+
+```sh
+WIDTH=1728 HEIGHT=982 DPR=2 MOVE=1 LIVE=1 WARM=48000 PORT=3000 node scripts/perf/pacing.mjs wet-night-overview
+```
+
+With 1,353 drops at the start, the continuous orbit reached 56.83 FPS. Chrome reported 485 presented and 27 dropped animation frames. Median CPU time to submission was 6.9 ms. The scene stayed at 2592 × 1473 with 4× MSAA throughout.
+
+### Sharing depth across the night frame
+
+With WebGPU MSAA, the main scene produces four depth samples per pixel. The lens and weather read sample zero, the same one retained for the next frame. The [frame graph](../../src/components/scene/frame/graph.ts) now resolves it immediately after the scene pass and shares the existing R32F target with those readers. The ocean finishes reading the previous view before the resolve. `?off=shareddepth` restores the later copy. A GPU comparison found zero mismatches against sample zero over five moving frames each at 2592 × 1473 and 1828 × 1171 after resizing.
+
+The lens foreground search reads neighbouring texels directly at its own resolution. The WebGPU and WebGL lens probes both passed the edge, post and wire checks. The sky and surface fog skip the daylight lookup when both directional and ambient daylight have faded completely. `?off=nightlookup` restores the unconditional lookup. Moonlight and the volume's city glow still contribute.
+
+In a comparison over 144 moving frames per setting, mean intervals between GPU pass completions fell from 0.65 to 0.40 ms for Lens input and from 2.31 to 2.05 ms for the final composite with shared depth. The resolve moved earlier in the frame. These individual differences cannot be added to estimate the whole-frame speedup.
+
+The continuous 8.5-second orbit above reached 60.00 FPS with 1,377 drops at the start, 513 presented animation frames and zero drops. Median CPU time to submission was 6.2 ms. The scene held 2592 × 1473 with 4× geometry MSAA and the 192 × 120 × 64 volume. Both this trace and the earlier 56.83 FPS trace used the same M1. GPU load varied across runs, and short orbits sometimes reached the display cap even before this change.
+
+For a longer trace with fully live rain and three consecutive orbits, run the following command.
+
+```sh
+WIDTH=1728 HEIGHT=982 DPR=2 MOVE=1 LIVE=1 WARM=48000 LAPS=3 PORT=3000 node scripts/perf/pacing.mjs wet-night-overview
+```
+
+That 25.5-second run started with 1,372 drops on the glass and held 60.00 FPS. Chrome recorded 1,533 presented animation frames, zero drops and no display interval over 25 ms. CPU time through submission was 6.2 ms at the median and 6.7 ms at p95. All 1,532 scene samples stayed at full size and 4× MSAA.

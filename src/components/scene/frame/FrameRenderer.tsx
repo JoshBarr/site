@@ -42,7 +42,8 @@ export function FrameRenderer(inputs: FrameInputs) {
   const scene = useThree((state) => state.scene);
   const camera = useThree((state) => state.camera);
   const overlaid = useOverClouds(renderer);
-  const dark = night > 0;
+  // Keep the previous five-pass glow available for matched comparisons.
+  const dark = night > 0 && new URLSearchParams(location.search).has("bloom");
   const raining = !hidden && precipitation > 0;
   const [graph, setGraph] = useState<FrameGraph | null>(null);
 

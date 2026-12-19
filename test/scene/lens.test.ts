@@ -39,12 +39,19 @@ it.each(["", "doftaps", "signeddof", "dof"])(
     const frees = vi.fn();
 
     try {
-      const output = depthOfField(renderer, image, texture(depth), keep);
+      const { image: output, bokeh } = depthOfField(
+        renderer,
+        image,
+        texture(depth),
+        keep
+      );
 
       if (off === "dof") {
         expect(output).toBe(image);
+        expect(bokeh).toBeNull();
         expect(passes).toHaveLength(0);
       } else {
+        expect(bokeh).toBe(passes[2]);
         expect(passes.map((pass) => pass.name)).toEqual([
           "Lens input",
           "Lens blur",

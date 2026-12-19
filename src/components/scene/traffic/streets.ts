@@ -442,6 +442,9 @@ export function placeCars(
 
       const distance2 = eye.distanceToSquared(bounds.center);
 
+      // A dipped beam can reach the view before its bumper does.
+      bounds.radius = lights > 0 && distance2 < 150 ** 2 ? 40 : 6;
+
       if (distance2 > RANGE ** 2 || !view.intersectsSphere(bounds)) continue;
 
       const fade = Math.max(

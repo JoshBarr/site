@@ -30,10 +30,10 @@ const LEVELS = [
  */
 const BUDGET = 1000 / 60;
 
-// Respond to a missed refresh roughly every twenty frames. Give any one
+// Respond to a missed refresh roughly every forty frames. Give any one
 // stall at most one missed refresh in this test, so a slow asset or GC
 // pause can't look like sustained GPU load. Keep real times for recovery.
-const OVER = 1.05;
+const OVER = 1.025;
 
 /** Frames are averaged over this long before anything's decided, ms. */
 const WINDOW = 2000;

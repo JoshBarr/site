@@ -26,3 +26,15 @@ it("rejects truncated lamp tiles", () => {
     "Incomplete lamp record"
   );
 });
+
+it("packs interleaved lamp records into contiguous neighbourhoods", () => {
+  const data = new ArrayBuffer(36);
+  const view = new DataView(data);
+  [1, 1500, 2].forEach((x, i) => {
+    view.setInt32(i * 12, x * 10, true);
+    view.setUint8(i * 12 + 11, 64 | 5);
+  });
+  const { cells, heads } = readLamps(data);
+  expect(cells.size).toBe(2);
+  expect([heads[0], heads[3], heads[6]]).toEqual([1, 2, 1500]);
+});

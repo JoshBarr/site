@@ -1,3 +1,4 @@
+import { spill } from "../air/localLights";
 import {
   BufferGeometry,
   Float32BufferAttribute,
@@ -137,6 +138,7 @@ export function streetFinish(centreLines = false) {
     .mul(seal)
     .mul(float(1).sub(smoothstep(0.12, 0.5, blur)));
 
+  material.emissiveNode = spill(undefined, true);
   material.colorNode = vec3(
     finish.x.mul(
       (centreLines ? float(1) : float(1).sub(line.mul(0.38)))

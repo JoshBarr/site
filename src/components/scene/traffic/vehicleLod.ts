@@ -1,3 +1,4 @@
+import { spill } from "../air/localLights";
 import {
   type BufferGeometry,
   type Frustum,
@@ -122,9 +123,8 @@ export function vehicleMaterial(
 
   const body = base.mul(float(1).sub(ambient));
   material.colorNode = vec3(body.mul(float(1).sub(strength)));
-  material.emissiveNode = vec3(
-    reflected.mul(strength).mul(paint ? 0.34 : 0.55)
-  );
+  const skyLight = vec3(reflected.mul(strength).mul(paint ? 0.34 : 0.55));
+  material.emissiveNode = paint ? skyLight : skyLight.add(spill());
 
   if (spin) {
     const radial = attribute<"vec2">("radial", "vec2");

@@ -12,6 +12,7 @@ import {
   Fn,
   If,
   int,
+  ivec2,
   Loop,
   max,
   min,
@@ -21,6 +22,7 @@ import {
   smoothstep,
   sqrt,
   sign,
+  screenCoordinate,
   screenSize,
   uniformArray,
   uv,
@@ -143,7 +145,13 @@ function neighbourhood(image: TextureNode, radius: UV, centre: Scalar) {
   const smallest = near.toVar();
   const distant = vec4(0).toVar();
 
-  const pixel = screenSize.reciprocal();
+  // Both targets have the same texel grid. Offset directly from the
+  // fragment centre and clamp at the frame edge, as the sampler does.
+  const edge = screenSize.sub(1);
+
+  const neighbour = (offset: UV) =>
+    image.load(ivec2(screenCoordinate.xy.add(offset).clamp(vec2(0), edge)));
+
   const axes = [vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1)];
 
   function include(coc: Scalar) {
@@ -153,7 +161,7 @@ function neighbourhood(image: TextureNode, radius: UV, centre: Scalar) {
   }
 
   for (const axis of axes) {
-    const sample = image.sample(uv().add(pixel.mul(axis)));
+    const sample = neighbour(axis);
     const weight = smoothstep(NO_BOKEH, FULL_BLUR, sample.a);
     distant.addAssign(vec4(sample.rgb, 1).mul(weight));
     include(sample.a);
@@ -166,10 +174,10 @@ function neighbourhood(image: TextureNode, radius: UV, centre: Scalar) {
   const limit = int(min(MAX_STEPS, ceil(extent))).add(1);
 
   Loop({ start: 2, end: limit, type: "int" }, ({ i }) => {
-    const offset = pixel.mul(float(i).mul(stride));
+    const offset = float(i).mul(stride);
 
     for (const axis of axes) {
-      include(image.sample(uv().add(offset.mul(axis))).level(float(0)).a);
+      include(neighbour(axis.mul(offset)).a);
     }
   });
 
@@ -370,5 +378,8 @@ export function lensPasses(
 
   const sharp = mix(color.rgb, soft.rgb, amount);
 
-  return vec4(amount.greaterThanEqual(1).select(soft.rgb, sharp), 1);
+  return {
+    image: vec4(amount.greaterThanEqual(1).select(soft.rgb, sharp), 1),
+    bokeh,
+  };
 }

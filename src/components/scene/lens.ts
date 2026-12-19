@@ -269,7 +269,7 @@ export function depthOfField(
   depth: TextureNode,
   keep: Keep
 ) {
-  if (switchedOff("dof")) return color;
+  if (switchedOff("dof")) return { image: color, bokeh: null };
 
   const { radius, near, far } = lensFor(renderer);
 

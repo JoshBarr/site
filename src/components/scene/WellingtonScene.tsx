@@ -1,3 +1,6 @@
+import { localLightsFor } from "./air/localLights";
+import { fogBanksFor } from "./air/fogBanks";
+import { isFrozen } from "./clock";
 import React, {
   Suspense,
   useCallback,
@@ -83,6 +86,7 @@ import { Landmarks } from "./landmarks/Landmarks";
 import { VegetationLayer } from "./vegetation/layer";
 import { treeWind } from "./trees/material";
 import {
+  FORECAST_PRIORITY,
   CAMERA_PRIORITY,
   VIEW_PRIORITY,
   VISIBILITY_PRIORITY,
@@ -2135,6 +2139,23 @@ export function Scene({
 
   // Looking down on the map, through where the clouds would be.
   const map = useMapView();
+  const local = localLightsFor(renderer);
+  const banks = fogBanksFor(renderer);
+  useLayoutEffect(() => {
+    banks.set(conditions, index.manifest.origin, map);
+    local.wet.value = Math.min(1, conditions.precipitation / 2);
+  }, [banks, conditions, index, local, map]);
+
+  useFrame(({ camera }, delta) => {
+    local.grid.begin(
+      camera.position,
+      !map && lights > 0 && !switchedOff("locallights")
+    );
+
+    if (!isFrozen()) banks.advance(delta);
+  }, VIEW_PRIORITY);
+
+  useFrame(() => local.publish(), FORECAST_PRIORITY);
 
   // One set of bearings for all camera draws. Require samples at most
   // 8 m apart and leave the view open while looking through cut terrain.
@@ -2430,9 +2451,9 @@ export const WellingtonScene: React.FC<{
             // takes the same ones; the types differ only in which declaration
             // of OffscreenCanvas each was built against.
             ...(props as any),
-            // ?off=msaa draws the scene's pass with one sample to a pixel,
-            // to measure what the four cost. WebGPU has no count between.
-            antialias: !switchedOff("msaa"),
+            // Only geometry needs MSAA. The canvas receives a full-screen
+            // triangle with the scene colour already resolved.
+            antialias: false,
             // ?webgl tests the fallback path browsers without WebGPU get.
             forceWebGL: new URLSearchParams(location.search).has("webgl"),
           });

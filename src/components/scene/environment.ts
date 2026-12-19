@@ -3,10 +3,12 @@ import { bindingsFor } from "./lighting/bindings";
 import {
   Color,
   DirectionalLight,
+  DirectionalLightNode,
   HemisphereLight,
   type Light,
   Matrix4,
   type Node,
+  type NodeBuilder,
   RedFormat,
   type RenderTarget,
   Vector3,
@@ -273,6 +275,37 @@ function standIn(layer: number, size = SHADOW_MAP_SIZE) {
 
 const suns = new WeakSet<Light>();
 
+// Keep a single pipeline through sunrise. Even with zero light colour
+// Three evaluates both direct BRDF lobes unless the entire contribution
+// is conditional. The sky probe and emission remain independent.
+class Sun extends DirectionalLight {}
+
+class SunNode extends DirectionalLightNode {
+  setup(builder: NodeBuilder) {
+    const { sunIntensity } = bindingsFor(builder.renderer);
+
+    // SAFETY: LightingContextNode supplies both reflected light accumulators
+    // before a light node runs. Initialise the lazy variables
+    // outside the branch so their first read after it keeps the lit sum.
+    const { reflectedLight } = builder.context as {
+      reflectedLight: {
+        directDiffuse: Node<"vec3">;
+        directSpecular: Node<"vec3">;
+      };
+    };
+
+    reflectedLight.directDiffuse.toStack();
+    reflectedLight.directSpecular.toStack();
+    If(sunIntensity.greaterThan(0), () => {
+      super.setup(builder);
+    });
+
+    return null;
+  }
+}
+
+Sun.registerNode<Sun>(SunNode);
+
 export function isSun(light: Light) {
   return suns.has(light);
 }
@@ -293,7 +326,7 @@ export const lightsFor = perRenderer(
         : new SkyProbe();
 
     /** The sun. Created here so its shadow can be shared (see sunShadow). */
-    const sunLight = new DirectionalLight();
+    const sunLight = new Sun();
 
     // Three shares a lights node across the scene's cameras. Changing its
     // light set inside a reflection made later draws in the main pass rebuild
@@ -443,7 +476,6 @@ export const lightsFor = perRenderer(
     })();
 
     // When both lights are below the horizon, the direct light is zero.
-    // Keep the water's separate use of sunlit intact. It also dims reflections.
     sunLight.shadow.shadowNode = sunIntensity.greaterThan(0).select(sunlit, 1);
 
     return {
@@ -455,7 +487,8 @@ export const lightsFor = perRenderer(
       liveBounds,
       nearShadowClip,
       cloudShadowMap,
-      sunlit,
+      // Water keeps its shaded reflection when neither light is up.
+      sunlit: sunIntensity.greaterThan(0).select(sunlit, 0),
       dispose() {
         cloudShadowMap.dispose();
 

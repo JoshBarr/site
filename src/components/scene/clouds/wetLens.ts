@@ -1,4 +1,5 @@
 import { perRenderer } from "../rendererResources";
+import { exposeForCost } from "../cost";
 import {
   AddEquation,
   Camera,
@@ -202,11 +203,13 @@ function createField() {
       .add(sin(turn.mul(5).add(seed.mul(2.7))).mul(0.05))
       .add(1);
 
-    const blob = pow(max(float(1).sub(q.div(round.mul(round))), 0), 3);
+    const weight = max(float(1).sub(q.div(round.mul(round))), 0);
+    const blob = weight.mul(weight).mul(weight);
 
     // Its slope as a round blob's (the edge's ripple left out), in screen
     // heights per screen height times its radius², so the same in any size.
-    const fall = pow(max(float(1).sub(q), 0), 2).mul(-6 / (REACH * REACH));
+    const slopeWeight = max(float(1).sub(q), 0);
+    const fall = slopeWeight.mul(slopeWeight).mul(-6 / (REACH * REACH));
 
     const slope = ahead
       .mul(a.div(sweepOut))
@@ -320,8 +323,10 @@ function createThreads(
     // Straight across from the line: along it, the next piece carries on.
     const out = sideways.mul(dot(v, sideways));
     const q = dot(out, out).div(max(reach.mul(reach), 1e-10));
-    const blob = pow(max(float(1).sub(q), 0), 3);
-    const fall = pow(max(float(1).sub(q), 0), 2).mul(-6 / (REACH * REACH));
+    const weight = max(float(1).sub(q), 0);
+    const squared = weight.mul(weight);
+    const blob = squared.mul(weight);
+    const fall = squared.mul(-6 / (REACH * REACH));
 
     return vec4(blob, out.mul(fall), blob.mul(radius));
   })();
@@ -354,7 +359,9 @@ const piece: DrawnThread = { x0: 0, y0: 0, x1: 0, y1: 0, radius: 0 };
 export function wetLens(renderer: WebGPURenderer, frame, view: (uv) => any) {
   if (switchedOff("wetlens")) return frame;
 
-  const { target, wet, aspect } = fieldFor(renderer);
+  const field = fieldFor(renderer);
+  exposeForCost({ lens: field });
+  const { target, wet, aspect } = field;
 
   return Fn(() => {
     const color = frame.rgb.toVar();
@@ -365,7 +372,7 @@ export function wetLens(renderer: WebGPURenderer, frame, view: (uv) => any) {
       // A pixel's worth of the field, for a smooth edge at any size.
       const pixel = max(fwidth(f), 1e-4);
 
-      If(f.greaterThan(float(LEVEL).sub(pixel)), () => {
+      If(f.greaterThan(float(LEVEL).sub(pixel.mul(0.5))), () => {
         const cover = clamp(f.sub(LEVEL).div(pixel).add(0.5), 0, 1);
         const slope = sum.gb;
         const radius = sum.a.div(max(f, 1e-4));
@@ -432,6 +439,8 @@ export function updateWetLens(
   delta: number,
   held = false
 ) {
+  if (switchedOff("wetlens")) return;
+
   const f = fieldFor(renderer);
   const { wet, aspect, lastAt, water } = f;
 
@@ -549,7 +558,9 @@ export function updateWetLens(
 
   try {
     renderer.setClearColor(0x000000, 0);
-    renderer.clear();
+
+    // A separate clear submits another command buffer on WebGPU.
+    if (!renderer.autoClear || !renderer.autoClearColor) renderer.clear();
     renderer.render(f.scene, f.camera);
   } finally {
     renderer.setRenderTarget(previous);

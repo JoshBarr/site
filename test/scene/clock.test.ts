@@ -79,6 +79,29 @@ describe("the scene's clock", () => {
     expect(view.change()).toBeNull();
   });
 
+  it("pauses and resumes the cost comparison without a seek or lost time", async () => {
+    const previous = globalThis.__cost;
+
+    try {
+      const clock = await load("?cost&freeze");
+      const seek = clock.currentSeek();
+      const pause = globalThis.__cost?.pauseClock;
+
+      if (!pause) throw new Error("Missing clock probe");
+      vi.advanceTimersByTime(MINUTE);
+      pause(false);
+      expect(clock.sceneNow()).toBe(NOW);
+      vi.advanceTimersByTime(SECOND);
+      pause(true);
+      vi.advanceTimersByTime(MINUTE);
+      expect(clock.sceneNow()).toBe(NOW + SECOND);
+      expect(clock.currentSeek()).toBe(seek);
+      expect(clock.isFrozen()).toBe(true);
+    } finally {
+      globalThis.__cost = previous;
+    }
+  });
+
   it("tells those listening each time it's set", async () => {
     const clock = await load();
     // With the React the clock has, imported afresh with it.

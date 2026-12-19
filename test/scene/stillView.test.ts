@@ -165,3 +165,27 @@ describe("a still view", () => {
     expect(view.stands(1920, 1080)).toBe(true);
   });
 });
+
+it("bounds accumulated translation, roll and age against the producing view", () => {
+  const eye = camera();
+  const map = createStillView(eye, 4, 1, { movingFrames: 2, degrees: 0.25 });
+
+  const stands = () => {
+    eye.updateMatrixWorld();
+
+    return map.stands(1920, 1080, 4);
+  };
+
+  map.made(1920, 1080);
+  eye.position.x += 3;
+  expect(stands()).toBe(true);
+  eye.position.x += 2;
+  expect(stands()).toBe(false);
+
+  map.made(1920, 1080);
+  eye.rotateZ(0.005);
+  expect(stands()).toBe(false);
+  map.made(1920, 1080);
+  eye.position.x += 1;
+  expect([stands(), stands(), stands()]).toEqual([true, true, false]);
+});

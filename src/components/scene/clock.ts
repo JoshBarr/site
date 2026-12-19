@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { REPLAY } from "../../lib/replay";
+import { exposeForCost } from "./cost";
 
 // The scene's clock, which everything drawn goes by instead of Date.now():
 // the sun, the lights, and every live layer. Now, unless the page asks for
@@ -42,6 +43,19 @@ function current() {
 }
 
 const read = () => frozen ?? Date.now() + offset;
+
+// Compare the same loaded view without a seek, history reset or page reload.
+exposeForCost({
+  pauseClock(held) {
+    current();
+
+    if (held) frozen = read();
+    else if (frozen !== null) {
+      offset = frozen - Date.now();
+      frozen = null;
+    }
+  },
+});
 
 /** Whether the clock's held still, with `?freeze`. */
 export function isFrozen() {

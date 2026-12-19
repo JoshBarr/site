@@ -1,3 +1,9 @@
+import {
+  HEAD as HEAD_BEAM,
+  TAIL as TAIL_POOL,
+  localLightsFor,
+  spill,
+} from "../air/localLights";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { lightsFor } from "../environment";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -162,6 +168,8 @@ function Surfaces({ roads, merges }: { roads: Roads; merges: RampMerges }) {
       vec3(CONCRETE_TONE.r, CONCRETE_TONE.g, CONCRETE_TONE.b)
     );
 
+    material.emissiveNode = spill(undefined, true);
+
     const pool = new GeometryPool(
       material,
       { position: 3, normal: 3, part: 1, mark: 4 },
@@ -304,11 +312,20 @@ function createFleet(capacity: number, casters: Casters) {
 
     sprite.fog = false;
 
+    // After the body draw, shape.w carries the signed offset of a
+    // resolved pair. Stand just clear of the bumper to avoid clipping.
+    const side = vec3(cos(heading), 0, sin(heading).negate());
+
     const position = centre
-      .add(forward.mul(size.x.mul(0.5 * end).mul(grow)))
+      .add(forward.mul(size.x.mul(0.5).add(0.1).mul(end).mul(grow)))
+      .add(side.mul(size.w))
       .add(vec3(0, float(LIGHT_HEIGHT).mul(grow), 0));
 
-    sprite.positionNode = position;
+    // Pull the disc a few centimetres along the sight line at close
+    // range. Its lower edge can otherwise disappear inside a grille.
+    sprite.positionNode = position.add(
+      cameraPosition.sub(position).normalize().mul(0.075)
+    );
     const toCamera = cameraPosition.sub(position);
     const distance = toCamera.length();
 
@@ -502,6 +519,7 @@ function uploadFleet(
       glow.copyAt(lit, glow, i);
     }
 
+    shape.setW(lit, 0);
     lit++;
   }
 
@@ -512,6 +530,33 @@ function uploadFleet(
     saved.refreshed = true;
 
     return false;
+  }
+
+  // Split just the nearby sprite records in spare slots. Preserve
+  // the cached distant prefix and the single light's energy as the pair
+  // merges. A full buffer falls back to a single central light.
+  const single = lit;
+
+  for (let i = saved.lit; i < single && lit < fleet.capacity; i++) {
+    const d2 =
+      (place.getX(i) - eye.x) ** 2 +
+      (place.getZ(i) - eye.z) ** 2 +
+      (place.getY(i) - eye.y) ** 2;
+
+    if (d2 >= 150 ** 2) continue;
+    const resolve = Math.min(1, (150 - Math.sqrt(d2)) / 55);
+    const offset = shape.getY(i) * 0.36 * resolve;
+    shape.setW(i, offset);
+    const intensity = 0.5 + 0.34 * resolve;
+    glow.setXY(i, glow.getX(i) * intensity, glow.getY(i) * intensity);
+    place.copyAt(lit, place, i);
+    shape.copyAt(lit, shape, i);
+    shape.setW(lit, -offset);
+    grade.copyAt(lit, grade, i);
+    glow.copyAt(lit, glow, i);
+    lit++;
+
+    if (glow.getX(i) > 0) heads = lit;
   }
 
   fleet.heads.count = heads;
@@ -585,7 +630,10 @@ function placeHighways(
 
         if (dx * dx + dz * dz > range) continue;
         sphere.center.set(x, y, z);
-        sphere.radius = car.length * MAX_GROW;
+        sphere.radius =
+          lights > 0 && dx * dx + dz * dz < 150 ** 2
+            ? Math.max(40, car.length * MAX_GROW)
+            : car.length * MAX_GROW;
 
         if (!frustum.intersectsSphere(sphere)) continue;
 
@@ -862,12 +910,87 @@ function Vehicles({
         fleet.opacity
       );
     });
+    // Read the bumper poses before uploadFleet compacts the sprite data.
+    // Parked and distant vehicles never enter the near light grid.
+    const { grid } = localLightsFor(renderer);
+
+    if (grid.enabled && !switchedOff("beams")) {
+      const { place, shape, glow, grade } = fleet;
+
+      for (let i = saved.count; i < count; i++) {
+        const head = glow.getX(i);
+        const tail = glow.getY(i);
+
+        if (head + tail <= 0) continue;
+
+        const x = place.getX(i),
+          y = place.getY(i),
+          z = place.getZ(i);
+
+        if ((x - eye.x) ** 2 + (z - eye.z) ** 2 + (y - eye.y) ** 2 > 150 ** 2)
+          continue;
+
+        const dx = Math.sin(place.getW(i)),
+          dz = Math.cos(place.getW(i));
+
+        const slope = grade.getX(i);
+        const half = (shape.getX(i) * 0.5) / Math.sqrt(1 + slope * slope);
+        grid.add(
+          HEAD_BEAM,
+          x + dx * half,
+          y + LIGHT_HEIGHT + slope * half,
+          z + dz * half,
+          dx,
+          dz,
+          slope,
+          head
+        );
+        grid.add(
+          TAIL_POOL,
+          x - dx * half,
+          y + LIGHT_HEIGHT - slope * half,
+          z - dz * half,
+          -dx,
+          -dz,
+          -slope,
+          tail * 0.72
+        );
+      }
+    }
+
     const firstParked = count;
     count = park(fleet, count);
 
     parking.current?.(eye, frustum, devicePixelAngle.value, (car) => {
       if (count < fleet.capacity) parkCar(fleet, count++, car);
     });
+
+    // Only vehicle lights use these blockers. An overview can have
+    // thousands of visible cars without a single nearby beam.
+    if (grid.moving && grid.occlusion) {
+      const { place, shape, grade } = fleet;
+
+      for (let i = saved.count; i < count; i++) {
+        const x = place.getX(i),
+          y = place.getY(i),
+          z = place.getZ(i);
+
+        if ((x - eye.x) ** 2 + (y - eye.y) ** 2 + (z - eye.z) ** 2 > 165 ** 2)
+          continue;
+        const slope = grade.getX(i);
+        grid.cars.vehicle(
+          x,
+          y,
+          z,
+          Math.sin(place.getW(i)),
+          Math.cos(place.getW(i)),
+          (shape.getX(i) * 0.5) / Math.sqrt(1 + slope * slope),
+          shape.getY(i),
+          shape.getZ(i),
+          slope
+        );
+      }
+    }
 
     if (world)
       world.traffic = {
@@ -917,6 +1040,8 @@ function useStreets(manifest: StreetManifest | null, merges: RampMerges) {
       vec3(CONCRETE_TONE.r, CONCRETE_TONE.g, CONCRETE_TONE.b),
       roadColor(mark, mark.w.add(1))
     );
+
+    m.emissiveNode = spill(undefined, true);
 
     return m;
   }, []);

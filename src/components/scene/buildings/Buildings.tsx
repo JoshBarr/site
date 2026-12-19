@@ -1,3 +1,5 @@
+import { localLightsFor } from "../air/localLights";
+import { windowSpill } from "./windowSpill";
 import { bindingsFor } from "../lighting/bindings";
 import { useTerrainHorizon } from "../terrain/horizon";
 import {
@@ -26,6 +28,7 @@ import { castsNearShadow, casterFrustum } from "../landmarks/nearShadow";
 import { canMultiDraw } from "../multiDraw";
 import { MIRROR_KEEP, MIRROR_WIDE } from "../ocean/keptMirror";
 import { isWebGPU, useRenderer } from "../renderer";
+import { hazeHeight } from "../haze";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
 import { drawnAssets } from "../sceneInfo";
@@ -203,7 +206,12 @@ function BuildingTiles({
   const world = useContext(WorldQuery);
   const renderer = useRenderer();
   const { midShadowLight, nearShadowLight } = lightsFor(renderer);
-  const { sunDirection, windowLights } = bindingsFor(renderer);
+
+  const { sunDirection, windowLights, windowsLit, hazeDensity, sunIntensity } =
+    bindingsFor(renderer);
+
+  const { grid } = localLightsFor(renderer);
+  const spill = !switchedOff("windowspill");
 
   const { cache, material, lightsMaterial, pool, lightPool } = useMemo(() => {
     const pooled = canMultiDraw(renderer) && !switchedOff("buildingpool");
@@ -395,7 +403,9 @@ function BuildingTiles({
 
     order.length = 0;
 
-    const shadowsOn = !virtual.current && (!planViews || shadows);
+    const shadowsOn =
+      sunIntensity.value > 0 && !virtual.current && (!planViews || shadows);
+
     const midOn = shadowsOn && !switchedOff("midshadow");
     const nearOn = shadowsOn && (!planViews || !switchedOff("nearshadow"));
 
@@ -477,8 +487,67 @@ function BuildingTiles({
 
       if (!objects) continue;
 
-      const seen = main && !horizon?.hidesBox(bounds, eye);
-      const reflected = plan ? plan.mirror.has(tile) : quality.reflections;
+      // Bound visibility by the shortest path entirely at the higher
+      // endpoint. Preserve nearer city lights and their volume contribution.
+      const distance = bounds.distanceToPoint(eye);
+      const highest = Math.max(eye.y, bounds.max.y, 0);
+
+      const lost =
+        windowLights.value === 1 &&
+        distance * hazeDensity.value * Math.exp(-highest / hazeHeight.value) >
+          Math.log(2048);
+
+      const seen = main && !lost && !horizon?.hidesBox(bounds, eye);
+
+      const reflected =
+        !lost && (plan ? plan.mirror.has(tile) : quality.reflections);
+
+      if (
+        grid.enabled &&
+        tile.level === index.maxLevel &&
+        distance < (grid.occlusion ? 165 : 70)
+      ) {
+        const { range, mesh } = objects;
+
+        const night = spill && seen && distance < 70 ? windowLights.value : 0;
+
+        if (range && pool) {
+          windowSpill(
+            grid,
+            range,
+            () => {
+              const { positions, extras, indexArray } =
+                pool.shadowBuffers(range);
+
+              const { vertex, vertices, index, indices } = range;
+
+              return {
+                position: positions.subarray(
+                  vertex * 3,
+                  (vertex + vertices) * 3
+                ),
+                extra: extras.subarray(vertex * 4, (vertex + vertices) * 4),
+                index: indexArray.subarray(index, index + indices),
+              };
+            },
+            night,
+            windowsLit.value
+          );
+        } else if (mesh?.geometry.index) {
+          const g = mesh.geometry;
+          windowSpill(
+            grid,
+            g,
+            () => ({
+              position: g.attributes.position.array,
+              extra: g.attributes.extra.array,
+              index: g.index!.array,
+            }),
+            night,
+            windowsLit.value
+          );
+        }
+      }
 
       // A late page can refine the reflected city while the camera is
       // fixed. Turning past an already resident page needs no refresh.
@@ -494,7 +563,7 @@ function BuildingTiles({
 
       const near = plan
         ? plan.near.has(tile)
-        : main && nearFrustum.intersectsBox(bounds);
+        : nearOn && main && nearFrustum.intersectsBox(bounds);
 
       if (seen) buildingCount += objects.buildingCount;
 
@@ -542,8 +611,7 @@ function BuildingTiles({
       }
 
       if (objects.range) {
-        const distance = seen ? bounds.distanceToPoint(eye) : Infinity;
-        nearest = Math.min(nearest, distance);
+        if (seen) nearest = Math.min(nearest, distance);
         const dx = (tile.minX + tile.maxX) / 2 - camera.position.x;
         const dz = (tile.minZ + tile.maxZ) / 2 - camera.position.z;
         order.push({

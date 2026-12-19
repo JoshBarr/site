@@ -3,6 +3,8 @@ import { StrictMode } from "react";
 import ReactThreeTestRenderer from "@react-three/test-renderer";
 import { Mesh, Scene, Vector3, WebGPURenderer } from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
+import { localLightsFor } from "../../src/components/scene/air/localLights";
+import { fogBanksFor } from "../../src/components/scene/air/fogBanks";
 import { aoFor } from "../../src/components/scene/ao";
 import { CLOUDS_MOBILE } from "../../src/components/scene/clouds/cloudNode";
 import { layersFor } from "../../src/components/scene/clouds/density";
@@ -68,6 +70,8 @@ async function mount(cover: number) {
 }
 
 it("alternates two mounted canvases through a shader sweep, graph rebuild and unmount", async () => {
+  // Opt in to the old bloom graph so dusk still exercises replacement.
+  vi.stubGlobal("location", new URL("http://localhost/scene?bloom"));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", () => new Promise(() => {}));
   const a = await mount(1);
@@ -76,12 +80,18 @@ it("alternates two mounted canvases through a shader sweep, graph rebuild and un
   const sceneB = getSceneDepth(b.renderer);
   const aoA = aoFor(a.renderer);
   const aoB = aoFor(b.renderer);
+  const near = localLightsFor(a.renderer);
+  const fog = fogBanksFor(a.renderer);
+  const releaseMap = vi.spyOn(near.map, "dispose");
+  const releaseFog = vi.spyOn(fog.noise, "dispose");
   const releaseA = vi.spyOn(aoA.raw, "dispose");
   const releaseB = vi.spyOn(aoB.raw, "dispose");
 
   try {
     expect(getSceneDepth(a.renderer)).not.toBe(sceneB);
     expect(a.depth.map).not.toBe(b.depth.map);
+    expect(near.map).not.toBe(localLightsFor(b.renderer).map);
+    expect(fog.drift).not.toBe(fogBanksFor(b.renderer).drift);
     expect(aoA.blurred).not.toBe(aoB.blurred);
     expect(overlaysFor(a.renderer).overClouds).not.toBe(
       overlaysFor(b.renderer).overClouds
@@ -118,6 +128,8 @@ it("alternates two mounted canvases through a shader sweep, graph rebuild and un
     await a.root.update(a.frame(1));
     expect(getSceneDepth(a.renderer)).not.toBe(sceneA);
     expect(lastDepthFor(a.renderer)).toBe(a.depth);
+    expect(localLightsFor(a.renderer)).toBe(near);
+    expect(fogBanksFor(a.renderer)).toBe(fog);
     expect(releaseA).not.toHaveBeenCalled();
     expect(getSceneDepth(b.renderer)).toBe(sceneB);
   } finally {
@@ -125,6 +137,8 @@ it("alternates two mounted canvases through a shader sweep, graph rebuild and un
 
     try {
       expect(releaseA).toHaveBeenCalledOnce();
+      expect(releaseMap).toHaveBeenCalledOnce();
+      expect(releaseFog).toHaveBeenCalledOnce();
       expect(releaseB).not.toHaveBeenCalled();
       expect(b.depth.valid.value).toBe(1);
       expect(getSceneDepth(b.renderer)).toBe(sceneB);

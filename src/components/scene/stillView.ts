@@ -3,19 +3,26 @@ import { scheduleFor } from "./stagger";
 
 const before = new Vector3();
 const now = new Vector3();
-const degree = Math.cos(Math.PI / 180);
 
-// Only for depth-tested reprojection. The caller bounds the translation
-// in metres. A turn over one degree always requires a fresh view.
-function smallStep(a: Matrix4, b: Matrix4, metres: number) {
-  return (
+// Measure from the view that produced the texture. Several small moves
+// must fit a single budget, including camera roll.
+function smallStep(a: Matrix4, b: Matrix4, metres: number, degrees: number) {
+  if (
     before
       .setFromMatrixPosition(a)
-      .distanceToSquared(now.setFromMatrixPosition(b)) <=
-      metres * metres &&
-    before.setFromMatrixColumn(a, 2).dot(now.setFromMatrixColumn(b, 2)) >=
-      degree
-  );
+      .distanceToSquared(now.setFromMatrixPosition(b)) >
+    metres * metres
+  )
+    return false;
+  // The trace of the relative rotation is 1 + 2 cos(angle).
+  let trace = 0;
+
+  for (let i = 0; i < 3; i++)
+    trace += before
+      .setFromMatrixColumn(a, i)
+      .dot(now.setFromMatrixColumn(b, i));
+
+  return trace >= 1 + 2 * Math.cos((degrees * Math.PI) / 180);
 }
 
 // Some of a frame's work is for the view and nothing else: the copy of the
@@ -23,8 +30,8 @@ function smallStep(a: Matrix4, b: Matrix4, metres: number) {
 // volume. While the camera's still they come out the same frame after
 // frame, but for what moves in the scene, which is slow (cloud) or small (a
 // ship's hull). So with the camera still they're made every few frames and
-// kept between; the frame the camera moves, they're made again, and every
-// frame while it does. Each has a turn of its own among those few frames
+// kept between; moving views refresh unless a caller explicitly budgets
+// a small step. Each has a turn of its own among those few frames
 // (./stagger.ts), so that held still they aren't all made on the same one.
 
 /**
@@ -33,7 +40,12 @@ function smallStep(a: Matrix4, b: Matrix4, metres: number) {
  * made again on the `turn`th of every `frames` frames the scene draws, where
  * the scene's counting them; where it isn't, `frames` after it last was.
  */
-export function createStillView(camera: Camera, frames: number, turn = 0) {
+export function createStillView(
+  camera: Camera,
+  frames: number,
+  turn = 0,
+  { movingFrames = 1, degrees = 1 } = {}
+) {
   const stagger = scheduleFor(camera);
   const world = new Matrix4();
   const lens = new Matrix4();
@@ -61,8 +73,8 @@ export function createStillView(camera: Camera, frames: number, turn = 0) {
 
       return (
         maxStep > 0 &&
-        age === 1 &&
-        smallStep(camera.matrixWorld, world, maxStep)
+        age <= movingFrames &&
+        smallStep(camera.matrixWorld, world, maxStep, degrees)
       );
     },
 

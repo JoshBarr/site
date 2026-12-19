@@ -39,7 +39,9 @@ export function weatherAir(
   return {
     /** Keep the prefix. Return the weight of the sample's own radiance. */
     contribute(at: Scalar, covered: Scalar, fade?: Scalar) {
-      const clear = fade ? clearAt(at).mul(fade) : clearAt(at);
+      const prefix = volume?.prefix(uv, at);
+      const air = prefix ? clearAt(at).mul(prefix.a.oneMinus()) : clearAt(at);
+      const clear = fade ? air.mul(fade) : air;
       const visible = covered.mul(clear).toVar();
       const restored = covered.sub(visible);
       amount.addAssign(restored);
@@ -47,8 +49,8 @@ export function weatherAir(
 
       // The volume has already integrated the air along this prefix.
       // Weight it by coverage alone, or we'd attenuate that air twice.
-      if (volume && lighting) {
-        lighting.addAssign(volume.prefix(uv, at).mul(covered));
+      if (prefix && lighting) {
+        lighting.addAssign(prefix.rgb.mul(covered));
       }
 
       return visible;

@@ -530,6 +530,9 @@ export function createLensWater(
   // Sweep along x, for drops that touch.
   const order = new Uint16Array(capacity);
   const left = new Float32Array(capacity);
+  const starts = new Uint16Array(capacity);
+  const bin = new Uint16Array(capacity);
+
   /** Each drop's clump, as the drop it hangs from (itself for none). */
   const clump = new Uint16Array(capacity);
 
@@ -564,23 +567,54 @@ export function createLensWater(
   const middleY = new Float32Array(capacity);
 
   function merge(weather: LensWeather) {
+    // Bucket by the left edge, then finish the few inversions within
+    // each bucket. Stable ties keep coalescing drops in the same order.
+    starts.fill(0, 0, count);
+    const scale = count / Math.max(1, weather.aspect);
+
     for (let i = 0; i < count; i++) {
-      order[i] = i;
       left[i] = x[i] - r[i];
+      const k = Math.min(count - 1, Math.max(0, Math.floor(left[i] * scale)));
+      bin[i] = k;
+      starts[k]++;
       clump[i] = i;
     }
 
-    const sorted = order.subarray(0, count).sort((a, b) => left[a] - left[b]);
+    for (let k = 1; k < count; k++) starts[k] += starts[k - 1];
+
+    for (let i = count - 1; i >= 0; i--) order[--starts[bin[i]]] = i;
+
+    for (let a = 1; a < count; a++) {
+      const i = order[a];
+      let b = a;
+
+      while (b > 0 && left[order[b - 1]] > left[i]) {
+        order[b] = order[b - 1];
+        b--;
+      }
+
+      order[b] = i;
+    }
+
+    // A later drop can move left or grow only if it absorbed an earlier
+    // one. Beyond the last such drop the sorted left edges are exact.
+    let changedThrough = -1;
 
     for (let a = 0; a < count; a++) {
-      const i = sorted[a];
+      const i = order[a];
 
       if (gone[i] || dripping[i] > 0) continue;
 
       for (let b = a + 1; b < count; b++) {
-        const j = sorted[b];
+        const j = order[b];
 
-        if (left[j] > x[i] + r[i] + BIGGEST) break;
+        const right = x[i] + r[i];
+
+        if (
+          left[j] > right &&
+          (b > changedThrough || left[j] > right + BIGGEST)
+        )
+          break;
 
         if (gone[j] || dripping[j] > 0) continue;
 
@@ -600,10 +634,12 @@ export function createLensWater(
           continue;
         }
 
-        const [big, small] = r[i] >= r[j] ? [i, j] : [j, i];
-        fuse(big, small);
-
-        if (small === i) break;
+        if (r[i] >= r[j]) fuse(i, j);
+        else {
+          fuse(j, i);
+          changedThrough = Math.max(changedThrough, b);
+          break;
+        }
       }
     }
 

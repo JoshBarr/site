@@ -31,6 +31,7 @@ import {
   subject,
 } from "../follow/store";
 import { useRenderer } from "../renderer";
+import { bindingsFor } from "../lighting/bindings";
 import { castersFor, type Casters } from "./liveShadow";
 import {
   rotorSpan,
@@ -475,7 +476,9 @@ function fitLive(
  * when the sun moves both want to, and the far map with them.
  */
 export function useNearShadow(farms: TurbineFarm[]) {
-  const state = castersFor(useRenderer());
+  const renderer = useRenderer();
+  const state = castersFor(renderer);
+  const { sunIntensity } = bindingsFor(renderer);
 
   const {
     nearShadowLight,
@@ -527,6 +530,21 @@ export function useNearShadow(farms: TurbineFarm[]) {
 
   // Fit the resolved camera before any live or cached casters are packed.
   useFrame(({ camera, gl }, delta) => {
+    // A moon below the horizon still moves every tick. Retire the fits so
+    // both maps refresh immediately on the first frame with direct light.
+    if (sunIntensity.value === 0) {
+      near.current.extent = mid.current.extent = 0;
+      nearShadowLight.shadow.needsUpdate = false;
+      midShadowLight.shadow.needsUpdate = false;
+
+      if (LIVE_SHADOWS) {
+        liveRegion.begin(true, target, 0);
+        beginLiveFrame(0);
+      }
+
+      return;
+    }
+
     const nearOff = switchedOff("nearshadow");
 
     const midOff =

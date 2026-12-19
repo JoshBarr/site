@@ -87,7 +87,7 @@ export async function probe(webgl) {
       texture(image),
       texture(depth),
       keep
-    );
+    ).image;
     const quad = new QuadMesh(material);
 
     const draw = async (aperture) => {

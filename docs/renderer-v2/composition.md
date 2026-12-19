@@ -6,16 +6,16 @@
 
 [graph.ts](../../src/components/scene/frame/graph.ts) assembles the following dependencies. The arrows describe data flow. Many expressions execute together in one shader.
 
-| Stage                       | Reads and writes                                                                                                                                                                                                        |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Forward scene               | Linear HDR colour and depth. Opaque surfaces already receive analytic haze via the scene fog node. The sky supplies the background. Shadows and mirrors are inputs to materials.                                        |
-| Source light and distortion | Night glow extracts from scene colour. A heat displacement field and quake warp address the scene. Heat also shifts the cloud lookup.                                                                                   |
-| Illuminated air             | Correct the haze that is already in the colour for the light lost in shadow. Add the volume's city glow when available. Use the existing screen march on fallback.                                                      |
-| Clouds                      | Integrate towards the depth limit. Store scattered radiance and **transmission** together, with cloud distance and room in a second attachment. Resolve temporal history, then soften only the displayed result.        |
-| Cloud composition           | For behind colour `C`, cloud radiance `L` and transmission `T`, the result is `C × T + L`. A resting sky bypasses stale textures. A map can hide cloud shapes while retaining the weather's influence on ground light.  |
-| Focus                       | The lens reads the composed picture and opaque depth. It keeps the signed blur radius through the spiral blur and resolves foreground coverage before the final blend.                                                  |
-| Overlays                    | Depth-tested effects such as spray are composited after focus. Rain streaks use their own pass and sample scene depth. Both use premultiplied colour and **opacity**.                                                   |
-| Lens and output             | Wet glass can remain after rain stops. Refracted taps deliberately use a cheaper scene-plus-cloud image with streaks when present. Apply TV effects, camera stop-down, the output transform and triangular dither once. |
+| Stage                       | Reads and writes                                                                                                                                                                                                                         |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Forward scene               | Linear HDR colour and depth. Opaque surfaces already receive analytic haze via the scene fog node. The sky supplies the background. Shadows and mirrors are inputs to materials.                                                         |
+| Source light and distortion | Optional bloom extracts from scene colour. A heat displacement field and quake warp address the scene. Heat also shifts the cloud lookup.                                                                                                |
+| Illuminated air             | Apply bank opacity, correct the combined air for shadows and add local and regional glow. Use the existing screen march on fallback.                                                                                                     |
+| Clouds                      | Integrate towards the depth limit. Store scattered radiance and **transmission** together, with cloud distance and room in a second attachment. Resolve temporal history, then soften only the displayed result.                         |
+| Cloud composition           | For behind colour `C`, cloud radiance `L` and transmission `T`, the result is `C × T + L`. A resting sky bypasses stale textures. A map can hide cloud shapes while retaining the weather's influence on ground light.                   |
+| Focus                       | The lens reads the composed picture and opaque depth. It keeps the signed blur radius through the spiral blur and resolves foreground coverage before the final blend.                                                                   |
+| Overlays                    | Depth-tested effects such as spray are composited after focus. Rain streaks use their own pass and sample scene depth. Both use premultiplied colour and **opacity**.                                                                    |
+| Lens and output             | Wet glass can remain after rain stops. Drops sample Lens bokeh with streaks when present. With focus off they sample the scene and clouds directly. Apply TV effects, camera stop-down, the output transform and triangular dither once. |
 
 The no-noise path is real. It draws the forward image, distortion, optional glow, focus, overlays and display while the weather loads. The ready path may still be clear, dry or both. Keep the fallback useful even when a fetch or worker fails.
 
@@ -102,11 +102,52 @@ Removing `air` restores the usual scene. Before replacing the forward fog bounda
 
 A world-space plume crossing cloud needs a depth interval. A near sprinkle may use the existing depth-tested overlay. Water attached to the lens belongs at the lens. Add a new image attachment only for a demonstrated visibility error.
 
+## Fog banks and nearby lights
+
+[The WebGPU volume](../../src/components/scene/hazeVolume.ts) stores cumulative shadowed and sunlit scattering in R and G, city and local scattering together in B, and **additional bank opacity** in A. The forward image already includes exponential haze. Blend it towards the base air colour by A, then apply the lighting correction once. Cloud and rain samples multiply their analytic transmission by 1 − A at their own depth. This keeps the volume out of the forward materials and their reflections.
+
+[The banks](../../src/components/scene/air/fogBanks.ts) are an artistic estimate. Humidity over 90% and visibility below 9 km allow them in light wind without significant rain. The harbour and Hutt masks are fixed in world space. A low core carries most of the density. Wind stretches gaps and filaments along its direction and carries the upper filaments faster. Shorter wavelengths fade as the integration step grows. Each interval samples two subintervals and averages coverage across the layer boundaries. The averaging width grows with the height of the froxel to keep a distant shallow bank from stepping between rows. Opaque depth cuts the layer at a hillside. Force a view with `?fog=sea`, `?fog=valley`, `?fog=both` or `?fog=off`. The WebGL fallback retains the analytic atmosphere and surface spill.
+
+[Nearby lights](../../src/components/scene/air/localLights.ts) use one renderer-owned 352 KiB texture (96 KiB for lights and 256 KiB for occlusion). Each 5 m cell keeps four source indices ranked by power and distance. Each source occupies two texels. The surface shader evaluates each light at the receiver's world position with its normal and albedo. Wet roads also reflect along the view direction. A crowded cell can drop a dim lamp.
+
+[Occlusion](../../src/components/scene/air/lightOcclusion.ts) stores 128 horizontal distances per light. Nearby building walls and open road tunnel linings come from cached upright triangles. Moving and parked vehicle boxes also block headlight beams and rear lights. The CPU tests the height range of each wall, accounting for road grade. Stationary lights reuse their rows until the source or set of tiles changes. Each float packs three overlapping eight-bit distances, so one extra texel load supplies two neighbouring comparisons in both forward and volume shading. This approximation can miss narrow objects or block too much light over a low wall. It omits terrain, trees, roofs and unloaded tiles.
+
+Moving traffic contributes paired beams and rear light scaled by braking. Streetlamps use their model positions. [Window centres](../../src/components/scene/buildings/windowSpill.ts) come from the nearby tile triangles and the façade shader's bay and occupancy rules. The approximation omits special landmark and event occupancy overrides. Windows fade out by 68 m, poles and traffic by 130 m. The sprites continue into the distance. Local scatter uses the existing city tint, while surface lighting keeps the individual colours.
+
+Desktop uses 192 × 120 × 64 cells (11.25 MiB). Mobile and `?off=fineair` use 160 × 90 × 64 (7.03 MiB). With nearby sources, cubic depth spacing puts twelve complete intervals inside 150 m. Elsewhere the original quadratic spacing retains distant detail. Moving lights request a fill every frame and one more when they leave. The still-view scheduler can reuse static lighting.
+
+Desktop [volume history](../../src/components/scene/air/volumeHistory.ts) alternates between two volumes (22.5 MiB total). Reproject each interval endpoint into the previous fill, reducing the history weight on translation and rejecting changes in glow separately from fog and shadow. This smooths motion but can soften fine edges. A new graph, cut, seek, grid change, large displacement or change of depth spacing starts fresh. Mobile uses a single volume. Use `?off=airhistory,fogdetail,lightshadows` to compare with the first implementation or disable each independently.
+
+Compare `?off=locallights` with individual switches `spill`, `localscatter`, `beams`, `pools`, `windowspill`, `nearair` and `fogbanks`. Use the same camera, time, wind and weather. Traffic keeps moving with the scene clock frozen.
+
+```sh
+views=hutt-fog,harbour-fog,traffic-lights-night,traffic-mist-night,traffic-wet-night,street-petone-night
+node scripts/shots/shoot.mjs air-control --only "$views" --params 'off=lightshadows,fogdetail,airhistory'
+node scripts/shots/shoot.mjs air-local --only "$views"
+node scripts/shots/compare.mjs air-control air-local
+```
+
+### Timing the volume
+
+The Petone street view at 23:30 local time with forced valley fog had 105 nearby sources, including traffic. Before adding occlusion, fog detail and history, Chrome WebGPU estimated **0.374 ± 0.025 ms** per fill at 192 × 120 × 64 and **0.163 ± 0.013 ms** at 160 × 90 × 64. The slowest spells held 60.0 and 59.9 FPS respectively. Both estimates fall below the 1 ms target for the volume. A physical phone still needs a separate measurement.
+
+On 20 December 2026 the same view with the updated desktop volume measured **0.919 ± 0.040 ms per fill** across four cycles at 60 FPS. The control with all three features disabled measured 0.327 ± 0.010 ms. Separately, timing shadow calculation and packing over 180 frames gave means of about 0.03 ms on the CPU in Petone and 0.13 ms at the tunnel with traffic. This excludes collecting vehicles and building wall indices on tile arrival.
+
+A frozen harbour pan shifted the projection by one eighth of a grid row per fill. At slice 45, matching the same rays through partially opaque fog, the RMS change in opacity between frames fell from 0.0136 with history invalidated to 0.0110 with history enabled. The mean absolute departure from the first frame increased from 0.015 to 0.023. This measures the smoothing tradeoff on one path.
+
+The [pass script](../../scripts/perf/pass.mjs) forces a fresh fill each frame, verifies readiness and lists the grid and sources. It alternates one and six fills in the same frame graph. The cost comes from macOS device utilisation divided across the extra fills. It excludes the CPU grid build, forward material shading and final composition. The reported uncertainty reflects variation within a run. The device shares work with other apps and independent runs can vary more.
+
+```sh
+PORT=3000 PART=volume CYCLES=4 PHASE=2200 TIMES=5 \
+VIEW='cam=1758063.97,5434352.42,9,1758137.67,5434321.31,2&t=2026-11-10T10:30:00Z&cloud=0&rain=0&vis=30000&wind=8,340&freeze&fog=valley' \
+node scripts/perf/pass.mjs 'full=' 'control=off=lightshadows,fogdetail,airhistory'
+```
+
 ## Night bloom
 
-[City glow](../../src/components/scene/glow.ts) keeps the original half-size extraction from the linear HDR scene. Only the energy above unit luminance contributes. Combining each Gaussian filter with a 2:1 reduction makes the three bands at quarter, eighth and sixteenth resolution. Each pass pairs adjacent texels in both axes using bilinear sampling. Combine the bands at quarter resolution for a single lookup by both the lens and the final shader.
+Bloom is off by default. Use `?bloom` to restore it at night. [City glow](../../src/components/scene/glow.ts) keeps the original half-size extraction from the linear HDR scene. Only the energy above unit luminance contributes. Combining each Gaussian filter with a 2:1 reduction makes the three bands at quarter, eighth and sixteenth resolution. Each pass pairs adjacent texels in both axes using bilinear sampling. Combine the bands at quarter resolution for a single lookup by both the lens and the final shader.
 
-This takes five passes instead of eight. At 2110 × 1059, the active RGBA16F bloom targets total 6.71 MiB, down from 15.43 MiB, before allocation padding. The control is Three's separable filter with the original three bands (`?off=glowpyramid`). Use `?off=bloomlevels` for the full five-band version or `?off=bloom` for no glow.
+This takes five passes instead of eight. At 2110 × 1059, the active RGBA16F bloom targets total 6.71 MiB, down from 15.43 MiB, before allocation padding. The control is Three's separable filter with the original three bands (`?bloom&off=glowpyramid`). Use `?bloom&off=bloomlevels` for the full five-band version or `?off=bloom` for no glow.
 
 The coarser filters approximate the original halo. Compare an isolated lamp on and between grid positions, including peak brightness, total light and spread. [The GPU check](../../scripts/shots/glow.mjs) also checks uniform light, the threshold and zero strength on the same graph.
 

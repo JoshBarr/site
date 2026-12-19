@@ -227,6 +227,20 @@ class CloudHistoryNode extends Node {
   private size = new Vector2();
   private frame = 0;
   private asleep = false;
+  // Reuse both the settled colour and the display blur for one draw.
+  // Unlike resting under a clear sky, this keeps valid feedback and phase.
+  held = false;
+
+  canHold() {
+    return (
+      !this.held &&
+      !this.asleep &&
+      !this.reset.value &&
+      this.still.value >= 1 &&
+      this.camera.matrixWorld.equals(this.previousWorld) &&
+      this.camera.projectionMatrix.equals(this.previousProjection.value)
+    );
+  }
 
   /** Inspect the last reset and completed fresh resolves with ?cost. */
   lastReset: ResetReason = "first";
@@ -234,6 +248,7 @@ class CloudHistoryNode extends Node {
 
   /** Run before the march so both shaders see the same subpixel. */
   invalidate(reason: ResetReason) {
+    this.held = false;
     this.lastReset = reason;
     this.reset.value = 1;
     this.stationary.value = this.still.value = 0;
@@ -402,7 +417,7 @@ class CloudHistoryNode extends Node {
   }
 
   updateBefore({ renderer }: NodeFrame): undefined {
-    if (!renderer || this.resting) return;
+    if (!renderer || this.resting || this.held) return;
 
     const { width, height } = this.march.value.image;
 

@@ -9,10 +9,12 @@ import {
 } from "three/webgpu";
 import {
   Fn,
+  If,
   screenUV,
   screenSize,
   mix,
   pass,
+  passTexture,
   rtt,
   select,
   texture,
@@ -40,12 +42,13 @@ import { skyMarchedFor, skyRest } from "../clouds/clearSky";
 import { wetLens } from "../clouds/wetLens";
 import { isWebGPU } from "../renderer";
 import { overCloudsPass, overlayPass, overlaysFor } from "../overClouds";
+import { hazeColor } from "../haze";
 import { hazeShadow, shadedHaze } from "../hazeShadow";
 import { airGlow } from "../skyglow";
 import { lightsFor } from "../environment";
 import { createHazeVolume } from "../hazeVolume";
 import { stopDown } from "../sky/skyModel";
-import { LAST_DEPTH } from "../lastDepth";
+import { LAST_DEPTH, LAST_DEPTH_DRAWN, lastDepthFor } from "../lastDepth";
 import { exposeForCost } from "../cost";
 import { ownedTargets } from "../owned";
 
@@ -98,9 +101,19 @@ export function createFrameGraph({
   pipeline.outputColorTransform = false;
   const inAir = !switchedOff("airglow");
 
-  const scenePass = keep(pass(scene, camera));
-
   const webgpu = isWebGPU(renderer);
+
+  // Keep four samples at geometry edges, including depth for the lens.
+  // Match Three's single-sample fallback on WebGPU compatibility devices.
+  const samples =
+    switchedOff("msaa") ||
+    (webgpu &&
+      (!renderer.hasInitialized() ||
+        !renderer.hasFeature("core-features-and-limits")))
+      ? 0
+      : 4;
+
+  const scenePass = keep(pass(scene, camera, { samples }));
 
   // The pass's four samples of colour aren't kept once they're resolved
   // to the one the rest of the frame reads: three then asks for a
@@ -114,7 +127,27 @@ export function createFrameGraph({
     scenePass.renderTarget.storeMultisampledColorBuffer = false;
   }
 
-  const depth = scenePass.getTextureNode("depth");
+  // The ocean needs sample zero of the previous view during the main
+  // pass. Once it finishes, reuse that storage for the new view and read
+  // one float per pixel throughout the weather and lens passes.
+  const shared =
+    webgpu && samples > 0 && LAST_DEPTH_DRAWN && !switchedOff("shareddepth")
+      ? lastDepthFor(renderer)
+      : null;
+
+  const depth = shared
+    ? passTexture(scenePass, shared.map)
+    : scenePass.getTextureNode("depth");
+
+  if (shared) {
+    keep({ dispose: shared.want() });
+    const draw = scenePass.updateBefore.bind(scenePass);
+    scenePass.updateBefore = (frame) => {
+      draw(frame);
+      shared.keep(scenePass.renderTarget, camera);
+    };
+  }
+
   const output = scenePass.getTextureNode("output");
 
   const overlayDepth = scenePass.getTexture("depth");
@@ -130,6 +163,7 @@ export function createFrameGraph({
     renderer,
     camera,
     scenePass,
+    sharedDepth: !!shared,
     pipeline,
     inAir,
     rain,
@@ -180,7 +214,7 @@ export function createFrameGraph({
   if (!noiseReady || switchedOff("clouds")) {
     return {
       ...baseFrame,
-      tv: present(lay(depthOfField(renderer, color, depth, keep))),
+      tv: present(lay(depthOfField(renderer, color, depth, keep).image)),
       history: null,
       drops: null,
       volume: null,
@@ -219,7 +253,15 @@ export function createFrameGraph({
   // in front of their own hits. The fallback walks to opaque depth only.
   const volume =
     webgpu && !switchedOff("hazeshadow") && !switchedOff("froxels")
-      ? keep(createHazeVolume(eye, lightsFor(renderer)))
+      ? keep(
+          createHazeVolume(
+            renderer,
+            eye,
+            camera,
+            quality.resolutionScale >= 0.5 && !switchedOff("fineair"),
+            lightsFor(renderer)
+          )
+        )
       : null;
 
   const cloudNode = createCloudNode({
@@ -258,10 +300,24 @@ export function createFrameGraph({
 
   const air = volume?.sample(depth);
 
+  // The forward image already has analytic haze. The extra opacity
+  // takes it to the combined transmission with the same base air colour.
+  // Apply the integrated lighting correction once, after this blend.
+  const fogged = air
+    ? Fn(() => {
+        const result = color.rgb.toVar();
+        If(air.fog.greaterThan(0), () => {
+          result.assign(mix(result, hazeColor(air.direction), air.fog));
+        });
+
+        return result;
+      })()
+    : color.rgb;
+
   const shaded: typeof color.rgb = switchedOff("hazeshadow")
     ? color.rgb
     : shadedHaze(
-        color.rgb,
+        fogged,
         air && volume
           ? { ...air, rays: volume.rays }
           : walkedHaze({
@@ -290,7 +346,7 @@ export function createFrameGraph({
     const draw = drawn.updateBefore.bind(drawn);
 
     drawn.updateBefore = (frame) => {
-      if (skyMarched.value > 0) draw(frame);
+      if (skyMarched.value > 0 && !history?.held) draw(frame);
     };
   }
 
@@ -324,14 +380,20 @@ export function createFrameGraph({
     return vec4(withWeather(base, sky), 1);
   })();
 
-  const composite = depthOfField(renderer, picture, depth, keep);
+  const { image: composite, bokeh } = depthOfField(
+    renderer,
+    picture,
+    depth,
+    keep
+  );
 
-  // Water on the lens over everything (?off=wetlens for none). What it
-  // bends into view is blurred anyway, so that goes without the depth of
-  // field (and glow). It dries off after the rain's stopped.
+  // Drops refract a soft image. Reuse the filtered scene, including haze
+  // and glow, instead of compositing the weather again at every tap.
   const over = (under, layer) => under.mul(layer.a.oneMinus()).add(layer.rgb);
 
-  const behind = (uv) => withWeather(output.sample(uv).rgb, settled.sample(uv));
+  const behind = bokeh
+    ? (uv) => bokeh.sample(uv).rgb
+    : (uv) => withWeather(output.sample(uv).rgb, settled.sample(uv));
 
   const frame = { ...baseFrame, history, volume, sunMap };
 

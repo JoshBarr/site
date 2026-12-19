@@ -80,7 +80,8 @@ export function createFrameRunner(
   const layers = layersFor(renderer);
   const skyMarched = skyMarchedFor(renderer);
   const { cloudShadowMap } = lightsFor(renderer);
-  const { overcast } = bindingsFor(renderer);
+  const { overcast, windowLights } = bindingsFor(renderer);
+  const reuseWeather = !switchedOff("stillweather");
   const { meterSky } = skyForRenderer(renderer);
   const { rainAt } = rainFieldFor(renderer);
   const facing = new Vector3();
@@ -90,7 +91,12 @@ export function createFrameRunner(
   const occlusion = AO ? createStillView(camera, AO_HELD, 3) : null;
 
   const haze = {
-    view: createStillView(camera, HAZE_HELD, HAZE_TURN),
+    // The city's glow is smoothed over 700 m. Limit its motion to a
+    // quarter degree and four metres from the last fill over two frames.
+    view: createStillView(camera, HAZE_HELD, HAZE_TURN, {
+      movingFrames: 2,
+      degrees: 0.25,
+    }),
     filled: false,
     hasDepth: false,
   };
@@ -149,8 +155,6 @@ export function createFrameRunner(
 
     if (clear || jump === "seek") sunMap?.invalidate();
 
-    if (!clear) sunMap?.update(renderer, camera.position.x, camera.position.z);
-
     tv.update(delta);
     meterSky(camera.getWorldDirection(facing), delta);
 
@@ -174,17 +178,44 @@ export function createFrameRunner(
 
     if (change && change !== "scale") history?.invalidate(change);
 
-    // The haze's volume, for the camera as this frame draws it: three
-    // doesn't work its matrix out until the scene's drawn.
+    // Three normally updates this matrix when drawing the scene, after
+    // both the weather decision and the volume dispatch.
+    if (volume) camera.updateMatrixWorld();
+
+    // On a settled night view let the distant weather stand for one frame
+    // during the scheduled haze and AO turns. The rain streaks, lens,
+    // traffic and water still render every frame. Never hold on a moving
+    // camera or while nearby vehicles are lighting the rain.
+    if (history) {
+      history.held = !!(
+        reuseWeather &&
+        volume &&
+        !clear &&
+        !change &&
+        windowLights.value > 0 &&
+        !volume.dynamic &&
+        schedule.turn(2, 1) &&
+        history.canHold()
+      );
+    }
+
+    if (!clear && !history?.held)
+      sunMap?.update(renderer, camera.position.x, camera.position.z);
+
     if (volume) {
-      camera.updateMatrixWorld();
+      if (change) volume.invalidate();
 
       const { width, height } = scenePass.renderTarget;
       const useDepth = haze.hasDepth && !change && view.sameProjection();
 
-      // Kept while the camera's still: it's the view's, and all that moves
-      // in it is the clouds' shadow.
-      if (!useDepth || !haze.filled || !haze.view.stands(width, height)) {
+      // Keep static views between turns. Nearby traffic moves even
+      // when the camera stands still.
+      if (
+        !useDepth ||
+        !haze.filled ||
+        volume.dynamic ||
+        !haze.view.stands(width, height, volume.ambientOnly ? 4 : 0)
+      ) {
         haze.filled = volume.update(
           renderer,
           scenePass.getTexture("depth"),
@@ -218,7 +249,8 @@ export function createFrameRunner(
     view.accept(backing.x, backing.y, scale);
 
     // For what reads the frame's depth in the next one (the sea).
-    keepLastDepth(renderer, scenePass.renderTarget, camera);
+    if (!graph.sharedDepth)
+      keepLastDepth(renderer, scenePass.renderTarget, camera);
 
     // And what the buildings' sky is shut off by, from it, while the frames
     // have time for it.

@@ -261,6 +261,19 @@ describe("the scene", { timeout: 30_000 }, () => {
     expect(drawn("lighthouse light").filter(shown)).toHaveLength(3);
   });
 
+  it("keeps city lights while both directional shadow fits are idle on a moonless night", async () => {
+    const { drawn, state, until } = await settled(
+      new Date("2026-11-10T10:30:00Z")
+    );
+
+    await until(() => drawn("window lights").some(shown));
+
+    expect(sun(drawn).intensity).toBe(0);
+    const { jobs } = scheduleFor(state().camera).inspect();
+    expect(jobs.near.counts).toEqual({});
+    expect(jobs.mid.counts).toEqual({});
+  });
+
   it("flies with only its strobes by day, all its lights at night", async () => {
     const day = await renderScene(NOON, [cruising()]);
     await day.until(() => lit(day.drawn, "aircraft lights") > 0);

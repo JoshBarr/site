@@ -1,4 +1,8 @@
 // PORT=3000 node scripts/perf/pacing.mjs [road-ngauranga-rush]
+// WIDTH=1728 HEIGHT=982 DPR=2 GOVERNOR=1 PORT=3000 node scripts/perf/pacing.mjs wet-night-overview
+// Add MOVE=1 LIVE=1 to orbit with the clock and rain running.
+// WARM=48000 gives water time to accumulate before the trace.
+// LAPS=3 repeats the same 8.5-second orbit without stopping.
 // Compare Chrome's incoming frame clock, the scene CPU work through its
 // last WebGPU submit and compositor display events on the same timeline.
 // Use a fresh Chrome window so other tabs don't contribute display events.
@@ -13,7 +17,17 @@ const query = VIEWS.find(({ name }) => name === view)?.query;
 
 if (!query) throw new Error(`Unknown shot ${view}`);
 
-const frames = 360;
+const orbit = process.env.MOVE === "1";
+const laps = Number(process.env.LAPS ?? 1);
+
+if (!Number.isSafeInteger(laps) || laps < 1) {
+  throw new Error("LAPS must be a positive integer");
+}
+
+const frames = orbit ? 510 : 360;
+const inputs = new URLSearchParams(query);
+
+if (process.env.LIVE === "1") inputs.delete("freeze");
 
 function distribution(values) {
   if (!values.length) throw new Error("No samples recorded");
@@ -44,7 +58,11 @@ const browser = await chromium.launch({
 
 try {
   const page = await browser.newPage({
-    viewport: { width: 1440, height: 900 },
+    viewport: {
+      width: Number(process.env.WIDTH ?? 1440),
+      height: Number(process.env.HEIGHT ?? 900),
+    },
+    deviceScaleFactor: Number(process.env.DPR ?? 1),
   });
 
   // Reuse the shots' recorded inputs when present.
@@ -65,7 +83,10 @@ try {
     return route.fulfill({ status, contentType: type, body });
   });
   const port = process.env.PORT ?? "3100";
-  await page.goto(`http://localhost:${port}/scene?cost&longframes&${query}`);
+  const governor = process.env.GOVERNOR === "1" ? "&governor" : "";
+  await page.goto(
+    `http://localhost:${port}/scene?cost&longframes&${inputs}${governor}`
+  );
   await page.waitForFunction(
     () =>
       window.__cost?.renderer &&
@@ -74,7 +95,10 @@ try {
     null,
     { timeout: 60000 }
   );
-  await page.waitForTimeout(4000);
+  await page.waitForTimeout(Number(process.env.WARM ?? 4000));
+  const drops = await page.evaluate(() => window.__cost.lens?.water.count);
+
+  if (drops !== undefined) console.log("Initial drops on the lens", drops);
 
   const session = await browser.newBrowserCDPSession();
 
@@ -111,40 +135,61 @@ try {
       "benchmark,cc,disabled-by-default-devtools.timeline.frame,disabled-by-default-display.framedisplayed",
   });
 
-  const { ticks, cpu } = await page.evaluate(async (frames) => {
-    const log = window.__longFrames;
-    const queue = window.__cost.renderer.backend.device.queue;
+  const { ticks, cpu, sizes } = await page.evaluate(
+    async ({ frames, orbit, laps }) => {
+      const log = window.__longFrames;
+      const queue = window.__cost.renderer.backend.device.queue;
 
-    const { frame } = log,
-      { submit } = queue;
+      const { frame } = log,
+        { submit } = queue;
 
-    let start, end;
-    log.frame = (...args) => {
-      start = performance.now();
-      end = undefined;
-      frame(...args);
-    };
+      let start, end;
+      log.frame = (...args) => {
+        start = performance.now();
+        end = undefined;
+        frame(...args);
+      };
 
-    queue.submit = function (commands) {
-      submit.call(this, commands);
-      end = performance.now();
-    };
+      queue.submit = function (commands) {
+        submit.call(this, commands);
+        end = performance.now();
+      };
 
-    const ticks = [],
-      cpu = [];
+      const ticks = [],
+        cpu = [];
 
-    await new Promise((resolve) =>
-      requestAnimationFrame(function tick(now) {
-        if (end !== undefined && start !== undefined) cpu.push(end - start);
-        ticks.push(now);
+      const sizes = {};
+      let previous = 0;
 
-        if (ticks.length > frames) resolve();
-        else requestAnimationFrame(tick);
-      })
-    );
+      await new Promise((resolve) =>
+        requestAnimationFrame(function tick(now) {
+          if (end !== undefined && start !== undefined) cpu.push(end - start);
+          ticks.push(now);
+          const { renderer, scenePass } = window.__cost;
+          const { width, height } = renderer.domElement;
+          const target = scenePass.renderTarget;
+          const size = `${width}×${height}, scene ${target.width}×${target.height}, ${target.samples}× MSAA`;
+          sizes[size] = (sizes[size] ?? 0) + 1;
 
-    return { ticks, cpu };
-  }, frames);
+          const progress = (now - ticks[0]) / 8500;
+
+          if (orbit) {
+            const angle =
+              (Math.sin(2 * Math.PI * Math.min(laps, progress)) * Math.PI) / 24;
+
+            window.__cost.controls.rotate(angle - previous, 0, false);
+            previous = angle;
+          }
+
+          if (orbit ? progress >= laps : ticks.length > frames) resolve();
+          else requestAnimationFrame(tick);
+        })
+      );
+
+      return { ticks, cpu, sizes };
+    },
+    { frames, orbit, laps }
+  );
 
   await session.send("Tracing.end");
   await complete;
@@ -165,6 +210,11 @@ try {
   }, frames);
 
   console.log(view, "in milliseconds");
+  console.log("Frames by size", sizes);
+  console.log(
+    "Scene FPS",
+    ((1000 * (ticks.length - 1)) / (ticks.at(-1) - ticks[0])).toFixed(2)
+  );
   console.table({
     "Blank tab rAF": distribution(gaps(control)),
     "Chrome BeginFrame": distribution(gaps(begin)),

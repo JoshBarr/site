@@ -4,7 +4,9 @@ import ReactThreeTestRenderer from "@react-three/test-renderer";
 import {
   Mesh,
   MeshBasicMaterial,
+  NodeFrame,
   OrthographicCamera,
+  PassNode,
   PerspectiveCamera,
   RenderPipeline,
   Scene,
@@ -12,6 +14,10 @@ import {
   WebGPURenderer,
 } from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  HEAD,
+  localLightsFor,
+} from "../../src/components/scene/air/localLights";
 import * as ao from "../../src/components/scene/ao";
 import { setSceneTime } from "../../src/components/scene/clock";
 import {
@@ -34,6 +40,7 @@ import {
   markCameraCut,
 } from "../../src/components/scene/frame/viewHistory";
 import * as governor from "../../src/components/scene/governor";
+import { bindingsFor } from "../../src/components/scene/lighting/bindings";
 import * as depth from "../../src/components/scene/lastDepth";
 import { overlaysFor } from "../../src/components/scene/overClouds";
 import { precompile } from "../../src/components/scene/pipelines";
@@ -245,6 +252,100 @@ it("holds settled building AO, retaining depth and yielding one moving frame to 
   }
 });
 
+it("reuses settled night weather on alternating turns but refreshes on cuts and nearby traffic", () => {
+  const graph = createFrameGraph({ ...view(), noiseReady: true });
+  const { camera, renderer, volume, history, sunMap } = graph;
+
+  if (!volume || !history || !sunMap) throw new Error("missing weather graph");
+
+  const schedule = scheduleFor(camera);
+  const release = schedule.drive();
+  const run = createFrameRunner(graph);
+  const weather = { hidden: false, precipitation: 3, drift() {} };
+  const local = localLightsFor(renderer);
+  const night = bindingsFor(renderer).windowLights;
+  const budget = { frame: () => 1, extras: () => true };
+  const update = vi.spyOn(sunMap, "update").mockImplementation(() => {});
+  vi.spyOn(history, "canHold").mockReturnValue(true);
+  vi.spyOn(volume, "update").mockReturnValue(true);
+
+  const frame = () => {
+    schedule.begin();
+    run(weather, budget, delta, false);
+    expect(skyMarchedFor(renderer).value).toBe(1);
+
+    return history.held;
+  };
+
+  try {
+    night.value = 1;
+    expect([frame(), frame(), frame(), frame()]).toEqual([
+      false,
+      false,
+      true,
+      false,
+    ]);
+    expect(update).toHaveBeenCalledTimes(3);
+    markCameraCut(camera);
+    expect(frame()).toBe(false);
+    frame();
+    local.grid.begin(camera.position, true);
+    local.grid.add(HEAD, 0, 0, 0, 0, 1, 0, 1);
+    local.publish();
+    expect(frame()).toBe(false);
+    local.grid.begin(camera.position, true);
+    local.publish();
+    frame();
+    local.publish();
+    night.value = 0;
+    expect(frame()).toBe(false);
+    expect(update).toHaveBeenCalledTimes(8);
+  } finally {
+    release();
+    graph.dispose();
+  }
+});
+
+it("updates the air for moving headlights and clears the last beam on a still view", () => {
+  const graph = createFrameGraph({ ...view(), noiseReady: true });
+  const { camera, volume, renderer } = graph;
+
+  if (!volume) throw new Error("missing haze pass");
+
+  const run = createFrameRunner(graph);
+  const weather = { hidden: false, precipitation: 0, drift() {} };
+  const local = localLightsFor(renderer);
+  const update = vi.spyOn(volume, "update").mockReturnValue(true);
+  const budget = { frame: () => 1, extras: () => true };
+
+  try {
+    for (let frame = 0; frame < 10; frame++) {
+      local.grid.begin(camera.position, true);
+
+      if (frame < 9)
+        local.grid.add(
+          HEAD,
+          camera.position.x,
+          camera.position.y,
+          camera.position.z,
+          0,
+          1,
+          0,
+          1
+        );
+      local.publish();
+      expect(volume.dynamic).toBe(true);
+      run(weather, budget, delta, false);
+    }
+
+    expect(update).toHaveBeenCalledTimes(10);
+    local.publish();
+    expect(volume.dynamic).toBe(false);
+  } finally {
+    graph.dispose();
+  }
+});
+
 it("rejects incompatible history before drawing while scene scale alone preserves the cloud grid", () => {
   const graph = createFrameGraph({ ...view(), noiseReady: true });
   const { camera, history, volume, scenePass, pipeline, renderer } = graph;
@@ -258,6 +359,7 @@ it("rejects incompatible history before drawing while scene scale alone preserve
     out.copy(size)
   );
   const invalidate = vi.spyOn(history, "invalidate");
+  const clearAir = vi.spyOn(volume, "invalidate");
   const haze = vi.spyOn(volume, "update").mockReturnValue(true);
   const budget = { frame: vi.fn(() => 1), extras: () => true };
   const render = () => run(weather, budget, delta, false);
@@ -265,6 +367,7 @@ it("rejects incompatible history before drawing while scene scale alone preserve
   try {
     render();
     invalidate.mockClear();
+    clearAir.mockClear();
     scenePass.renderTarget.setSize(800, 400);
     camera.translateX(7);
     render();
@@ -297,6 +400,7 @@ it("rejects incompatible history before drawing while scene scale alone preserve
     expect(invalidate).toHaveBeenLastCalledWith("resize");
     render();
     expect(invalidate).toHaveBeenCalledTimes(3);
+    expect(clearAir).toHaveBeenCalledTimes(4);
   } finally {
     setSceneTime(null);
     graph.dispose();
@@ -512,7 +616,8 @@ it("keeps one governor through noise arrival, showers, twilight and the map", as
     expect(day).not.toBe(initial);
     await root.update(frame(true, 0.1, 0));
     const dusk = getSceneDepth(renderer);
-    expect(dusk).not.toBe(day);
+    // No night-only bloom graph by default.
+    expect(dusk).toBe(day);
     await root.update(frame(true, 0.2, 1));
     const shower = getSceneDepth(renderer);
     expect(shower).not.toBe(dusk);
@@ -529,5 +634,125 @@ it("keeps one governor through noise arrival, showers, twilight and the map", as
   }
 
   expect(getSceneDepth(renderer)).toBeNull();
-  expect(retired).toHaveBeenCalledTimes(remounts + 5);
+  expect(retired).toHaveBeenCalledTimes(remounts + 4);
+});
+
+it.each([true, false])(
+  "keeps geometry MSAA independent of canvas AA on core WebGPU (%s)",
+  (core) => {
+    const options = view();
+    vi.spyOn(options.renderer, "hasInitialized").mockReturnValue(true);
+    vi.mocked(options.renderer.hasFeature).mockImplementation(
+      (feature) => core && feature === "core-features-and-limits"
+    );
+    const graph = createFrameGraph(options);
+
+    try {
+      expect(graph.scenePass.options.samples).toBe(core ? 4 : 0);
+    } finally {
+      graph.dispose();
+    }
+  }
+);
+
+it("resolves depth once between the MSAA scene and its postprocessing", async () => {
+  const options = view();
+  const { renderer, camera } = options;
+  vi.spyOn(renderer, "hasInitialized").mockReturnValue(true);
+  vi.mocked(renderer.hasFeature).mockReturnValue(true);
+  vi.spyOn(depth, "LAST_DEPTH_DRAWN", "get").mockReturnValue(true);
+
+  const draw = vi
+    .spyOn(PassNode.prototype, "updateBefore")
+    .mockImplementation(() => {});
+
+  vi.spyOn(renderer, "copyTextureToTexture").mockImplementation(() => {});
+  const shared = depth.lastDepthFor(renderer);
+  const resolve = vi.spyOn(shared, "keep");
+
+  const graph = createFrameGraph(options);
+  const { pipeline, scenePass } = graph;
+  const post = vi.fn();
+  vi.spyOn(pipeline, "render").mockImplementation(() => {
+    scenePass.updateBefore(new NodeFrame());
+    post();
+  });
+
+  try {
+    createFrameRunner(graph)(
+      { hidden: false, precipitation: 0, drift() {} },
+      { frame: () => 1, extras: () => false },
+      delta,
+      false
+    );
+    expect(draw).toHaveBeenCalledBefore(resolve);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(
+      scenePass.renderTarget,
+      camera
+    );
+    expect(resolve).toHaveBeenCalledBefore(post);
+    expect(shared.valid.value).toBe(1);
+
+    // A suppressed draw cannot produce depth. A real scene render while
+    // the async shader sweep is pending still needs current depth.
+    shared.prepare(camera, true);
+
+    const compiling = precompile(
+      renderer,
+      { async compileAsync() {} },
+      new Scene().add(new Mesh()),
+      new WeakMap()
+    );
+
+    Object.assign(renderer, { _precompilationState: {} });
+    scenePass.updateBefore(new NodeFrame());
+    expect(shared.valid.value).toBe(0);
+    Object.assign(renderer, { _precompilationState: null });
+    scenePass.updateBefore(new NodeFrame());
+    expect(shared.valid.value).toBe(1);
+    await compiling;
+  } finally {
+    graph.dispose();
+  }
+
+  expect(shared.valid.value).toBe(0);
+});
+
+it("only reuses broad haze across small steps and refreshes on a cut", () => {
+  const graph = createFrameGraph({ ...view(), noiseReady: true });
+  const { camera, volume } = graph;
+
+  if (!volume) throw new Error("missing haze pass");
+
+  const ambient = vi.spyOn(volume, "ambientOnly", "get").mockReturnValue(true);
+  const update = vi.spyOn(volume, "update").mockReturnValue(true);
+  const run = createFrameRunner(graph);
+
+  const frame = () =>
+    run(
+      { hidden: false, precipitation: 0, drift() {} },
+      { frame: () => 1, extras: () => true },
+      delta,
+      false
+    );
+
+  try {
+    frame();
+    frame();
+    update.mockClear();
+    camera.translateX(1);
+    frame();
+    expect(update).not.toHaveBeenCalled();
+    markCameraCut(camera);
+    frame();
+    expect(update).toHaveBeenCalledOnce();
+    frame();
+    update.mockClear();
+    ambient.mockReturnValue(false);
+    camera.translateX(1);
+    frame();
+    expect(update).toHaveBeenCalledOnce();
+  } finally {
+    graph.dispose();
+  }
 });

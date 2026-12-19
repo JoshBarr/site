@@ -79,6 +79,18 @@ describe("lens water", () => {
     expect(volume(radii)).toBeCloseTo(before, 7);
   });
 
+  it("catches a bead reached only after two runners merge in the same step", () => {
+    const glass = water();
+    // The bead ends at x = 0.510, just short of the right runner's
+    // original left edge. Absorbing the left runner brings it within reach.
+    glass.put(0.507, 0.517, 0.003);
+    glass.put(0.531, 0.5, 0.02);
+    glass.put(0.5, 0.5, 0.018);
+    glass.step(UPRIGHT, 1 / 60);
+
+    expect(glass.count).toBe(1);
+  });
+
   it("clings held drops side by side together in a clump", () => {
     const glass = water();
     glass.put(0.5, 0.5, 0.005);

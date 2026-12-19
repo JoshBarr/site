@@ -16,6 +16,8 @@ const COST =
  * each by its own methods (updateBefore, update), as three has them.
  */
 interface CostParts {
+  pauseClock?: (held: boolean) => void;
+  lens?: object;
   renderer?: object;
   scene?: object;
   camera?: object;

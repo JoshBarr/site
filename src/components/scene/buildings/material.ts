@@ -1,3 +1,4 @@
+import { spill } from "../air/localLights";
 import {
   FrontSide,
   MeshStandardNodeMaterial,
@@ -925,7 +926,7 @@ function createBuildingMaterial(
       );
     });
 
-    return emitted;
+    return distant ? emitted : emitted.add(spill());
   })();
 
   // The sky's light less what the buildings and the ground around a point

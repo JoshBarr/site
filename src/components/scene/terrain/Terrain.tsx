@@ -1,3 +1,4 @@
+import { spill } from "../air/localLights";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -508,7 +509,7 @@ function createMaterial(
   // carries this position, so cover and quake markers can share it.
   const world = positionWorld.xz;
 
-  material.emissiveNode = quakeGlow(world);
+  material.emissiveNode = quakeGlow(world).add(spill());
 
   // The footprints painted on the ground stand in for the buildings the
   // coarser levels leave out: from afar the houses are only this paint, and
