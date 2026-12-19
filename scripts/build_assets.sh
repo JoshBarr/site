@@ -66,6 +66,8 @@
 #              cached in .cache/buildings/ortho), read under the roofs the
 #              buildings step would draw (dumped by it with ROOF_DUMP), so
 #              run it after everything buildings reads, before buildings
+#   character  .cache/buildings/character.json: WCC character survey matched
+#              against the same roof dump. Run before buildings.
 #   buildings  public/buildings (WCC I3S, and the footprints past it; less
 #              what's on the cable car's track, the highways' own
 #              structures, the sign gantries and the power towers (from
@@ -120,7 +122,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic streets lamps parking wellington shelters trees impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
+ALL=(terrain traffic streets lamps parking wellington shelters trees impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones character buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -154,7 +156,7 @@ run() {
   echo "=== $step done in $((SECONDS - start))s"
 }
 
-if wants wellington || wants shelters || wants parking || wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants power || wants sheep; then
+if wants wellington || wants shelters || wants parking || wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants character || wants power || wants sheep; then
   python_env
 fi
 
@@ -191,7 +193,10 @@ wants wind-stations && run wind-stations "$PY" -I scripts/wind/build_stations.py
 wants wind && run wind "$PY" -I scripts/wind/build_wind.py
 wants roofs && run roofs node scripts/buildings/fit_roofs.mjs
 wants cablecar && run cablecar node scripts/trains/build_cablecar.mjs
-wants rooftones && run rooftones env ROOF_DUMP=.cache/buildings/roofs_dump.bin node scripts/buildings/build_tiles.mjs
+if wants rooftones || wants character; then
+  run roof-dump env ROOF_DUMP=.cache/buildings/roofs_dump.bin node scripts/buildings/build_tiles.mjs
+fi
+wants character && run character "$PY" -I scripts/buildings/build_character.py
 wants rooftones && run rooftones "$PY" -I scripts/buildings/build_roof_tones.py
 wants buildings && run buildings node scripts/buildings/build_tiles.mjs
 wants streets && run streets node scripts/traffic/build_streets.mjs

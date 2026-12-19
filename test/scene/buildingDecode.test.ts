@@ -1,8 +1,24 @@
 import { readFile } from "node:fs/promises";
+import {
+  STYLE,
+  FORM,
+  houseCode,
+  INFERRED,
+  surveyCode,
+} from "../../src/components/scene/buildings/character";
+import {
+  CLADDING,
+  LATER_ROWS,
+  TOWER_ROWS,
+  facade,
+  SEED_RANDOM,
+  STOREY,
+} from "../../src/components/scene/buildings/seed";
 import { MeshoptEncoder } from "meshoptimizer";
 import { http, HttpResponse } from "msw/http";
 import { describe, expect, it } from "vitest";
 import {
+  ABOVE_GROUND,
   answer,
   decodeTile,
   EXTRA_SIZE,
@@ -45,7 +61,141 @@ async function bytes(path: string) {
   return new Uint8Array(await readFile(path)).buffer;
 }
 
+describe("survey and estimated façades", () => {
+  it("groups surveyed styles separately from the material guess", () => {
+    const villa = surveyCode("Victorian Georgian/Regency Villa", 1);
+    const bay = surveyCode("Edwardian Bay Villa", 2);
+    const bungalow = surveyCode("Inter-war Californian Bungalow", 1);
+    expect((facade(42, 8, villa) >> 11) & 3).toBe(STYLE.villa);
+    expect((facade(42, 8, bay) >> 11) & 3).toBe(STYLE.bay);
+    expect((facade(42, 8, bungalow) >> 11) & 3).toBe(STYLE.bungalow);
+    expect(facade(42, 8, villa) >> 13).toBe(7);
+    expect(facade(42, 5, villa) >> 13).toBe(0);
+    expect(facade(42, 8, 0) >> 13).toBe(0);
+    expect(facade(42, 8, villa) & 255).toBe(1);
+    expect(facade(42, 8, bay) & 255).toBe(2);
+    expect(facade(42, 4, bay) & 255).toBe(1);
+    expect(surveyCode("Unrecognised", 2)).toBe(0);
+    expect((facade(42, 8, villa) >> 8) & 7).toBe(CLADDING.boards | 4);
+  });
+
+  it("separates the five residential silhouettes, without overriding surveyed brick", () => {
+    const early = houseCode(156, 10, 5.5, 32, 2, 32, 0.12);
+    expect(early & 7).toBe(STYLE.bay);
+
+    const examples = [
+      [FORM.state, houseCode(106, 9, 5, 23, 2, 10, 0.4), 1],
+      [FORM.split, houseCode(234, 13, 7, 15, 1.5, 20, 0.5), 2],
+      [FORM.stucco, houseCode(168, 11, 6.3, 4, 0.7, 19, 0.22), 2],
+      [FORM.terrace, houseCode(85, 5, 9.6, 18, 1, 14, 0.1), 3],
+    ];
+
+    for (const [family, code, floors] of examples) {
+      expect(code & INFERRED).toBe(INFERRED);
+      const word = facade(1, 10, code);
+      expect(word & 255).toBe(LATER_ROWS + floors);
+      expect(((word >> 11) & 3) + 4).toBe(family);
+    }
+
+    expect((facade(1, 7, examples[2][1]) >> 8) & 3).toBe(CLADDING.plaster);
+    expect(
+      (facade(1, 7, surveyCode("Inter-war Neo-Georgian", 1)) >> 8) & 3
+    ).toBe(CLADDING.brick);
+    expect(houseCode(590, 17, 6, 12, 2, 12, 0.6)).toBe(0);
+    expect(houseCode(80, 6, 2.5, 16, 0.5, 3, 0.2)).toBe(0);
+  });
+
+  it("favours boards on small houses independently of the aerial grey", () => {
+    let boards = 0;
+
+    for (let seed = 0; seed < SEED_RANDOM; seed++) {
+      const house = facade(seed, 7, 0);
+      expect(facade(seed + 7 * SEED_RANDOM, 7, 0)).toBe(house);
+
+      if (((house >> 8) & 3) === CLADDING.boards) boards++;
+      expect((facade(seed, 25, 0) >> 8) & 3).not.toBe(CLADDING.boards);
+    }
+
+    expect(boards / SEED_RANDOM).toBeGreaterThan(0.75);
+    expect(boards / SEED_RANDOM).toBeLessThan(0.85);
+    expect((facade(32768, 6, 0) >> 8) & 3).toBe(CLADDING.panels);
+  });
+});
+
 describe("a building tile decoded", () => {
+  it("keeps the full storey count on simplified houses, even when dark", async () => {
+    await MeshoptEncoder.ready;
+
+    // Same house in two LODs. Seed 1 is dark, so the original height
+    // must be read before discarding its light. A sprite-only neighbour
+    // with the same ground and seed must not add any storeys.
+    const lights = new Uint16Array(16);
+    lights.set([10, 20, 30, 4, 1, 50, 8, 1]);
+    lights.set([40, 80, 30, 6, 1, 60, 12, 0], 8);
+
+    const index = new Uint16Array([0, 1, 2]);
+    const range = { min: 0, range: 65535 };
+
+    for (const [roof, survey] of [
+      [6, 0],
+      [8, 0],
+      [6, surveyCode("Edwardian Bay Villa", 1)],
+      [8, surveyCode("Edwardian Bay Villa", 1)],
+    ]) {
+      lights[7] = 1 | (survey << 1);
+      const vertices = new Uint16Array(18);
+      vertices.set([0, 0, 0, 0, 30, 1]);
+      vertices.set([1, 0, 0, 0, 30, 1], 6);
+      vertices.set([1, 0, roof, 0, 30, 1], 12);
+
+      const streams = [
+        MeshoptEncoder.encodeVertexBuffer(
+          new Uint8Array(vertices.buffer),
+          3,
+          12
+        ),
+        MeshoptEncoder.encodeIndexBuffer(new Uint8Array(index.buffer), 3, 2),
+        MeshoptEncoder.encodeVertexBuffer(new Uint8Array(lights.buffer), 2, 16),
+      ];
+
+      const padded = streams.map((s) => Math.ceil(s.length / 4) * 4);
+      const file = new ArrayBuffer(32 + padded[0] + padded[1] + padded[2]);
+      new Uint32Array(file, 0, 8).set([
+        0x33444c42,
+        3,
+        3,
+        2,
+        streams[0].length,
+        streams[1].length,
+        2,
+        streams[2].length,
+      ]);
+      let offset = 32;
+
+      for (const [i, stream] of streams.entries()) {
+        new Uint8Array(file, offset).set(stream);
+        offset += padded[i];
+      }
+
+      const decoded = await decodeTile(file, {
+        minX: 0,
+        minZ: 0,
+        maxX: 10,
+        maxZ: 10,
+        encoding: { ground: range, rel: range },
+      });
+
+      expect(decoded.buildingCount).toBe(1);
+      expect(decoded.lights).toBeNull();
+      const { extra } = decoded.data!;
+
+      for (let i = 3; i < extra.length; i += EXTRA_SIZE) {
+        expect(extra[i]).toBe(facade(1, 8, survey));
+        expect(extra[i] & 255).toBe(survey ? 1 : 2);
+      }
+    }
+  });
+
   it("drops dark light sprites but keeps lamps and the packed roof tone", async () => {
     await MeshoptEncoder.ready;
 
@@ -57,7 +207,19 @@ describe("a building tile decoded", () => {
     records.set([10, 20, 30, 40, 1024 + 1, 50, 60, 1]);
     records.set([11, 21, 31, 41, lamp, 51, 61, 0], 8);
     records.set([12, 22, 32, 42, 2, 0, 62, 1], 16);
-    records.set([13, 23, 33, 43, lit, 53, 63, 1], 24);
+    records.set(
+      [
+        13,
+        23,
+        33,
+        43,
+        lit,
+        53,
+        63,
+        1 | (surveyCode("Edwardian Bay Villa", 2) << 1),
+      ],
+      24
+    );
 
     const stream = MeshoptEncoder.encodeVertexBuffer(
       new Uint8Array(records.buffer),
@@ -109,13 +271,39 @@ describe("a building tile decoded", () => {
     expect(index).toHaveLength(triangles * 3);
     expect(extra).toHaveLength(vertices * EXTRA_SIZE);
     expect(Math.max(...index.subarray(0, 3000))).toBeLessThan(vertices);
+    let belowRoof = 0;
 
     for (let v = 0; v < vertices; v++) {
+      const height =
+        ABOVE_GROUND.min +
+        (extra[v * EXTRA_SIZE + 2] * ABOVE_GROUND.range) / 65535;
+
+      const rows = extra[v * EXTRA_SIZE + 3] & 255;
+
+      // Mapped windows and doors use the height word for UV and id.
+      if (rows >= TOWER_ROWS && rows < TOWER_ROWS + 4) {
+        expect(extra[v * EXTRA_SIZE]).toBeLessThan(2048);
+        expect(extra[v * EXTRA_SIZE + 2]).toBeLessThan(2048);
+        expect(extra[v * EXTRA_SIZE + 1]).toBeLessThan(1024);
+      } else if (rows >= LATER_ROWS && rows < LATER_ROWS + 16) {
+        expect(rows - LATER_ROWS).toBeGreaterThan(0);
+        expect(rows - LATER_ROWS).toBeLessThanOrEqual(3);
+      } else if (rows < 254) {
+        expect(rows).toBeLessThanOrEqual(
+          Math.ceil(frame.encoding.rel.range / STOREY)
+        );
+
+        if (height < rows * STOREY) belowRoof++;
+      }
+
       expect(position[v * 3]).toBeGreaterThanOrEqual(frame.minX - 0.01);
       expect(position[v * 3]).toBeLessThanOrEqual(frame.maxX + 0.01);
       expect(position[v * 3 + 2]).toBeGreaterThanOrEqual(frame.minZ - 0.01);
       expect(position[v * 3 + 2]).toBeLessThanOrEqual(frame.maxZ + 0.01);
     }
+
+    expect(belowRoof).toBeGreaterThan(0);
+    expect(belowRoof).toBeLessThan(vertices);
   });
 
   it("is the worker's answer, its arrays handed over", async () => {

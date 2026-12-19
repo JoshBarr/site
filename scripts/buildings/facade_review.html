@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wellington · Façade classifier</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #161919;
+      color: #f1f1eb;
+      margin: 0 auto;
+      max-width: 1210px;
+      padding: 32px 4vw;
+      font: 15px/1.45 system-ui;
+    }
+    h1 {
+      font-size: clamp(28px, 4vw, 46px);
+      letter-spacing: -0.05em;
+      line-height: 1.1;
+      margin: 6px 0 12px;
+    }
+    p,
+    small,
+    footer {
+      color: #b9c3be;
+    }
+    p {
+      max-width: 80ch;
+      margin: 8px 0 16px;
+    }
+    header,
+    nav,
+    #models {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    button,
+    select {
+      font: inherit;
+      background: #2b3030;
+      color: inherit;
+      border: 1px solid #444c4c;
+      border-radius: 6px;
+      cursor: pointer;
+      padding: 7px 10px;
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    button:hover,
+    select:hover {
+      border-color: #eff2ea;
+    }
+    #models button {
+      flex: 1;
+      min-width: 130px;
+      text-align: left;
+      padding: 12px 16px;
+    }
+    button[aria-pressed="true"] {
+      border-color: #b9e7d2;
+      background: #233930;
+    }
+    strong {
+      font-size: 25px;
+      display: block;
+      letter-spacing: -0.03em;
+    }
+    nav {
+      margin: 24px 0 12px;
+    }
+    nav span {
+      margin-left: auto;
+    }
+    article {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 285px;
+      align-items: center;
+      border-top: 1px solid #404544;
+      padding: 14px 0;
+      gap: 22px;
+    }
+    .crop {
+      aspect-ratio: 640/96;
+      overflow: hidden;
+      background: #202424;
+    }
+    img {
+      width: 100%;
+      display: block;
+      image-rendering: auto;
+    }
+    b {
+      font-weight: 550;
+    }
+    small {
+      display: block;
+      margin: 3px 0 0;
+    }
+    .ok {
+      color: #a7e6c2;
+    }
+    .miss {
+      color: #ffb798;
+    }
+    footer {
+      font-size: 13px;
+      margin-top: 20px;
+    }
+    a {
+      color: inherit;
+    }
+    output {
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 780px) {
+      article {
+        grid-template-columns: 1fr;
+        gap: 6px;
+      }
+      nav span {
+        margin-left: 0;
+      }
+      body {
+        padding: 20px;
+      }
+    }
+  </style>
+  <header><small>WELLINGTON &nbsp; / &nbsp; 2022 BUILDINGS</small></header>
+  <h1>What can we tell from the walls?</h1>
+  <p id="summary"></p>
+  <div id="models"></div>
+  <p>
+    <small
+      >Overall accuracy on the same labelled houses. Each test holds out an
+      entire survey area. Roof models use all available survey matches. The
+      combined model averages the two scores.</small
+    >
+  </p>
+  <nav>
+    <select aria-label="Suburb" id="area">
+      <option value="">All suburbs</option>
+    </select>
+    <select aria-label="Result" id="status">
+      <option value="labelled">Survey matches</option>
+      <option value="miss">Mistakes</option>
+      <option value="ok">Correct</option>
+      <option value="unknown">No test label</option>
+      <option value="all">All houses</option>
+    </select>
+    <select aria-label="Predicted class" id="category">
+      <option value="">All predictions</option>
+    </select>
+    <span
+      ><button id="prev" aria-label="Previous page">←</button> <output></output>
+      <button id="next" aria-label="Next page">→</button></span
+    >
+  </nav>
+  <main></main>
+  <footer>
+    Scores are model estimates. “Post 1930” groups later properties without a
+    recorded style. The villa family includes cottages. Four projected views per
+    house, ordered from the largest wall triangle. Select a strip for the full
+    sheet.<br />
+    Source ·
+    <a
+      href="https://www.arcgis.com/home/item.html?id=87b901fd13d3411b83ccd6ed9eb33d0e"
+      >WCC / AAM 2022 3D buildings</a
+    >
+    · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> ·
+    <a
+      href="https://www.arcgis.com/home/item.html?id=4b283432016649bba328210a87e19a58"
+      >WCC / Boffa Miskell character survey</a
+    >
+  </footer>
+  <script>
+    const { metrics, rows } = FACADE_RESULTS;
+    const $ = (s) => document.querySelector(s);
+    const names = {
+      villa: "Villa / cottage",
+      bay: "Bay villa",
+      bungalow: "Bungalow / Arts & Crafts",
+      later: "Post 1930",
+    };
+    const models = {
+      roof_full: "Roof shape",
+      vision: "Wall imagery",
+      combined_full: "Combined",
+    };
+    const suburb = (r) =>
+      r.sheet
+        .split("/")[0]
+        .replace(/_3D_Buildings$/, "")
+        .replaceAll("_", " ");
+    const percent = (v) => (100 * v).toFixed(1) + "%";
+    const size = 10;
+    let page = 0,
+      model = "roof_full";
+    $("#summary").textContent =
+      rows.length +
+      " buildings · " +
+      metrics.vision.count +
+      " with survey labels · " +
+      percent(metrics.majority.accuracy) +
+      " accuracy for the most common class.";
+    for (const name of [...new Set(rows.map(suburb))].sort())
+      $("#area").add(new Option(name, name));
+    for (const [k, n] of Object.entries(names))
+      $("#category").add(new Option(n, k));
+    for (const [k, n] of Object.entries(models)) {
+      const button = document.createElement("button");
+      button.id = k;
+      button.innerHTML =
+        n + "<strong>" + percent(metrics[k].accuracy) + "</strong>";
+      button.onclick = () => {
+        model = k;
+        page = 0;
+        draw();
+      };
+      $("#models").append(button);
+    }
+    function draw() {
+      for (const k of Object.keys(models))
+        $("#" + k).setAttribute("aria-pressed", String(model === k));
+      const list = rows.filter((r) => {
+        const [guess] = r[model];
+        if ($("#area").value && $("#area").value !== suburb(r)) return false;
+        if ($("#category").value && $("#category").value !== guess)
+          return false;
+        const status = $("#status").value;
+        return (
+          status === "all" ||
+          (status === "labelled" && r.label) ||
+          status === (!r.label ? "unknown" : guess === r.label ? "ok" : "miss")
+        );
+      });
+      const start = page * size;
+      $("output").textContent = list.length
+        ? start +
+          1 +
+          "–" +
+          Math.min(start + size, list.length) +
+          " of " +
+          list.length
+        : "No matches";
+      $("#prev").disabled = !page;
+      $("#next").disabled = start + size >= list.length;
+      $("main").replaceChildren();
+      for (const r of list.slice(start, start + size)) {
+        const [guess, score] = r[model];
+        const result = !r.label ? "" : guess === r.label ? "ok" : "miss";
+        const card = document.createElement("article");
+        const link = document.createElement("a");
+        link.className = "crop";
+        link.href = "sheets/" + r.sheet;
+        const image = new Image();
+        image.alt = "Wall views for " + r.key;
+        image.src = link.href;
+        image.style.marginTop = -15 * r.row + "%";
+        link.append(image);
+        const info = document.createElement("div");
+        const title = document.createElement("b");
+        title.className = result;
+        title.textContent = names[guess] + " · " + percent(score);
+        const label = document.createElement("div");
+        label.textContent = r.label
+          ? "Survey · " + names[r.label]
+          : "Outside labelled sample";
+        const id = document.createElement("small");
+        id.textContent = suburb(r) + " · " + r.key;
+        info.append(title, label, id);
+        card.append(link, info);
+        $("main").append(card);
+      }
+    }
+    for (const el of document.querySelectorAll("select"))
+      el.onchange = () => {
+        page = 0;
+        draw();
+      };
+    $("#prev").onclick = () => {
+      page--;
+      draw();
+    };
+    $("#next").onclick = () => {
+      page++;
+      draw();
+    };
+    draw();
+  </script>
+</html>

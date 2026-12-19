@@ -76,6 +76,20 @@ The [parking build](../../scripts/traffic/build_parking.py) places cars on mappe
 
 The [parking index](../../src/components/scene/traffic/parking.ts) groups 13-byte records into 128 m cells. A nominal 1.8 m body must cover 2.5 device pixels, with a 550 m cap and a fade over the last quarter. Parked cars share the four body batches with moving cars. Below 44 px long, they cast shadows with the 26-triangle profile. Compare the `parking-petone` and `parking-airport` views with `off=parking`.
 
+The [building shader](../../src/components/scene/buildings/material.ts) uses the same window bays by day and night. Frames and blinds appear within 240 m. At night the frames block the glow and a drawn blind transmits 12% of it. Compare the `street-petone` and `street-petone-night` views.
+
+For a closer look, compare `facades-petone` and `facades-petone-night`. Wall ends fall on whole bays. Daylight reflections sample the renderer's [vehicle sky](../../src/components/scene/traffic/vehicleSky.ts). The [tile decoder](../../src/components/scene/buildings/decode.ts) reads the original roof height from the drawn light records before filtering dark houses. This keeps the upper storey cutoff independent of roof simplification.
+
+Run `npm run build:assets -- character buildings` to [match the survey](../../scripts/buildings/build_character.py) and rebuild the tiles. The character step shares the roof dump with the aerial tone step. It caches the [WCC and Boffa Miskell survey](https://www.arcgis.com/home/item.html?id=4b283432016649bba328210a87e19a58) in `.cache/buildings/character_survey.json`. A lot must have one qualifying WCC model with at least 50 m² of projected roof and at least 90% of it inside the lot. The building ID and first corner distinguish models across wards. A buildings-only rebuild reuses `.cache/buildings/character.json` if present.
+
+The drawn light record carries the surveyed style family and storey count at every modelled level. Compare `facades-newtown` and `facades-newtown-night` for single and paired sashes and bungalow windows. Storeys cap the rows that fit under the roof. On tall single-storey houses, the worker allows for a raised floor. The positions and dimensions of the openings are procedural.
+
+For other house-sized models the [residential rules and CBD pattern build](../../scripts/buildings/facades.md) infer an architectural family from the roof. The checked-in tower measurements capture repeating window patterns from WCC textured elevations. They follow the rebuilt walls at all three levels of detail. Compare the `architecture-cbd` and `architecture-cbd-night` views.
+
+The survey does not report materials. The [worker](../../src/components/scene/buildings/seed.ts) estimates weatherboard and corrugated iron for villas. Generic buildings under 11 m have an 80% chance of weatherboard, with brick or plaster on the rest. Taller buildings use brick, plaster or precast panels. Blank sheds keep their panels. The [wall and roof finishes](../../src/components/scene/buildings/finishes.ts) affect the lighting normals. They fade between 60 and 95 m, and sooner if individual courses or ribs become too small to resolve. Compare with `off=finishes` to remove cladding and corrugation, or `off=windows` to remove daytime glass and frame detail while retaining night occupancy.
+
+Compare `facades-petone` with `facades-petone-evening` to see the light change across the weatherboard lips, mortar and panel joints. The profiles tilt the lighting normal while preserving each building's base grey. The full window opening masks the cladding, keeping reflections flat across each pane. On sheet roofs the broad laps and fine corrugations have separate pixel limits, measured across the ribs.
+
 ## Units and stability
 
 The current [projection helpers](../../src/components/scene/landmarks/common.ts) answer different questions. Preserve that difference when moving a family.

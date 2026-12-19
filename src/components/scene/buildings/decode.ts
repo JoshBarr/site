@@ -1,7 +1,7 @@
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import type { DecodeTimes } from "../world/readTrace";
-import { emitsLight } from "./seed";
+import { emitsLight, facade, TOWER_ROWS } from "./seed";
 
 // A building tile's file into what the scene draws. Run in a worker
 // (./tileWorker.ts), which fetches the file too: unpacking the largest tile
@@ -19,9 +19,10 @@ const LIGHT_BYTES = 16;
 const padded = (bytes: number) => Math.ceil(bytes / 4) * 4;
 
 /**
- * A vertex's extra numbers, 0..65535 each: its height above the ground
- * under it and above its building's ground (see ABOVE_GROUND), its seed,
- * and one unused, as a vertex buffer's stride is whole multiples of 4 bytes.
+ * Four u16s per vertex. Height above local ground, building seed, height
+ * above the building's ground and the packed façade (seed.ts).
+ * Heights use ABOVE_GROUND. On mapped panels the third word holds
+ * panel ID and corner coordinates instead of the second height.
  */
 export const EXTRA_SIZE = 4;
 
@@ -42,7 +43,7 @@ export interface BuildingData {
   index: Uint16Array | Uint32Array;
 }
 
-/** A point of light keeps the file's last four u16s unchanged. */
+/** Light sprites only need the drawn bit from the last word. */
 export interface LightData {
   /** World x, y, z including terrain exaggeration. */
   position: Float32Array;
@@ -105,6 +106,10 @@ export async function decodeTile(
   const lightStart = indexStart + padded(indexBytes);
 
   let lights: LightData | null = null;
+  // Drawn lights carry the original roof height even when this LOD
+  // simplifies the mesh. Keep it for dark homes too, before filtering.
+  // Low 16 bits hold the encoded top. Carry the survey above it.
+  const tops = new Map<number, number>();
 
   if (lightCount) {
     const raw = new Uint16Array(lightCount * (LIGHT_BYTES / 2));
@@ -122,6 +127,18 @@ export async function decodeTile(
     let count = 0;
 
     for (let i = 0; i < raw.length; i += 8) {
+      if (raw[i + 7] & 1) {
+        const key = raw[i + 2] * 65536 + raw[i + 4];
+        const prior = tops.get(key);
+        const survey = raw[i + 7] >> 1;
+        // Rare ground/seed collisions must not assign a neighbour's style.
+        const same = prior === undefined || prior >> 16 === survey;
+        tops.set(
+          key,
+          Math.max((prior ?? 0) & 65535, raw[i + 6]) | (same ? survey << 16 : 0)
+        );
+      }
+
       if (emitsLight(raw[i + 4], raw[i + 5])) count++;
     }
 
@@ -147,7 +164,7 @@ export async function decodeTile(
         info[meta++] = seed;
         info[meta++] = wall;
         info[meta++] = raw[i + 6];
-        info[meta++] = raw[i + 7];
+        info[meta++] = raw[i + 7] & 1;
       }
     }
   }
@@ -187,37 +204,79 @@ export async function decodeTile(
       65535
     );
 
-  // The tile merges all its models into one mesh. Estimate their number
-  // here in the worker from the ground height and seed shared by a model's
-  // vertices. Two neighbours can occasionally have the same pair.
-  const buildings = new Set<number>();
+  // Blank walls have no drawn light. Fill in their heights from the mesh
+  // using the same ground and seed pair that estimates the building count.
   let previous = -1;
+  let top = -1;
 
-  for (let v = 0; v < vertexCount; v++) {
-    const q = v * 6;
-    const key = vertices[q + 4] * 65536 + vertices[q + 5];
+  for (let q = 0; q < vertices.length; q += 6) {
+    // Only the ordinary roof vertices carry the full seed on a tower.
+    if (vertices[q + 4] & 8192) continue;
+    const key = (vertices[q + 4] & 8191) * 65536 + vertices[q + 5];
 
     if (key !== previous) {
-      buildings.add(key);
+      top = tops.get(key) ?? -1;
       previous = key;
     }
 
+    if (top < 0 || vertices[q + 2] > (top & 65535)) {
+      top = vertices[q + 2] | (top < 0 ? 0 : top & ~65535);
+      tops.set(key, top);
+    }
+  }
+
+  previous = -1;
+  let profile = 0;
+
+  for (let v = 0; v < vertexCount; v++) {
+    const q = v * 6;
     const height = vertices[q + 2] * rel + encoding.rel.min;
-    const drop = vertices[q + 3] * rel + encoding.rel.min;
     position[v * 3] = tile.minX + vertices[q] * across;
     position[v * 3 + 1] =
-      (vertices[q + 4] * ground + encoding.ground.min) * scale + height;
+      ((vertices[q + 4] & 8191) * ground + encoding.ground.min) * scale +
+      height;
     position[v * 3 + 2] = tile.minZ + vertices[q + 1] * down;
+
+    const mode = vertices[q + 4] >>> 14;
+
+    if (vertices[q + 4] & 8192) {
+      // Measured repeats in 1/32 bay and floor units. Reuse both heights
+      // and keep a constant random seed across the whole tower.
+      const uv = vertices[q + 3] | ((vertices[q + 5] >>> 10) << 16);
+      extra[v * EXTRA_SIZE] = uv & 2047;
+      extra[v * EXTRA_SIZE + 1] = vertices[q + 5] & 1023;
+      extra[v * EXTRA_SIZE + 2] = uv >>> 11;
+      extra[v * EXTRA_SIZE + 3] = TOWER_ROWS + mode;
+      continue;
+    }
+
+    const key = (vertices[q + 4] & 8191) * 65536 + vertices[q + 5];
+
+    if (key !== previous) {
+      const record = tops.get(key)!;
+      profile = facade(
+        vertices[q + 5],
+        (record & 65535) * rel + encoding.rel.min,
+        record >> 16
+      );
+      previous = key;
+    }
+
+    const drop = mode >= 2 ? 0 : vertices[q + 3] * rel + encoding.rel.min;
 
     // Above the drawn ground here, and above the building's own ground: its
     // storeys are level from that, where the ground under it slopes.
     extra[v * EXTRA_SIZE] = kept(height - drop * scale);
     extra[v * EXTRA_SIZE + 1] = vertices[q + 5];
-    extra[v * EXTRA_SIZE + 2] = kept(height);
+    extra[v * EXTRA_SIZE + 2] = mode >= 2 ? vertices[q + 3] : kept(height);
+    // Zero rows leave the wall around mapped openings blank. The tallest
+    // encoded building can have at most 163 rows, leaving 254/255 free.
+    extra[v * EXTRA_SIZE + 3] =
+      mode === 0 ? profile : (profile & ~255) | (mode === 1 ? 0 : 252 + mode);
   }
 
   return {
-    buildingCount: buildings.size,
+    buildingCount: tops.size,
     data: { position, extra, index: indices },
     lights,
   };

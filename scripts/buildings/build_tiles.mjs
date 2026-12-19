@@ -80,7 +80,10 @@
 //   x, z     world position across the tile's bounds (manifest)
 //   rel      height above the building's ground, metres (encoding.rel)
 //   delta    DEM height here less the building's ground (encoding.rel)
-//   ground   DEM height under the building's centre (encoding.ground)
+//            On panes this carries an id, width flag and two corner bits.
+//   ground   Low 13 bits hold the DEM height under the building's centre
+//            (encoding.ground). Bit 13 marks a measured tower. High two
+//            bits select its pattern or ordinary, surround, window, door.
 //   seed     random per building in the low 10 bits; the roof's grey from
 //            the aerial photos in the next 5 (0 for none: the client hashes
 //            one; see seedOf); the top bit marks a building with no windows
@@ -96,7 +99,7 @@
 //   seed     as for vertices
 //   wall     wall area it stands for, at the finest level, m²
 //   top      roof height above ground (encoding.rel), normalised
-//   drawn    1 if the tile draws the building too, else 0
+//   flags    bit 0 if drawn, then 3 bits of survey family and 4 of storeys
 
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -117,6 +120,12 @@ import {
   POINT_HALSWELL,
   TRIPOD_CRANE,
 } from "../../src/components/scene/landmarks/sites.ts";
+import { mappedWall, towerWall } from "./openings.mjs";
+import {
+  STYLE,
+  houseCode,
+  surveyCode,
+} from "../../src/components/scene/buildings/character.ts";
 import { STRUCTURES } from "../../src/components/scene/power/grid.ts";
 
 const ROOT = path.resolve(
@@ -133,6 +142,7 @@ const OUT_DIR = process.env.BUILDINGS_OUT
 
 const CACHE_DIR = path.join(ROOT, ".cache/buildings");
 const FOOTPRINTS = path.join(CACHE_DIR, "footprints.json");
+const CHARACTER = path.join(CACHE_DIR, "character.json");
 const ROOF_TONES = path.join(CACHE_DIR, "roof_tones.json");
 const ROOFS = path.join(CACHE_DIR, "roofs.json");
 const CABLE_CAR = path.join(ROOT, "public/rail/cablecar.json");
@@ -1033,6 +1043,26 @@ function lodMesh(
   const fasciaFoot = new Map();
   const wallTop = new Map();
   const wallFoot = new Map();
+  const planes = eaves && !deckAt && building.openings;
+  const patterns = !deckAt && building.patterns;
+  const tags = planes || patterns ? new Map() : null;
+
+  const wall = (a, b, wa, wb) => {
+    if (
+      (planes || patterns) &&
+      (patterns ? towerWall : mappedWall)(
+        out,
+        triangles,
+        tags,
+        out.slice(a * 3, a * 3 + 3),
+        out.slice(b * 3, b * 3 + 3),
+        bottom,
+        patterns || planes
+      )
+    )
+      return;
+    triangles.push(a, wb, b, a, wa, wb);
+  };
 
   const at = (map, v, inset, height) => {
     let id = map.get(v);
@@ -1076,7 +1106,7 @@ function lodMesh(
         const wb = at(wallFoot, b, ob, bottom);
         // One face from the roof's edge down and in to the wall; the wall.
         triangles.push(a, tb, b, a, ta, tb);
-        triangles.push(ta, wb, tb, ta, wa, wb);
+        wall(ta, tb, wa, wb);
         eaveTriangles += 2;
         continue;
       }
@@ -1090,7 +1120,7 @@ function lodMesh(
       // Fascia, facing out; soffit, facing down; wall, facing out.
       triangles.push(a, fb, b, a, fa, fb);
       triangles.push(fa, tb, fb, fa, ta, tb);
-      triangles.push(ta, wb, tb, ta, wa, wb);
+      wall(ta, tb, wa, wb);
       eaveTriangles += 4;
       continue;
     }
@@ -1113,7 +1143,8 @@ function lodMesh(
     }
 
     if (along.every(({ deck }) => deck === undefined)) {
-      triangles.push(a, foot(b), b, a, foot(a), foot(b));
+      const wb = foot(b);
+      wall(a, b, foot(a), wb);
       continue;
     }
 
@@ -1155,7 +1186,7 @@ function lodMesh(
     }
   }
 
-  return { positions: out, triangles, wallLength, eaveTriangles };
+  return { positions: out, triangles, wallLength, eaveTriangles, tags };
 }
 
 /**
@@ -2237,6 +2268,144 @@ function random(seed) {
 /** A building's key in roof_tones.json: its source and id. */
 const toneKey = (building) => `${building.footprint ? "f" : "w"}${building.id}`;
 
+// Rotation-independent plan width and area-weighted roof slope. The roof
+// triangles already exist here, including fitted roofs outside the WCC mesh.
+function residentialCode(b) {
+  const height = b.top - b.base;
+
+  if (height < 3.15 || height > 13 || b.area < 42 || b.area > 440) return 0;
+  const { local: p, roof } = b;
+
+  let pitch = 0,
+    total = 0,
+    longest = 0,
+    dx = 1,
+    dy = 0;
+
+  for (let i = 0; i < roof.length; i += 3) {
+    const [x, y, z] = triangleNormal(p, roof[i], roof[i + 1], roof[i + 2]);
+    const weight = Math.abs(z);
+    total += weight;
+    pitch += weight * Math.atan2(Math.hypot(x, y), weight);
+
+    for (let j = 0; j < 3; j++) {
+      const a = roof[i + j] * 3,
+        c = roof[i + ((j + 1) % 3)] * 3;
+
+      const u = p[c] - p[a],
+        v = p[c + 1] - p[a + 1];
+
+      const length = Math.hypot(u, v);
+
+      if (length > longest) {
+        longest = length;
+        dx = u / length;
+        dy = v / length;
+      }
+    }
+  }
+
+  if (!total) return 0;
+
+  let x0 = Infinity,
+    x1 = -Infinity,
+    y0 = Infinity,
+    y1 = -Infinity,
+    z0 = Infinity,
+    z1 = -Infinity;
+
+  for (const k of roof) {
+    const x = p[k * 3] * dx + p[k * 3 + 1] * dy,
+      y = p[k * 3 + 1] * dx - p[k * 3] * dy;
+
+    x0 = Math.min(x0, x);
+    x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y);
+    y1 = Math.max(y1, y);
+    z0 = Math.min(z0, p[k * 3 + 2]);
+    z1 = Math.max(z1, p[k * 3 + 2]);
+  }
+
+  const width = Math.min(
+    x1 - x0,
+    y1 - y0,
+    (b.area / Math.max(x1 - x0, y1 - y0)) * 1.32
+  );
+
+  return houseCode(
+    b.area,
+    width,
+    height,
+    ((pitch / total) * 180) / Math.PI,
+    z1 - z0,
+    roof.length / 3,
+    random(b.id + 8513)
+  );
+}
+
+// Match the unsimplified source once, before any LOD changes the roof.
+// IDs repeat in different wards. Use the same corner as dumpRoofs.
+async function applyCharacter(buildings) {
+  const optional = async (file) =>
+    existsSync(file) ? JSON.parse(await readFile(file, "utf8")) : {};
+
+  const cache = path.join(ROOT, ".cache/facades");
+  const surveyed = await optional(CHARACTER);
+  const estimates = await optional(path.join(cache, "roof_styles.json"));
+  const openings = await optional(path.join(cache, "openings.json"));
+
+  // Rebuilding with a cold cache should retain the measured skyline.
+  const towers = JSON.parse(
+    await readFile(new URL("./tower_patterns.json", import.meta.url), "utf8")
+  );
+
+  const types = new Map();
+  let matched = 0;
+  let inferred = 0;
+  let downtown = 0;
+
+  for (const b of buildings) {
+    if (windowless(b)) continue;
+    const [e, n] = b.positions;
+    const key = `${toneKey(b)}@${Math.floor(e)},${Math.floor(n)}`;
+    b.openings = openings[key];
+    b.patterns = towers[key];
+
+    if (b.patterns) downtown++;
+    const record = surveyed[key];
+
+    if (record) {
+      b.character = surveyCode(record.Arch_style, record.Storeys);
+
+      if (b.character) matched++;
+    } else if (estimates[key]) {
+      b.character = STYLE[estimates[key]];
+
+      if (b.character) inferred++;
+    } else if (!b.patterns) {
+      b.character = residentialCode(b);
+
+      if (b.character) {
+        const type = b.character & 7;
+        types.set(type, (types.get(type) ?? 0) + 1);
+      }
+    }
+  }
+
+  console.log(
+    `character survey: ${matched} models, ${inferred} roof estimates`
+  );
+
+  console.log(
+    "inferred house types",
+    Object.fromEntries(types),
+    "measured CBD buildings",
+    downtown
+  );
+
+  return matched;
+}
+
 /** Roof tones by toneKey, 1..ROOF_TONE_LEVELS (see build_roof_tones.py). */
 let roofTones = new Map();
 
@@ -2583,6 +2752,7 @@ async function main() {
     return;
   }
 
+  const matched = await applyCharacter(buildings);
   await loadRoofTones();
   await rm(OUT_DIR, { recursive: true, force: true });
   const manifestLevels = [];
@@ -2724,6 +2894,9 @@ async function main() {
     JSON.stringify({
       attribution:
         "3D buildings © Wellington City Council and AAM Ltd, CC BY 4.0; " +
+        (matched
+          ? "Pre-1930s Character Contribution survey, Wellington City Council and Boffa Miskell; "
+          : "") +
         "footprints © OpenStreetMap contributors and Toitū Te Whenua LINZ, NZ Building Outlines and LiDAR (CC BY 4.0)",
       origin,
       rootSize,
@@ -2817,8 +2990,25 @@ async function writeTile(
       vertices[o] = Math.round(((world[k * 2] - minX) / spanX) * 65535);
       vertices[o + 1] = Math.round(((world[k * 2 + 1] - minZ) / spanZ) * 65535);
       vertices[o + 2] = quantise(rel, ENCODING.rel);
-      vertices[o + 3] = quantise(deltas.get(spot), ENCODING.rel);
-      vertices[o + 4] = ground;
+
+      // At Wellington elevations (<769 m), the upper three bits are free.
+      if (ground >= 8192) throw new Error("Building ground exceeds BLD3 range");
+      const tag = mesh.tags?.get(k) ?? 0;
+
+      // Repeated towers keep 11 bits per axis. Their wall-only vertices
+      // borrow the roof tone bits and the windowless bit for the high six.
+      if (tag.coord !== undefined) {
+        vertices[o + 3] = tag.coord & 65535;
+        vertices[o + 4] = ground | 8192 | (tag.kind << 14);
+        vertices[o + 5] = (seed & 1023) | ((tag.coord >>> 16) << 10);
+        v++;
+        continue;
+      }
+
+      const mode = tag === 1 ? 1 : tag >>> 16;
+      vertices[o + 3] =
+        mode >= 2 ? tag & 65535 : quantise(deltas.get(spot), ENCODING.rel);
+      vertices[o + 4] = ground | (mode << 14);
       vertices[o + 5] = seed;
       v++;
     }
@@ -2842,7 +3032,7 @@ async function writeTile(
         seedOf(building),
         Math.min(Math.round(wall), 65535),
         quantise(top, ENCODING.rel),
-        drawn ? 1 : 0,
+        drawn ? 1 | ((building.character ?? 0) << 1) : 0,
       ],
       k * 8
     );

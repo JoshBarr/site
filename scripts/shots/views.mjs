@@ -63,6 +63,14 @@ const HOUSES_MT_VICTORIA = "cam=1749800,5426800,150,1749950,5427000,97";
 const HOUSES_TITAHI = "cam=1754100,5447350,120,1754250,5447550,12";
 const HOUSES_CANNONS_CREEK = "cam=1757700,5445550,170,1757850,5445750,78";
 const HOUSES_PETONE = "cam=1758000,5434150,90,1758150,5434350,2";
+const STREET_PETONE = "cam=1758063.97,5434352.42,9,1758137.67,5434321.31,2";
+const FACADES_PETONE = "cam=1758066,5434354,10,1758094,5434325,5&zoom=2";
+
+/** WCC textured wall with three windows and a door in the openings pilot. */
+const OPENINGS_NEWTOWN = "cam=1749092,5425172,29,1749090,5425183,27&zoom=1.1";
+
+/** Surveyed bay villa, Arts and Crafts house and single-storey villas. */
+const FACADES_NEWTOWN = "cam=1749456,5425062,48,1749442,5425045,42&zoom=1.15";
 
 /** Nearly straight down over Newtown, to set beside the aerial photo. */
 const ROOFS_NEWTOWN = "cam=1749450,5425000,380,1749450,5425110,30";
@@ -238,6 +246,11 @@ const LIST = [
   ],
   ["houses-petone-noon-fine", HOUSES_PETONE, NOON, FINE],
   ["houses-petone-night-fine", HOUSES_PETONE, NIGHT, FINE],
+  ["street-petone", STREET_PETONE, NOON, FINE],
+  ["street-petone-night", STREET_PETONE, NIGHT, FINE],
+  ["facades-petone", FACADES_PETONE, MORNING, FINE],
+  ["facades-petone-evening", FACADES_PETONE, EVENING, FINE],
+  ["facades-petone-night", FACADES_PETONE, NIGHT, FINE],
   // Residential parking and a dense surface lot. Compare with ?off=parking.
   [
     "parking-petone",
@@ -246,6 +259,46 @@ const LIST = [
     FINE,
   ],
   ["parking-airport", "cam=1751712,5422755,41,1751708,5422910,6", NOON, FINE],
+  [
+    "architecture-state",
+    "cam=1751823,5423591,13,1751820,5423565,6&zoom=1.15",
+    NOON,
+    FINE,
+  ],
+  [
+    "architecture-wide",
+    "cam=1751964,5424715,14,1751936,5424697,6&zoom=1.25",
+    MORNING,
+    FINE,
+  ],
+  [
+    "architecture-plaster",
+    "cam=1750562,5424257,14,1750543,5424235,7&zoom=1.2",
+    MORNING,
+    FINE,
+  ],
+  [
+    "architecture-terrace",
+    "cam=1748948,5427003,20,1748926,5426990,12&zoom=1.3",
+    MORNING,
+    FINE,
+  ],
+  [
+    "architecture-cbd",
+    "cam=1748940,5427950,91,1748650,5427860,57&zoom=1.4",
+    MORNING,
+    FINE,
+  ],
+  [
+    "architecture-cbd-night",
+    "cam=1748940,5427950,91,1748650,5427860,57&zoom=1.4",
+    NIGHT,
+    FINE,
+  ],
+  ["openings-newtown", OPENINGS_NEWTOWN, NOON, FINE],
+  ["openings-newtown-night", OPENINGS_NEWTOWN, NIGHT, FINE],
+  ["facades-newtown", FACADES_NEWTOWN, NOON, FINE],
+  ["facades-newtown-night", FACADES_NEWTOWN, NIGHT, FINE],
   ["roofs-newtown-noon-fine", ROOFS_NEWTOWN, NOON, FINE],
   ["eaves-newtown-noon-fine", EAVES_NEWTOWN, NOON, FINE],
   ["eaves-newtown-night-fine", EAVES_NEWTOWN, NIGHT, FINE],
