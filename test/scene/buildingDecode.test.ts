@@ -62,6 +62,36 @@ async function bytes(path: string) {
 }
 
 describe("survey and estimated façades", () => {
+  it("preserves the longer glass fade only on tiles with measured tower panels", async () => {
+    const manifest: BuildingsManifest = JSON.parse(
+      await readFile("public/buildings/manifest.json", "utf8")
+    );
+
+    for (const [x, y, towers] of [
+      [65, 64, true],
+      [70, 70, false],
+    ] as const) {
+      const level = manifest.levels.find((l) => l.level === 7)!;
+
+      const [, , minX, minZ, maxX, maxZ] = level.tiles.find(
+        (t) => t[0] === x && t[1] === y
+      )!;
+
+      const { data } = await decodeTile(
+        await bytes(`public/buildings/7/${x}/${y}.bin`),
+        {
+          minX,
+          minZ,
+          maxX,
+          maxZ,
+          encoding: manifest.encoding,
+        }
+      );
+
+      expect(data?.towers).toBe(towers);
+    }
+  });
+
   it("groups surveyed styles separately from the material guess", () => {
     const villa = surveyCode("Victorian Georgian/Regency Villa", 1);
     const bay = surveyCode("Edwardian Bay Villa", 2);

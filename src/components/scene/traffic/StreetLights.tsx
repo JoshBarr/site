@@ -18,6 +18,7 @@ import {
   cameraPosition,
   instancedBufferAttribute,
   max,
+  select,
   smoothstep,
   uniform,
   vec3,
@@ -39,6 +40,7 @@ const CELL = 640;
 // Keep the shaft until it covers less than half a device pixel. The glow
 // is a separate sprite with its own fade, visible well beyond the pole.
 const SHAFT_RADIUS = 0.082;
+const GLOW_REACH = 3500;
 const shaft = featureLOD({ minDevicePixels: 0.5, maxDistance: 1200 });
 const ARM = 1.85;
 const HEIGHT = 8;
@@ -162,11 +164,14 @@ function createLamps(data: ArrayBuffer) {
   glow.fog = false;
   glow.positionNode = points;
   const distance = cameraPosition.sub(points).length();
-  glow.scaleNode = max(1.35, distance.mul(pixelAngle).mul(4));
+  // Most of the city's lamps are beyond the end of the fade. Collapse
+  // those quads before rasterization so they don't shade transparent pixels.
+  const size = max(1.35, distance.mul(pixelAngle).mul(4));
+  glow.scaleNode = select(distance.lessThan(GLOW_REACH), size, 0);
   glow.colorNode = vec3(1, 0.95, 0.85)
     .mul(lampGlow(0.24))
     .mul(night)
-    .mul(smoothstep(550, 3500, distance).oneMinus())
+    .mul(smoothstep(550, GLOW_REACH, distance).oneMinus())
     .mul(hazeTransmittance(cameraPosition, points));
   const sprite = new Sprite(glow);
   sprite.count = heads.length / 3;

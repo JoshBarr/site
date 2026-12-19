@@ -41,6 +41,7 @@ export interface BuildingData {
   /** EXTRA_SIZE numbers a vertex. */
   extra: Uint16Array;
   index: Uint16Array | Uint32Array;
+  towers?: boolean;
 }
 
 /** Light sprites only need the drawn bit from the last word. */
@@ -227,6 +228,7 @@ export async function decodeTile(
 
   previous = -1;
   let profile = 0;
+  let towers = false;
 
   for (let v = 0; v < vertexCount; v++) {
     const q = v * 6;
@@ -240,6 +242,7 @@ export async function decodeTile(
     const mode = vertices[q + 4] >>> 14;
 
     if (vertices[q + 4] & 8192) {
+      towers = true;
       // Measured repeats in 1/32 bay and floor units. Reuse both heights
       // and keep a constant random seed across the whole tower.
       const uv = vertices[q + 3] | ((vertices[q + 5] >>> 10) << 16);
@@ -277,7 +280,7 @@ export async function decodeTile(
 
   return {
     buildingCount: tops.size,
-    data: { position, extra, index: indices },
+    data: { position, extra, index: indices, towers },
     lights,
   };
 }

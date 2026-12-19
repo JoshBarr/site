@@ -107,6 +107,37 @@ describe("a still view", () => {
     expect(when).toEqual([0, 3]);
   });
 
+  it("allows one small step for a depth-tested map on a busy frame", () => {
+    const eye = camera();
+    const map = createStillView(eye, 4);
+
+    const step = (metres: number, yaw = 0) => {
+      eye.position.x += metres;
+      eye.rotateY(yaw);
+      eye.updateMatrixWorld();
+    };
+
+    expect(map.stands(1920, 1080, 5)).toBe(false);
+    map.made(1920, 1080);
+    step(4, 0.01);
+    expect(map.stands(1920, 1080, 5)).toBe(true);
+    expect(map.stands(1920, 1080, 5)).toBe(false);
+
+    map.made(1920, 1080);
+    step(6);
+    expect(map.stands(1920, 1080, 5)).toBe(false);
+    map.made(1920, 1080);
+    step(0, 0.02);
+    expect(map.stands(1920, 1080, 5)).toBe(false);
+    map.made(1920, 1080);
+    step(1);
+    expect(map.stands(960, 540, 5)).toBe(false);
+    map.made(1920, 1080);
+    eye.fov = 55;
+    eye.updateProjectionMatrix();
+    expect(map.stands(1920, 1080, 5)).toBe(false);
+  });
+
   it("is made again when the size it's drawn at changes", () => {
     const when = made(
       createStillView(camera(), 8),

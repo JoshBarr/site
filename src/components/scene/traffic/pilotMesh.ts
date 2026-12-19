@@ -7,6 +7,8 @@ import {
   type Vector3,
 } from "three/webgpu";
 import {
+  Fn,
+  If,
   abs,
   attribute,
   float,
@@ -115,9 +117,16 @@ export function streetFinish(centreLines = false) {
   // in place of the expansion joint coordinate.
   const world = positionWorld.xz;
 
-  const grain = mx_noise_float(world.mul(22)).mul(
-    float(1).sub(smoothstep(0.022, 0.085, fwidth(world).length()))
-  );
+  const grain = Fn(() => {
+    const footprint = fwidth(world).length().toVar();
+    const value = float(0).toVar();
+    If(footprint.lessThan(0.085), () => {
+      const fade = float(1).sub(smoothstep(0.022, 0.085, footprint));
+      value.assign(mx_noise_float(world.mul(22)).mul(fade));
+    });
+
+    return value;
+  })();
 
   const patch = mx_noise_float(world.mul(0.45));
   const track = abs(abs(abs(s).sub(1.7)).sub(0.8));
@@ -130,8 +139,7 @@ export function streetFinish(centreLines = false) {
 
   material.colorNode = vec3(
     finish.x.mul(
-      float(1)
-        .sub(line.mul(0.38))
+      (centreLines ? float(1) : float(1).sub(line.mul(0.38)))
         .add(grain.mul(0.19))
         .add(patch.mul(0.095))
         .sub(wear.mul(0.085))

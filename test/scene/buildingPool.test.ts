@@ -67,6 +67,48 @@ const attribute = (mesh: Mesh, name: string) => {
 };
 
 describe("pooled buildings", () => {
+  it("switches camera materials without moving the tile or changing shadow and mirror draws", () => {
+    const full = new MeshBasicNodeMaterial();
+    const distant = new MeshBasicNodeMaterial();
+    const pool = new PooledBuildings(full, true, distant);
+    const a = pool.add({ ...tile(4), towers: true });
+    const b = pool.add(tile(5));
+    const all = { seen: true, near: true, mid: true, mirrored: true };
+    const [near, far] = meshes(pool).filter((mesh) => mesh.layers.mask === 1);
+    expect(a.towers).toBe(true);
+    expect(near.material).toBe(full);
+    expect(far.material).toBe(distant);
+    expect(near.geometry.index).toBe(far.geometry.index);
+    expect(near.geometry.attributes.extra).toBe(far.geometry.attributes.extra);
+    pool.begin();
+    pool.draw(a, all);
+    pool.draw(b, { ...all, distant: true });
+    pool.end();
+    expect(draws(near)).toEqual([[0, 6]]);
+    expect(draws(far)).toEqual([[6, 9]]);
+    expect(pool.selected(b, 0)).toBe(true);
+
+    for (const layer of [
+      NEAR_SHADOW_LAYER,
+      MID_SHADOW_LAYER,
+      REFLECTION_LAYER,
+    ]) {
+      expect(draws(on(pool, layer))).toEqual([
+        [0, 6],
+        [6, 9],
+      ]);
+    }
+
+    pool.begin();
+    pool.draw(b, all);
+    pool.end();
+    expect(draws(near)).toEqual([[6, 9]]);
+    expect(far.visible).toBe(false);
+    pool.dispose();
+    full.dispose();
+    distant.dispose();
+  });
+
   it("puts each tile in its own ranges, its indices from its first vertex", () => {
     const pool = new PooledBuildings(new MeshBasicNodeMaterial(), true);
     const a = pool.add(tile(4, 1));

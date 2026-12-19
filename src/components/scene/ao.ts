@@ -1,6 +1,7 @@
 import {
   HalfFloatType,
   LinearFilter,
+  Matrix4,
   MeshBasicNodeMaterial,
   PerspectiveCamera,
   QuadMesh,
@@ -180,6 +181,9 @@ if (AO) addSwitch("building AO", ambientOcclusion);
 export const aoFor = perRenderer(
   (renderer) => {
     const lastDepth = lastDepthFor(renderer);
+    // The sea can advance its depth while a busy frame keeps the last
+    // occlusion map. Project buildings through the eye that made the map.
+    const into = uniform(new Matrix4());
     // Red holds the sky seen (0..1) and green holds depth in metres.
     // LinearFilter makes Three bind a sampler for gather. Both gather and
     // textureLoad read individual texels regardless of the filtering mode.
@@ -379,6 +383,7 @@ export const aoFor = perRenderer(
     }
 
     let passes: ReturnType<typeof createPasses> | null = null;
+    let draws = 0;
 
     /**
      * The share of the sky's light that reaches `position` (world) past what's
@@ -387,7 +392,7 @@ export const aoFor = perRenderer(
      */
     function skySeenAt(position) {
       return Fn(() => {
-        const was = lastDepth.into.mul(vec4(position, 1));
+        const was = into.mul(vec4(position, 1));
         const at = was.xy.div(was.w);
         const uv = vec2(at.x.mul(0.5).add(0.5), at.y.mul(-0.5).add(0.5));
 
@@ -482,6 +487,7 @@ export const aoFor = perRenderer(
       }
 
       size.value.set(w, h);
+      into.value.copy(lastDepth.into.value);
 
       lens.value.set(
         1 / camera.projectionMatrix.elements[0],
@@ -497,6 +503,7 @@ export const aoFor = perRenderer(
         passes.work.render(renderer);
         renderer.setRenderTarget(blurred);
         passes.smooth.render(renderer);
+        draws++;
       } finally {
         renderer.setRenderTarget(drawingTo);
       }
@@ -508,6 +515,8 @@ export const aoFor = perRenderer(
     const ao = {
       raw,
       blurred,
+      // Lower bound on the distance to a building that samples this map.
+      nearest: 0,
       aoShown,
       skySeenAt,
       update,
@@ -519,6 +528,9 @@ export const aoFor = perRenderer(
       },
       get shown() {
         return aoShown.value;
+      },
+      get draws() {
+        return draws;
       },
       dispose() {
         raw.dispose();

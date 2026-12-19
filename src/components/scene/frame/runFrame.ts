@@ -38,6 +38,18 @@ const HAZE_TURN = 1;
 // AO shades buildings only. With an unchanged view, allow at most three
 // intervening frames of moving occluders. Leave the sea's depth current.
 const AO_HELD = switchedOff("stillao") ? 1 : 4;
+const REPROJECT_AO = !switchedOff("orbitao");
+
+// A twenty-metre dolly above the harbour can shift the nearest building
+// less than a step at street level. Bound parallax by one degree using the
+// closest visible building tile, with the five-metre allowance on busy frames.
+const PARALLAX = Math.sin(Math.PI / 180);
+
+function occlusionStep(nearest: number, busy: boolean) {
+  if (!REPROJECT_AO) return 0;
+
+  return Math.max(busy ? 5 : 0, Math.min(40, nearest * PARALLAX));
+}
 
 export interface FrameWeather {
   hidden: boolean;
@@ -213,6 +225,7 @@ export function createFrameRunner(
     if (camera instanceof PerspectiveCamera) {
       const extras = governor.extras();
       const { width, height } = scenePass.renderTarget;
+      const ao = occlusion && aoFor(renderer);
 
       // Keep fading every frame. A seek, a new graph or a different
       // projection needs fresh occlusion even at the same camera position.
@@ -220,10 +233,14 @@ export function createFrameRunner(
         occlusion &&
         !change &&
         extras &&
-        aoFor(renderer).on &&
-        aoFor(renderer).shown === 1 &&
+        ao?.on &&
+        ao.shown === 1 &&
         lastDepthFor(renderer).valid.value &&
-        occlusion.stands(width, height)
+        occlusion.stands(
+          width,
+          height,
+          occlusionStep(ao.nearest, schedule.busy)
+        )
       )
         return;
 

@@ -34,6 +34,7 @@ import { type BuildingData, EXTRA_SIZE } from "./decode";
 
 /** Where a tile's buildings are in the shared buffers. */
 export interface PoolRange {
+  towers?: boolean;
   /** Which chunk of them. */
   chunk: number;
   vertex: number;
@@ -45,6 +46,7 @@ export interface PoolRange {
 /** Where a tile's drawn this frame (see PooledBuildings.draw). */
 export interface TileDraw {
   seen: boolean;
+  distant?: boolean;
   mirrored: boolean;
   near: boolean;
   mid: boolean;
@@ -74,6 +76,7 @@ function drawTile(view: View, { index, indices, vertex }: PoolRange) {
 
 /** A pass: its layer, and how its meshes take shadows. */
 interface Pass {
+  material?: Material;
   layer: number;
   castShadow: boolean;
   receiveShadow: boolean;
@@ -112,11 +115,13 @@ export class PooledBuildings {
   readonly object = new Group();
   private readonly passes: Pass[];
   private readonly chunks: Chunk[] = [];
+  private readonly distant: number = MAIN;
 
   /** `mirrored`: a mesh for the sea's mirror too. */
   constructor(
     private readonly material: Material,
-    mirrored: boolean
+    private readonly mirrored: boolean,
+    distant?: Material
   ) {
     this.object.matrixAutoUpdate = false;
     this.object.name = "pooled buildings";
@@ -132,6 +137,19 @@ export class PooledBuildings {
         castShadow: false,
         receiveShadow: false,
       };
+    }
+
+    // Both camera lists point at the same tile buffers. The shadow
+    // override only needs opacity, which is constant for both finishes.
+    if (distant) {
+      this.passes[SHADOW].material = this.passes[MID_SHADOW].material = distant;
+      this.distant = this.passes.length;
+      this.passes.push({
+        layer: 0,
+        castShadow: false,
+        receiveShadow: true,
+        material: distant,
+      });
     }
 
     this.addChunk(CHUNK_VERTICES, CHUNK_INDICES);
@@ -150,30 +168,32 @@ export class PooledBuildings {
     const extra = new BufferAttribute(extras, EXTRA_SIZE, true);
     const index = new BufferAttribute(indexArray, 1);
 
-    const views = this.passes.map(({ layer, castShadow, receiveShadow }) => {
-      const geometry = new InstancedBufferGeometry();
-      geometry.setAttribute("position", position);
-      geometry.setAttribute("extra", extra);
-      geometry.setIndex(index);
-      geometry.boundingSphere = pooledBounds();
+    const views = this.passes.map(
+      ({ layer, castShadow, receiveShadow, material }) => {
+        const geometry = new InstancedBufferGeometry();
+        geometry.setAttribute("position", position);
+        geometry.setAttribute("extra", extra);
+        geometry.setIndex(index);
+        geometry.boundingSphere = pooledBounds();
 
-      const mesh = new Mesh(geometry, this.material);
-      mesh.layers.set(layer);
-      mesh.castShadow = castShadow;
-      mesh.receiveShadow = receiveShadow;
-      mesh.matrixAutoUpdate = false;
-      // Culled a tile at a time by the selection; the buffers' bounds would
-      // be the whole city's.
-      mesh.frustumCulled = false;
-      mesh.renderOrder = POOLED_ORDER;
-      mesh.visible = false;
-      this.object.add(mesh);
+        const mesh = new Mesh(geometry, material ?? this.material);
+        mesh.layers.set(layer);
+        mesh.castShadow = castShadow;
+        mesh.receiveShadow = receiveShadow;
+        mesh.matrixAutoUpdate = false;
+        // Culled a tile at a time by the selection; the buffers' bounds would
+        // be the whole city's.
+        mesh.frustumCulled = false;
+        mesh.renderOrder = POOLED_ORDER;
+        mesh.visible = false;
+        this.object.add(mesh);
 
-      const list = new DrawList(MAX_DRAWS);
-      list.attach(geometry);
+        const list = new DrawList(MAX_DRAWS);
+        list.attach(geometry);
 
-      return { mesh, list };
-    });
+        return { mesh, list };
+      }
+    );
 
     const chunk: Chunk = {
       vertices: new RangePool(vertices),
@@ -220,7 +240,7 @@ export class PooledBuildings {
    * chunk with room, or a new one (as big as the tile, should one ever be
    * bigger than a chunk).
    */
-  add({ position, extra, index }: BuildingData): PoolRange {
+  add({ position, extra, index, towers }: BuildingData): PoolRange {
     const vertices = position.length / 3;
     const indices = index.length;
     let at = 0;
@@ -265,7 +285,7 @@ export class PooledBuildings {
       sendRange(chunk.index, first, indices);
     }
 
-    return { chunk: at, vertex, vertices, index: first, indices };
+    return { chunk: at, vertex, vertices, index: first, indices, towers };
   }
 
   /** What `add` sends to the GPU for a tile, bytes. */
@@ -327,14 +347,14 @@ export class PooledBuildings {
    * sides, for the mirror), in the mirror if `mirrored`, and in the near
    * and mid shadow maps if they take it in.
    */
-  draw(range: PoolRange, { seen, mirrored, near, mid }: TileDraw) {
+  draw(range: PoolRange, { seen, mirrored, near, mid, distant }: TileDraw) {
     const { views } = this.chunks[range.chunk];
 
-    if (seen) drawTile(views[MAIN], range);
+    if (seen) drawTile(views[distant ? this.distant : MAIN], range);
 
     if (near) drawTile(views[SHADOW], range);
 
-    if (mirrored && views[MIRROR]) drawTile(views[MIRROR], range);
+    if (mirrored && this.mirrored) drawTile(views[MIRROR], range);
 
     // Never mark an extra tile as cached if its list was already full.
     return !mid || drawTile(views[MID_SHADOW], range);

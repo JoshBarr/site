@@ -1,5 +1,22 @@
-import { Camera, Matrix4 } from "three/webgpu";
+import { Camera, Matrix4, Vector3 } from "three/webgpu";
 import { scheduleFor } from "./stagger";
+
+const before = new Vector3();
+const now = new Vector3();
+const degree = Math.cos(Math.PI / 180);
+
+// Only for depth-tested reprojection. The caller bounds the translation
+// in metres. A turn over one degree always requires a fresh view.
+function smallStep(a: Matrix4, b: Matrix4, metres: number) {
+  return (
+    before
+      .setFromMatrixPosition(a)
+      .distanceToSquared(now.setFromMatrixPosition(b)) <=
+      metres * metres &&
+    before.setFromMatrixColumn(a, 2).dot(now.setFromMatrixColumn(b, 2)) >=
+      degree
+  );
+}
 
 // Some of a frame's work is for the view and nothing else: the copy of the
 // scene's depth the sea reads, the sky in the sea's mirror, the haze's
@@ -29,16 +46,23 @@ export function createStillView(camera: Camera, frames: number, turn = 0) {
      * Asked once a frame, with the size the view's drawn at: true if what
      * was last made still stands.
      */
-    stands(drawnWidth: number, drawnHeight: number) {
+    stands(drawnWidth: number, drawnHeight: number, maxStep = 0) {
       age++;
 
+      if (
+        age >= frames ||
+        drawnWidth !== width ||
+        drawnHeight !== height ||
+        !camera.projectionMatrix.equals(lens)
+      )
+        return false;
+
+      if (camera.matrixWorld.equals(world)) return !stagger.turn(frames, turn);
+
       return (
-        age < frames &&
-        !stagger.turn(frames, turn) &&
-        drawnWidth === width &&
-        drawnHeight === height &&
-        camera.matrixWorld.equals(world) &&
-        camera.projectionMatrix.equals(lens)
+        maxStep > 0 &&
+        age === 1 &&
+        smallStep(camera.matrixWorld, world, maxStep)
       );
     },
 

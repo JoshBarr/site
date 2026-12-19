@@ -71,6 +71,36 @@ describe("createGovernor", () => {
     expect(tries).toBeLessThanOrEqual(7);
   });
 
+  it("responds to a sustained 54 FPS without shrinking a scene that keeps up without AO", () => {
+    let frame = 0;
+
+    const scales = run(governed(), 5, (_, __, extras) => {
+      frame++;
+
+      // Nine submissions in ten refreshes.
+      return extras && frame % 9 === 0 ? 18 : 12;
+    });
+
+    expect(new Set(scales)).toEqual(new Set([1]));
+    expect(scales.extras[90]).toBe(true);
+    expect(scales.extras.at(-1)).toBe(false);
+  });
+
+  it("keeps AO through a single long stall or a rare missed refresh", () => {
+    const governor = governed();
+    let frame = 0;
+
+    const scales = run(governor, 8, () => {
+      frame++;
+
+      if (frame === 50) return 200;
+
+      return frame % 60 === 0 ? 19 : 12;
+    });
+
+    expect(new Set(scales.extras)).toEqual(new Set([true]));
+  });
+
   it("brings the extras back when the load lifts", () => {
     const governor = governed();
 
@@ -87,6 +117,18 @@ describe("createGovernor", () => {
     scales.forEach((scale, i) => {
       if (scale < 1) expect(scales.extras[i]).toBe(false);
     });
+  });
+
+  it("takes a smaller resolution step for persistent misses just below 60 FPS", () => {
+    let frame = 0;
+
+    const scales = run(governed(), 8, (scale) => {
+      frame++;
+
+      return scale === 1 && frame % 9 === 0 ? 18 : 12;
+    });
+
+    expect([...new Set(scales)]).toEqual([1, 0.93]);
   });
 
   it("settles at the size that keeps up, without hunting", () => {
@@ -121,8 +163,9 @@ describe("createGovernor", () => {
     expect(Math.min(...scales)).toBe(SCALES.at(-1));
     expect(scales.at(-1)).toBe(1);
     expect(scales.extras.at(-1)).toBe(true);
-    // Down once, back up once, and no more tries.
-    expect(changes(scales)).toBe(SCALES.length);
+    // Skip the small step at 30 Hz. Down once, back up once, no more tries.
+    expect(scales).not.toContain(0.93);
+    expect(changes(scales)).toBe(SCALES.length - 1);
   });
 
   it("ignores the odd long frame", () => {

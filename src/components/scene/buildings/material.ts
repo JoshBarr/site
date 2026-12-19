@@ -81,6 +81,12 @@ const WALL_ROUGHNESS = 0.85;
 /** Distance fades in metres, in addition to the projected pixel limits. */
 const FINISH_FADE = [60, 95];
 const FRAME_FADE = [145, 240];
+const TOWER_FADE = [370, 640];
+
+/** Past the last visible frame or reflection, only night lighting needs the panes. */
+export function facadeReach(towers: boolean) {
+  return towers ? TOWER_FADE[1] : FRAME_FADE[1];
+}
 
 /**
  * Walls darken over this many metres above the ground, where there's no
@@ -247,13 +253,39 @@ const band = (x, [lo, hi]: (number | Node<"float">)[], w) =>
     smoothstep(w.negate(), w, x.negate().add(hi))
   );
 
+/** The two camera draws share the same landmark and venue maps. */
+export function createBuildingMaterials(
+  { origin }: BuildingsManifest,
+  split: boolean
+) {
+  const floodlights = createFloodlights(origin);
+  const venues = createVenueGlow(origin);
+  const material = createBuildingMaterial(floodlights, venues, false);
+
+  const distant = split
+    ? createBuildingMaterial(floodlights, venues, true)
+    : undefined;
+
+  material.addEventListener("dispose", () => {
+    distant?.dispose();
+    floodlights.map.dispose();
+    venues.map.dispose();
+  });
+
+  return { material, distant };
+}
+
 /**
  * Vertices are in world space, on the exaggerated terrain at their real
  * height (tiles.ts), with their height above the building's ground and its
  * seed beside them. Geometry has no normals, so it's flat shaded from
  * screen-space derivatives.
  */
-export function createBuildingMaterial({ origin }: BuildingsManifest) {
+function createBuildingMaterial(
+  floodlights: ReturnType<typeof createFloodlights>,
+  venues: ReturnType<typeof createVenueGlow>,
+  distant: boolean
+) {
   // Local height, seed, building-relative height and façade (decode.ts).
   const extra = attribute("extra", "vec4");
 
@@ -407,7 +439,7 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
   ).div(select(postwar, 2.85, STOREY));
 
   const upright = float(1).sub(smoothstep(0.1, 0.25, abs(normal.y)));
-  const finishes = !switchedOff("finishes");
+  const finishes = !distant && !switchedOff("finishes");
 
   // End on a whole bay at each wall corner. The vertices are shared
   // between faces, so interpolate all four street directions and pick
@@ -487,9 +519,9 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
   const y = fract(storey);
   // Diffuse grey, transmitted light, reflective glass and the whole
   // window including its frame. Keep the cladding off all four edges.
-  const glass = !switchedOff("windows");
+  const glass = !distant && !switchedOff("windows");
   // Repetition on large façades is visible from across the harbour.
-  const near = distance.lessThan(select(tower, 640, FRAME_FADE[1]));
+  const near = distance.lessThan(select(tower, TOWER_FADE[1], FRAME_FADE[1]));
 
   const surface = Fn(() => {
     const result = vec4(albedo, 0, 0, 0).toVar();
@@ -591,7 +623,10 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
         band(y, [belt, float(1).sub(belt)], uvWidth.y)
       );
 
-      const fade = float(1).sub(smoothstep(370, 640, distance));
+      const fade = float(1).sub(
+        smoothstep(TOWER_FADE[0], TOWER_FADE[1], distance)
+      );
+
       const coverage = clear.mul(resolved);
       result.y.assign(coverage);
 
@@ -703,7 +738,10 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
     return result;
   })();
 
-  material.colorNode = vec3(surface.x);
+  // With no visible glass or cladding, the only remaining consumer of
+  // the window layout is the uniform lighting branch below. Daylight
+  // and opaque shadow draws can use the plain wall and roof albedo.
+  material.colorNode = vec3(distant ? albedo : surface.x);
 
   if (finishes) {
     material.normalNode = Fn(() => {
@@ -753,10 +791,8 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
   // Busier at street level: shops, lobbies, front rooms.
   const street = mix(STREET_BUSIER, 1, step(0.5, abs(level)));
   // Landmarks keep theirs on late.
-  const floodlights = createFloodlights(origin);
   const hero = floodlights.lookup(p);
   // And venues while something's on in them (events/glow.ts).
-  const venues = createVenueGlow(origin);
   const venue = venues.lookup(p);
 
   const share = max(
@@ -901,11 +937,6 @@ export function createBuildingMaterial({ origin }: BuildingsManifest) {
     material.colorNode = vec3(0);
     material.emissiveNode = vec3(skySeenAt(positionWorld).mul(0.04));
   }
-
-  material.addEventListener("dispose", () => {
-    floodlights.map.dispose();
-    venues.map.dispose();
-  });
 
   return material;
 }

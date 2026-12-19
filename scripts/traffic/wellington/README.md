@@ -41,7 +41,9 @@ The obstruction check reads the actual building meshes across LODs. A small low 
 
 OSM marking tags select zebras or paired lines. Sample across the seal in three places to avoid painting through a refuge or a wide junction mouth. Drop the kerb at each end. The banded poles and discs follow the [NZTA crossing treatment](https://www.nzta.govt.nz/assets/resources/traffic-control-devices-manual/docs/part-5-traffic-control-devices-for-use-between-intersections.pdf#page=179). The bay generator uses ordinary parallel parking polygons with plausible dimensions. Vehicle placement is illustrative and screened against the traffic tracks, driveway entrances, crossings and other parking. The original traffic simulation still determines priority and light timing.
 
-Each edge page begins with four unsigned 32-bit counts for vertices, segments, shared quads and total quads. Fourteen 16-bit values per kerb vertex and two indices per segment precede the quads. A quad holds four triples of local east, local south and absolute drawn height in centimetres, followed by a tone in thousandths. Paint comes first and survives the switch to flat paths. Frontage and crossing furniture only appear at close range. The renderer expands up to one visible page per frame and replaces its geometry when detail changes. It releases geometry after 500 m and retains the compact source until 640 m.
+Each edge page begins with four unsigned 32-bit counts for vertices, segments, shared quads and total quads. Fourteen 16-bit values per kerb vertex and two indices per segment precede the quads. A quad holds four triples of local east, local south and absolute drawn height in centimetres, followed by a tone in thousandths. Paint comes first and survives the switch to flat paths. Frontage and crossing furniture only appear at close range.
+
+The bake stores one compact profile for both levels of detail. A worker expands just the requested mesh and computes its normals. The renderer keeps one request in flight, installs at most one page per frame and keeps the previous mesh until a replacement is ready. If workers are unavailable the same expansion runs locally. Geometry is released after 500 m and the compact source is retained until 640 m.
 
 ## Review
 
@@ -56,6 +58,13 @@ node scripts/traffic/pilot/review.mjs wcc-baseline wcc-rollout --city
 ```
 
 For a moving comparison run `PORT=3000 ROUTE=owen node scripts/perf/travel.mjs` with the GPU otherwise idle. The 750 m path uses 1,350 frames followed by a stationary hold. The peak byte count covers expanded roadside vertex and index buffers. It excludes the compact source, the asphalt and other scene geometry.
+
+For wide orbits across street pages, use the homepage so the benchmark includes compositing the header over the moving canvas. The rows cover the CBD, Miramar and Kilbirnie in that order. The `late-%` column counts intervals longer than 21 ms. Compare at the same scene scale.
+
+```sh
+DISTRICTS=1 MOVE=1 SWING=35 MS=8000 TIME=2026-11-10T00:00:00Z CLOUD=0 OUT=.cache/perf/districts-day node scripts/perf/city.mjs 3000
+DISTRICTS=1 MOVE=1 SWING=35 MS=8000 TIME=2026-12-17T11:40:00Z CLOUD=40 OUT=.cache/perf/districts-night node scripts/perf/city.mjs 3000
+```
 
 Capture the six frontage cameras before and after a change. Open `.cache/shots/street-frontages.html` to compare the embedded frames.
 

@@ -38,6 +38,7 @@ import * as depth from "../../src/components/scene/lastDepth";
 import { overlaysFor } from "../../src/components/scene/overClouds";
 import { precompile } from "../../src/components/scene/pipelines";
 import { getSceneDepth } from "../../src/components/scene/sceneDepth";
+import { scheduleFor } from "../../src/components/scene/stagger";
 import { createRenderer } from "./render";
 
 afterEach(() => {
@@ -159,7 +160,7 @@ it("sizes and submits once, then retains the producing camera's depth before AO"
   }
 });
 
-it("holds only settled building AO, retaining depth and refreshing on the first moving frame", () => {
+it("holds settled building AO, retaining depth and yielding one moving frame to a refresh", () => {
   const enabled = vi.spyOn(ao, "AO", "get").mockReturnValue(true);
   const graph = createFrameGraph(view());
   const { camera, renderer } = graph;
@@ -195,6 +196,47 @@ it("holds only settled building AO, retaining depth and refreshing on the first 
     visibility.value = 0.5;
     frame();
     expect(shade).toHaveBeenCalledTimes(6);
+
+    // A scheduled shadow refresh can use the previous map after a
+    // small move. Even with another request, the next frame must draw.
+    visibility.value = 1;
+    const schedule = scheduleFor(camera);
+    const release = schedule.drive();
+
+    try {
+      schedule.ask("near", "fit");
+      schedule.begin();
+      camera.translateX(1);
+      camera.updateMatrixWorld();
+      frame();
+      expect(retain).toHaveBeenCalledTimes(10);
+      expect(shade).toHaveBeenCalledTimes(6);
+      schedule.ask("picture", "moved");
+      schedule.begin();
+      camera.translateX(1);
+      camera.updateMatrixWorld();
+      frame();
+      expect(shade).toHaveBeenCalledTimes(7);
+    } finally {
+      release();
+    }
+
+    // A high view can also reproject a single longer step. The same
+    // translation close to the buildings must refresh immediately.
+    ao.aoFor(renderer).nearest = 2000;
+    camera.translateX(25);
+    camera.updateMatrixWorld();
+    frame();
+    expect(shade).toHaveBeenCalledTimes(7);
+    camera.translateX(25);
+    camera.updateMatrixWorld();
+    frame();
+    expect(shade).toHaveBeenCalledTimes(8);
+    ao.aoFor(renderer).nearest = 200;
+    camera.translateX(25);
+    camera.updateMatrixWorld();
+    frame();
+    expect(shade).toHaveBeenCalledTimes(9);
   } finally {
     enabled.mockRestore();
     retain.mockRestore();

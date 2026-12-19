@@ -6,6 +6,12 @@
 // ROUNDS=2 reverses the order on the second round. MS=6000 samples for 6 s.
 // PHONE=1 selects a touch viewport in desktop Chrome. WEBGL=1 tests fallback.
 // MOVE=1 orbits 7.5 degrees either side of the selected camera.
+// MOVE=zoom dollies by 14.5% of the initial distance to the target.
+// MOVE=walk moves forward and back by 10% of that distance.
+// DISTRICTS=1 selects the CBD, Miramar and Kilbirnie, in that order.
+// SWING=35 widens the orbit to 35 degrees each way to cross street tiles.
+// Compare 3000 with 3000:orbitao,distantfacades for the building changes.
+// Each JSON sample records refresh requests admitted and AO maps drawn.
 // SWEEPS=3 repeats the orbit three times during the sample window.
 // CAM=... replaces the pair with the six coordinates from a shared view.
 // WIDTH and HEIGHT override the desktop viewport. TIME accepts an ISO date.
@@ -20,10 +26,16 @@ import { replayScene } from "../shots/browser.mjs";
 
 const cameras = process.env.CAM
   ? [process.env.CAM]
-  : [
-      "1750624.63,5425215.81,825.47,1749524.53,5427381.43,150",
-      "1750420.75,5422605.67,1048.71,1750152.74,5427582.92,150",
-    ];
+  : process.env.DISTRICTS === "1"
+    ? [
+        "1749030,5427500,176,1748640,5427860,45",
+        "1751830,5424450,122,1752150,5424830,7",
+        "1750810,5424010,134,1750390,5424410,8",
+      ]
+    : [
+        "1750624.63,5425215.81,825.47,1749524.53,5427381.43,150",
+        "1750420.75,5422605.67,1048.71,1750152.74,5427582.92,150",
+      ];
 
 const ports = process.argv.slice(2);
 
@@ -31,7 +43,11 @@ if (!ports.length) ports.push("3000");
 
 const folder = process.env.OUT ?? ".cache/perf/city";
 const phone = process.env.PHONE === "1";
-const moving = process.env.MOVE === "1";
+
+const motion =
+  { 1: "orbit", zoom: "zoom", walk: "walk" }[process.env.MOVE] ?? "still";
+
+const moving = motion !== "still";
 const sweeps = Number(process.env.SWEEPS ?? 1);
 const rounds = Number(process.env.ROUNDS ?? 1);
 const ms = Number(process.env.MS ?? 6500);
@@ -59,7 +75,7 @@ function busy() {
   return Number(data.match(/"Device Utilization %"=(\d+)/)?.[1] ?? NaN);
 }
 
-async function measure({ duration, orbit, cycles }) {
+async function measure({ duration, motion, cycles, swing }) {
   const { renderer, scenePass, controls, ao, refresh, camera } = window.__cost;
   const canvas = renderer.domElement;
 
@@ -70,21 +86,30 @@ async function measure({ duration, orbit, cycles }) {
 
   const raf = () => new Promise(requestAnimationFrame);
   const start = await raf();
-  const initialFrame = refresh?.().frame;
+  const initial = refresh?.();
+  const initialAO = ao?.draws;
   const origin = camera.position.clone();
+  const distance = origin.distanceTo(controls.getTarget());
   let travel = 0;
   let t = start;
-  let angle = 0;
+  let previous = 0;
 
   do {
-    if (orbit) {
-      const target =
-        (Math.PI / 24) *
-        Math.sin((2 * Math.PI * cycles * (t - start)) / duration);
+    const offset = Math.sin((2 * Math.PI * cycles * (t - start)) / duration);
 
-      controls.rotate(target - angle, 0, false);
-      angle = target;
+    if (motion === "orbit") {
+      controls.rotate(
+        ((Math.PI * swing) / 180) * (offset - previous),
+        0,
+        false
+      );
+    } else if (motion === "zoom") {
+      controls.dollyTo(distance * (1 - 0.145 * offset), false);
+    } else if (motion === "walk") {
+      controls.forward(0.1 * distance * (offset - previous), false);
     }
+
+    previous = offset;
 
     const last = t;
     t = await raf();
@@ -95,11 +120,26 @@ async function measure({ duration, orbit, cycles }) {
     if (ao) visibility.push(ao.shown);
   } while (t - start < duration);
 
+  const final = refresh?.();
+  const count = (job) => Object.values(job.counts).reduce((n, k) => n + k, 0);
+  const refreshes = {};
+
+  if (final) {
+    for (const [key, job] of Object.entries(final.jobs)) {
+      refreshes[key] = count(job) - count(initial.jobs[key]);
+    }
+  }
+
+  if (initialAO !== undefined) refreshes.ao = ao.draws - initialAO;
+
   return {
-    orbit,
+    motion,
+    orbit: motion === "orbit",
     cycles,
+    swing,
     travel,
-    sceneFrames: refresh ? refresh().frame - initialFrame : null,
+    sceneFrames: final ? final.frame - initial.frame : null,
+    refreshes,
     width: canvas.width,
     height: canvas.height,
     webgl: !renderer.backend.isWebGPUBackend,
@@ -172,8 +212,9 @@ async function run(browser, spec, view, round) {
   try {
     sample = await page.evaluate(measure, {
       duration: ms,
-      orbit: moving,
+      motion,
       cycles: sweeps,
+      swing: Number(process.env.SWING ?? 7.5),
     });
   } finally {
     clearInterval(timer);
@@ -184,7 +225,7 @@ async function run(browser, spec, view, round) {
   assert.equal(sample.webgl, webgl);
 
   if (moving)
-    assert.ok(sample.travel > 0, "Camera stayed still during the orbit");
+    assert.ok(sample.travel > 0, "Camera stayed still during " + motion);
   const name = [view + 1, spec.replace(":", "-"), round].join("_");
   const file = folder + "/" + name;
   await page.screenshot({ path: file + ".png" });

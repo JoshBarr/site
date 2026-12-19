@@ -11,6 +11,12 @@ import { pixelAngle } from "../landmarks/common";
 import { keepShrubsOff } from "../trees/Shrubs";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { shelterMaterials, shelterPage, type Shelter } from "./busShelters";
+import {
+  expandEdges,
+  type EdgeData,
+  type EdgeRequest,
+  type EdgeReply,
+} from "./streetEdges";
 import { streetFinish, streetEdgeLOD } from "./pilotMesh";
 import type { StreetFile } from "./streets";
 
@@ -36,13 +42,16 @@ async function packet(path: string, signal: AbortSignal) {
 function geometry(
   position: Float32Array,
   finish: Float32Array,
-  index: Uint16Array | Uint32Array
+  index: Uint16Array | Uint32Array,
+  normal?: Float32Array
 ) {
   const geo = new BufferGeometry();
   geo.setAttribute("position", new BufferAttribute(position, 3));
   geo.setAttribute("finish", new BufferAttribute(finish, 3));
   geo.setIndex(new BufferAttribute(index, 1));
-  geo.computeVertexNormals();
+
+  if (normal) geo.setAttribute("normal", new BufferAttribute(normal, 3));
+  else geo.computeVertexNormals();
 
   return geo;
 }
@@ -89,140 +98,15 @@ export function decodeStreet(buffer: ArrayBuffer, key: string) {
   return { data, geo };
 }
 
-// One copy of the selected detail level. The packed page is kept to
-// rebuild it without another fetch when the camera crosses the LOD cut.
-export function decodeEdges(
-  buffer: ArrayBuffer,
-  x: number,
-  z: number,
-  close = true
-) {
-  const [n, count, shared, total] = new Uint32Array(buffer, 0, 4);
-  const offset = 16 + n * 28 + count * 4;
-
-  if (shared > total || offset + total * 26 !== buffer.byteLength)
-    throw Error("Invalid Wellington edge page");
-  const rows = new Int16Array(buffer, 16, n * 14);
-  const pairs = new Uint16Array(buffer, 16 + n * 28, count * 2);
-  const detail = new Int16Array(buffer, offset);
-  const bands = close ? 7 : 3;
-  const extras = close ? total : shared;
-  const quads = count * bands + extras;
-  const position = new Float32Array(12 * quads);
-  const finish = new Float32Array(12 * quads);
-
-  const indices = new (4 * quads > 65535 ? Uint32Array : Uint16Array)(
-    6 * quads
-  );
-
-  for (let i = 0; i < quads; i++) {
-    const k = i * 4;
-    indices.set([k, k + 1, k + 2, k + 2, k + 1, k + 3], i * 6);
-  }
-
-  for (let i = 0; i < count; i++) {
-    const a = pairs[2 * i] * 14,
-      b = pairs[2 * i + 1] * 14;
-
-    if (a >= rows.length || b >= rows.length) throw Error("Invalid kerb index");
-
-    const length = close
-      ? Math.hypot(rows[a] - rows[b], rows[a + 1] - rows[b + 1]) / 100
-      : 0;
-
-    const flags = rows[a + 13] | rows[b + 13];
-
-    const path = flags & 1,
-      apron = flags & 2;
-
-    const grass = apron ? 0.147 : 0.111;
-    const paving = path || apron ? 0.172 : 0.117;
-
-    for (let j = 0; j < 2; j++) {
-      const p = j ? b : a;
-
-      const u = x * 256 + rows[p] / 100,
-        v = z * 256 + rows[p + 1] / 100;
-
-      const y = (rows[p + 2] & 65535) / 100;
-
-      const dx = rows[p + 3] / 10000,
-        dz = -rows[p + 4] / 10000;
-
-      const rise = rows[p + 5] / 1000;
-
-      const start = rows[p + 6] / 100,
-        end = rows[p + 7] / 100,
-        reach = rows[p + 8] / 100;
-
-      const inner = rows[p + 9] / 100,
-        foot = rows[p + 10] / 100,
-        toe = rows[p + 11] / 100,
-        wall = rows[p + 12] / 100;
-
-      let at = (i * bands * 4 + j * 2) * 3;
-
-      function band(
-        d0: number,
-        y0: number,
-        t0: number,
-        d1: number,
-        y1: number,
-        t1: number,
-        joint = 0
-      ) {
-        const spacing = joint === 2 ? 1.6 : 1;
-        const s = j * Math.max(1, Math.round(length / spacing)) * spacing;
-        position[at] = u + dx * d0;
-        position[at + 1] = y + y0;
-        position[at + 2] = v + dz * d0;
-        position[at + 3] = u + dx * d1;
-        position[at + 4] = y + y1;
-        position[at + 5] = v + dz * d1;
-        finish[at] = t0;
-        finish[at + 1] = s;
-        finish[at + 2] = joint;
-        finish[at + 3] = t1;
-        finish[at + 4] = s;
-        finish[at + 5] = joint;
-        at += 12;
-      }
-
-      if (!close) {
-        band(0, 0, 0.148, end, foot, path ? 0.149 : 0.113);
-        band(end, foot, 0.107, reach, toe, 0.101);
-        band(reach, toe, 0.095, reach, wall, 0.058);
-        continue;
-      }
-
-      const lip = Math.min(0.2, start);
-      band(-0.27, 0.012, 0.088, 0, 0.012, 0.033);
-      band(0, -0.012, 0.062, 0.018, rise, 0.156);
-      band(0.018, rise, 0.236, lip, rise, 0.183, 1);
-      band(lip, rise, grass, start, inner, grass);
-      band(start, inner, paving, end, foot, paving, path ? 2 : 0);
-      band(end, foot, apron ? 0.145 : 0.108, reach, toe, 0.097);
-      band(reach, toe, 0.095, reach, wall, 0.058);
-    }
-  }
-
-  for (let i = 0; i < extras; i++) {
-    const tone = detail[i * 13 + 12] / 1000;
-
-    for (let j = 0; j < 12; j += 3) {
-      const k = i * 13 + j;
-      const at = (count * bands + i) * 12 + j;
-      position[at] = x * 256 + detail[k] / 100;
-      position[at + 1] = (detail[k + 2] & 65535) / 100;
-      position[at + 2] = z * 256 + detail[k + 1] / 100;
-      finish[at] = tone;
-    }
-  }
-
-  const geo = geometry(position, finish, indices);
+function edgeMesh({ position, finish, indices, normal }: EdgeData) {
+  const geo = geometry(position, finish, indices, normal);
   geo.setDrawRange(0, indices.length);
 
   return geo;
+}
+
+export function decodeEdges(...args: EdgeRequest) {
+  return edgeMesh(expandEdges(...args));
 }
 
 interface Page {
@@ -248,6 +132,13 @@ export class Wellington {
   private pages = new Map<number, Page>();
   private active = new Set<Page>();
   private loading = 0;
+  private worker?: Worker | null;
+  private job?: {
+    page: Page;
+    source: ArrayBuffer;
+    close: boolean;
+    reply?: EdgeReply;
+  };
 
   constructor(index: WellingtonIndex) {
     this.streets = new Set(index.streets);
@@ -330,9 +221,73 @@ export class Wellington {
     this.active.delete(page);
   }
 
+  // Start on first demand, after the streets have mounted. A blocked
+  // worker falls back to local expansion for the lifetime of the layer.
+  private startWorker() {
+    if (typeof Worker === "undefined") return null;
+
+    try {
+      const worker = new Worker(new URL("./edgeWorker.ts", import.meta.url));
+      worker.onmessage = ({ data }: MessageEvent<EdgeReply>) => {
+        if (this.job) this.job.reply = data;
+      };
+
+      worker.onerror = (event) => {
+        event.preventDefault();
+        worker.terminate();
+        this.worker = null;
+        this.job = undefined;
+        console.warn("Expanding street edges locally", event.message);
+      };
+
+      return worker;
+    } catch (error) {
+      console.warn("Expanding street edges locally", error);
+
+      return null;
+    }
+  }
+
+  private install(page: Page, close: boolean, reply?: EdgeReply) {
+    try {
+      if (reply && "error" in reply) throw Error(reply.error);
+
+      const geo = reply
+        ? edgeMesh(reply)
+        : decodeEdges(page.data!, page.x, page.z, close);
+
+      if (page.mesh) {
+        page.mesh.geometry.dispose();
+        page.mesh.geometry = geo;
+      } else {
+        page.mesh = new Mesh(geo, this.edge);
+        page.mesh.receiveShadow = true;
+        this.group.add(page.mesh);
+      }
+
+      if (page.shelters) {
+        page.clearings ??= page.shelters.map(([, x, , z, , width, depth]) =>
+          keepShrubsOff(x, z, Math.hypot(width, depth) / 2)
+        );
+        page.models?.dispose();
+        page.models = shelterPage(page.shelters, close, this.materials);
+        page.mesh.add(page.models.group);
+      }
+
+      page.close = close;
+    } catch (e) {
+      this.drop(page);
+      page.retry = performance.now() + 30000;
+      console.error(e);
+    }
+  }
+
   update(eye: Vector3, view: Frustum) {
     // Limit expansions to one per frame and prefer missing visible pages
     // over a detail change. Keep the old mesh until its replacement is ready.
+    const ready = this.job?.reply ? this.job : undefined;
+
+    if (ready) this.job = undefined;
     let expand: Page | undefined;
     let near = false;
     let priority = Infinity;
@@ -363,6 +318,17 @@ export class Wellington {
           pixelAngle.value
         ) === "kerb";
 
+      // Discard late work after a turn, LOD reversal or eviction. A
+      // reloaded page has a new source even if the coordinates match.
+      if (
+        ready?.page === page &&
+        ready.source === page.data &&
+        ready.close === close
+      ) {
+        this.install(page, close, ready.reply);
+        continue;
+      }
+
       const cost = distance + (page.mesh ? 500 : 0);
 
       if (page.close !== close && cost < priority) {
@@ -372,34 +338,18 @@ export class Wellington {
       }
     }
 
-    if (expand?.data) {
-      try {
-        const geo = decodeEdges(expand.data, expand.x, expand.z, near);
+    if (expand?.data && !this.job) {
+      const args: EdgeRequest = [expand.data, expand.x, expand.z, near];
 
-        if (expand.mesh) {
-          expand.mesh.geometry.dispose();
-          expand.mesh.geometry = geo;
-        } else {
-          expand.mesh = new Mesh(geo, this.edge);
-          expand.mesh.receiveShadow = true;
-          this.group.add(expand.mesh);
-        }
+      if (this.worker === undefined) this.worker = this.startWorker();
 
-        if (expand.shelters) {
-          expand.clearings ??= expand.shelters.map(
-            ([, x, , z, , width, depth]) =>
-              keepShrubsOff(x, z, Math.hypot(width, depth) / 2)
-          );
-          expand.models?.dispose();
-          expand.models = shelterPage(expand.shelters, near, this.materials);
-          expand.mesh.add(expand.models.group);
-        }
-
-        expand.close = near;
-      } catch (e) {
-        this.drop(expand);
-        expand.retry = performance.now() + 30000;
-        console.error(e);
+      if (this.worker) {
+        // Clone the compact source so the other LOD can reuse it. Only
+        // one job can be in flight, even during a sustained camera move.
+        this.job = { page: expand, source: expand.data, close: near };
+        this.worker.postMessage(args);
+      } else {
+        this.install(expand, near);
       }
     }
 
@@ -436,6 +386,10 @@ export class Wellington {
   }
 
   dispose() {
+    this.worker?.terminate();
+    this.worker = undefined;
+    this.job = undefined;
+
     for (const page of this.active) this.drop(page);
     this.seal.dispose();
     this.edge.dispose();

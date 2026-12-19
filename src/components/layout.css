@@ -1293,16 +1293,15 @@ a {
   padding: 10px 0;
 }
 
-/* Over the scene: the bar frosted, so the scene shows through. */
+/* Tint the moving scene for contrast. Even a small backdrop blur makes
+   the browser filter the canvas again on every frame. */
 .theme-header.header--floating {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  background: transparent;
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
-  border-bottom-color: rgba(255, 255, 255, 0.08);
+  background: #00000014;
+  border-bottom-color: #ffffff17;
 }
 
 .header__title {

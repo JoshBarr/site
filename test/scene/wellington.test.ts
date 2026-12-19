@@ -4,6 +4,10 @@ import { Frustum, Mesh, Vector3 } from "three/webgpu";
 import { expect, it, vi } from "vitest";
 import { pixelAngle } from "../../src/components/scene/landmarks/common";
 import {
+  expandEdges,
+  type EdgeRequest,
+} from "../../src/components/scene/traffic/streetEdges";
+import {
   decodeEdges,
   decodeStreet,
   Wellington,
@@ -75,6 +79,83 @@ it("keeps both footpath LODs near the associated asphalt page", () => {
   expect(box.min.y).toBeGreaterThan(-10);
   geo.dispose();
   expect(() => decodeEdges(buffer.slice(0, -2), 5, 11)).toThrow();
+});
+
+it("matches the area-weighted lighting normals on both footpath meshes", () => {
+  const data = unpack("edges/5_11");
+
+  for (const close of [false, true]) {
+    const geo = decodeEdges(data, 5, 11, close);
+    const normal = geo.getAttribute("normal").array.slice();
+    geo.computeVertexNormals();
+    const expected = geo.getAttribute("normal").array;
+    expect(normal.every((n, i) => n === expected[i])).toBe(true);
+    geo.dispose();
+  }
+});
+
+it("bounds worker jobs and discards obsolete footpaths after a turn", async () => {
+  const requests: EdgeRequest[] = [];
+  const terminate = vi.fn();
+  let complete: () => void;
+
+  class TestWorker {
+    onmessage!: (event: { data: ReturnType<typeof expandEdges> }) => void;
+    terminate = terminate;
+    postMessage(args: EdgeRequest) {
+      requests.push(args);
+      complete = () => this.onmessage({ data: expandEdges(...args) });
+    }
+  }
+
+  vi.stubGlobal("Worker", TestWorker);
+
+  const fetchPage = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(
+      async () => new Response(readFileSync(root + "/edges/5_11.bin"))
+    );
+
+  const city = new Wellington({ streets: [], edges: [[5, 11, 10, 55]] });
+  const eye = new Vector3(1330, 35, 2872);
+  const view = new Frustum();
+  const angle = pixelAngle.value;
+
+  try {
+    pixelAngle.value = 0.001;
+    await vi.waitFor(() => {
+      city.update(eye, view);
+      expect(requests).toHaveLength(1);
+    });
+    expect(requests[0][3]).toBe(true);
+    city.update(eye, view);
+    expect(requests).toHaveLength(1);
+    complete!();
+    city.update(eye.setX(1720), view);
+    expect(city.group.children).toHaveLength(0);
+    expect(requests[1][3]).toBe(false);
+    complete!();
+    city.update(eye, view);
+    const mesh = city.group.children[0];
+
+    if (!(mesh instanceof Mesh)) throw Error("Missing distant mesh");
+    const geo = mesh.geometry;
+    city.update(eye.setX(1330), view);
+    expect(mesh.geometry).toBe(geo);
+    expect(requests).toHaveLength(3);
+    city.update(eye.setX(2300), view);
+    complete!();
+    city.update(eye, view);
+    expect(city.group.children).toHaveLength(0);
+    expect(fetchPage).toHaveBeenCalledOnce();
+  } finally {
+    city.dispose();
+    fetchPage.mockRestore();
+    pixelAngle.value = angle;
+    vi.unstubAllGlobals();
+  }
+
+  expect(terminate).toHaveBeenCalledOnce();
 });
 
 it("streams one edge page, switches detail in place and evicts it on departure", async () => {

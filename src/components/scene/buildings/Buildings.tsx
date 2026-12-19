@@ -30,13 +30,14 @@ import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
 import { drawnAssets } from "../sceneInfo";
 import { lastDepthFor } from "../lastDepth";
+import { AO, aoFor } from "../ao";
 import { precompiling } from "../pipelines";
 import { VIRTUAL } from "../vsm/receiver";
 import { createCache } from "../vsm/cache";
 import { TileIndex } from "../terrain/manifest";
 import { createLightsMaterial, PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
-import { createBuildingMaterial } from "./material";
+import { createBuildingMaterials, facadeReach } from "./material";
 import { clearModelled, setModelled } from "./modelled";
 import { PooledBuildings, PoolRange, TileDraw } from "./pool";
 import { surroundings } from "../traffic/skyline";
@@ -205,15 +206,20 @@ function BuildingTiles({
   const { sunDirection, windowLights } = bindingsFor(renderer);
 
   const { cache, material, lightsMaterial, pool, lightPool } = useMemo(() => {
-    const material = createBuildingMaterial(index.manifest);
+    const pooled = canMultiDraw(renderer) && !switchedOff("buildingpool");
+
+    const { material, distant } = createBuildingMaterials(
+      index.manifest,
+      pooled && !switchedOff("distantfacades")
+    );
+
     const lightsMaterial = createLightsMaterial(index.manifest.encoding);
 
     // Every tile's buildings drawn as one object a pass (./pool.ts);
     // ?off=buildingpool, or on the WebGL fallback, a mesh a tile.
-    const pool =
-      canMultiDraw(renderer) && !switchedOff("buildingpool")
-        ? new PooledBuildings(material, quality.reflections)
-        : undefined;
+    const pool = pooled
+      ? new PooledBuildings(material, quality.reflections, distant)
+      : undefined;
 
     const lightPool =
       pool && !switchedOff("lightpool")
@@ -437,6 +443,7 @@ function BuildingTiles({
 
     let sum = 0;
     let buildingCount = 0;
+    let nearest = Infinity;
 
     // How near the nearest tile is that leaves buildings out: one of a
     // coarser level, or one not in yet. Nearer than it, every building's a
@@ -535,11 +542,17 @@ function BuildingTiles({
       }
 
       if (objects.range) {
+        const distance = seen ? bounds.distanceToPoint(eye) : Infinity;
+        nearest = Math.min(nearest, distance);
         const dx = (tile.minX + tile.maxX) / 2 - camera.position.x;
         const dz = (tile.minZ + tile.maxZ) / 2 - camera.position.z;
         order.push({
           range: objects.range,
           seen,
+          // Use the closest possible point, including any projecting
+          // corners. A tile crossing the fade stays on the full shader.
+          distant: seen && distance > facadeReach(!!objects.range.towers),
+
           mirrored: mirrored && reflected,
           near: drawNear && near,
           mid: drawMid && mid,
@@ -549,6 +562,8 @@ function BuildingTiles({
     }
 
     drawnAssets.Buildings = buildingCount;
+
+    if (AO) aoFor(renderer).nearest = Number.isFinite(nearest) ? nearest : 0;
     lightPool?.end();
 
     if (

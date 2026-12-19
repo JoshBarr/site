@@ -9,8 +9,10 @@ import { switchedOff } from "./stats";
 // buildings' ambient occlusion, ./ao.ts). They're the first to go and the
 // last to come back.
 
+const FINE_SCALE = 0.93;
+
 /** The sizes the scene's drawn at, of the canvas's each way, largest first. */
-export const SCALES = [1, 0.85, 0.7, 0.6, 0.5];
+export const SCALES = [1, FINE_SCALE, 0.85, 0.7, 0.6, 0.5];
 
 /**
  * What the frame's drawn as, best first: with the extras at full size,
@@ -28,12 +30,10 @@ const LEVELS = [
  */
 const BUDGET = 1000 / 60;
 
-/**
- * Over this many times the budget, on average, is too slow. With the frames
- * tied to the screen's refresh, the time between them only comes in whole
- * refreshes: at 1.2, a frame in five was late.
- */
-const OVER = 1.2;
+// Respond to a missed refresh roughly every twenty frames. Give any one
+// stall at most one missed refresh in this test, so a slow asset or GC
+// pause can't look like sustained GPU load. Keep real times for recovery.
+const OVER = 1.05;
 
 /** Frames are averaged over this long before anything's decided, ms. */
 const WINDOW = 2000;
@@ -106,6 +106,7 @@ export function createGovernor({
   let budget = BUDGET;
   // The window so far.
   let sum = 0;
+  let capped = 0;
   let count = 0;
   let settling = 0;
   // Time without late frames, s, and how long it must be to try a size up.
@@ -118,6 +119,7 @@ export function createGovernor({
 
   const restart = () => {
     sum = 0;
+    capped = 0;
     count = 0;
   };
 
@@ -125,12 +127,11 @@ export function createGovernor({
     level = to;
     calm = 0;
     settling = SETTLE;
-    restart();
   };
 
   /** A window's average, ms: what to do about it. */
-  const decide = (mean: number) => {
-    if (mean > budget * OVER) {
+  const decide = (mean: number, over: boolean) => {
+    if (over) {
       if (trying) {
         // The size up didn't hold.
         trying = false;
@@ -138,7 +139,13 @@ export function createGovernor({
         change(level + 1);
       } else if (level < LEVELS.length - 1) {
         if (level === 0) atFull = mean;
-        change(level + 1);
+
+        // The 93% step saves at most 14% of the scene's pixel work.
+        // On a large overrun go straight from full size to 85% as before.
+        const skip =
+          LEVELS[level + 1].scale === FINE_SCALE && mean > budget * 1.2;
+
+        change(level + (skip ? 2 : 1));
       } else if (atFull !== null && mean > atFull * (1 - GAIN)) {
         // Futile: it's the screen, the browser or the processor.
         budget = Math.max(mean, atFull);
@@ -183,13 +190,12 @@ export function createGovernor({
       }
 
       sum += ms;
+      capped += Math.min(ms, 2 * budget);
       count++;
 
       if (sum >= WINDOW) {
-        const mean = sum / count;
-
+        decide(sum / count, capped / count > budget * OVER);
         restart();
-        decide(mean);
       }
 
       return (current = LEVELS[level].scale);
