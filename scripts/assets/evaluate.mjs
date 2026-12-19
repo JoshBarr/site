@@ -108,6 +108,8 @@ const [bundle] = await build({
   define: {
     "process.env.NODE_ENV": JSON.stringify("production"),
     "process.env.NEXT_PUBLIC_TREES_URL": JSON.stringify("/trees"),
+    "process.env.NEXT_PUBLIC_TERRAIN_URL": JSON.stringify("/terrain-baked"),
+    "process.env.NEXT_PUBLIC_ROADS_URL": JSON.stringify("/roads"),
   },
   build: {
     lib: { entry: "scripts/assets/lodProbe.tsx", formats: ["es"] },

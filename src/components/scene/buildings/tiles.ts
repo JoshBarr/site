@@ -13,6 +13,7 @@ import {
   SpriteNodeMaterial,
   Vector3,
 } from "three/webgpu";
+import { clearStreetObstructions } from "./roadClearance";
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
 import { type ReadAdmission, STREAM_SLOTS, unpaced } from "../world/admission";
@@ -477,6 +478,7 @@ export class BuildingCache {
         !!sample || !!memory?.diagnostics
       );
 
+      if (decoded.data) clearStreetObstructions(tile.key, decoded.data);
       sample?.ready(decoded.times);
 
       // Decoded, and put in the scene on a frame with room for it: on its

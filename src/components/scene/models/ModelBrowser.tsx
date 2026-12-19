@@ -4,6 +4,7 @@ import { Canvas } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import { WebGPURenderer } from "three/webgpu";
 import { aircraftPreviews } from "../flights/AircraftPreview";
+import { shelterPreviews } from "../traffic/ShelterPreview";
 import { vehiclePreviews, VehicleFloor } from "../traffic/VehiclePreview";
 import { shipPreviews } from "../vessels/ShipPreview";
 import { kanukaPreview } from "../trees/TreePreview";
@@ -45,6 +46,7 @@ const categories = [
   { name: "Aircraft", items: aircraftPreviews },
   { name: "Ships", items: shipPreviews },
   { name: "Vehicles", items: vehiclePreviews },
+  { name: "Bus shelters", items: shelterPreviews },
   { name: "Plants", items: [...plantPreviews, kanukaPreview] },
 ];
 

@@ -47,6 +47,7 @@ const { values, positionals } = parseArgs({
     base: { type: "string", default: "http://localhost:3100" },
     params: { type: "string", default: "" },
     only: { type: "string" },
+    "street-views": { type: "boolean", default: false },
     record: { type: "boolean", default: false },
     scale: { type: "string", default: "1" },
   },
@@ -63,9 +64,13 @@ await mkdir(api, { recursive: true });
 
 const only = values.only?.split(",");
 
-const views = only
-  ? VIEWS.filter(({ name }) => only.some((part) => name.includes(part)))
+const catalogue = values["street-views"]
+  ? (await import("../traffic/pilot/views.mjs")).streetViews
   : VIEWS;
+
+const views = only
+  ? catalogue.filter(({ name }) => only.some((part) => name.includes(part)))
+  : catalogue;
 
 const browser = await chromium.launch({
   executablePath: CHROME,

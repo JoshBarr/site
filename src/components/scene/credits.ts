@@ -32,7 +32,7 @@ export const credits: { title: string; entries: Credit[] }[] = [
     title: "Natural environment",
     entries: [
       {
-        what: "Terrain, tree canopy, building outlines, heights and roof shapes",
+        what: "Terrain, tree canopy, cadastral parcels, building outlines, heights and roof shapes",
         who: [
           {
             name: "Toitū Te Whenua Land Information New Zealand",
@@ -42,7 +42,7 @@ export const credits: { title: string; entries: Credit[] }[] = [
         licence: CC_BY,
       },
       {
-        what: "Streets, street lamps, electrified railways, building outlines, fences and named trees",
+        what: "Streets, driveways, crossings, street lamps, electrified railways, building outlines, fences and named trees",
         who: [
           {
             name: "© OpenStreetMap contributors",
@@ -50,6 +50,16 @@ export const credits: { title: string; entries: Credit[] }[] = [
           },
         ],
         licence: ODBL,
+      },
+      {
+        what: "Wellington carriageways, kerbs, parking areas, footpaths and bus shelter footprints adapted for the scene",
+        who: [
+          {
+            name: "© Wellington City Council",
+            href: "https://data-wcc.opendata.arcgis.com",
+          },
+        ],
+        licence: CC_BY,
       },
       {
         what: "3D building models",

@@ -1,3 +1,4 @@
+import { pilotAsset } from "../streetPilot";
 import { useEffect, useMemo, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -216,7 +217,7 @@ export function StreetLights({ lights }: { lights: number }) {
   const [data, setData] = useState<ArrayBuffer | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    fetch(ROOT + "/lamps.bin", { signal: controller.signal })
+    fetch(pilotAsset(ROOT + "/lamps.bin"), { signal: controller.signal })
       .then((response) => {
         if (!response.ok) throw new Error("Street lamps " + response.status);
 

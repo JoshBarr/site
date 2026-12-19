@@ -7,23 +7,27 @@
 // PORT=3000 ROUTE=karori LIVE=1 node scripts/perf/travel.mjs
 // FRAMES=160 for a faster crossing, HEIGHT=900 for a taller screen.
 // TILES=1 counts tile requests and indirect draws in the streaming layers.
+// ROUTE=owen follows 750 m of Owen Street and measures resident roadside buffers.
 // Each run uses a new browser. Give the scene time for its first sweep.
 
 import { chromium } from "playwright-core";
 
 const port = process.env.PORT ?? "3100";
+const owen = process.env.ROUTE === "owen";
 const karori = process.env.ROUTE === "karori";
 const north = karori || process.env.ROUTE === "north";
 const live = process.env.LIVE === "1";
 
-const view = karori
-  ? "cam=1744530,5426490,554,1745417,5427550,150"
-  : north
-    ? "cam=1748580.45,5431788.66,554.19,1749741.99,5432538.3,149.8"
-    : "shot=airport&freeze";
+const view = owen
+  ? "cam=1749291,5425350,48,1749297,5425310,44&freeze"
+  : karori
+    ? "cam=1744530,5426490,554,1745417,5427550,150"
+    : north
+      ? "cam=1748580.45,5431788.66,554.19,1749741.99,5432538.3,149.8"
+      : "shot=airport&freeze";
 
 const tiles = process.env.TILES === "1";
-const frames = Number(process.env.FRAMES ?? (karori ? 700 : 300));
+const frames = Number(process.env.FRAMES ?? (owen ? 1350 : karori ? 700 : 300));
 const height = Number(process.env.HEIGHT ?? (north ? 704 : 688));
 const time = process.env.TIME ?? "2026-11-10T00:00:00Z";
 
@@ -72,6 +76,17 @@ try {
 
   page.on("pageerror", (error) => console.error(error.message));
 
+  if (owen) {
+    page.on("response", (r) => {
+      if (r.status() >= 400)
+        console.warn(r.status(), new URL(r.url()).pathname);
+    });
+    page.on("console", (message) => {
+      if (message.type() === "error")
+        console.error(message.text().slice(0, 320));
+    });
+  }
+
   const weather = live
     ? ""
     : `&t=${time}&rain=0&wind=8,340&cloud=${north ? 85 : 50}`;
@@ -90,7 +105,7 @@ try {
   if (north) await page.locator('button[aria-label="Scene info"]').click();
   await page.waitForTimeout(north ? 4000 : 3200);
 
-  const run = async ({ frames, tiles, north, karori }) => {
+  const run = async ({ frames, tiles, north, karori, owen }) => {
     const { controls, renderer, scenePass } = window.__cost;
     const log = window.__longFrames;
     const origin = controls.getPosition();
@@ -165,10 +180,42 @@ try {
 
     if (karori) forward("keydown");
 
+    // Local east and drawn eye height every 50 m south. Keep both runs
+    // independent of streamed terrain and the changing street assets.
+    const east = [
+      1291, 1298, 1306, 1315, 1325, 1336, 1346, 1357, 1367, 1377, 1387, 1397,
+      1408, 1418, 1429, 1439, 1449,
+    ];
+
+    const eye = [
+      48, 47, 43, 39, 37, 37, 39, 41, 40, 40, 41, 42, 42, 43, 46, 48, 50,
+    ];
+
+    const sample = (v, t) =>
+      v[Math.floor(t)] + (v[Math.floor(t) + 1] - v[Math.floor(t)]) * (t % 1);
+
+    const streets = window.__cost.scene.getObjectByName("local streets");
+    const edges = streets?.children.find((o) => o.isGroup);
+
+    if (owen && !edges) throw Error("Wellington streets unavailable");
+    const peak = { pages: 0, bytes: 0, triangles: 0 };
+
     for (let i = 1; i <= frames + 140; i++) {
       if (karori && i === frames + 1) forward("keyup");
 
-      if (!karori && i <= frames) {
+      if (owen && i <= frames) {
+        const t = (i / frames) * 15;
+        const z = 2650 + t * 50;
+        controls.setLookAt(
+          sample(east, t),
+          sample(eye, t),
+          z,
+          sample(east, t + 0.8),
+          sample(eye, t + 0.8) - 3,
+          z + 40,
+          false
+        );
+      } else if (!karori && i <= frames) {
         const t = i / frames;
         const x = origin.x + (north ? 2100 : -7000) * t;
         const z = origin.z - (north ? 2650 : 3100) * t;
@@ -192,7 +239,27 @@ try {
       const now = await raf();
       const callback = performance.now();
 
-      if (end === undefined) throw new Error("Missing scene submission");
+      if (owen && i % 10 === 0) {
+        let bytes = 0,
+          triangles = 0;
+
+        for (const mesh of edges.children) {
+          const g = mesh.geometry;
+          bytes += g.index.array.byteLength;
+
+          for (const a of Object.values(g.attributes))
+            bytes += a.array.byteLength;
+
+          if (mesh.visible) triangles += g.drawRange.count / 3;
+        }
+
+        peak.pages = Math.max(peak.pages, edges.children.length);
+        peak.bytes = Math.max(peak.bytes, bytes);
+        peak.triangles = Math.max(peak.triangles, triangles);
+      }
+
+      if (end === undefined)
+        throw new Error("Missing scene submission at frame " + i);
       samples.push({
         frame: i,
         cpu: end - start,
@@ -224,6 +291,7 @@ try {
     const elapsed = moving.reduce((sum, s) => sum + s.gap, 0);
 
     return {
+      streetEdges: owen ? peak : undefined,
       movingFps: +((1000 * frames) / elapsed).toFixed(2),
       movingOver20ms: moving.filter((s) => s.gap > 20).length,
       scales: [...new Set(samples.map((s) => s.scale))],
@@ -245,7 +313,13 @@ try {
     };
   };
 
-  const result = await page.evaluate(run, { frames, tiles, north, karori });
+  const result = await page.evaluate(run, {
+    frames,
+    tiles,
+    north,
+    karori,
+    owen,
+  });
 
   for (const [layer, { count, urls }] of requests) {
     console.log(layer, count, "tile requests,", count - urls.size, "repeats");

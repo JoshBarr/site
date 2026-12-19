@@ -26,7 +26,7 @@ const tone = 0.8 ** 2.2;
 // live scene's time and weather when navigating between the two pages.
 let previewSky: ReturnType<typeof createVehicleSky> | undefined;
 
-function studioSky() {
+export function studioSky() {
   if (!previewSky) {
     const sun = {
       azimuth: (Math.atan2(-3, 4) * 180) / Math.PI,

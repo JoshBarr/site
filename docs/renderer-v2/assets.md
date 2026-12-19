@@ -52,6 +52,7 @@ Use `grass.select(distance, pixelAngle)` at each bed cell's centre. The bed's ne
 | Vehicle           | Close        | Medium       | Low              | Far         |
 | ----------------- | ------------ | ------------ | ---------------- | ----------- |
 | Passenger profile | Above 96 px  | 22 to 96 px  | 9 to below 22 px | Below 9 px  |
+| Parked car        | Above 96 px  | 44 to 96 px  | 9 to below 44 px | Below 9 px  |
 | Box truck         | Above 96 px  | 22 to 96 px  | —                | Below 22 px |
 | Articulated truck | Above 148 px | 28 to 148 px | —                | Below 28 px |
 
@@ -62,6 +63,18 @@ For thin features the inverse question is useful. Given a focal length in pixels
 - [Street lamps](../../src/components/scene/traffic/StreetLights.tsx) use shaft diameter at half a device pixel, capped at 1,200 m. The light sprite has its own fade.
 - [Power lines](../../src/components/scene/power/lod.ts) use tower height and conductor thickness separately. A glowing tower bypasses the size cut. Wire cells use the same coverage values as the ribbon shader, with a margin for lens changes. Railway wires retain their 2,200 m cap.
 - [Fences](../../src/components/scene/fences/geometry.ts) use fixed distances scaled by quality. Each kind sinks over its final quarter in the shader. The longest range in a mixed chunk governs the CPU draw, build and release distances. The near shadow range can shorten that draw separately.
+
+## Bus shelters
+
+The [Wellington street packer](../../scripts/traffic/wellington/README.md#bus-shelters) includes surveyed shelters in the street manifest. The [shelter models](../../src/components/scene/traffic/busShelters.ts) share the footpath page’s detail cut and lifetime. Each occupied page batches the frames into one mesh and any glass into a second mesh. Both distances use the vehicle sky cube for reflections. The close model adds seating, timetable and panel details.
+
+In `/models`, filter by `bus shelter`. The preview measures to a shelter at the nearest page boundary. Run `npm run evaluate:lod -- bus-shelter-glass bus-shelter-poster bus-shelter-timber bus-shelter-concrete bus-shelter-brick` to review all five transitions.
+
+## Parked cars and street views
+
+The [parking build](../../scripts/traffic/build_parking.py) places cars on mapped driveways, beside aisles in surface car parks and in gaps outside homes on residential streets. It checks for obstructions and fits each car to the ground at the wheels. Run `npm run build:assets -- parking` after changing the roads, buildings, trees, fences, lamps or terrain. Te Papa's painted bays keep their own layout.
+
+The [parking index](../../src/components/scene/traffic/parking.ts) groups 13-byte records into 128 m cells. A nominal 1.8 m body must cover 2.5 device pixels, with a 550 m cap and a fade over the last quarter. Parked cars share the four body batches with moving cars. Below 44 px long, they cast shadows with the 26-triangle profile. Compare the `parking-petone` and `parking-airport` views with `off=parking`.
 
 ## Units and stability
 

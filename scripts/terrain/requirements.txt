@@ -2,4 +2,4 @@ numpy
 rasterio
 pillow
 scipy
-shapely>=2,<3
+shapely>=2.1,<3

@@ -1,3 +1,4 @@
+import { pilotAsset } from "../streetPilot";
 // Mirrors the manifest written by scripts/trees/build_trees.py.
 
 // Tiles can be served from elsewhere (e.g. Vercel Blob) without code changes.
@@ -113,7 +114,7 @@ export class TreeIndex {
 }
 
 export async function loadTreeIndex(): Promise<TreeIndex> {
-  const response = await fetch(`${TREES_URL}/manifest.json`);
+  const response = await fetch(pilotAsset(`${TREES_URL}/manifest.json`));
 
   if (!response.ok) throw new Error(`trees manifest: ${response.status}`);
 

@@ -1,3 +1,6 @@
+import { pilotMesh, type PilotData } from "./pilotMesh";
+import { Wellington, type WellingtonIndex } from "./wellington";
+import { pilotAsset } from "../streetPilot";
 import {
   Box3,
   Group,
@@ -39,11 +42,13 @@ interface Track {
   points: number[];
 }
 
-interface StreetFile {
+export interface StreetFile {
+  pilot?: PilotData;
   roads: {
     id?: number;
     counts?: number[];
     deck?: boolean;
+    pilotWalks?: boolean;
     piers?: number[];
     fill?: number[];
     paint: boolean;
@@ -71,6 +76,7 @@ export function buildStreets(
   for (const {
     counts,
     deck,
+    pilotWalks,
     piers,
     fill,
     paint,
@@ -199,7 +205,8 @@ export function buildStreets(
 
     // Fascias and underside where the council mesh stops short.
     // Keep the edge low where a ramp joins another carriageway.
-    if (deck) {
+    // The study bakes the parapets on the outer edges of the footpaths.
+    if (deck && !pilotWalks) {
       for (let i = 0; i < rows.length; i += 9) {
         const n = positions.length / 3;
 
@@ -232,14 +239,16 @@ export function buildStreets(
             n + 3
           );
       }
+    }
 
+    if (deck) {
       for (let i = 0; i < rows.length; i += 9) {
         const n = positions.length / 3;
 
         for (const k of [0, 2]) {
           const j = 3 * (first + i / 3 + k);
 
-          for (const y of [rows[i + 8] ? 0.8 : 0, -DECK_DEPTH]) {
+          for (const y of [!pilotWalks && rows[i + 8] ? 0.8 : 0, -DECK_DEPTH]) {
             positions.push(
               positions[j],
               positions[j + 1] + y,
@@ -557,6 +566,8 @@ const SIGN_RANGE = 640;
 const ROOT = (process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads") + "/streets";
 
 interface Tile {
+  seal?: Mesh;
+  pilot?: ReturnType<typeof pilotMesh>;
   box: Box3;
   key: string;
   pending?: AbortController;
@@ -571,13 +582,16 @@ interface Tile {
 }
 
 export interface StreetManifest {
+  wellington?: WellingtonIndex;
   merges?: RampMerge[];
   size: number;
   tiles: [number, number, number, number][];
 }
 
 async function read<T>(key: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(ROOT + "/" + key + ".json", { signal });
+  const response = await fetch(pilotAsset(ROOT + "/" + key + ".json"), {
+    signal,
+  });
 
   if (!response.ok)
     throw new Error("Street tile " + key + ": " + response.status);
@@ -597,12 +611,19 @@ export class StreetTiles {
   readonly queue = new StreetQueue();
   private signs = controlMaterial();
   private tiles: Tile[] = [];
+  private city?: Wellington;
   constructor(
     private material: Material,
-    { tiles, size }: StreetManifest,
+    { tiles, size, wellington }: StreetManifest,
     private merges: RampMerges
   ) {
     this.surface.add(rampSurface(merges));
+
+    if (wellington) {
+      this.city = new Wellington(wellington);
+      this.group.add(this.city.group);
+    }
+
     this.tiles = tiles.map(([x, z, min, max]) => ({
       key: x + "_" + z,
       // Include the last sample across a boundary plus the half-width.
@@ -622,9 +643,16 @@ export class StreetTiles {
     tile.pending = controller;
 
     try {
-      const data = await read<StreetFile>(tile.key, controller.signal);
+      const packet = await this.city?.street(tile.key, controller.signal);
 
-      if (controller.signal.aborted) return;
+      const data =
+        packet?.data ?? (await read<StreetFile>(tile.key, controller.signal));
+
+      if (controller.signal.aborted) {
+        packet?.geo.dispose();
+
+        return;
+      }
 
       data.roads = this.merges.trim(data.roads);
 
@@ -641,6 +669,18 @@ export class StreetTiles {
       tile.mesh.receiveShadow = true;
       tile.mesh.visible = false;
       this.group.add(tile.mesh);
+
+      if (packet && this.city) {
+        tile.seal = new Mesh(packet.geo, this.city.seal);
+        tile.seal.receiveShadow = true;
+        this.surface.add(packet.geo);
+        tile.mesh.add(tile.seal);
+      }
+
+      if (data.pilot) {
+        tile.pilot = pilotMesh(data.pilot, this.surface, this.city?.edge);
+        tile.mesh.add(tile.pilot.mesh);
+      }
 
       // Cast just the elevated strips onto the tracks and ground below.
       // The shadow pass has no need for the whole suburb's road mesh.
@@ -681,6 +721,10 @@ export class StreetTiles {
       }
 
       this.group.remove(tile.mesh);
+      tile.seal?.geometry.dispose();
+      tile.seal = undefined;
+      tile.pilot?.dispose();
+      tile.pilot = undefined;
       tile.mesh.geometry.dispose();
       tile.signs?.geometry.dispose();
       tile.controls = undefined;
@@ -697,6 +741,7 @@ export class StreetTiles {
     draw: (drivers: Track[]) => void
   ) {
     this.signs.clock.value = seconds % 30;
+    this.city?.update(eye, view);
     let next: Tile | undefined;
     let prepare: Tile | undefined;
     let signDistance = SIGN_RANGE + 200;
@@ -716,6 +761,7 @@ export class StreetTiles {
 
       if (tile.mesh) {
         tile.mesh.visible = visible;
+        tile.pilot?.update(eye, visible);
 
         if (visible && tile.farStart) {
           const geometry = tile.mesh.geometry;
@@ -768,6 +814,7 @@ export class StreetTiles {
 
   dispose() {
     this.signs.material.dispose();
+    this.city?.dispose();
 
     for (const tile of this.tiles) this.drop(tile);
     this.tiles = [];

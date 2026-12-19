@@ -33,13 +33,14 @@ import {
   vec3,
 } from "three/tsl";
 import type { TileCache } from "../terrain/TileCache";
+import { loadParking, type ParkedCar } from "./parking";
 import { parkedCars } from "../waitangi/parking";
 import { drawnAssets } from "../sceneInfo";
 import { WATERFRONT_ORIGIN } from "../port/wharfPlan";
 import { vehicles } from "./vehicles";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { TileIndex, nztmToWorld } from "../terrain/manifest";
-import { pixelAngle } from "../landmarks/common";
+import { devicePixelAngle, pixelAngle } from "../landmarks/common";
 import { hazeTransmittance } from "../haze";
 import { casterFrustum } from "../landmarks/nearShadow";
 import { NEAR_SHADOW_LAYER } from "../environment";
@@ -385,6 +386,22 @@ type Fleet = ReturnType<typeof createFleet>;
 
 // Parked cars share traffic's instancing, shadows and mesh LODs. They
 // never enter the driving simulation or its queues, lights and odometers.
+function parkCar(
+  fleet: Fleet,
+  i: number,
+  { x, y, z, heading, grade, bank = 0, model, tone, opacity = 1 }: ParkedCar
+) {
+  const { length, width, height } = vehicles[model];
+  fleet.place.setXYZW(i, x, y, z, heading);
+  fleet.shape.setXYZW(i, length, width, height, tone);
+  fleet.models[i] = model;
+  fleet.grade.setX(i, grade);
+  fleet.opacity[i] = opacity;
+  fleet.bank[i] = bank;
+  fleet.travel[i] = 0;
+  fleet.glow.setXYZ(i, 0, 0, 0);
+}
+
 function waterfrontParking(index: TileIndex, cache: TileCache | null) {
   const [east, south] = nztmToWorld(index.manifest, ...WATERFRONT_ORIGIN);
   const bounds = new Sphere(new Vector3(east + 398, 3, south + 600), 155);
@@ -417,32 +434,34 @@ function waterfrontParking(index: TileIndex, cache: TileCache | null) {
       });
 
       if (!ready) return count;
+
+      for (const car of placed) {
+        car.x += east;
+        car.z += south;
+      }
+
       cars = placed;
     }
 
     sphere.radius = 3;
 
-    for (const { x, y, z, heading, model, tone, grade } of cars) {
+    for (const car of cars) {
       if (count >= fleet.capacity) break;
-      sphere.center.set(east + x, y, south + z);
+      sphere.center.set(car.x, car.y, car.z);
 
-      if (!frustum.intersectsSphere(sphere)) continue;
-      const { length, width, height } = vehicles[model];
-      const i = count++;
-      fleet.place.setXYZW(i, east + x, y, south + z, heading);
-      fleet.shape.setXYZW(i, length, width, height, tone);
-      fleet.models[i] = model;
-      fleet.grade.setX(i, grade);
-      fleet.opacity[i] = 1;
-      fleet.bank[i] = fleet.travel[i] = 0;
-      fleet.glow.setXYZ(i, 0, 0, 0);
+      if (frustum.intersectsSphere(sphere)) parkCar(fleet, count++, car);
     }
 
     return count;
   };
 }
 
-function uploadFleet(fleet: Fleet, n: number, distant = false) {
+function uploadFleet(
+  fleet: Fleet,
+  n: number,
+  distant = false,
+  firstParked = n
+) {
   const saved = fleet.distant;
   const start = distant ? 0 : saved.count;
   const { lod, models, bank, place, shape, grade, glow } = fleet;
@@ -460,7 +479,8 @@ function uploadFleet(fleet: Fleet, n: number, distant = false) {
     fleet.tunnel,
     frustum,
     distant ? "distant" : "near",
-    start
+    start,
+    firstParked
   );
 
   if (probe >= 0) probePosition.fromBufferAttribute(place, probe);
@@ -712,6 +732,24 @@ function Vehicles({
   const streets = useStreets(manifest, merges);
   const world = useContext(WorldQuery);
 
+  const parking = useRef<Awaited<ReturnType<typeof loadParking>> | null>(null);
+
+  useEffect(() => {
+    if (switchedOff("parking")) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadParking(signal).then(
+      (draw) => {
+        if (!signal.aborted) parking.current = draw;
+      },
+      (e) => {
+        if (!signal.aborted) console.error(e);
+      }
+    );
+
+    return () => controller.abort();
+  }, []);
+
   const override = useMemo(overrideFromUrl, []);
   // The time of day, to the quarter hour: how busy it should be.
   const quarter = Math.floor(time.getTime() / (15 * 60_000));
@@ -824,7 +862,12 @@ function Vehicles({
         fleet.opacity
       );
     });
+    const firstParked = count;
     count = park(fleet, count);
+
+    parking.current?.(eye, frustum, devicePixelAngle.value, (car) => {
+      if (count < fleet.capacity) parkCar(fleet, count++, car);
+    });
 
     if (world)
       world.traffic = {
@@ -835,7 +878,7 @@ function Vehicles({
       };
     drawnAssets.Cars = count;
     fleet.tunnel.fill(0, highwaysCount, count);
-    const hasProbe = uploadFleet(fleet, count);
+    const hasProbe = uploadFleet(fleet, count, false, firstParked);
 
     if (cache && hasProbe) {
       vehicleSky.capture(

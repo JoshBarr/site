@@ -26,6 +26,8 @@ Across the region the builder measures gaps between crowns against the 2 m LiDAR
 
 ## Local streets
 
+Wellington City uses [WCC road surfaces, kerbs, footpaths and bus shelters](scripts/traffic/wellington/README.md) by default with local assets. Use `/scene?oldstreets` to compare the original geometry. The Hutt Valley and Porirua retain the regional streets described below.
+
 The scene streams detailed street surfaces and simulated cars for nearby suburbs. Beyond about 2 km the terrain supplies the streets. Use `/scene?off=streets` to compare with the baked streets alone. Highway traffic is independent.
 
 Run `npm run build:assets -- streets` after building terrain, highways, rail, trees and buildings. The street bake reads `.cache/terrain/osm_roads.json` and writes `public/roads/streets`. It also records underpass and tunnel approach corrections in the terrain manifest and tree exclusions in the tree manifest. Deploy those manifests together with the street tiles. A fresh terrain build needs a new street bake.

@@ -29,7 +29,7 @@ import {
   vec4,
 } from "three/tsl";
 import { noise } from "../dither";
-import { vehicleDetails } from "./vehicleDetail";
+import { parkedLOD, vehicleDetails } from "./vehicleDetail";
 import { farVehicleGeometry, tinyVehicleGeometry } from "./farVehicle";
 import { pixelAngle } from "../landmarks/common";
 import { LIVE_SHADOWS } from "../environment";
@@ -156,7 +156,7 @@ export function vehicleLod(
 
   function batch(
     geometry: BufferGeometry,
-    level: "close" | "medium" | "far",
+    level: "close" | "medium" | "low" | "far",
     maximum = 2048
   ) {
     const detail = level === "close";
@@ -190,7 +190,9 @@ export function vehicleLod(
     group.add(mesh);
 
     const shadow =
-      LIVE_SHADOWS && level === "medium" ? liveInstances(geometry, 256) : null;
+      LIVE_SHADOWS && (level === "medium" || level === "low")
+        ? liveInstances(geometry, 256)
+        : null;
 
     if (shadow) group.add(shadow);
 
@@ -217,7 +219,10 @@ export function vehicleLod(
   const batches = vehicles.map((_, i) => [
     batch(vehicleGeometry(i, true), "close", 192),
     batch(vehicleGeometry(i, false), "medium"),
-    batch(farVehicleGeometry(i), "far"),
+    batch(
+      farVehicleGeometry(i),
+      vehicleDetails[i].tinyRoof === null ? "far" : "low"
+    ),
   ]);
 
   const tiny = [
@@ -245,7 +250,8 @@ export function vehicleLod(
     tunnel?: Uint8Array,
     view?: Frustum,
     pass: "all" | "distant" | "near" = "all",
-    start = 0
+    start = 0,
+    firstParked = n
   ) {
     // Distant instances occupy the front of each batch. Rebuild only the
     // suffix while that snapshot is current, with no extra draw calls.
@@ -325,7 +331,12 @@ export function vehicleLod(
         matrix.elements[15] = 1;
       }
 
-      const { shadow } = medium;
+      const parked = i >= firstParked;
+      const lod = parked ? parkedLOD : vehicleDetails[model].lod;
+      const requested = lod.selectExtent(length, metres);
+      const detailed = requested === "Close" || requested === "Medium";
+      // Keep the medium shadow mesh for close cars and moving traffic.
+      const { shadow } = parked && !detailed ? far : medium;
 
       if (
         alpha >= 0.5 &&
@@ -335,9 +346,6 @@ export function vehicleLod(
         casters.liveRegion.includes(centre, length * 0.6)
       )
         shadow.setMatrixAt(shadow.count++, matrix);
-
-      const requested = vehicleDetails[model].lod.selectExtent(length, metres);
-      const detailed = requested === "Close" || requested === "Medium";
 
       // Highway admission allows for the maximum distant magnification
       // and offscreen shadow casters. Only pay for a detailed body if its

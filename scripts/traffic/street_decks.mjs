@@ -65,7 +65,7 @@ export async function highwayOverlap(file, terrain, height, cuts) {
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
-async function survey(samples) {
+export async function surveyDecks(samples) {
   const { levels, encoding } = JSON.parse(
     await readFile("public/buildings/manifest.json", "utf8")
   );
@@ -435,7 +435,7 @@ export async function profileDecks(ways, nodes, height, near) {
       for (const link of to.links) approaches.add(link.to);
     }
 
-  await survey([...approaches]);
+  await surveyDecks([...approaches]);
   console.log(
     bridges.filter((a) => a.floor > a.ground).length,
     "of",

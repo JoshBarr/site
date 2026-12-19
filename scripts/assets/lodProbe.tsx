@@ -24,6 +24,7 @@ import {
 } from "../../src/components/scene/lighting/PreviewLights";
 import { aircraftPreviews } from "../../src/components/scene/flights/AircraftPreview";
 import { shipPreviews } from "../../src/components/scene/vessels/ShipPreview";
+import { shelterPreviews } from "../../src/components/scene/traffic/ShelterPreview";
 import { vehiclePreviews } from "../../src/components/scene/traffic/VehiclePreview";
 import { plantPreviews } from "../../src/components/scene/vegetation/PlantPreview";
 import { kanukaPreview } from "../../src/components/scene/trees/TreePreview";
@@ -68,7 +69,7 @@ for (const model of plantPreviews)
 
 register("kanuka", kanukaPreview);
 
-for (const model of [...shipPreviews, ...vehiclePreviews])
+for (const model of [...shipPreviews, ...vehiclePreviews, ...shelterPreviews])
   register(model.name, model);
 
 for (const model of aircraftPreviews) {

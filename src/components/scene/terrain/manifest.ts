@@ -1,3 +1,10 @@
+import {
+  roadTerrain,
+  streetPilot,
+  prepareStreetPilot,
+  pilotAsset,
+} from "../streetPilot";
+
 // Mirrors the manifest written by scripts/terrain/build_tiles.py.
 
 // Tiles can be served from elsewhere (e.g. Vercel Blob) without code changes.
@@ -129,7 +136,10 @@ export class TileIndex {
   }
 
   url(level: number, x: number, y: number) {
-    return `${TERRAIN_URL}/${level}/${x}/${y}.webp`;
+    if (roadTerrain(level, x, y))
+      return `${TERRAIN_URL}/wellington/${level}/${x}/${y}.webp`;
+
+    return pilotAsset(`${TERRAIN_URL}/${level}/${x}/${y}.webp`);
   }
 }
 
@@ -143,6 +153,7 @@ export function nztmToWorld(
 }
 
 export async function loadManifest(): Promise<TileIndex> {
+  if (streetPilot) await prepareStreetPilot();
   const response = await fetch(`${TERRAIN_URL}/manifest.json`);
 
   if (!response.ok) {

@@ -238,6 +238,14 @@ const LIST = [
   ],
   ["houses-petone-noon-fine", HOUSES_PETONE, NOON, FINE],
   ["houses-petone-night-fine", HOUSES_PETONE, NIGHT, FINE],
+  // Residential parking and a dense surface lot. Compare with ?off=parking.
+  [
+    "parking-petone",
+    "cam=1757879.92,5434491.9,6.02,1757868.48,5434491.2,2.57",
+    NOON,
+    FINE,
+  ],
+  ["parking-airport", "cam=1751712,5422755,41,1751708,5422910,6", NOON, FINE],
   ["roofs-newtown-noon-fine", ROOFS_NEWTOWN, NOON, FINE],
   ["eaves-newtown-noon-fine", EAVES_NEWTOWN, NOON, FINE],
   ["eaves-newtown-night-fine", EAVES_NEWTOWN, NIGHT, FINE],

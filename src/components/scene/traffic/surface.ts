@@ -21,9 +21,10 @@ export class Asphalt {
 
     // Street tiles register at full detail before their first draw.
     // Exclude the alternative distant indices from collision queries.
-    const count = Math.min(geometry.drawRange.count, index.length);
+    const { start, count } = geometry.drawRange;
+    const end = Math.min(start + count, index.length);
 
-    for (let i = 0; i < count; i += 3) {
+    for (let i = start; i < end; i += 3) {
       const a = index[i],
         b = index[i + 1],
         c = index[i + 2];

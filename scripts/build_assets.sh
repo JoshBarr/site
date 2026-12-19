@@ -12,9 +12,15 @@
 #   streets    public/roads/streets from the terrain step’s cached OSM roads,
 #              building decks, rail network and cached lidar. Refreshes road clearance in
 #              the terrain and tree manifests. Run after those builds.
+#   wellington WCC seals, kerbs, footpaths and shelters after the standard street,
+#              building, tree, lamp, parking and terrain builds
+#   shelters   refresh WCC bus shelters and matching building exclusions
+#              using the most recent Wellington street bake
 #   lamps      public/roads/lamps.bin: mapped street lamps with infill on
 #              built-up streets (requires streets and footprints, ogr2ogr
 #              and .cache/traffic/new-zealand.osm.pbf as in controls.mjs)
+#   parking    public/roads/parking.bin from driveways, parking aisles and
+#              house frontages. Uses the same extract, trees, lamps and fences.
 #   traffic    public/roads/roads.json (OSM + NZTA), its bridge decks then
 #              lifted to the lidar's heights. The trees step clears the
 #              canopy the lidar made of the decks, and the buildings step
@@ -114,7 +120,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic streets lamps trees impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
+ALL=(terrain traffic streets lamps parking wellington shelters trees impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -148,7 +154,7 @@ run() {
   echo "=== $step done in $((SECONDS - start))s"
 }
 
-if wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants power || wants sheep; then
+if wants wellington || wants shelters || wants parking || wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants power || wants sheep; then
   python_env
 fi
 
@@ -205,6 +211,16 @@ wants power && run power "$PY" -I scripts/power/build_power.py
 wants signs && run signs node scripts/traffic/build_signs.mjs
 wants tunnels && run tunnels node scripts/tunnels/build_tunnels.mjs
 wants fences && run fences node scripts/details/build_fences.mjs
+if wants parking || wants wellington; then
+  run roadbeds node scripts/traffic/bake_terrain.mjs --if-needed
+fi
+wants parking && run parking "$PY" -I scripts/traffic/build_parking.py
+if wants wellington; then
+  run wellington-survey "$PY" scripts/traffic/wellington/fetch.py
+  run wellington "$PY" scripts/traffic/wellington/build.py
+elif wants shelters; then
+  run shelters "$PY" scripts/traffic/wellington/shelters.py
+fi
 wants sheep && run sheep "$PY" -I scripts/details/build_sheep.py
 wants buses && run buses node scripts/buses/build_routes.mjs
 wants trains && run crossings node scripts/trains/build_crossings.mjs
