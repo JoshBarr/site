@@ -2,6 +2,16 @@
 
 The building tile build reads the checked-in tower measurements and two optional files from `.cache/facades`. Survey records always take precedence over `roof_styles.json`. Only the finest tiles use `openings.json`. With neither optional file present the asset build still uses the survey, residential roof rules and tower patterns. No imagery or detector weights are shipped to the scene.
 
+## Shop verandas and street walls
+
+The [building bake](build_tiles.mjs) checks the welded WCC meshes in all five wards for [projecting slabs](awnings.mjs). It casts upwards from nearly horizontal undersides and looks for a top surface 4 cm to 1.2 m higher. A street canopy needs at least 3 m² of qualifying projected area with 1.6–6.5 m clearance above the local DEM. A qualifying triangle also brings in neighbouring underside triangles that share an edge and differ by less than 15 cm in mean elevation. This avoids partial walls when one triangle sits over a noisy ground sample. The OSM street index allows 6 m beyond the estimated carriageway on residential streets and 14 m elsewhere. Without a street cache the geometry and height tests run alone. Low balconies can qualify. A single surface without a matching underside can escape detection.
+
+The bake removes the slab from the roof before generating the walls. It pins roof corners above the attachment and clips wall runs to the underside where they cross the footpath. Downward walls along the underside boundary supply the recessed shopfront and posts. A short return needs evidence of a continuing wall below. The slab, narrow supports and shallow parapets use blank faces. All parts share the building’s terrain offset, tile and material.
+
+For buildings with a street canopy, levels 6 and 7 use the same simplified roof outline and street slab. Level 7 adds inset eaves on pitched roofs, upper balcony slabs and narrow supports. Level 6 omits those details and bypasses the suburban box and area filters for these buildings. Level 5 keeps the ordinary roof bake. Deck cuts, manually edited models and regional footprint extrusions use the existing generator. The original wall estimate still determines distant lighting.
+
+After rebuilding buildings, refresh `npm run build:assets -- shelters` against the matching Wellington street cache. Run `npm test -- test/scene/buildingVerandas.test.ts` to check the decoded medium and near tiles at Cuba Street, Riddiford Street and Upland Road. The tests check shopfront position, canopy depth and thickness, blank fascia, and the Upland Road parapet, roof and pitched eave.
+
 ## Roof estimates and Newtown openings
 
 Create a virtual environment with the dependencies below. The opening detector also needs PyTorch. Start with the WCC roof dump and survey from `npm run build:assets -- character`. The roof estimator alone needs the first two Python scripts and no image download.

@@ -48,16 +48,9 @@
 // any piece of a model's roof lying wholly within a crane's reach is cut
 // out of it.
 //
-// Each building keeps its roof, simplified, and gets new walls dropped
-// straight down from the roof's outline to below the ground. The source's
-// walls (window reveals, ledges, balconies) are most of its triangles and
-// none of its silhouette; rebuilt, they're two triangles per roof edge and
-// exactly vertical. On the finest level, under a sloping roof's edges, they
-// stand in half a metre, under eaves: one face sloping from the roof's edge
-// down and in to the wall's top, two triangles more an edge (see EAVE).
-// The council's models have their walls flush with the roof's edge, and the
-// outline LINZ's footprints have is the roof's too, as the aerial photos see
-// it.
+// Generate the walls and inset eaves from the simplified roof. Remove
+// projecting slabs before extrusion so their front edges never grow walls
+// across the pavement. Batch them back into the same tile afterwards.
 //
 // Output (public/buildings/):
 //   manifest.json          levels, per-tile bounds, vertex encoding
@@ -120,6 +113,14 @@ import {
   POINT_HALSWELL,
   TRIPOD_CRANE,
 } from "../../src/components/scene/landmarks/sites.ts";
+import {
+  extractAwnings,
+  attachAwnings,
+  clearFootpath,
+  dropSmallIslands,
+  triangleNormal,
+  roofAbove,
+} from "./awnings.mjs";
 import { mappedWall, towerWall } from "./openings.mjs";
 import {
   STYLE,
@@ -349,10 +350,9 @@ const WALL_SINK = 2;
 
 /**
  * A wall is left out when there's roof this far past its edge, no more than
- * HIDDEN_STEP below it, at every probe HIDDEN_SPACING apart along it.
+ * 5 cm below it, at every probe HIDDEN_SPACING apart along it.
  */
 const HIDDEN_PROBE = 0.03;
-const HIDDEN_STEP = 0.05;
 const HIDDEN_SPACING = 0.5;
 
 /**
@@ -651,66 +651,6 @@ function weld(soup) {
   return { positions: new Float64Array(positions), index };
 }
 
-function triangleNormal(p, a, b, c) {
-  const ux = p[b * 3] - p[a * 3];
-  const uy = p[b * 3 + 1] - p[a * 3 + 1];
-  const uz = p[b * 3 + 2] - p[a * 3 + 2];
-  const vx = p[c * 3] - p[a * 3];
-  const vy = p[c * 3 + 1] - p[a * 3 + 1];
-  const vz = p[c * 3 + 2] - p[a * 3 + 2];
-
-  return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-}
-
-/**
- * Splits triangles into connected pieces (sharing vertices) and keeps the
- * ones with at least `minArea` m² of plan area.
- */
-function dropSmallIslands(p, index, minArea) {
-  const parent = new Map();
-
-  const find = (v) => {
-    while (parent.has(v) && parent.get(v) !== v) v = parent.get(v);
-
-    return v;
-  };
-
-  const union = (a, b) => {
-    const ra = find(a);
-    const rb = find(b);
-
-    if (!parent.has(ra)) parent.set(ra, ra);
-
-    if (ra !== rb) parent.set(rb, ra);
-  };
-
-  for (let t = 0; t < index.length; t += 3) {
-    union(index[t], index[t + 1]);
-    union(index[t], index[t + 2]);
-  }
-
-  const area = new Map();
-
-  for (let t = 0; t < index.length; t += 3) {
-    const root = find(index[t]);
-
-    const a =
-      Math.abs(triangleNormal(p, index[t], index[t + 1], index[t + 2])[2]) / 2;
-
-    area.set(root, (area.get(root) ?? 0) + a);
-  }
-
-  const kept = [];
-
-  for (let t = 0; t < index.length; t += 3) {
-    if (area.get(find(index[t])) >= minArea) {
-      kept.push(index[t], index[t + 1], index[t + 2]);
-    }
-  }
-
-  return kept;
-}
-
 /**
  * The roof less any piece of it (triangles joined by shared corners) lying
  * wholly within a crane's reach of its site, in plan. Null if none is.
@@ -764,6 +704,7 @@ function prepareBuilding({ id, soup }) {
   }
 
   const roof = [];
+  let edited = false;
 
   for (let t = 0; t < index.length; t += 3) {
     let [a, b, c] = [index[t], index[t + 1], index[t + 2]];
@@ -788,8 +729,10 @@ function prepareBuilding({ id, soup }) {
 
         return e > 1748894 && e < 1748921 && n > 5427461 && n < 5427489;
       })
-    )
+    ) {
+      edited = true;
       continue;
+    }
 
     // Both faces of Te Papa's glazed link would grow walls right down
     // through the lagoon. Keep the two wings and let waterfrontGeometry
@@ -802,10 +745,12 @@ function prepareBuilding({ id, soup }) {
 
         return e > 1749239 && e < 1749250.2 && n > 5427534.4 && n < 5427547;
       })
-    )
+    ) {
+      edited = true;
       continue;
+    }
 
-    // The source is double-sided, so its winding means nothing.
+    // The roof proxy uses both sides, including downward-facing soffits.
     if (normal[2] < 0) [b, c] = [c, b];
     roof.push(a, b, c);
   }
@@ -861,6 +806,8 @@ function prepareBuilding({ id, soup }) {
     top,
     centre: [ce / total, cn / total],
     sourceTriangles: index.length / 3,
+    source:
+      edited || cut || process.env.ROOF_DUMP ? null : Uint32Array.from(index),
   };
 }
 
@@ -951,14 +898,30 @@ function lodMesh(
   { error, islandArea },
   bottom,
   deckAt,
-  eaves = false
+  eaves = false,
+  awnings
 ) {
-  const { positions, local, roof } = building;
+  const { positions, local } = building;
+  const roof = awnings?.roof ?? building.roof;
 
-  const [simplified] = MeshoptSimplifier.simplify(roof, local, 3, 0, error, [
-    "ErrorAbsolute",
-    "Prune",
-  ]);
+  if (!roof.length) return null;
+
+  const flags = ["ErrorAbsolute", "Prune"];
+
+  const [simplified] = awnings
+    ? MeshoptSimplifier.simplifyWithAttributes(
+        roof,
+        local,
+        3,
+        new Float32Array(),
+        0,
+        [],
+        awnings.anchors,
+        0,
+        error,
+        flags
+      )
+    : MeshoptSimplifier.simplify(roof, local, 3, 0, error, flags);
 
   const kept = dropSmallIslands(positions, simplified, islandArea);
 
@@ -1045,9 +1008,15 @@ function lodMesh(
   const wallFoot = new Map();
   const planes = eaves && !deckAt && building.openings;
   const patterns = !deckAt && building.patterns;
-  const tags = planes || patterns ? new Map() : null;
+  const tags = planes || patterns || awnings?.street ? new Map() : null;
 
   const wall = (a, b, wa, wb) => {
+    if (
+      awnings?.street &&
+      clearFootpath(out, triangles, tags, a, b, bottom, awnings)
+    )
+      return;
+
     if (
       (planes || patterns) &&
       (patterns ? towerWall : mappedWall)(
@@ -1324,36 +1293,6 @@ function inwardOf(p, { a, b }) {
   const length = Math.hypot(dx, dy) || 1;
 
   return [-dy / length, dx / length];
-}
-
-/** True when a roof triangle covers x, y no more than HIDDEN_STEP below height. */
-function roofAbove(p, triangles, roofCount, x, y, height) {
-  for (let t = 0; t < roofCount; t += 3) {
-    const [i, j, k] = [triangles[t], triangles[t + 1], triangles[t + 2]];
-
-    const x0 = p[i * 3],
-      y0 = p[i * 3 + 1];
-
-    const x1 = p[j * 3],
-      y1 = p[j * 3 + 1];
-
-    const x2 = p[k * 3],
-      y2 = p[k * 3 + 1];
-
-    const det = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
-
-    if (Math.abs(det) < 1e-9) continue;
-    const w0 = ((y1 - y2) * (x - x2) + (x2 - x1) * (y - y2)) / det;
-    const w1 = ((y2 - y0) * (x - x2) + (x0 - x2) * (y - y2)) / det;
-    const w2 = 1 - w0 - w1;
-
-    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-    const there = w0 * p[i * 3 + 2] + w1 * p[j * 3 + 2] + w2 * p[k * 3 + 2];
-
-    if (there >= height - HIDDEN_STEP) return true;
-  }
-
-  return false;
 }
 
 /**
@@ -1916,6 +1855,9 @@ async function loadStreets(groundHeight) {
     if (tags.area === "yes" || tags.location === "underground") continue;
 
     const half = streetWidth(tags) / 2;
+    // Allow for parking, pedestrian malls and divided carriageways. A
+    // residential street needs less reach beyond the mapped carriageway.
+    const frontage = half + (tags.highway === "residential" ? 6 : 14);
     const points = [];
 
     for (const { lat, lon } of geometry) {
@@ -1943,13 +1885,41 @@ async function loadStreets(groundHeight) {
           const key = `${x},${y}`;
 
           if (!grid.has(key)) grid.set(key, []);
-          grid.get(key).push({ a, b, half, way: id });
+          grid.get(key).push({ a, b, half, frontage, way: id });
         }
       }
     }
   }
 
   return grid;
+}
+
+// Test the neighbouring cells too. The deck index stops at the kerb.
+// With no cached streets, use the slab and height evidence on its own.
+function besideStreet(streets, e, n) {
+  if (!streets.size) return true;
+
+  const x = Math.floor(e / STREET_CELL),
+    y = Math.floor(n / STREET_CELL);
+
+  for (let i = x - 1; i <= x + 1; i++) {
+    for (let j = y - 1; j <= y + 1; j++) {
+      for (const { a, b, frontage } of streets.get(`${i},${j}`) ?? []) {
+        const de = b[0] - a[0],
+          dn = b[1] - a[1];
+
+        const t =
+          ((e - a[0]) * de + (n - a[1]) * dn) / (de * de + dn * dn || 1);
+
+        const u = Math.min(1, Math.max(0, t));
+
+        if (Math.hypot(e - a[0] - u * de, n - a[1] - u * dn) <= frontage)
+          return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -2761,6 +2731,7 @@ async function main() {
   // Finest first: it decides which buildings exist at all, and their walls
   // size the coarser levels' lights.
   const finest = Math.max(...LODS.map((lod) => lod.level));
+  const close = LODS.find((l) => l.level === finest);
 
   for (const lod of [...LODS].sort((a, b) => b.level - a.level)) {
     const size = rootSize / 2 ** lod.level;
@@ -2768,6 +2739,7 @@ async function main() {
     let triangles = 0;
     let eaveTriangles = 0;
     let fittedTriangles = 0;
+    let canopies = 0;
     let kept = 0;
     let lights = 0;
 
@@ -2795,7 +2767,10 @@ async function main() {
         lights += left.length;
       };
 
-      if (b.area < (b.suburban ? lod.suburbMinArea : lod.minArea)) {
+      const near = lod.level === finest;
+      const veranda = lod.level === 6 && b.awnings?.street;
+
+      if (!veranda && b.area < (b.suburban ? lod.suburbMinArea : lod.minArea)) {
         light();
         continue;
       }
@@ -2824,17 +2799,46 @@ async function main() {
         shift;
 
       const house =
-        lod.level === 6 && b.suburban && b.area < 600 && !b.deckAt && !b.bridge;
+        lod.level === 6 &&
+        !veranda &&
+        b.suburban &&
+        b.area < 600 &&
+        !b.deckAt &&
+        !b.bridge;
 
-      const mesh =
+      const eaves = near && b.top - b.base < EAVE_MAX_HEIGHT;
+
+      // Use the same roof outline above a street canopy at both levels.
+      // The ordinary medium house box would fill the entire pavement.
+      let mesh =
         (house ? distantHouse(b, bottom) : null) ??
         lodMesh(
           b,
-          lod,
+          veranda ? close : lod,
           bottom,
           b.deckAt,
-          lod.level === finest && b.top - b.base < EAVE_MAX_HEIGHT
+          eaves,
+          veranda ? b.awnings : undefined
         );
+
+      if (near && mesh) {
+        // Preserve the original eligibility and wall area used by distant lights.
+        b.wall = mesh.wallLength * (b.top - b.base);
+
+        if (b.source && !b.deckAt) {
+          b.awnings = await extractAwnings(b, groundHeight, (x, y) =>
+            besideStreet(streets, x, y)
+          );
+
+          if (b.awnings) mesh = lodMesh(b, lod, bottom, null, eaves, b.awnings);
+        }
+      }
+
+      if ((near && b.awnings) || veranda) {
+        mesh = attachAwnings(mesh, b, bottom, near);
+
+        if (b.awnings.street) canopies++;
+      }
 
       if (!mesh) {
         light();
@@ -2842,10 +2846,6 @@ async function main() {
       }
 
       kept++;
-
-      if (lod.level === finest) {
-        b.wall = mesh.wallLength * (b.top - b.base);
-      }
 
       tileFor(b).parts.push({ building: b, mesh, shift });
       triangles += mesh.triangles.length / 3;
@@ -2879,7 +2879,7 @@ async function main() {
     });
     const bytes = entries.reduce((sum, t) => sum + t[10], 0);
     console.log(
-      `level ${lod.level}: ${kept} buildings, ${triangles} triangles ` +
+      `level ${lod.level}: ${kept} buildings, ${canopies} canopies, ${triangles} triangles ` +
         `(${eaveTriangles} more for eaves, ${fittedTriangles} in pitched ` +
         `footprints), ` +
         `${lights} lights, ${entries.length} tiles, ` +
