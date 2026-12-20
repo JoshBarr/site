@@ -12,6 +12,56 @@ For buildings with a street canopy, levels 6 and 7 use the same simplified roof 
 
 After rebuilding buildings, refresh `npm run build:assets -- shelters` against the matching Wellington street cache. Run `npm test -- test/scene/buildingVerandas.test.ts` to check the decoded medium and near tiles at Cuba Street, Riddiford Street and Upland Road. The tests check shopfront position, canopy depth and thickness, blank fascia, and the Upland Road parapet, roof and pitched eave.
 
+## Offline window study
+
+Run these commands from the project root with the normal building inputs cached.
+
+```sh
+node scripts/buildings/build_tiles.mjs --window-study
+node scripts/buildings/preview_windows.mjs
+npm test -- test/scene/buildingWindowLayout.test.ts
+```
+
+Open `.cache/window-layout/index.html` directly in a browser. Press 1 for the shader and 2 for geometry. Click an opening to inspect its coordinates, then use Close-up to see its frame at an angle. The two views share the same camera and building shell. The study stops before the building bake writes any public assets. It uses a flat ground plane at the entrance for inspection.
+
+The first step saves near meshes and wall pairs in `.cache/window-layout/walls.json` for selected WCC models within 180 m of three sample points. It skips small buildings, measured towers, windowless models and deck cuts. The second step can be rerun independently after changing the [layout rules](window_layout.mjs). It writes `.cache/window-layout/openings.json` keyed by the same building IDs as the Newtown trial. Each plane has an NZTM origin, a unit right vector and boxes in the form `[kind, left, right, sill, head]`. Left and right are distances from the origin in metres. Sill and head are source elevations before any terrain adjustment. The midpoint along the wall is `origin + right * (left + right) / 2`. The companion details array holds an identifier, source, pane count and rail position for each box.
+
+The study uses estimated openings throughout. A future caller can pass detector planes as the second argument of `layoutBuilding`. Matching boxes take precedence and the rules fill unoccupied bays. A street-facing entrance is an estimate from the nearest road and wall grade. Walls on shared boundaries and behind projecting wings can receive hidden openings. Recessed walls under awnings can also belong to houses.
+
+The [viewer](window_viewer.mjs) uses a WebGL texture of rectangles for the flat version. The [close mesh](window_mesh.mjs) cuts the same rectangles out of the wall, adds reveals and recesses the panes by 14 cm. The linear shader lookup and full-building mesh are for visual comparison. The city loads these details per wall within level 7.
+
+## Close views in the city
+
+The [level 7 simplifier](roof_simplification.mjs) checks the surviving council roof triangles before rebuilding walls. A reversed triangle or one steeper than the original roof selection allows triggers a retry from the source at half the tolerance. After four retries it uses the original roof with the same island filter. A small cap can disappear under that filter. Where an inner boundary remains, the bake recovers chimney sides and caps only if the original triangles close every edge. The Newtown regression test checks the slope beside the dormer and the chimney from above on WCC model 13828193.
+
+The bake then [checks pitched roof edges](eaves.mjs). It keeps both sides of a gable in the same plane, closes a triangular dormer above its bottom edge and fits a single flush attic pane only when both slopes clear the head. At a roof junction the wall can slide along the joint. The bake withdraws an inset if it reverses a short return, creates a crossing or disconnects previously touching sections of the footprint. For complex outlines with 200 or more edges it retains the original footprint. This preserves existing connections. It cannot infer missing wings in the source data.
+
+The bake runs the same layout rules on eligible low-rise walls after generating the roof, awnings and supports. The [WIN1 file](window_tiles.mjs) next to a level 7 tile stores four vertex references per wall and the opening boxes. Horizontal distances are fractions of wall width and heights are centimetres above the wall foot. Each file names its matching building hash. The optional fifteenth manifest field versions the layout URL. Keep both files with the manifest when copying tiles. Measured panels, towers, small outbuildings and windowless structures keep their existing treatment.
+
+The tile worker fetches the layout and shell together. The [window atlas](../../src/components/scene/buildings/windowAtlas.ts) stores each wall’s corner heights, opening count and first opening ID followed by its WIN1 rectangles. The shader draws these on the original two triangles at every level 7 distance. The [street renderer](../../src/components/scene/buildings/windowDetail.ts) replaces facing walls with recessed geometry within 22 m on the reflection-enabled preset or 14 m on the lighter preset. Both paths and the light spill use the same tile-local opening IDs, independent of where the tile lands in the atlas. Measured rectangles can replace the estimated ones in the bake without a renderer change. Coarser tiles and walls without a usable layout keep the procedural grid.
+
+For larger walls the [tile worker](../../src/components/scene/buildings/windowLayout.ts) groups the rectangles into cells about 3 m wide and 2.85 m high. Each cell lists up to four opening numbers. The shader checks the original bounds of those candidates, including any opening that overlaps two cells. Small, very sparse or densely clustered layouts keep the full list. The index lives in the atlas after each wall’s rectangles and leaves the WIN1 file unchanged.
+
+To inspect the transition with a fixed camera use `?off=windowdepth` for the shader alone or `?off=streetwindows` for the original procedural grid. Run `npm test -- test/scene/buildingWindowDetail.test.ts` to check the shared window data, Kelburn dormer, joins and restoration of pooled indices.
+
+## Room interiors
+
+Nearby glass shares one [64 px cubemap](../../src/components/scene/buildings/roomMap.ts) with four greyscale rooms, one per channel. The [interior shader](../../src/components/scene/buildings/interior.ts) intersects the view ray with a box behind the pane and samples the cube once. Room depth, layout and covering come from the same opening ID as the window light. The curtains and blinds use pane coordinates so they stay put as the camera moves. They follow civil twilight and Wellington’s hourly occupancy curve. Both window emission and light spill are neutral grey.
+
+Measured towers, panel cladding and procedural grids of at least four storeys favour office interiors and venetian blinds. Other façades favour homes and net curtains. This is an architectural estimate. The detail fades from 24 to 48 m, with no interior geometry or extra draws. Use `?off=interiors` for a cost comparison at the same camera and time.
+
+## Finding roof openings
+
+The [reviewed exceptions](roof_recovery.json) apply only to L7. Keys combine the WCC feature ID and the floored NZTM easting and northing of the roof centre because IDs recur across wards. The `roof` group keeps the original roof triangles, including small islands, with the standard eaves and canopy treatment. The `shell` group also needs the original upper walls and undersides. These meshes already contain the canopies. The [recovery step](roof_recovery.mjs) uses their open ground boundary to rebuild the bottom strip as paired triangles for the window layout. Only use this option on shells whose open edges follow the terrain. Bridges, measured facades and edited models keep their existing treatment.
+
+For the initial list we tried the original roof first. We kept that option where all nine views were clear and at least 90% of the largest missing patch returned within 55 cm of the source depth. Other reviewed buildings used the shell. The audit reports how many listed models it matched and which ones returned to the shortlist. Review new candidates before adding them. An audit never changes the list.
+
+Run `npm run audit:roofs` after building the tiles. Open `.cache/roof-audit/index.html` to inspect candidates or read `.cache/roof-audit/report.json` for the individual patches. The audit reads the cached council models and installed L7 meshes without rewriting tiles. It uses the normal WCC download cache on a cold run. Set `BUILDINGS_OUT` to check a different complete tile directory. Use `ROOF_TILE=66/69 npm run audit:roofs` to restrict the comparison to the Newtown example. Each run replaces the previous report.
+
+The audit matches models by tile, shading seed and location. An isolated building is viewed from overhead and eight shallow angles. A connected patch is suspicious if front faces blocked the view in the source and the finished mesh leaves a gap enclosed by other faces. At an oblique angle at least half the patch must also expose the back of a surface. The test skips the lowest two metres and narrow cracks. It samples at 20 cm or more for large buildings and ignores patches smaller than 0.2 m² or five samples. Areas are approximate and vary by viewing angle. One opening can produce several rows.
+
+The Shortlist filter shows one result per model with a patch of at least 2 m² and flags from three or more directions. A single view may identify a real gap, as in the Newtown dormer example. Treat these as leads for inspection. Joined buildings, intentional openings, overlapping models and changes to awnings can all trigger a flag. Closed but distorted geometry, gaps at the silhouette, hidden holes and shader or runtime changes can escape detection. Unmatched models may have been deliberately omitted from the city. Seed collisions can also affect matches. The audit covers WCC models with retained source meshes, excluding regional footprint extrusions.
+
 ## Roof estimates and Newtown openings
 
 Create a virtual environment with the dependencies below. The opening detector also needs PyTorch. Start with the WCC roof dump and survey from `npm run build:assets -- character`. The roof estimator alone needs the first two Python scripts and no image download.

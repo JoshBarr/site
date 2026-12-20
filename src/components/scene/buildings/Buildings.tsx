@@ -1,4 +1,6 @@
 import { localLightsFor } from "../air/localLights";
+import { WindowAtlas } from "./windowAtlas";
+import { StreetWindows, type WindowPage } from "./windowDetail";
 import { windowSpill } from "./windowSpill";
 import { bindingsFor } from "../lighting/bindings";
 import { useTerrainHorizon } from "../terrain/horizon";
@@ -216,9 +218,15 @@ function BuildingTiles({
   const { cache, material, lightsMaterial, pool, lightPool } = useMemo(() => {
     const pooled = canMultiDraw(renderer) && !switchedOff("buildingpool");
 
+    const atlas =
+      switchedOff("streetwindows") || switchedOff("windows")
+        ? undefined
+        : new WindowAtlas(quality.reflections ? 256 : 128);
+
     const { material, distant } = createBuildingMaterials(
       index.manifest,
-      pooled && !switchedOff("distantfacades")
+      pooled && !switchedOff("distantfacades"),
+      atlas
     );
 
     const lightsMaterial = createLightsMaterial(index.manifest.encoding);
@@ -242,6 +250,7 @@ function BuildingTiles({
         : undefined;
 
     const cache = new BuildingCache(index, material, lightsMaterial, {
+      atlas,
       maxTriangles: quality.maxTriangles,
       preloadLevel: quality.preloadLevel,
       setup: ({ mesh, lights }) => {
@@ -287,6 +296,24 @@ function BuildingTiles({
       lightsMaterial.dispose();
     },
     [cache, material, lightsMaterial]
+  );
+
+  const detail = useMemo(
+    () =>
+      switchedOff("streetwindows") || switchedOff("windows")
+        ? null
+        : new StreetWindows(
+            quality.reflections ? 22 : 14,
+            !switchedOff("windowdepth")
+          ),
+    [quality, cache]
+  );
+
+  useEffect(
+    () => () => {
+      detail?.finish(true);
+    },
+    [detail]
   );
 
   const alwaysMirrored = useMemo(() => switchedOff("mirrornight"), []);
@@ -502,6 +529,69 @@ function BuildingTiles({
       const reflected =
         !lost && (plan ? plan.mirror.has(tile) : quality.reflections);
 
+      let patch: WindowPage | undefined;
+
+      if (
+        detail &&
+        objects.windows &&
+        seen &&
+        distance < 95 &&
+        (objects.mesh || objects.range)
+      ) {
+        const { mesh, range } = objects;
+        patch = detail.use(
+          objects,
+          objects.windows.layout,
+          () => {
+            if (range && pool) {
+              const { positions, extras, index } = pool.shadowBuffers(range);
+
+              return {
+                p: positions.subarray(
+                  range.vertex * 3,
+                  (range.vertex + range.vertices) * 3
+                ),
+                e: extras.subarray(
+                  range.vertex * 4,
+                  (range.vertex + range.vertices) * 4
+                ),
+                attribute: index,
+                start: range.index,
+                count: range.indices,
+              };
+            }
+
+            const g = mesh!.geometry;
+
+            return {
+              p: g.attributes.position.array,
+              e: g.attributes.extra.array,
+              attribute: g.index!,
+              start: 0,
+              count: g.index!.count,
+            };
+          },
+          material,
+          eye,
+          (m) => {
+            castsNearShadow(m);
+            m.layers.enable(MID_SHADOW_LAYER);
+
+            if (quality.reflections) m.layers.enable(REFLECTION_LAYER);
+            cache.group.add(m);
+          },
+          () => {
+            schedule.invalidate("near");
+            schedule.invalidate("mid");
+          }
+        );
+
+        if (patch)
+          patch.mesh.layers[reflected && mirrored ? "enable" : "disable"](
+            REFLECTION_LAYER
+          );
+      }
+
       if (
         grid.enabled &&
         tile.level === index.maxLevel &&
@@ -531,7 +621,8 @@ function BuildingTiles({
               };
             },
             night,
-            windowsLit.value
+            windowsLit.value,
+            patch
           );
         } else if (mesh?.geometry.index) {
           const g = mesh.geometry;
@@ -544,7 +635,8 @@ function BuildingTiles({
               index: g.index!.array,
             }),
             night,
-            windowsLit.value
+            windowsLit.value,
+            patch
           );
         }
       }
@@ -627,6 +719,11 @@ function BuildingTiles({
           far: dx * dx + dz * dz,
         });
       }
+    }
+
+    if (detail?.finish()) {
+      schedule.invalidate("near");
+      schedule.invalidate("mid");
     }
 
     drawnAssets.Buildings = buildingCount;

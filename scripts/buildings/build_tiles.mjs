@@ -117,10 +117,22 @@ import {
   extractAwnings,
   attachAwnings,
   clearFootpath,
-  dropSmallIslands,
   triangleNormal,
   roofAbove,
 } from "./awnings.mjs";
+import {
+  findGables,
+  protectJoins,
+  keepFootprints,
+  gableFace,
+} from "./eaves.mjs";
+import {
+  chimneyFaces,
+  ROOF_MIN_NZ,
+  simplifyRoof,
+} from "./roof_simplification.mjs";
+import { windowRows, encodeWindows } from "./window_tiles.mjs";
+import { recoveryFor, sourceShell } from "./roof_recovery.mjs";
 import { mappedWall, towerWall } from "./openings.mjs";
 import {
   STYLE,
@@ -338,9 +350,6 @@ const LODS = [
   { level: 6, error: 2, minArea: 120, suburbMinArea: 110, islandArea: 15 },
   { level: 7, error: 0.75, minArea: 0, suburbMinArea: 0, islandArea: 1.5 },
 ];
-
-/** Steeper than this (|normal.z|) is wall, which gets rebuilt. */
-const ROOF_MIN_NZ = 0.25;
 
 /** Triangles this close to the building's base are its floor. */
 const FLOOR_TOLERANCE = 0.3;
@@ -895,35 +904,18 @@ function distantHouse(b, bottom) {
  */
 function lodMesh(
   building,
-  { error, islandArea },
+  lod,
   bottom,
   deckAt,
   eaves = false,
-  awnings
+  awnings,
+  keepRoof = false
 ) {
-  const { positions, local } = building;
-  const roof = awnings?.roof ?? building.roof;
+  const { positions } = building;
 
-  if (!roof.length) return null;
-
-  const flags = ["ErrorAbsolute", "Prune"];
-
-  const [simplified] = awnings
-    ? MeshoptSimplifier.simplifyWithAttributes(
-        roof,
-        local,
-        3,
-        new Float32Array(),
-        0,
-        [],
-        awnings.anchors,
-        0,
-        error,
-        flags
-      )
-    : MeshoptSimplifier.simplify(roof, local, 3, 0, error, flags);
-
-  const kept = dropSmallIslands(positions, simplified, islandArea);
+  const kept = keepRoof
+    ? Array.from(awnings?.roof ?? building.roof)
+    : simplifyRoof(building, lod, awnings);
 
   if (!kept.length) return null;
 
@@ -998,19 +990,78 @@ function lodMesh(
     edge.hidden = hidden(out, triangles, roofCount, edge.a, edge.b);
   }
 
+  const chimney =
+    eaves && !deckAt && building.source
+      ? chimneyFaces(building, outline, remap, lod.islandArea)
+      : [];
+
+  const gables = eaves && !deckAt ? findGables(out, outline) : [];
+
   const offsets =
     eaves && !deckAt ? eaveOffsets(out, triangles, roofCount, outline) : null;
 
+  if (offsets)
+    protectJoins(out, outline, offsets, gables, (x, y, z = -Infinity) =>
+      roofAbove(out, triangles, roofCount, x, y, z)
+    );
+
+  if (offsets) keepFootprints(out, outline, offsets);
+  const rakes = new Set();
+
+  for (const { left, right, chord } of gables) {
+    rakes.add(left);
+    rakes.add(right);
+
+    if (chord) rakes.add(chord);
+  }
+
   // Under an eave: the fascia's foot, tucked in a little; the wall's top,
   // in under the soffit; and its foot.
+  // Along pitching edges a plain bevel can disappear into the roof.
+  // Continue a vertical fascia through each such corner and taper to
+  // the ordinary bevel on the next level edge.
+  const fascia = new Set();
+
+  for (const { a, b, eave } of outline) {
+    if (
+      eave &&
+      (!EAVES_BEVEL ||
+        Math.abs(out[a * 3 + 2] - out[b * 3 + 2]) >
+          0.24 *
+            Math.hypot(
+              out[a * 3] - out[b * 3],
+              out[a * 3 + 1] - out[b * 3 + 1]
+            ))
+    ) {
+      if (offsets.has(a)) fascia.add(a);
+
+      if (offsets.has(b)) fascia.add(b);
+    }
+  }
+
   const fasciaFoot = new Map();
   const wallTop = new Map();
   const wallFoot = new Map();
   const planes = eaves && !deckAt && building.openings;
   const patterns = !deckAt && building.patterns;
-  const tags = planes || patterns || awnings?.street ? new Map() : null;
+
+  const tags =
+    planes || patterns || awnings?.street || gables.length || chimney.length
+      ? new Map()
+      : null;
+
+  // Collapsing a gable to one base can meet an existing edge exactly.
+  // A second copy would fill the reveal when the close wall replaces it.
+  const runs = gables.length ? new Set() : null;
 
   const wall = (a, b, wa, wb) => {
+    if (runs) {
+      const key = a * 1e7 + b;
+
+      if (runs.has(key)) return;
+      runs.add(key);
+    }
+
     if (
       awnings?.street &&
       clearFootpath(out, triangles, tags, a, b, bottom, awnings)
@@ -1045,7 +1096,9 @@ function lodMesh(
     return id;
   };
 
-  for (const { a, b, hidden: inside, eave } of outline) {
+  for (const edge of outline) {
+    const { a, b, hidden: inside, eave } = edge;
+
     if (inside) continue;
     const [ax, ay, ah] = out.slice(a * 3, a * 3 + 3);
     const [bx, by, bh] = out.slice(b * 3, b * 3 + 3);
@@ -1068,31 +1121,25 @@ function lodMesh(
 
       const [oa, ob] = [ia ?? [0, 0], ib ?? [0, 0]];
 
-      if (EAVES_BEVEL) {
-        const ta = at(wallTop, a, oa, ah - FASCIA);
-        const tb = at(wallTop, b, ob, bh - FASCIA);
-        const wa = at(wallFoot, a, oa, bottom);
-        const wb = at(wallFoot, b, ob, bottom);
-        // One face from the roof's edge down and in to the wall; the wall.
-        triangles.push(a, tb, b, a, ta, tb);
-        wall(ta, tb, wa, wb);
-        eaveTriangles += 2;
-        continue;
-      }
-
-      const fa = at(fasciaFoot, a, flare(oa), ah - FASCIA);
-      const fb = at(fasciaFoot, b, flare(ob), bh - FASCIA);
+      const fa = fascia.has(a) ? at(fasciaFoot, a, flare(oa), ah - FASCIA) : a;
+      const fb = fascia.has(b) ? at(fasciaFoot, b, flare(ob), bh - FASCIA) : b;
       const ta = at(wallTop, a, oa, ah - FASCIA);
       const tb = at(wallTop, b, ob, bh - FASCIA);
       const wa = at(wallFoot, a, oa, bottom);
       const wb = at(wallFoot, b, ob, bottom);
+
       // Fascia, facing out; soffit, facing down; wall, facing out.
-      triangles.push(a, fb, b, a, fa, fb);
+      if (fb !== b) triangles.push(a, fb, b);
+
+      if (fa !== a) triangles.push(a, fa, fb);
       triangles.push(fa, tb, fb, fa, ta, tb);
-      wall(ta, tb, wa, wb);
-      eaveTriangles += 4;
+
+      if (!rakes.has(edge)) wall(ta, tb, wa, wb);
+      eaveTriangles += 2 + Number(fa !== a) + Number(fb !== b);
       continue;
     }
+
+    if (rakes.has(edge)) continue;
 
     // Along the edge in steps, each with its own foot: the ground's, or a
     // deck's over the lanes.
@@ -1155,7 +1202,63 @@ function lodMesh(
     }
   }
 
+  for (const { left, right, chord } of gables) {
+    const a = wallTop.get(left.a) ?? left.a;
+    const v = wallTop.get(left.b) ?? left.b;
+    const b = wallTop.get(right.b) ?? right.b;
+
+    if (!chord)
+      wall(
+        a,
+        b,
+        wallFoot.get(left.a) ?? foot(a),
+        wallFoot.get(right.b) ?? foot(b)
+      );
+    gableFace(out, triangles, tags, a, v, b, !windowless(building));
+  }
+
+  // Separate blank vertices prevent a chimney from acquiring windows.
+  if (chimney.length) {
+    const blank = new Map();
+
+    for (const v of chimney) {
+      if (!blank.has(v)) {
+        blank.set(v, out.length / 3);
+        tags.set(out.length / 3, 1);
+        out.push(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]);
+      }
+
+      triangles.push(blank.get(v));
+    }
+  }
+
   return { positions: out, triangles, wallLength, eaveTriangles, tags };
+}
+
+// Apply the same exceptions to the offline window study and the installed
+// near meshes. A source shell already includes all its projecting slabs.
+function nearMesh(b, lod, bottom, plain) {
+  const recovery = recoveryFor(b);
+
+  if (recovery === "shell") return sourceShell(b, bottom);
+
+  const mesh =
+    plain && !b.awnings && !recovery
+      ? plain
+      : lodMesh(
+          b,
+          lod,
+          bottom,
+          null,
+          b.top - b.base < EAVE_MAX_HEIGHT,
+          b.awnings,
+          recovery === "roof"
+        );
+
+  if (!b.awnings) return mesh;
+  const supportsFrom = (mesh?.triangles.length ?? 0) + b.awnings.detail.length;
+
+  return { ...attachAwnings(mesh, b, bottom, true), supportsFrom };
 }
 
 /**
@@ -2516,7 +2619,9 @@ async function main() {
       `${buildings.filter(windowless).length} windowless`
   );
 
-  buildings.push(...(await loadFootprints(buildings)));
+  const audit = process.argv.includes("--audit-roofs");
+
+  if (!audit) buildings.push(...(await loadFootprints(buildings)));
 
   // Ground under each: at the centre, and lowest under the roof's vertices.
   // The model's heights are on a datum of their own; compare its base with
@@ -2571,6 +2676,21 @@ async function main() {
 
   // Footprints are raised from the DEM already.
   for (const b of buildings) b.shift = b.footprint ? 0 : -datum;
+
+  // Compare installed meshes with the council models before tile output
+  // is touched. Only the random seed bits are needed to match a building.
+  if (audit) {
+    const { auditRoofs } = await import("./audit_roofs.mjs");
+    await auditRoofs(
+      buildings,
+      seedOf,
+      OUT_DIR,
+      path.join(ROOT, ".cache/roof-audit"),
+      process.env.ROOF_TILE
+    );
+
+    return;
+  }
 
   // Then the cable car's are left out (not before: the datum stays the
   // same, and so does every other building).
@@ -2724,6 +2844,61 @@ async function main() {
 
   const matched = await applyCharacter(buildings);
   await loadRoofTones();
+
+  async function wallBottom(b) {
+    const { shift } = b;
+
+    const lowestGround = Math.min(
+      b.ground,
+      ...(
+        await Promise.all(
+          [...Array(Math.min(b.positions.length / 3, 64)).keys()].map((k) => {
+            const v = Math.floor((k * b.positions.length) / 3 / 64) * 3;
+
+            return groundHeight(b.positions[v], b.positions[v + 1]);
+          })
+        )
+      ).filter((h) => h !== undefined)
+    );
+
+    return (
+      Math.min(
+        b.base + shift,
+        b.ground + (lowestGround - b.ground) * MAX_VERTICAL_SCALE
+      ) -
+      WALL_SINK -
+      shift
+    );
+  }
+
+  // The offline window study only reads the finished near meshes. Exit
+  // before touching the installed tiles or their manifest.
+  if (process.argv.includes("--window-study")) {
+    const { captureWalls } = await import("./window_study.mjs");
+    const near = LODS.find((lod) => lod.level === 7);
+    await captureWalls(
+      buildings,
+      streets,
+      STREET_CELL,
+      seedOf,
+      async (b) => {
+        const bottom = await wallBottom(b);
+
+        const awnings = await extractAwnings(b, groundHeight, (x, y) =>
+          besideStreet(streets, x, y)
+        );
+
+        // Collect the wall before any previous detector trial cuts panels.
+        const body = { ...b, openings: undefined, awnings };
+
+        return nearMesh(body, near, bottom);
+      },
+      groundHeight
+    );
+
+    return;
+  }
+
   await rm(OUT_DIR, { recursive: true, force: true });
   const manifestLevels = [];
   let totalBytes = 0;
@@ -2777,26 +2952,7 @@ async function main() {
 
       const { shift } = b;
 
-      const lowestGround = Math.min(
-        b.ground,
-        ...(
-          await Promise.all(
-            [...Array(Math.min(b.positions.length / 3, 64)).keys()].map((k) => {
-              const v = Math.floor((k * b.positions.length) / 3 / 64) * 3;
-
-              return groundHeight(b.positions[v], b.positions[v + 1]);
-            })
-          )
-        ).filter((h) => h !== undefined)
-      );
-
-      const bottom =
-        Math.min(
-          b.base + shift,
-          b.ground + (lowestGround - b.ground) * MAX_VERTICAL_SCALE
-        ) -
-        WALL_SINK -
-        shift;
+      const bottom = await wallBottom(b);
 
       const house =
         lod.level === 6 &&
@@ -2830,14 +2986,15 @@ async function main() {
             besideStreet(streets, x, y)
           );
 
-          if (b.awnings) mesh = lodMesh(b, lod, bottom, null, eaves, b.awnings);
+          mesh = nearMesh(b, lod, bottom, mesh);
+
+          if (b.awnings?.street) canopies++;
         }
       }
 
-      if ((near && b.awnings) || veranda) {
-        mesh = attachAwnings(mesh, b, bottom, near);
-
-        if (b.awnings.street) canopies++;
+      if (veranda) {
+        mesh = attachAwnings(mesh, b, bottom, false);
+        canopies++;
       }
 
       if (!mesh) {
@@ -2864,9 +3021,16 @@ async function main() {
     const entries = [];
 
     for (const tile of tiles.values()) {
-      const entry = await writeTile(lod.level, tile, toWorld, groundHeight);
+      const entry = await writeTile(
+        lod.level,
+        tile,
+        toWorld,
+        groundHeight,
+        streets
+      );
+
       entries.push(entry.manifest);
-      totalBytes += entry.bytes;
+      totalBytes += entry.bytes + entry.windowBytes;
     }
 
     entries.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
@@ -2874,7 +3038,7 @@ async function main() {
       level: lod.level,
       error: lod.error,
       // [x, y, minX, minZ, maxX, maxZ, minGround, maxGround, maxRel,
-      // triangles, bytes, lights, windowWall, hash]
+      // triangles, bytes, lights, windowWall, hash, optional windows hash]
       tiles: entries,
     });
     const bytes = entries.reduce((sum, t) => sum + t[10], 0);
@@ -2912,7 +3076,8 @@ async function writeTile(
   level,
   { x, y, parts, lights },
   toWorld,
-  groundHeight
+  groundHeight,
+  streets
 ) {
   // World positions first, for the tile's bounds.
   let minX = Infinity;
@@ -2967,6 +3132,8 @@ async function writeTile(
   let v = 0;
   let i = 0;
 
+  const openings = [];
+
   for (const { building, mesh, shift, world } of placed) {
     const first = v;
     const seed = seedOf(building);
@@ -3011,6 +3178,26 @@ async function writeTile(
       vertices[o + 4] = ground | (mode << 14);
       vertices[o + 5] = seed;
       v++;
+    }
+
+    if (
+      level === 7 &&
+      !building.deckAt &&
+      !building.patterns &&
+      !windowless(building) &&
+      building.area >= 30 &&
+      building.top - building.base < EAVE_MAX_HEIGHT
+    ) {
+      for (const row of windowRows(
+        mesh,
+        building,
+        seed,
+        first,
+        deltas,
+        streets,
+        STREET_CELL
+      ))
+        openings.push(row);
     }
 
     for (const t of mesh.triangles) indices[i++] = first + t;
@@ -3111,10 +3298,19 @@ async function writeTile(
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, `${y}.bin`), file);
 
+  const fingerprint = (bytes) =>
+    createHash("sha1").update(bytes).digest().readUInt32BE();
+
+  const hash = fingerprint(file);
+  const windows = encodeWindows(openings, remap, hash);
+
+  if (windows) await writeFile(path.join(dir, y + ".win"), windows);
+
   const round = (value) => Math.round(value * 100) / 100;
 
   return {
     bytes: file.length,
+    windowBytes: windows?.length ?? 0,
     manifest: [
       x,
       y,
@@ -3131,7 +3327,8 @@ async function writeTile(
       Math.round(windowWall),
       // The file's own hash, for its URL: a rebuild can change what's in a
       // tile and not how big it is (a seed's bits).
-      parseInt(createHash("sha1").update(file).digest("hex").slice(0, 8), 16),
+      hash,
+      ...(windows ? [fingerprint(windows)] : []),
     ],
   };
 }

@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en-NZ">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Wellington · Roof audit</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #101716;
+      color: #edf4f1;
+      margin: 0;
+      font:
+        15px/1.5 system-ui,
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    main {
+      max-width: 1100px;
+      margin: auto;
+      padding: clamp(14px, 4vw, 50px);
+    }
+    h1 {
+      font-size: clamp(24px, 4vw, 36px);
+      letter-spacing: -0.03em;
+      font-weight: 550;
+      margin: 3px 0 10px;
+    }
+    p,
+    small,
+    th {
+      color: #aac1ba;
+    }
+    small {
+      font-size: 12px;
+      letter-spacing: 0.1em;
+    }
+    strong,
+    a {
+      color: #a2e6d2;
+    }
+    nav,
+    footer {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 24px;
+    }
+    button,
+    select,
+    input {
+      font: inherit;
+      background: #20312d;
+      color: inherit;
+      padding: 9px 12px;
+      border: 1px solid #405952;
+      border-radius: 7px;
+      max-width: 100%;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.4;
+    }
+    button:enabled:hover,
+    tbody tr:hover {
+      background: #233b34;
+    }
+    #result {
+      margin-left: auto;
+    }
+    section {
+      overflow: auto;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 16px 0;
+      text-align: left;
+      white-space: nowrap;
+    }
+    th,
+    td {
+      border-bottom: 1px solid #2b3b37;
+      padding: 12px 10px;
+    }
+    th {
+      font-size: 13px;
+      font-weight: 500;
+    }
+    td:nth-child(n + 4),
+    th:nth-child(n + 4) {
+      text-align: right;
+    }
+    a {
+      text-underline-offset: 4px;
+    }
+    footer {
+      margin-top: 4px;
+    }
+  </style>
+  <main>
+    <small>WELLINGTON &nbsp; / &nbsp; LOD 7</small>
+    <h1>Roof openings to review</h1>
+    <div id="stats"></div>
+    <p>
+      Each row marks a gap where the source model blocked the view. The area is
+      the patch seen from one direction. Multiple views can show the same
+      opening. Check the camera before marking a defect, particularly around
+      balconies, courtyards and covered walkways.
+    </p>
+    <nav>
+      <input
+        id="search"
+        type="search"
+        placeholder="WCC ID or tile"
+        aria-label="WCC ID or tile"
+      />
+      <select id="kind" aria-label="View">
+        <option value="">All views</option>
+        <option value="void">Overhead</option>
+        <option value="backface">Oblique</option>
+      </select>
+      <select id="area" aria-label="Minimum projected area">
+        <option value="0">All sizes</option>
+        <option value="1">At least 1 m²</option>
+        <option value="4">At least 4 m²</option>
+      </select>
+      <label><input type="checkbox" id="short" /> Shortlist</label>
+      <span id="result" aria-live="polite"></span>
+    </nav>
+    <p id="hint" hidden>
+      One result per model with a patch of at least 2 m² and flags from three or
+      more directions. The views may show different gaps.
+    </p>
+    <section>
+      <table>
+        <thead>
+          <tr>
+            <th>WCC ID</th>
+            <th>Tile</th>
+            <th>View</th>
+            <th>Projected area</th>
+            <th>Views flagged on model</th>
+            <th>Local scene</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+    <footer>
+      <button id="prev">← Previous</button><span id="range"></span
+      ><button id="next">Next →</button>
+    </footer>
+    <p>
+      Open camera links with the local server running on port 3000. The camera
+      aims at the centre of a flagged patch. Neighbouring buildings and trees
+      can obstruct the view.
+    </p>
+  </main>
+  <script type="application/json" id="data">
+    /* REPORT */
+  </script>
+  <script>
+    const report = JSON.parse(document.getElementById("data").textContent);
+    const $ = (id) => document.getElementById(id);
+    const fmt = (n) => n.toLocaleString("en-NZ");
+    $("stats").innerHTML =
+      "<strong>" +
+      fmt(report.flagged) +
+      " models flagged</strong> across " +
+      fmt(report.checked) +
+      " matched models. " +
+      fmt(report.missing) +
+      " unmatched models skipped.";
+    let start = 0;
+    const size = 25;
+    function render() {
+      const query = $("search").value.trim();
+      const seen = new Set();
+      const items = report.findings
+        .filter(
+          (f) =>
+            (!query || String(f.id).includes(query) || f.tile === query) &&
+            (!$("kind").value || $("kind").value === f.kind) &&
+            f.area >= Number($("area").value)
+        )
+        .filter((f) => {
+          if (!$("short").checked) return true;
+          const key = f.tile + "/" + f.id;
+          if (f.area < 2 || f.views < 3 || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      $("hint").hidden = !$("short").checked;
+      $("result").textContent = fmt(items.length) + " patches";
+      $("rows").replaceChildren();
+      for (const item of items.slice(start, start + size)) {
+        const row = $("rows").insertRow();
+        for (const text of [
+          item.id,
+          item.tile,
+          item.kind === "void" ? "Overhead" : "Oblique",
+          item.area.toFixed(2) + " m²",
+          item.views,
+        ])
+          row.insertCell().textContent = text;
+        const link = document.createElement("a");
+        link.textContent = "Open camera ↗";
+        link.href =
+          "http://localhost:3000/scene?cam=" +
+          item.cam +
+          "&t=2026-11-10T00:00:00Z&cloud=0&rain=0&freeze";
+        link.target = "_blank";
+        link.rel = "noopener";
+        row.insertCell().append(link);
+      }
+      $("prev").disabled = start === 0;
+      $("next").disabled = start + size >= items.length;
+      $("range").textContent = items.length
+        ? start + 1 + " – " + Math.min(start + size, items.length)
+        : "No matches";
+    }
+    for (const key of ["search", "kind", "area", "short"])
+      $(key).oninput = () => {
+        start = 0;
+        render();
+      };
+    $("next").onclick = () => {
+      start += size;
+      render();
+      window.scrollTo(0, 0);
+    };
+    $("prev").onclick = () => {
+      start -= size;
+      render();
+      window.scrollTo(0, 0);
+    };
+    render();
+  </script>
+</html>

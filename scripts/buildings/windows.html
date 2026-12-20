@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Wellington · Windows and doors</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 1450px;
+      padding: 3vh 3vw;
+      background: #141c1b;
+      color: #f3f0e9;
+      font:
+        15px/1.45 system-ui,
+        sans-serif;
+    }
+    header,
+    nav,
+    section,
+    footer,
+    .controls {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    header,
+    nav,
+    footer {
+      justify-content: space-between;
+    }
+    h1 {
+      font: normal clamp(28px, 3vw, 44px)/1.1 Georgia;
+      margin: 6px 0 15px;
+    }
+    small,
+    dt {
+      color: #a7b9b3;
+      font: 600 11px system-ui;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+    small {
+      color: #9ed6bf;
+    }
+    button {
+      border-radius: 7px;
+      border: 1px solid #52635d;
+      background: #202c29;
+      padding: 9px 13px;
+      color: #e1e8e5;
+      cursor: pointer;
+      font: inherit;
+      font-size: 14px;
+    }
+    button:hover {
+      border-color: #b7e2d0;
+    }
+    button[aria-pressed="true"] {
+      background: #a7dfc7;
+      color: #0d2c21;
+      border-color: #a7dfc7;
+    }
+    #sites {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    main {
+      border: 1px solid #44534d;
+      border-radius: 12px;
+      overflow: hidden;
+      margin: 14px 0;
+    }
+    figure {
+      height: clamp(340px, 59vh, 820px);
+      margin: 0;
+      position: relative;
+      background: linear-gradient(#a6bdc9, #f4eee2 68%);
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+      cursor: grab;
+    }
+    canvas:active {
+      cursor: grabbing;
+    }
+    figcaption {
+      position: absolute;
+      top: 15px;
+      left: 15px;
+      background: #14221fe6;
+      padding: 8px 13px;
+      border-radius: 6px;
+      pointer-events: none;
+      font-size: 13px;
+    }
+    section {
+      background: #202c29;
+      padding: 16px 20px;
+      justify-content: space-between;
+      align-items: start;
+    }
+    dl {
+      margin: 0;
+    }
+    dd {
+      margin: 5px 0 0;
+      font-variant-numeric: tabular-nums;
+    }
+    footer,
+    header span {
+      color: #b8c9c2;
+      font-size: 13px;
+    }
+    a {
+      color: #a7dfc7;
+    }
+    @media (max-width: 760px) {
+      section {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+      }
+      dd {
+        font-size: 13px;
+      }
+      button {
+        font-size: 13px;
+        padding: 7px;
+      }
+      header span {
+        margin-bottom: 10px;
+      }
+    }
+  </style>
+  <header>
+    <div>
+      <small>Wellington &nbsp; / &nbsp; façade study</small>
+      <h1>Windows and doors</h1>
+    </div>
+    <span
+      >Drag to orbit · Scroll to zoom · Click a window or door to inspect
+      it</span
+    >
+  </header>
+  <nav>
+    <div id="sites"></div>
+    <div class="controls">
+      <button id="flat">1 &nbsp; Shader</button
+      ><button id="near">2 &nbsp; Geometry</button
+      ><button id="focus">Close-up</button><button id="reset">Reset</button>
+    </div>
+  </nav>
+  <main>
+    <figure>
+      <canvas></canvas>
+      <figcaption id="caption"></figcaption>
+    </figure>
+    <section>
+      <dl>
+        <dt id="kind">Window size</dt>
+        <dd id="size"></dd>
+      </dl>
+      <dl>
+        <dt>Centre · NZTM E / N</dt>
+        <dd id="centre"></dd>
+      </dl>
+      <dl>
+        <dt>Sill to head · elevation</dt>
+        <dd id="sill"></dd>
+      </dl>
+      <dl>
+        <dt>Recess</dt>
+        <dd id="depth"></dd>
+      </dl>
+      <dl>
+        <dt>Building triangles</dt>
+        <dd id="cost"></dd>
+      </dl>
+    </section>
+  </main>
+  <footer>
+    <span
+      >Estimated openings on WCC meshes · Flat ground for inspection · ©
+      Wellington City Council and AAM Ltd 2022, CC BY 4.0</span
+    >
+    <a href="openings.json" download>Download layouts</a>
+  </footer>
+  <script>
+    const samples = /* DATA */;
+  </script>
+  <script>
+    /* JS */
+  </script>
+</html>

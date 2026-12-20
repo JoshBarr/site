@@ -1,7 +1,8 @@
+import type { WindowPage } from "./windowDetail";
 import type { BufferGeometry } from "three/webgpu";
 import { wallIndex } from "../air/lightOcclusion";
 import type { PoolRange } from "./pool";
-import { COOL, WARM, type LightGrid } from "../air/localLights";
+import { WINDOW, type LightGrid } from "../air/localLights";
 import { shaderHash as hash } from "../shaderHash";
 import { ABOVE_GROUND, type BuildingData } from "./decode";
 import {
@@ -13,7 +14,7 @@ import {
   TOWER_ROWS,
   WINDOWLESS_SEED,
 } from "./seed";
-import { BAY, COOL_SHARE, STREET_BUSIER } from "./material";
+import { BAY, STREET_BUSIER } from "./material";
 
 // Invert the façade shader's interpolated bay/storey coordinates once on
 // approaching a tile. Only the first two floors reach the footpath.
@@ -31,8 +32,58 @@ interface WallBuffers {
   index: ArrayLike<number>;
 }
 
-export function openings({ position: p, extra: e, index }: WallBuffers) {
+function emit(
+  result: number[],
+  x: number,
+  y: number,
+  z: number,
+  nx: number,
+  nz: number,
+  bay: number,
+  row: number,
+  level: number,
+  occupied: number
+) {
+  const id = hash(f(bay + 1e5 + row));
+  const light = f(id * 1e6);
+  const share = (0.2 + 1.6 * occupied) * (level ? 1 : STREET_BUSIER);
+  result.push(
+    x,
+    y,
+    z,
+    nx,
+    nz,
+    id,
+    share,
+    (0.4 + 0.8 * hash(f(light + 7))) * (level ? 0.45 : 1)
+  );
+}
+
+export function openings(
+  { position: p, extra: e, index: original }: WallBuffers,
+  page?: WindowPage
+) {
   const result: number[] = [];
+
+  const index =
+    page?.lighting((x, y, z, nx, nz, bay, raw) => {
+      const seed = raw % SEED_RANDOM;
+      const occupied = hash(seed + OCCUPANCY_OFFSET);
+
+      if (raw < WINDOWLESS_SEED && occupied >= DARK_BUILDINGS)
+        emit(
+          result,
+          x,
+          y,
+          z,
+          nx,
+          nz,
+          bay,
+          f(hash(seed * 128) * 1e6),
+          0,
+          occupied
+        );
+    }) ?? original;
 
   for (let i = 0; i < index.length; i += 3) {
     const a = index[i],
@@ -157,19 +208,17 @@ export function openings({ position: p, extra: e, index }: WallBuffers) {
           if (above < 0.75) continue;
         }
 
-        const id = hash(f(bay + 1e5 + row));
-        const light = f(id * 1e6);
-        const share = (0.2 + 1.6 * occupied) * (level ? 1 : STREET_BUSIER);
-        result.push(
+        emit(
+          result,
           ax + m * ux + n * vx,
           ay + m * uy + n * vy,
           az + m * uz + n * vz,
           nx / len,
           nz / len,
-          id,
-          share,
-          hash(light) >= 1 - COOL_SHARE ? COOL : WARM,
-          (0.4 + 0.8 * hash(f(light + 7))) * (level ? 0.45 : 1)
+          bay,
+          row,
+          level,
+          occupied
         );
       }
     }
@@ -183,33 +232,40 @@ export function windowSpill(
   key: PoolRange | BufferGeometry | BuildingData,
   read: () => WallBuffers,
   night: number,
-  occupancy: number
+  occupancy: number,
+  page?: WindowPage
 ) {
   let buffers: WallBuffers | undefined;
 
   if (grid.occlusion) {
-    grid.walls.push(wallIndex(key, () => (buffers = read())));
+    grid.walls.push(
+      wallIndex(key, () => {
+        buffers = read();
+
+        return page ? { ...buffers, index: page.saved } : buffers;
+      })
+    );
   }
 
   if (!night) return;
-  let data = cached.get(key);
+  let data = cached.get(page ?? key);
 
   if (!data) {
-    data = openings(buffers ?? read());
-    cached.set(key, data);
+    data = openings(buffers ?? read(), page);
+    cached.set(page ?? key, data);
   }
 
-  for (let i = 0; i < data.length; i += 9) {
+  for (let i = 0; i < data.length; i += 8) {
     if (data[i + 5] > Math.min(1, data[i + 6] * occupancy) * night) continue;
     grid.add(
-      data[i + 7],
+      WINDOW,
       data[i],
       data[i + 1],
       data[i + 2],
       data[i + 3],
       data[i + 4],
       0,
-      data[i + 8]
+      data[i + 7]
     );
   }
 }

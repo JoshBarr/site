@@ -2,6 +2,7 @@ import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import type { DecodeTimes } from "../world/readTrace";
 import { emitsLight, facade, TOWER_ROWS } from "./seed";
+import { decodeWindows, packWindows, type Layout } from "./windowLayout";
 
 // A building tile's file into what the scene draws. Run in a worker
 // (./tileWorker.ts), which fetches the file too: unpacking the largest tile
@@ -54,6 +55,7 @@ export interface LightData {
 
 /** A tile's file decoded: either may be missing. */
 export interface Decoded {
+  windows?: Layout & { packed: ReturnType<typeof packWindows> };
   times?: DecodeTimes;
   buildingCount: number;
   data: BuildingData | null;
@@ -67,6 +69,7 @@ interface EncodedRange {
 
 /** What of a tile and its manifest decoding needs. */
 export interface TileFrame {
+  windows?: { url: string; hash: number };
   minX: number;
   minZ: number;
   maxX: number;
@@ -301,6 +304,38 @@ export type TileAnswer =
 
 /** Fetches a tile's file and decodes it. */
 export async function fetchTile(url: string, tile: TileFrame, trace = false) {
+  const layout = tile.windows;
+
+  const windows =
+    layout &&
+    fetch(layout.url)
+      .then(async (response) => {
+        if (!response.ok) throw Error(String(response.status));
+
+        return decodeWindows(await response.arrayBuffer(), layout.hash);
+      })
+      .catch((error) => {
+        console.warn("Window layout", layout.url, error);
+
+        return undefined;
+      });
+
+  const result = await fetchBuildings(url, tile, trace);
+
+  if (windows && result.data) {
+    const decoded = await windows;
+
+    if (decoded)
+      result.windows = {
+        ...decoded,
+        packed: packWindows(decoded, result.data.position),
+      };
+  }
+
+  return result;
+}
+
+async function fetchBuildings(url: string, tile: TileFrame, trace: boolean) {
   const start = trace ? performance.now() : 0;
   const response = await fetch(url);
 
@@ -344,6 +379,11 @@ export async function answer({ id, url, tile, trace }: TileRequest): Promise<{
       data?.index,
       lights?.position,
       lights?.info,
+      decoded.windows?.walls,
+      decoded.windows?.boxes,
+      decoded.windows?.starts,
+      decoded.windows?.packed.offsets,
+      decoded.windows?.packed.texels,
     ];
 
     return {

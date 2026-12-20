@@ -32,6 +32,7 @@ import {
 } from "./decode";
 import { createLights, type LightRange, type PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile } from "./manifest";
+import type { WindowAtlas } from "./windowAtlas";
 import { PooledBuildings, PoolRange } from "./pool";
 
 /** Workers decoding tiles: the cache has four on their way at most. */
@@ -128,6 +129,7 @@ function createTileMesh(
  * its buildings a mesh of its own, or where they are in the pool.
  */
 export interface TileObjects {
+  windows?: ReturnType<WindowAtlas["add"]>;
   buildingCount: number;
   /** Only standalone meshes and lights need a scene object per tile. */
   object?: Object3D;
@@ -186,6 +188,7 @@ export class BuildingCache {
   private readonly keepHidden: boolean;
   private readonly pool?: PooledBuildings;
   private readonly lightPool?: PooledLights;
+  private readonly atlas?: WindowAtlas;
   private readonly decoder = new TileDecoder();
 
   constructor(
@@ -197,10 +200,12 @@ export class BuildingCache {
       maxInFlight = STREAM_SLOTS.buildings,
       preloadLevel = -1,
       setup = () => {},
+      atlas,
       pool,
       lightPool,
     }: {
       maxTriangles: number;
+      atlas?: WindowAtlas;
       maxInFlight?: number;
       preloadLevel?: number;
       /** Called on each new tile, e.g. to set layers and shadows. */
@@ -211,6 +216,7 @@ export class BuildingCache {
     }
   ) {
     this.index = index;
+    this.atlas = atlas;
     this.material = material;
     this.lightsMaterial = lightsMaterial;
     this.maxTriangles = maxTriangles;
@@ -474,6 +480,13 @@ export class BuildingCache {
           maxX,
           maxZ,
           encoding: this.index.manifest.encoding,
+          windows:
+            this.atlas && tile.windows
+              ? {
+                  url: new URL(this.index.windowsUrl(tile), location.href).href,
+                  hash: tile.hash,
+                }
+              : undefined,
         },
         !!sample || !!memory?.diagnostics
       );
@@ -484,11 +497,22 @@ export class BuildingCache {
       // Decoded, and put in the scene on a frame with room for it: on its
       // way until then, so it's neither asked for again nor counted loaded.
       const bytes = decoded.data ? PooledBuildings.bytes(decoded.data) : 0;
+      const layout = decoded.windows;
+
+      const layoutBytes = layout
+        ? layout.walls.byteLength +
+          layout.starts.byteLength +
+          layout.boxes.byteLength +
+          layout.packed.offsets.byteLength +
+          layout.packed.texels.byteLength
+        : 0;
+
       const lights = decoded.lights;
 
       const release = memory?.hold(
         Layer.Buildings,
         bytes +
+          layoutBytes +
           (lights ? lights.position.byteLength + lights.info.byteLength : 0),
         decoded.times?.scratch
       );
@@ -496,7 +520,7 @@ export class BuildingCache {
       arrivals.arrived({
         rank: Layer.Buildings,
         claim,
-        bytes,
+        bytes: bytes + layoutBytes,
         apply: () => {
           release?.();
           this.place(tile, decoded);
@@ -525,13 +549,20 @@ export class BuildingCache {
   /** A decoded tile into the scene: its buildings and its lights. */
   private place(
     tile: BuildingTile,
-    { buildingCount, data: buildings, lights: data }: Decoded
+    { buildingCount, data: buildings, lights: data, windows: layout }: Decoded
   ) {
+    let windows: TileObjects["windows"];
+
     try {
       if (this.disposed) return;
 
       let mesh: Mesh | undefined;
       let range: PoolRange | undefined;
+
+      windows =
+        buildings && layout
+          ? this.atlas?.add(buildings, layout, layout.packed)
+          : undefined;
 
       if (buildings && this.pool) {
         range = this.pool.add(buildings);
@@ -564,6 +595,7 @@ export class BuildingCache {
       }
 
       const standalone =
+        (windows?.bytes ?? 0) +
         (mesh && buildings ? PooledBuildings.bytes(buildings) : 0) +
         (lights && data ? data.position.byteLength + data.info.byteLength : 0);
 
@@ -571,6 +603,7 @@ export class BuildingCache {
       this.resident.set(tile.key, {
         standalone,
         installed: this.frame,
+        windows,
         buildingCount,
         object,
         mesh,
@@ -584,6 +617,7 @@ export class BuildingCache {
       this.residentTriangles += tile.triangles;
       this.version++;
     } catch (e) {
+      windows?.release();
       this.fail(tile, String(e));
     } finally {
       this.landed(tile);
@@ -593,6 +627,7 @@ export class BuildingCache {
   get retainedBytes() {
     return (
       this.standalone +
+      (this.atlas?.map.image.data?.byteLength ?? 0) +
       (this.pool?.retainedBytes ?? 0) +
       (this.lightPool?.retainedBytes ?? 0)
     );
@@ -647,7 +682,15 @@ export class BuildingCache {
     this.pool?.measureStorage(storage);
     this.lightPool?.measureStorage(storage);
 
-    for (const { mesh, lights } of this.resident.values()) {
+    if (this.atlas) storage.retain(this.atlas.map.image.data!);
+
+    for (const { mesh, lights, windows } of this.resident.values()) {
+      if (windows) {
+        storage.retain(windows.layout.walls, false);
+        storage.retain(windows.layout.boxes, false);
+        storage.retain(windows.layout.starts, false);
+      }
+
       if (mesh) {
         storage.retain(mesh.geometry.attributes.position.array);
         storage.retain(mesh.geometry.attributes.extra.array);
@@ -661,7 +704,16 @@ export class BuildingCache {
     }
   }
 
-  private remove({ object, mesh, range, lights, lightRange }: TileObjects) {
+  private remove({
+    object,
+    mesh,
+    range,
+    lights,
+    lightRange,
+    windows,
+  }: TileObjects) {
+    windows?.release();
+
     if (object) this.group.remove(object);
     mesh?.geometry.dispose();
     lights?.geometry.dispose();
@@ -679,6 +731,7 @@ export class BuildingCache {
     this.standalone = 0;
     this.pool?.dispose();
     this.lightPool?.dispose();
+    this.atlas?.map.dispose();
     this.decoder.dispose();
   }
 }

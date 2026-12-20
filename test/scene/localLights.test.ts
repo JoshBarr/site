@@ -4,7 +4,7 @@ import {
   LightGrid,
   HEAD,
   POLE,
-  WARM,
+  WINDOW,
 } from "../../src/components/scene/air/localLights";
 import { fogStrength } from "../../src/components/scene/air/fogBanks";
 import {
@@ -44,7 +44,7 @@ describe("nearby lights", () => {
 
     for (let i = 1; i <= 6; i++) grid.add(POLE, 0, 8, 0, 0, 0, 0, i);
     expect(at(0, 0)).toEqual([6, 5, 4, 3]);
-    grid.add(WARM, 0, 7, 120, 0, 1, 0, 1);
+    grid.add(WINDOW, 0, 7, 120, 0, 1, 0, 1);
     expect(grid.count).toBe(6);
     grid.begin(new Vector3(), false);
     grid.add(HEAD, 0, 0, 0, 0, 1, 0, 1);
@@ -73,13 +73,13 @@ describe("nearby lights", () => {
       ),
     });
 
-    expect(openings(quad(1))).toHaveLength(9);
+    expect(openings(quad(1))).toHaveLength(8);
     expect(openings(quad(0))).toHaveLength(0);
     expect(openings(quad(255))).toHaveLength(0);
     expect(openings(quad(1, WINDOWLESS_SEED + seed))).toHaveLength(0);
     const panel = quad(254);
     const points = openings(panel);
-    expect(points).toHaveLength(9);
+    expect(points).toHaveLength(8);
     expect(points[5]).toBe(
       Math.fround(
         shaderHash(
@@ -93,7 +93,10 @@ describe("nearby lights", () => {
     expect(grid.count).toBe(0);
     windowSpill(grid, panel, () => panel, 1, 1);
     expect(grid.count).toBe(1);
-    expect(grid.data.slice(4096 * 4 + 8, 4096 * 4 + 11)[1]).toBeCloseTo(1.7);
+    const first = 4096 * 4 + 8;
+    expect(grid.data[first + 1]).toBeCloseTo(1.7);
+    expect(grid.data[first + 3]).toBe(WINDOW);
+    expect(grid.data[first + 7]).toBeCloseTo(points[7]);
   });
 });
 

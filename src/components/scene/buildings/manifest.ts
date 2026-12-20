@@ -20,7 +20,7 @@ export interface BuildingsManifest {
     error: number;
     /**
      * [x, y, minX, minZ, maxX, maxZ, minGround, maxGround, maxRel,
-     * triangles, bytes, lights, windowWall, hash]
+     * triangles, bytes, lights, windowWall, hash, optional windows hash]
      */
     tiles: number[][];
   }[];
@@ -57,6 +57,7 @@ export interface BuildingTile {
    * change a tile and not its size. 0 in manifests from before.
    */
   hash: number;
+  windows?: number;
   /** Extent of this tile and everything under it, for culling and LOD. */
   bounds: {
     minX: number;
@@ -117,6 +118,10 @@ export class BuildingIndex {
     this.roots.forEach(growBounds);
   }
 
+  windowsUrl({ key, windows }: BuildingTile) {
+    return BUILDINGS_URL + "/" + key + ".win?v=" + windows!.toString(36);
+  }
+
   tileSize(level: number) {
     return this.manifest.rootSize / 2 ** level;
   }
@@ -147,6 +152,7 @@ function createTile(level: number, entry: number[]): BuildingTile {
     lights = 0,
     windowWall = 0,
     hash = 0,
+    windows,
   ] = entry;
 
   const own = { minX, minZ, maxX, maxZ, minGround, maxGround, maxRel };
@@ -162,6 +168,7 @@ function createTile(level: number, entry: number[]): BuildingTile {
     lights,
     windowWall,
     hash,
+    windows,
     bounds: { ...own },
     children: [],
   };

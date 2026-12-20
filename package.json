@@ -40,6 +40,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "audit:roofs": "node scripts/buildings/build_tiles.mjs --audit-roofs",
     "audit:roads": "node scripts/traffic/check_roads.mjs",
     "check:roads": "vitest run test/scene/roadLaying.test.ts test/scene/terrainCache.test.ts test/scene/roadCorridor.test.ts test/scene/roadDecks.test.ts test/scene/streets.test.ts test/scene/wellington.test.ts test/scene/streetPilot.test.ts test/scene/localTraffic.test.ts test/scene/tunnels.test.ts test/scene/traffic.test.ts && node scripts/traffic/clearance.mjs && npm run audit:roads",
     "check": "npm run lint && npm run format:check && npm run typecheck && npm run knip && npm test && npm run audit:roads",

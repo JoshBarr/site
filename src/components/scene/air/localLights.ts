@@ -19,7 +19,6 @@ import {
   int,
   ivec2,
   max,
-  mix,
   normalWorld,
   positionWorld,
   smoothstep,
@@ -51,8 +50,7 @@ const SHADOW_START = (BINS + CAPACITY * 2) * 4;
 export const HEAD = 1,
   TAIL = 2,
   POLE = 3,
-  WARM = 4,
-  COOL = 5;
+  WINDOW = 4;
 
 export class LightGrid {
   readonly data: Float32Array;
@@ -119,7 +117,7 @@ export class LightGrid {
       const radius =
         kind === HEAD ? 32 : kind === POLE ? 18 : kind === TAIL ? 4 : 6;
 
-      const down = kind === POLE ? 5 : kind >= WARM ? 2 : 0.4;
+      const down = kind === POLE ? 5 : kind === WINDOW ? 2 : 0.4;
 
       const sources = this.walls;
 
@@ -177,7 +175,7 @@ export class LightGrid {
     power: number
   ) {
     if (!this.enabled || power <= 0 || this.count >= CAPACITY - 1) return;
-    const window = kind >= WARM;
+    const window = kind === WINDOW;
     const reach = window ? 68 : REACH;
 
     const d2 =
@@ -379,16 +377,7 @@ export function localLightAt(
           })
           .Else(() => {
             const tail = a.w.equal(TAIL);
-            colour.assign(
-              tail.select(
-                vec3(1, 0.045, 0.015),
-                mix(
-                  vec3(1, 0.74, 0.42),
-                  vec3(0.74, 0.88, 1),
-                  float(a.w.equal(COOL))
-                )
-              )
-            );
+            colour.assign(tail.select(vec3(1, 0.045, 0.015), vec3(0.8)));
             amount.assign(
               smoothstep(0, 0.65, along)
                 .mul(smoothstep(2, tail.select(16, 36), dist2).oneMinus())

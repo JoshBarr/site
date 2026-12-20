@@ -32,8 +32,7 @@ import { switchedOff } from "../stats";
 import type { LightData, TileFrame } from "./decode";
 import {
   BAY,
-  COOL,
-  COOL_SHARE,
+  WINDOW_LIGHT,
   LAMP_GLOW,
   STOREY,
   STREET_BUSIER,
@@ -337,7 +336,7 @@ export function createLightsMaterial({ rel }: TileFrame["encoding"]) {
       )
     );
 
-  const colour = mix(WARM, COOL, step(1 - COOL_SHARE, hash(seed.add(271))));
+  const colour = mix(WINDOW_LIGHT, WARM, windowless);
 
   const size = distance.mul(pixelAngle).mul(MIN_PIXELS);
   // Dark buildings collapse to nothing rather than drawing black.

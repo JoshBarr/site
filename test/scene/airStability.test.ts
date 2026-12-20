@@ -15,7 +15,7 @@ import {
 import {
   LightGrid,
   HEAD,
-  WARM,
+  WINDOW,
 } from "../../src/components/scene/air/localLights";
 import { createVolumeHistory } from "../../src/components/scene/air/volumeHistory";
 
@@ -55,7 +55,7 @@ it("uses indexed and unindexed walls without shadowing the emitting pane itself"
       position: [0, 0, -1, 0, 3, -1, 0, 0, 1],
     }))
   );
-  grid.add(WARM, 0, 2, 0, 1, 0, 0, 1);
+  grid.add(WINDOW, 0, 2, 0, 1, 0, 0, 1);
   grid.shadows();
   expect(at(grid, 0)).toBeCloseTo(3, 0);
   expect(at(grid, DIRECTIONS - 1)).toBeCloseTo(3, 0);
@@ -141,7 +141,7 @@ it("keeps static rows only while their wall tiles and emitters match", () => {
   const render = (x: number, tile: LightWalls) => {
     grid.begin(new Vector3(), true);
     grid.walls.push(tile);
-    grid.add(WARM, x, 2, 0, 1, 0, 0, 1);
+    grid.add(WINDOW, x, 2, 0, 1, 0, 0, 1);
     grid.shadows();
 
     return at(grid, 0);
