@@ -40,7 +40,7 @@ import {
   hazeHeight,
   hazeTransmittance,
   hazeTransmittanceBetween,
-  hazeColorFromUniforms,
+  hazeColor,
   outsideClearing,
 } from "./haze";
 import { hazeGlowAtNight } from "./skyglow";
@@ -223,7 +223,7 @@ function Atmosphere({ rootSize }: { rootSize: number }) {
       outsideClearing(positionWorld)
     );
 
-    const light: any = hazeColorFromUniforms(positionWorld.sub(cameraPosition));
+    const light: any = hazeColor(positionWorld.sub(cameraPosition));
 
     // Haze changes over kilometres and the triangles are metres across, so
     // it's worked out by the vertex: the light it adds, which is grey, and

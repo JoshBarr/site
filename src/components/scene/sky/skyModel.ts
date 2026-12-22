@@ -10,20 +10,18 @@ import {
   RGBAFormat,
   Vector2,
   Vector3,
-  Vector4,
 } from "three/webgpu";
 import {
   acos,
   asin,
   dot,
   float,
-  int,
+  inverseSqrt,
   mix,
   normalize,
   renderGroup,
   texture,
   uniform,
-  uniformArray,
   vec2,
 } from "three/tsl";
 import { sunOnDeck, sunUnderCloud } from "../cloudLight";
@@ -42,6 +40,7 @@ import {
   hazePeaked,
   hazePhaseBroad,
 } from "./atmosphere";
+import { fitHorizon, HORIZON_TERMS } from "./horizon";
 
 export { skyFor, type Sky } from "../lighting/daylight";
 
@@ -116,10 +115,12 @@ export const skyForRenderer = perRenderer(
       needsUpdate: true,
     });
 
-    // The table's first row again, the horizon's: all that the haze on every
-    // surface reads, at each of the city's two million vertices.
-    const level = Array.from({ length: BEARINGS }, () => new Vector4());
-    const horizon = uniformArray(level, "vec4").setGroup(renderGroup);
+    // The table's first row again, the horizon's, as a cubic in the cosine of
+    // the bearing (./horizon.ts): all that the haze reads, on every surface at
+    // each of the city's two million vertices.
+    const horizon = Array.from({ length: HORIZON_TERMS }, () =>
+      uniform(new Vector3()).setGroup(renderGroup)
+    );
 
     /** Of the sun, what the frame's metered by (see meterSky): set by showSky. */
     let meterSun = 1;
@@ -175,7 +176,10 @@ export const skyForRenderer = perRenderer(
       }
 
       table.needsUpdate = true;
-      level.forEach((row, i) => row.fromArray(light.table, i * CHANNELS));
+
+      fitHorizon(light.table).forEach((term, i) =>
+        horizon[i].value.fromArray(term)
+      );
 
       const [x, y, z] = direction;
       const across = Math.hypot(x, z);
@@ -344,64 +348,64 @@ const airPhase = (cosine: Node<"float">) =>
     .add(1)
     .mul(3 / (16 * Math.PI));
 
-/** Henyey-Greenstein's phase function, of forwardness g. */
-function lobe(cosine: Node<"float">, g: number) {
-  const spread = float(1 + g ** 2).sub(cosine.mul(2 * g));
-
-  // To the power of 1.5, without a pow.
-  return float(1 - g ** 2).div(spread.mul(spread.sqrt()).mul(4 * Math.PI));
-}
-
 /**
- * The haze's, as ./atmosphere.ts has it: `forward` its broad lobe's g, and
- * with it the narrow one.
+ * Henyey-Greenstein's phase function twice, of the haze's two lobes, as
+ * ./atmosphere.ts has it: `forward` its broad lobe's g, and with it the
+ * narrow one. Both at once, to the power of 1.5 without a pow.
  */
-export const hazeLobes = (cosine, forward = HAZE_FORWARD) =>
-  hazePeaked
-    ? mix(lobe(cosine, forward), lobe(cosine, HAZE_PEAK), HAZE_PEAK_SHARE)
-    : lobe(cosine, forward);
+export function hazeLobes(cosine, forward = HAZE_FORWARD) {
+  const g = [forward, HAZE_PEAK] as const;
+  const narrow = hazePeaked ? HAZE_PEAK_SHARE : 0;
+
+  const spread = vec2(1 + g[0] ** 2, 1 + g[1] ** 2).sub(
+    vec2(2 * g[0], 2 * g[1]).mul(cosine)
+  );
+
+  const root = inverseSqrt(spread).toVar();
+
+  return dot(
+    root.mul(root).mul(root),
+    vec2(
+      ((1 - g[0] ** 2) * (1 - narrow)) / (4 * Math.PI),
+      ((1 - g[1] ** 2) * narrow) / (4 * Math.PI)
+    )
+  );
+}
 
 const hazePhase = (cosine) => hazeLobes(cosine);
 
-/** The table's first row, from its uniforms, as its texture's filtered. */
-function alongHorizon(round) {
-  const column: any = round.mul(BEARINGS - 1);
-  const first: any = column.floor().min(BEARINGS - 2);
+/** The table's first row, by the cosine of the bearing from the sun's. */
+const alongHorizon = (cosine) =>
+  rendererNode((renderer) => {
+    const [last, ...rest] = [...skyForRenderer(renderer).horizon].reverse();
 
-  return rendererNode((renderer) => {
-    const { horizon } = skyForRenderer(renderer);
-    const at: any = int(first);
-    const before: any = horizon.element(at);
-    const after: any = horizon.element(at.add(1));
-
-    return mix(before, after, column.sub(first));
+    return rest.reduce<any>((sum, term) => sum.mul(cosine).add(term), last);
   });
-}
 
 /**
  * The model's light toward `direction` (a unit vector), or with `level` the
  * light along the horizon on its bearing: what's scattered of the sun's
  * light, and of the even light around.
  */
-function towards(direction, level: boolean, uniforms = false) {
+function towards(direction, level: boolean) {
   // Straight up has no bearing: any will do, the table's the same all round.
   const flat = normalize(direction.xz.add(vec2(1e-6, 0)));
-  const round = acos(dot(flat, skyBearing).clamp(-1, 1)).div(Math.PI);
-
-  const up = level
-    ? float(0)
-    : asin(direction.y.clamp(0, 1))
-        .div(Math.PI / 2)
-        .sqrt();
+  const round = dot(flat, skyBearing);
 
   // Rows and columns sit on the table's pixel centres. Level 0 outright:
   // it's read in loops, where a level can't be worked out.
-  const sampled = () =>
-    rendererNode((renderer) =>
+  const sampled = () => {
+    const across = acos(round.clamp(-1, 1)).div(Math.PI);
+
+    const up = asin(direction.y.clamp(0, 1))
+      .div(Math.PI / 2)
+      .sqrt();
+
+    return rendererNode((renderer) =>
       texture(
         skyForRenderer(renderer).table,
         vec2(
-          round
+          across
             .mul(BEARINGS - 1)
             .add(0.5)
             .div(BEARINGS),
@@ -413,8 +417,9 @@ function towards(direction, level: boolean, uniforms = false) {
         0
       )
     );
+  };
 
-  const scattered: any = uniforms ? alongHorizon(round) : sampled();
+  const scattered: any = level ? alongHorizon(round) : sampled();
   const cosine = dot(direction, skySun);
   // The haze's glow is the level light, drawn as far as the veil goes.
   const drawn = level ? veil : 1;
@@ -460,10 +465,6 @@ export const skyRadiance = (direction) =>
  */
 export const hazeRadiance = (direction) =>
   both(towards(direction, true), aroundHaze);
-
-/** hazeRadiance without a texture read, for the haze at every vertex. */
-export const hazeRadianceFromUniforms = (direction) =>
-  both(towards(direction, true, true), aroundHaze);
 
 /**
  * What the sun's own light in it would be with the sun on all of the air

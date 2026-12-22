@@ -10,19 +10,13 @@ import {
   mix,
   normalize,
   pow,
-  select,
+  step,
   smoothstep,
   uniform,
 } from "three/tsl";
 import { moonlit, skyHorizon, sunDirection, sunIntensity } from "./environment";
 import { sunUnderCloud } from "./cloudLight";
-import {
-  hazeLobes,
-  hazeRadiance,
-  hazeRadianceFromUniforms,
-  hazeSunFull,
-  nightSky,
-} from "./sky/skyModel";
+import { hazeLobes, hazeRadiance, hazeSunFull, nightSky } from "./sky/skyModel";
 
 // Atmospheric haze: extinction falls off exponentially with height, so the
 // boundary layer over the harbour is thick and the hilltops clear above it.
@@ -65,14 +59,11 @@ export function hazeDensityForVisibility(visibility: number) {
 
 /** Optical depth of the haze along a straight path between two points. */
 function hazeDepth(h0, h1, length, density) {
-  // ∫ σ0·exp(-h/H) ds along the path, in closed form. k → 0 is a level path.
-  const k = h1.sub(h0).div(hazeHeight);
-
-  const ratio = select(
-    abs(k).lessThan(1e-3),
-    float(1).sub(k.mul(0.5)),
-    float(1).sub(exp(k.negate())).div(k)
-  );
+  // ∫ σ0·exp(-h/H) ds along the path, in closed form. k → 0 is a level path:
+  // held just off it, as near as makes no odds, and without a branch.
+  const rise = h1.sub(h0).div(hazeHeight).toVar();
+  const k = max(abs(rise), 1e-3).mul(step(0, rise).mul(2).sub(1)).toVar();
+  const ratio = float(1).sub(exp(k.negate())).div(k);
 
   return density.mul(length).mul(ratio);
 }
@@ -143,12 +134,14 @@ export const clearRadius = rendererNode(
 
 /** 0 in the clearing around the followed vehicle, 1 beyond it. */
 export function outsideClearing(position) {
-  return position
+  const beyond = position
     .distance(clearAround)
     .div(max(clearRadius, 0.01))
     .sub(1)
     .clamp(0, 1)
     .smoothstep(0, 1);
+
+  return clearRadius.greaterThan(0).select(beyond, float(1));
 }
 
 /** Henyey-Greenstein phase function. */
@@ -183,11 +176,7 @@ export function hazeGlowToward(toward, strength: number) {
  * cheapest: a table read, which the fog on every material would otherwise
  * make at every pixel.
  */
-export function hazeColor(
-  direction,
-  model = (glow) => glow,
-  radiance = hazeRadiance
-) {
+export function hazeColor(direction, model = (glow) => glow) {
   const along = normalize(direction);
   const toward = dot(along, sunDirection);
 
@@ -202,7 +191,7 @@ export function hazeColor(
   return hazeGrey
     .mul(nightSky)
     .add(moon)
-    .add(model(radiance(along)));
+    .add(model(hazeRadiance(along)));
 }
 
 /**
@@ -216,7 +205,3 @@ export function hazeSunlit(direction) {
 
   return hazeSunFull(direction).add(moon);
 }
-
-/** hazeColor for the fog on every material, without a texture read. */
-export const hazeColorFromUniforms = (direction) =>
-  hazeColor(direction, (glow) => glow, hazeRadianceFromUniforms);
