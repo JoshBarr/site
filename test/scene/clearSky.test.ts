@@ -19,6 +19,7 @@ import {
 } from "../../src/components/scene/clouds/rain";
 import { rainFieldFor } from "../../src/components/scene/clouds/rainField";
 import type { Conditions } from "../../src/components/scene/weather";
+import { sendCompute } from "../../src/components/scene/frame/compute";
 
 // When the clouds' passes rest: under a sky with nothing in it for the
 // march to draw, once it's been that way long enough for the history to
@@ -184,10 +185,19 @@ describe("cloud shadow map", () => {
 
 it("rebuilds the whole sun-depth volume when moonlight returns", async () => {
   const renderer = new WebGPURenderer();
-  const compute = vi.spyOn(renderer, "compute").mockImplementation(() => {});
+  // What each frame's compute pass was sent for the map.
+  const sent: unknown[] = [];
+  vi.spyOn(renderer, "compute").mockImplementation((nodes) => {
+    sent.push(...[nodes].flat());
+  });
   vi.spyOn(renderer, "compileComputeAsync").mockResolvedValue(undefined);
   const map = createSunDepth(4, false, layersFor(renderer));
-  const frame = () => map.update(renderer, 0, 0);
+
+  const frame = () => {
+    map.update(renderer, 0, 0);
+    sendCompute(renderer);
+  };
+
   const { sunIntensity } = bindingsFor(renderer);
   const previous = sunIntensity.value;
 
@@ -198,19 +208,20 @@ it("rebuilds the whole sun-depth volume when moonlight returns", async () => {
       frame();
       expect(map.ready.value).toBe(1);
     });
-    const whole = compute.mock.calls[0][0];
+    const [whole] = sent;
+    expect(whole).toBeDefined();
     frame();
-    expect(compute.mock.lastCall?.[0]).not.toBe(whole);
-    compute.mockClear();
+    expect(sent.at(-1)).not.toBe(whole);
+    sent.length = 0;
 
     sunIntensity.value = 0;
     frame();
-    expect(compute).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
     expect(map.ready.value).toBe(0);
 
     sunIntensity.value = 0.001;
     frame();
-    expect(compute.mock.calls[0][0]).toBe(whole);
+    expect(sent).toEqual([whole]);
     expect(map.ready.value).toBe(1);
   } finally {
     sunIntensity.value = previous;

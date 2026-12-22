@@ -1,5 +1,6 @@
 import {
   DataArrayTexture,
+  type Node,
   RGIntegerFormat,
   UnsignedIntType,
 } from "three/webgpu";
@@ -167,7 +168,18 @@ function read(map: DataArrayTexture, address) {
   );
 }
 
-export function wallOpening(map: DataArrayTexture, enabled, profile, ends) {
+/**
+ * The opening at a point of a mapped wall: the place in it, its number, and
+ * its kind from 208, or nothing. `wanted`, if given, is asked of a window's
+ * number before its box is read, and those it's false for aren't there.
+ */
+export function wallOpening(
+  map: DataArrayTexture,
+  enabled,
+  profile,
+  ends,
+  wanted?: (pane) => Node<"bool">
+) {
   return Fn(() => {
     const result = vec4(0).toVar();
     If(enabled, () => {
@@ -199,30 +211,33 @@ export function wallOpening(map: DataArrayTexture, enabled, profile, ends) {
             Break();
           });
           candidates.assign(candidates.shiftRight(uint(8)));
-          const box = read(map, address.add(id)).toVar();
-          const low = vec2(box.x, box.z.mod(8192));
-          const high = vec2(box.y, box.w.mod(8192));
-          If(
-            point
-              .greaterThanEqual(low)
-              .all()
-              .and(point.lessThanEqual(high).all()),
-            () => {
-              const mode = box.z
-                .div(8192)
-                .floor()
-                .add(box.w.div(8192).floor().mul(4));
+          const pane = wall.w.add(float(id)).sub(1).mod(8192).toVar();
 
-              result.assign(
-                vec4(
-                  point.sub(low).div(high.sub(low)),
-                  wall.w.add(float(id)).sub(1).mod(8192),
-                  mode.add(208)
-                )
-              );
-              Break();
-            }
-          );
+          const look = () => {
+            const box = read(map, address.add(id)).toVar();
+            const low = vec2(box.x, box.z.mod(8192));
+            const high = vec2(box.y, box.w.mod(8192));
+            If(
+              point
+                .greaterThanEqual(low)
+                .all()
+                .and(point.lessThanEqual(high).all()),
+              () => {
+                const mode = box.z
+                  .div(8192)
+                  .floor()
+                  .add(box.w.div(8192).floor().mul(4));
+
+                result.assign(
+                  vec4(point.sub(low).div(high.sub(low)), pane, mode.add(208))
+                );
+                Break();
+              }
+            );
+          };
+
+          if (wanted) If(wanted(pane), look);
+          else look();
         }
       );
     });

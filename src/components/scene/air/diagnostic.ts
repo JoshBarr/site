@@ -99,7 +99,7 @@ function overlapError(
     transmission(eye, near)
   );
 
-  const air = weatherAir(eye, direction, screenUV, null);
+  const air = weatherAir(eye, direction, null);
   const a = ray.length().mul(0.2);
   const b = ray.length().mul(0.8);
   const foreground = air.contribute(a, opacity);

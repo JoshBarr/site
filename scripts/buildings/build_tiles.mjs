@@ -2581,15 +2581,18 @@ async function main() {
   for (const { name, suburban = false } of SERVICES) {
     const { layerUrl, dir, leaves } = await loadNodes(name);
     let count = 0;
-    await inBatches(leaves, 8, async (node) => {
-      const resource = node.mesh.geometry.resource;
 
-      const buf = await fetchCached(
-        `${layerUrl}/nodes/${resource}/geometries/1`,
-        path.join(dir, `geometry-${resource}.drc`)
-      );
+    const files = await inBatches(leaves, 8, ({ mesh }) =>
+      fetchCached(
+        `${layerUrl}/nodes/${mesh.geometry.resource}/geometries/1`,
+        path.join(dir, `geometry-${mesh.geometry.resource}.drc`)
+      )
+    );
 
-      for (const raw of leafBuildings(node, buf)) {
+    // In the layer's order, not as the files come in: windows are numbered by
+    // where their building is in its tile, and their lights go by the number.
+    for (const [k, node] of leaves.entries()) {
+      for (const raw of leafBuildings(node, files[k])) {
         const building = prepareBuilding(raw);
 
         if (!building) continue;
@@ -2609,7 +2612,8 @@ async function main() {
         sourceTriangles += building.sourceTriangles;
         count++;
       }
-    });
+    }
+
     console.log(`${name}: ${leaves.length} leaf nodes, ${count} buildings`);
   }
 

@@ -3,6 +3,7 @@ import { createSurfaceGeometry } from "../../src/components/scene/ocean/surfaceG
 import { PerspectiveCamera, Vector3 } from "three/webgpu";
 import {
   hiddenRadius,
+  nearestWater,
   seaInView,
   seaWedge,
   wedgeSlices,
@@ -291,4 +292,36 @@ it("draws the same oriented triangles across the seam, skipping only fully hidde
   const high = view([0, 554, 0], [1100, 150, 750]);
   expect(hiddenRadius(high, LEVEL, 50)).toBeGreaterThan(500);
   expect(hiddenRadius(high, LEVEL, 600)).toBe(0);
+});
+
+it("never puts the nearest water in view further off than it is", () => {
+  const level = new Vector3();
+  const next = random(11);
+
+  for (let i = 0; i < 200; i++) {
+    const height = 5 + next() * 900;
+
+    const camera = view(
+      [0, height, 0],
+      [1000 * next() + 50, height * next() * 1.5 - 100, 1000 * next() - 500]
+    );
+
+    const nearest = nearestWater(camera, LEVEL, 2);
+
+    expect(nearest).toBeGreaterThanOrEqual(Math.max(height - LEVEL - 2, 0));
+
+    // The water met along rays through the bottom of the frame.
+    for (let x = -1; x <= 1; x += 0.25) {
+      const ray = level
+        .set(x, -1, 0.5)
+        .unproject(camera)
+        .sub(camera.position)
+        .normalize();
+
+      if (ray.y >= 0) continue;
+      expect((height - LEVEL) / -ray.y).toBeGreaterThanOrEqual(nearest);
+    }
+  }
+
+  expect(nearestWater(view([0, 1, 0], [100, 0, 0]), LEVEL, 2)).toBe(0);
 });

@@ -69,20 +69,27 @@ const attribute = (mesh: Mesh, name: string) => {
 describe("pooled buildings", () => {
   it("switches camera materials without moving the tile or changing shadow and mirror draws", () => {
     const full = new MeshBasicNodeMaterial();
+    const plain = new MeshBasicNodeMaterial();
     const distant = new MeshBasicNodeMaterial();
-    const pool = new PooledBuildings(full, true, distant);
-    const a = pool.add({ ...tile(4), towers: true });
+    const pool = new PooledBuildings(full, true, { plain, distant });
+    const peaks = new Float32Array(1);
+    const a = pool.add({ ...tile(4), peaks });
     const b = pool.add(tile(5));
     const all = { seen: true, near: true, mid: true, mirrored: true };
-    const [near, far] = meshes(pool).filter((mesh) => mesh.layers.mask === 1);
-    expect(a.towers).toBe(true);
+
+    const [near, middle, far] = meshes(pool).filter(
+      (mesh) => mesh.layers.mask === 1 && mesh.name !== "shade stand-in"
+    );
+
+    expect(a.peaks).toBe(peaks);
     expect(near.material).toBe(full);
+    expect(middle.material).toBe(plain);
     expect(far.material).toBe(distant);
     expect(near.geometry.index).toBe(far.geometry.index);
     expect(near.geometry.attributes.extra).toBe(far.geometry.attributes.extra);
     pool.begin();
     pool.draw(a, all);
-    pool.draw(b, { ...all, distant: true });
+    pool.draw(b, { ...all, shade: "distant" });
     pool.end();
     expect(draws(near)).toEqual([[0, 6]]);
     expect(draws(far)).toEqual([[6, 9]]);
@@ -101,11 +108,14 @@ describe("pooled buildings", () => {
 
     pool.begin();
     pool.draw(b, all);
+    pool.draw(a, { ...all, shade: "plain" });
     pool.end();
     expect(draws(near)).toEqual([[6, 9]]);
+    expect(draws(middle)).toEqual([[0, 6]]);
     expect(far.visible).toBe(false);
     pool.dispose();
     full.dispose();
+    plain.dispose();
     distant.dispose();
   });
 

@@ -96,7 +96,7 @@ function distort(screen) {
  */
 export function tvScreen(output) {
   if (switchedOff("tv")) {
-    return { node: output, update() {}, dispose() {} };
+    return { node: output, on: false, update() {}, dispose() {} };
   }
 
   const screen = rtt(output, null, null, {
@@ -121,6 +121,10 @@ export function tvScreen(output) {
 
   return {
     node,
+    /** Whether any of it shows. */
+    get on() {
+      return strength.value > 0;
+    },
     update(delta: number) {
       const on = isTravelling() && !reduced.matches;
       const target = on ? 1 : 0;

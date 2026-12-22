@@ -9,7 +9,7 @@ import {
 } from "three/webgpu";
 import { texture, vec4 } from "three/tsl";
 import { afterEach, expect, it, vi } from "vitest";
-import { depthOfField } from "../../src/components/scene/lens";
+import { depthOfField, lensSize } from "../../src/components/scene/lens";
 import { ownedTargets, type Keep } from "../../src/components/scene/owned";
 import { retainRenderer } from "../../src/components/scene/rendererResources";
 
@@ -39,7 +39,7 @@ it.each(["", "doftaps", "signeddof", "dof"])(
     const frees = vi.fn();
 
     try {
-      const { image: output, bokeh } = depthOfField(
+      const { through, bokeh } = depthOfField(
         renderer,
         image,
         texture(depth),
@@ -47,7 +47,7 @@ it.each(["", "doftaps", "signeddof", "dof"])(
       );
 
       if (off === "dof") {
-        expect(output).toBe(image);
+        expect(through(image)).toBe(image);
         expect(bokeh).toBeNull();
         expect(passes).toHaveLength(0);
       } else {
@@ -85,3 +85,11 @@ it.each(["", "doftaps", "signeddof", "dof"])(
     expect(frees).toHaveBeenCalledTimes(passes.length);
   }
 );
+
+it("keeps its passes as fine as at 1.5 pixels to a CSS one, and no finer", () => {
+  const at = (ratio: number) => lensSize({ getPixelRatio: () => ratio });
+
+  expect(at(1)).toBe(0.5);
+  expect(at(1.5)).toBe(0.5);
+  expect(at(2) * 2).toBe(at(1.5) * 1.5);
+});

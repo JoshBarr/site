@@ -14,7 +14,7 @@ import {
   TOWER_ROWS,
   WINDOWLESS_SEED,
 } from "./seed";
-import { BAY, STREET_BUSIER } from "./material";
+import { BAY, STREET_BUSIER } from "./wall";
 
 // Invert the façade shader's interpolated bay/storey coordinates once on
 // approaching a tile. Only the first two floors reach the footpath.

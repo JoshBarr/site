@@ -44,6 +44,7 @@ import {
 } from "three/tsl";
 import { isWebGPU, useRenderer } from "../renderer";
 import { orbits } from "../landmarks/nearShadow";
+import { computeWithFrame } from "../frame/compute";
 import { lensBlur } from "../lens";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { hazeTransmittance } from "../haze";
@@ -713,7 +714,7 @@ export function Wind({
     u.fraction.value = state.since / STEP;
     u.frame.value = state.frame++ % 1_000_000;
 
-    renderer.compute(built.update);
+    computeWithFrame(renderer, built.update);
   }, WIND_PRIORITY);
 
   if (!built) return null;

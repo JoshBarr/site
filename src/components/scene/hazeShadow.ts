@@ -16,10 +16,9 @@ import {
   vec2,
   vec4,
 } from "three/tsl";
-import { cloudShadowMap, moonlit, overcast, sunDirection } from "./environment";
-import { hazeGlowToward, hazeTransmittance, outsideClearing } from "./haze";
+import { cloudShadowMap, overcast } from "./environment";
+import { hazeSunlit, hazeTransmittance, outsideClearing } from "./haze";
 import { sunUnderCloud } from "./cloudLight";
-import { hazeSunFull } from "./sky/skyModel";
 import type { CloudLayers } from "./clouds/density";
 import type { Keep } from "./owned";
 
@@ -137,45 +136,39 @@ export function hazeShadow({
   return keep(gaussianBlur(walked, 1, BLUR));
 }
 
+/** hazeShadow's shares as the haze volume has them: of the sun's glow in it. */
+export function walkedHaze(view: Parameters<typeof hazeShadow>[0]) {
+  const walked: any = hazeShadow(view);
+  const ray = getViewPosition(screenUV, float(0.5), view.projectionInverse);
+  const glow = hazeSunlit(normalize(view.cameraWorld.mul(vec4(ray, 0)).xyz));
+
+  return { lost: walked.r.mul(glow), lit: walked.g.mul(glow) };
+}
+
 /**
  * `color` (the scene, hazed as though the sun reached all of it) less the
- * sun's glow in the haze found in cloud or hill shadow: `lost`, that share
- * of the frame's light (see hazeShadow, or the haze volume), and `lit` the
- * share the sun's on. The volume gives `rays` too, how much to make of the
- * glow there (1 as it is). `depth` is the scene's depth texture, the rest
- * the scene camera's.
+ * sun's glow in the haze found in cloud or hill shadow: `lost`, that much of
+ * the frame's light (see walkedHaze, or the haze volume), and `lit` what
+ * the sun's on. The volume gives `rays` too, how much to make of the
+ * glow there (1 as it is). `depth` is the scene's depth texture.
  */
 export function shadedHaze(
   color,
   { lost, lit, rays, sky }: { lost: any; lit: any; rays?: any; sky?: any },
-  {
-    depth,
-    cameraWorld,
-    projectionInverse,
-  }: { depth: any; cameraWorld: any; projectionInverse: any }
+  depth: any
 ): any {
-  const view = getViewPosition(screenUV, float(0.5), projectionInverse);
-  const direction = normalize(cameraWorld.mul(vec4(view, 0)).xyz);
-
   // Reuse the volume's depth test. The fallback march has its own resolution.
   const background = sky ?? depth.sample(screenUV).r.greaterThanEqual(0.99999);
 
-  return lightHaze(color, direction, { lost, lit, rays }, background);
+  return lightHaze(color, { lost, lit, rays }, background);
 }
 
 /** Apply the sun correction once, after accumulating the visible air. */
 export function lightHaze(
   color,
-  direction,
   { lost, lit, rays }: { lost: any; lit: any; rays?: any },
   background?: any
 ) {
-  // The sun's share of the haze's glow, as the fog on every material has
-  // it (hazeColor): the sky model's by day, the moon's lobe by night.
-  const lobe = hazeGlowToward(dot(direction, sunDirection), 0.6);
-  const moon = moonlit.equal(0).select(float(0), lobe.mul(moonlit));
-  const full = hazeSunFull(direction).add(moon);
-
   // The scene's hazed as though the share of the sun that gets under the
   // cloud (./cloudLight.ts) reached all of it evenly, and this puts the sun
   // where it is: more of its glow where the ray's in the open, less where
@@ -188,8 +181,6 @@ export function lightHaze(
   // every ridge, where the cloud's soft edge lets it by.
   const beam = sunUnderCloud.mul(all);
   const drawn = background ? background.select(max(beam, lit), beam) : beam;
-  const change = sunned.sub(drawn);
 
-  // Where the lighting already matches, skip the atmosphere lookup and lobes.
-  return max(color.add(change.equal(0).select(float(0), full.mul(change))), 0);
+  return max(color.add(sunned.sub(drawn)), 0);
 }

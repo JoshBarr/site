@@ -42,7 +42,8 @@ import { createCache } from "../vsm/cache";
 import { TileIndex } from "../terrain/manifest";
 import { createLightsMaterial, PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
-import { createBuildingMaterials, facadeReach } from "./material";
+import { createBuildingMaterials, shadeFor } from "./material";
+import { nearestTo } from "./peaks";
 import { clearModelled, setModelled } from "./modelled";
 import { PooledBuildings, PoolRange, TileDraw } from "./pool";
 import { surroundings } from "../traffic/skyline";
@@ -212,63 +213,64 @@ function BuildingTiles({
   const { sunDirection, windowLights, windowsLit, hazeDensity, sunIntensity } =
     bindingsFor(renderer);
 
-  const { grid } = localLightsFor(renderer);
+  const { grid, active } = localLightsFor(renderer);
   const spill = !switchedOff("windowspill");
 
-  const { cache, material, lightsMaterial, pool, lightPool } = useMemo(() => {
-    const pooled = canMultiDraw(renderer) && !switchedOff("buildingpool");
+  const { cache, material, lightsMaterial, pool, lightPool, floodlit } =
+    useMemo(() => {
+      const pooled = canMultiDraw(renderer) && !switchedOff("buildingpool");
 
-    const atlas =
-      switchedOff("streetwindows") || switchedOff("windows")
-        ? undefined
-        : new WindowAtlas(quality.reflections ? 256 : 128);
+      const atlas =
+        switchedOff("streetwindows") || switchedOff("windows")
+          ? undefined
+          : new WindowAtlas(quality.reflections ? 256 : 128);
 
-    const { material, distant } = createBuildingMaterials(
-      index.manifest,
-      pooled && !switchedOff("distantfacades"),
-      atlas
-    );
+      const { material, shades, floodlit } = createBuildingMaterials(
+        index.manifest,
+        pooled,
+        atlas
+      );
 
-    const lightsMaterial = createLightsMaterial(index.manifest.encoding);
+      const lightsMaterial = createLightsMaterial(index.manifest.encoding);
 
-    // Every tile's buildings drawn as one object a pass (./pool.ts);
-    // ?off=buildingpool, or on the WebGL fallback, a mesh a tile.
-    const pool = pooled
-      ? new PooledBuildings(material, quality.reflections, distant)
-      : undefined;
-
-    const lightPool =
-      pool && !switchedOff("lightpool")
-        ? new PooledLights(
-            lightsMaterial,
-            quality.reflections,
-            index.manifest.levels.reduce(
-              (n, level) => n + level.tiles.length,
-              0
-            )
-          )
+      // Every tile's buildings drawn as one object a pass (./pool.ts);
+      // ?off=buildingpool, or on the WebGL fallback, a mesh a tile.
+      const pool = pooled
+        ? new PooledBuildings(material, quality.reflections, shades)
         : undefined;
 
-    const cache = new BuildingCache(index, material, lightsMaterial, {
-      atlas,
-      maxTriangles: quality.maxTriangles,
-      preloadLevel: quality.preloadLevel,
-      setup: ({ mesh, lights }) => {
-        if (mesh) {
-          castsNearShadow(mesh);
-          mesh.layers.enable(MID_SHADOW_LAYER);
-        }
+      const lightPool =
+        pool && !switchedOff("lightpool")
+          ? new PooledLights(
+              lightsMaterial,
+              quality.reflections,
+              index.manifest.levels.reduce(
+                (n, level) => n + level.tiles.length,
+                0
+              )
+            )
+          : undefined;
 
-        // The lights are in the sea's mirror always; the buildings by the
-        // frame (see MIRRORED_UNTIL).
-        if (quality.reflections) lights?.layers.enable(REFLECTION_LAYER);
-      },
-      pool,
-      lightPool,
-    });
+      const cache = new BuildingCache(index, material, lightsMaterial, {
+        atlas,
+        maxTriangles: quality.maxTriangles,
+        preloadLevel: quality.preloadLevel,
+        setup: ({ mesh, lights }) => {
+          if (mesh) {
+            castsNearShadow(mesh);
+            mesh.layers.enable(MID_SHADOW_LAYER);
+          }
 
-    return { cache, material, lightsMaterial, pool, lightPool };
-  }, [index, quality, renderer]);
+          // The lights are in the sea's mirror always; the buildings by the
+          // frame (see MIRRORED_UNTIL).
+          if (quality.reflections) lights?.layers.enable(REFLECTION_LAYER);
+        },
+        pool,
+        lightPool,
+      });
+
+      return { cache, material, lightsMaterial, pool, lightPool, floodlit };
+    }, [index, quality, renderer]);
 
   useEffect(
     () =>
@@ -710,9 +712,16 @@ function BuildingTiles({
           range: objects.range,
           seen,
           // Use the closest possible point, including any projecting
-          // corners. A tile crossing the fade stays on the full shader.
-          distant: seen && distance > facadeReach(!!objects.range.towers),
-
+          // corners. A tile crossing a fade stays on the fuller shader.
+          shade:
+            seen && objects.range.peaks
+              ? shadeFor(nearestTo(eye, objects.range.peaks, tile), {
+                  // By day there's no floodlight on either.
+                  night: lit,
+                  spilling: grid.count > 0 || active.value > 0,
+                  floodlit: lit && floodlit(tile),
+                })
+              : undefined,
           mirrored: mirrored && reflected,
           near: drawNear && near,
           mid: drawMid && mid,

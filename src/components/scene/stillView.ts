@@ -39,12 +39,14 @@ function smallStep(a: Matrix4, b: Matrix4, metres: number, degrees: number) {
  * most, while the camera and the size it's drawn at are as they were. It's
  * made again on the `turn`th of every `frames` frames the scene draws, where
  * the scene's counting them; where it isn't, `frames` after it last was.
+ * Moving by no more than a small step (`stands`), it can stand for
+ * `movingFrames` of them, and is made again on their `movingTurn`th.
  */
 export function createStillView(
   camera: Camera,
   frames: number,
   turn = 0,
-  { movingFrames = 1, degrees = 1 } = {}
+  { movingFrames = 1, degrees = 1, movingTurn = turn } = {}
 ) {
   const stagger = scheduleFor(camera);
   const world = new Matrix4();
@@ -74,6 +76,7 @@ export function createStillView(
       return (
         maxStep > 0 &&
         age <= movingFrames &&
+        !stagger.turn(movingFrames + 1, movingTurn) &&
         smallStep(camera.matrixWorld, world, maxStep, degrees)
       );
     },

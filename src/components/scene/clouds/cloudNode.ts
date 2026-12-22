@@ -339,7 +339,7 @@ export function createCloudNode({
 
     const scattered = vec3(0).toVar();
     const transmittance = float(1).toVar();
-    const air = transport && weatherAir(cameraPosition, direction, at, volume);
+    const air = transport && weatherAir(cameraPosition, direction, volume);
     const firstHit = !transport && float(-1).toVar();
     // Distance into the cloud, weighted by how much each step shows.
     const depthSum = float(0).toVar();
@@ -700,7 +700,7 @@ export function createCloudNode({
         const span = r1.sub(r0);
 
         const shaftAir =
-          transport && weatherAir(cameraPosition, direction, at, volume);
+          transport && weatherAir(cameraPosition, direction, volume);
 
         const rainThrough = float(1).toVar();
         const rainLight = float(0).toVar();

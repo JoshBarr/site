@@ -52,6 +52,10 @@ export function overCloudsPass(renderer: Renderer, camera: Camera, keep: Keep) {
   return overlayPass(overlaysFor(renderer).overClouds, camera, keep)();
 }
 
+/** Whether anything in one of these scenes is to be seen. */
+export const anyShown = (scene: Scene) =>
+  scene.children.some((child) => child.visible);
+
 /** Sample a transparent layer only while it has something visible to draw. */
 export function overlayPass(
   scene: Scene,
@@ -69,7 +73,7 @@ export function overlayPass(
   // Run before the picture's own uniforms are sent, so `shown` is this
   // frame's.
   drawn.updateBefore = (frame) => {
-    const any = scene.children.some((child) => child.visible);
+    const any = anyShown(scene);
     shown.value = any ? 1 : 0;
 
     return any ? render(frame) : undefined;

@@ -89,6 +89,10 @@ interface Optics {
   far: Scalar;
   blurAt: (viewZ: Scalar) => Scalar;
   reversed: boolean;
+  /** The passes' size, of the canvas's each way (see lensSize). */
+  size: number;
+  /** The picture as the passes read it: all that's under one of their texels. */
+  coarse: Node<"vec4">;
 }
 
 /** Uniform area, variable radius. Explicit LOD makes reads inside the loop
@@ -251,11 +255,11 @@ function foreground(
 }
 
 /** Three half-size passes. Preserve the side of focus until the last
- * pass, then use alpha for the minimum blend at a foreground edge. */
+ * pass, then use alpha for the minimum blend at a foreground edge.
+ * `through` is a sharp picture as the lens has it. */
 export function lensPasses(
-  color: Node<"vec4">,
   depth: TextureNode,
-  { radius, near, far, blurAt, reversed }: Optics,
+  { radius, near, far, blurAt, reversed, size, coarse }: Optics,
   keep: Keep
 ) {
   const signed = !switchedOff("signeddof");
@@ -272,7 +276,7 @@ export function lensPasses(
 
   const halfSize = {
     type: HalfFloatType,
-    resolutionScale: 0.5,
+    resolutionScale: size,
     depthBuffer: false,
   };
 
@@ -294,10 +298,10 @@ export function lensPasses(
       closer(depthAt(uv().sub(other)), depthAt(uv().add(other)))
     );
 
-    return vec4(color.rgb, blurOf(closest));
+    return vec4(coarse.rgb, blurOf(closest));
   });
 
-  const half = keep(rtt(signed ? input() : color, null, null, discrete));
+  const half = keep(rtt(signed ? input() : coarse, null, null, discrete));
 
   // Both signed passes sample a same-size, nearest-filtered texture at
   // texel centres. A disc inside half a texel can only read its centre.
@@ -368,18 +372,19 @@ export function lensPasses(
   blurred.name = "Lens blur";
   bokeh.name = "Lens bokeh";
 
-  const soft = bokeh.sample(uv());
+  const through = (color: Node<"vec4">): Node<"vec4"> => {
+    const soft = bokeh.sample(uv());
 
-  // Read local focus at the output resolution so a sharp mast never
-  // inherits the blur radius of the bright sky next to it.
-  const amount = signed
-    ? max(soft.a, abs(blurOf(depthAt(uv()))).div(FULL_BLUR))
-    : soft.a.div(FULL_BLUR);
+    // Read local focus at the output resolution so a sharp mast never
+    // inherits the blur radius of the bright sky next to it.
+    const amount = signed
+      ? max(soft.a, abs(blurOf(depthAt(uv()))).div(FULL_BLUR))
+      : soft.a.div(FULL_BLUR);
 
-  const sharp = mix(color.rgb, soft.rgb, amount);
+    const sharp = mix(color.rgb, soft.rgb, amount);
 
-  return {
-    image: vec4(amount.greaterThanEqual(1).select(soft.rgb, sharp), 1),
-    bokeh,
+    return vec4(amount.greaterThanEqual(1).select(soft.rgb, sharp), 1);
   };
+
+  return { through, bokeh };
 }

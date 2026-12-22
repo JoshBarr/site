@@ -15,15 +15,7 @@ import {
   MeshStandardNodeMaterial,
   Vector3,
 } from "three/webgpu";
-import {
-  attribute,
-  cos,
-  float,
-  mix,
-  positionLocal,
-  select,
-  vec3,
-} from "three/tsl";
+import { attribute, cos, float, mix, select, vec3 } from "three/tsl";
 import { skyBrightness } from "../environment";
 import { GeometryPool, viewFrustum } from "../geometryPool";
 import { canMultiDraw } from "../multiDraw";
@@ -126,14 +118,6 @@ function createLiningMaterial(throughGround = true) {
   }
 
   material.opacityNode = cutaway().mul(1 - GROUND_LEFT);
-  // With nothing cut away there's nothing to see: no triangles at all,
-  // rather than a mesh switched off, so its pipeline's built with the rest
-  // and not when a train first goes underground.
-  material.positionNode = select(
-    cutRadius.greaterThan(0),
-    positionLocal,
-    vec3(0)
-  );
 
   return material;
 }
@@ -194,8 +178,11 @@ export function Bores({
           : null;
 
       if (lining) {
-        // Its vertices are wherever the cut is, or nowhere.
-        lining.frustumCulled = false;
+        // Only there while something's cut away (see below), but built with
+        // the rest and not when a train first goes underground. Collapsing
+        // it to a point instead cost 0.1 ms of every frame on an M1.
+        lining.visible = false;
+        precompileHidden(lining);
         lining.renderOrder = LINING_ORDER;
         lining.name = "tunnel linings";
         group.add(lining);
@@ -257,6 +244,11 @@ export function Bores({
         position: geometry.attributes.position.array,
       }))
     );
+  }, VISIBILITY_PRIORITY);
+
+  // The cut's been opened or closed for this frame by now.
+  useFrame(() => {
+    if (lining) lining.visible = cutRadius.value > 0;
   }, VISIBILITY_PRIORITY);
 
   // Choose the two active cuts before terrain patches are batched.

@@ -1,3 +1,4 @@
+import { lightMattePlainly } from "./lighting/matte";
 import { localLightsFor } from "./air/localLights";
 import { fogBanksFor } from "./air/fogBanks";
 import { isFrozen } from "./clock";
@@ -24,19 +25,22 @@ import {
   cameraPosition,
   dot,
   float,
-  fog,
   max,
+  output,
   positionWorld,
   positionWorldDirection,
   smoothstep,
   varying,
+  vec2,
+  vec3,
+  vec4,
 } from "three/tsl";
 import {
   edgeFade,
-  hazeColor,
   hazeHeight,
   hazeTransmittance,
   hazeTransmittanceBetween,
+  hazeColorFromUniforms,
   outsideClearing,
 } from "./haze";
 import { hazeGlowAtNight } from "./skyglow";
@@ -63,6 +67,8 @@ import { lightingAt } from "./lighting/snapshot";
 import * as environment from "./environment";
 import { Lakes } from "./lakes/Lakes";
 import { Rivers } from "./rivers/Rivers";
+import { mirrorFogs } from "./ocean/mirrorFog";
+import { glowLeftToVolume } from "./hazeVolume";
 import { Ocean, OCEAN_DESKTOP, OCEAN_MOBILE } from "./ocean/Ocean";
 import { useTide } from "./ocean/tide";
 import { type Gauge, useRainGauges } from "./rainGauges";
@@ -101,7 +107,7 @@ import {
   BUILDINGS_DESKTOP,
   BUILDINGS_MOBILE,
 } from "./buildings/Buildings";
-import { windowsLitAt } from "./buildings/material";
+import { windowsLitAt } from "./buildings/wall";
 import { Shrubs, SHRUBS_DESKTOP, SHRUBS_MOBILE } from "./trees/Shrubs";
 import { Trees, TREES_DESKTOP, TREES_MOBILE } from "./trees/Trees";
 import { Vessels } from "./vessels/Vessels";
@@ -178,7 +184,11 @@ import { attachInspector, showStats, Stats, switchedOff } from "./stats";
 import { exposeForCost } from "./cost";
 import { applyToneMapping } from "./tone";
 import { useFrameReport } from "./frames";
+import { positionByPixel } from "./pixelPosition";
 import { clearAssetCounts } from "./sceneInfo";
+
+// Before any material's built.
+lightMattePlainly();
 
 // Over the harbour, looking west across Te Aro to Kelburn.
 const START_POSITION: [number, number] = [1752500, 5429000];
@@ -204,21 +214,37 @@ const startAltitude = (deck: number | null) => ceilingFor(deck, START_ALTITUDE);
  */
 function Atmosphere({ rootSize }: { rootSize: number }) {
   const scene = useThree((state) => state.scene);
+  const renderer = useRenderer();
 
   useEffect(() => {
     const haze = float(1).sub(hazeTransmittance(cameraPosition, positionWorld));
 
-    // The sky model's glow is smooth across any triangle: by the vertex.
-    const fogColor = hazeColor(positionWorld.sub(cameraPosition), varying).add(
-      hazeGlowAtNight(cameraPosition, positionWorld, "surface")
+    const amount: any = max(haze, edgeFade(positionWorld.xz, rootSize)).mul(
+      outsideClearing(positionWorld)
     );
 
-    scene.fogNode = fog(
-      fogColor,
-      max(haze, edgeFade(positionWorld.xz, rootSize)).mul(
-        outsideClearing(positionWorld)
-      )
+    const light: any = hazeColorFromUniforms(positionWorld.sub(cameraPosition));
+
+    // Haze changes over kilometres and the triangles are metres across, so
+    // it's worked out by the vertex: the light it adds, which is grey, and
+    // the share of the surface's own that's left. By the pixel it cost 0.2 ms
+    // more over the city, whose triangles are too small to share the work.
+    const hazed: any = varying(
+      vec2(light.r.mul(amount), amount.oneMinus()),
+      "v_haze"
     );
+
+    const fogWith = (added) =>
+      output.mul(vec4(hazed.yyy, 1)).add(vec4(added, 0));
+
+    const glow: any = hazeGlowAtNight(cameraPosition, positionWorld, "surface");
+
+    const glowing = fogWith(vec3(hazed.x).add(glow.mul(hazed.y.oneMinus())));
+
+    scene.fogNode = glowLeftToVolume(renderer)
+      ? fogWith(vec3(hazed.x))
+      : glowing;
+    mirrorFogs.set(scene, glowing);
 
     // The sky (./sky/backdrop.ts), with a small disc toward the sun, and the
     // moon.
@@ -239,8 +265,9 @@ function Atmosphere({ rootSize }: { rootSize: number }) {
     return () => {
       scene.fogNode = null;
       scene.backgroundNode = null;
+      mirrorFogs.delete(scene);
     };
-  }, [scene, rootSize]);
+  }, [scene, renderer, rootSize]);
 
   return null;
 }
@@ -2346,6 +2373,15 @@ export function Scene({
  */
 const HIDDEN_FPS = 30;
 
+/** The most canvas pixels to a CSS one: 1.5, or what ?dpr= asks for. */
+function mostPixels() {
+  const asked = Number(
+    new URLSearchParams(globalThis.location?.search ?? "").get("dpr")
+  );
+
+  return asked >= 1 && asked <= 3 ? asked : 1.5;
+}
+
 /** Draws a frame `fps` times a second, for a Canvas on demand. */
 function Ticker({ fps }: { fps: number }) {
   const invalidate = useThree((state) => state.invalidate);
@@ -2443,8 +2479,8 @@ export const WellingtonScene: React.FC<{
         frameloop={!inView ? "never" : hidden ? "demand" : "always"}
         shadows="percentage"
         // With 4× MSAA in the scene pass, 2× buys little over 1.5× at
-        // nearly twice the fill.
-        dpr={[1, 1.5]}
+        // nearly twice the fill. ?dpr=2 draws the display's own.
+        dpr={[1, mostPixels()]}
         gl={async (props) => {
           const renderer = new WebGPURenderer({
             // SAFETY: R3F's props are for a WebGLRenderer, and WebGPURenderer
@@ -2459,6 +2495,8 @@ export const WellingtonScene: React.FC<{
           });
 
           await renderer.init();
+
+          if (!switchedOff("pixelposition")) positionByPixel(renderer);
 
           if (stats) await attachInspector(renderer);
 

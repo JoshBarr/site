@@ -54,13 +54,16 @@ export function createVolumeHistory(camera: Camera) {
       );
     },
     // Reproject in eye-relative coordinates, avoiding cancellation in
-    // streets several kilometres from the world origin.
+    // streets several kilometres from the world origin. What's kept has the
+    // sun's `glow` along the ray in its first two (see ../hazeVolume.ts); it's
+    // compared without it, as shares of the light, and so is `current`.
     resolve(
       source,
       direction,
       far,
       near,
       current,
+      glow,
       reach: number,
       depth: number
     ) {
@@ -77,12 +80,13 @@ export function createVolumeHistory(camera: Camera) {
             .greaterThan(0)
             .select(fraction.pow(1 / 3), fraction.sqrt());
 
-          const old = source
+          const kept = source
             .sample(vec3(uv, z.sub(0.5 / depth)))
             .level(0)
             .toVar();
 
-          const change = abs(vec4(old).sub(current));
+          const old = vec4(kept.rg.div(max(glow, 1e-5)), kept.ba).toVar();
+          const change = abs(old.sub(current));
           const moved = shift.length().div(max(far, 0.1));
           const retain = weight.mul(smoothstep(0.01, 0.15, moved).oneMinus());
 
@@ -96,7 +100,7 @@ export function createVolumeHistory(camera: Camera) {
             ).oneMinus()
           );
 
-          const glow = air.mul(
+          const lights = air.mul(
             smoothstep(
               0.08,
               0.55,
@@ -104,7 +108,7 @@ export function createVolumeHistory(camera: Camera) {
             ).oneMinus()
           );
 
-          result.assign(mix(current, old, vec4(air, air, glow, air)));
+          result.assign(mix(current, old, vec4(air, air, lights, air)));
         });
       });
 

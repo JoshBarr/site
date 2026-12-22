@@ -1,3 +1,4 @@
+import { nearestTo } from "../../src/components/scene/buildings/peaks";
 import { readFile } from "node:fs/promises";
 import {
   STYLE,
@@ -88,7 +89,15 @@ describe("survey and estimated façades", () => {
         }
       );
 
-      expect(data?.towers).toBe(towers);
+      const nearest = nearestTo({ x: minX, y: 0, z: minZ }, data!.peaks!, {
+        minX,
+        minZ,
+        maxX,
+        maxZ,
+      });
+
+      expect(Number.isFinite(nearest.any)).toBe(true);
+      expect(Number.isFinite(nearest.towers)).toBe(towers);
     }
   });
 
@@ -367,7 +376,8 @@ describe("a building tile decoded", () => {
     );
     expect(transfer).toContain(message.data!.position.buffer);
     expect(transfer).toContain(message.data!.index.buffer);
-    expect(transfer).toHaveLength(lights > 0 ? 5 : 3);
+    expect(transfer).toContain(message.data!.peaks!.buffer);
+    expect(transfer).toHaveLength(lights > 0 ? 6 : 4);
 
     if (message.lights) {
       expect(transfer).toContain(message.lights.position.buffer);

@@ -26,7 +26,7 @@ import {
   WINDOW_GLOW,
   windowLights,
   windowsLit,
-} from "./buildings/material";
+} from "./buildings/wall";
 
 // Skyglow: the city's light thrown up into the haze over it, and onto the
 // undersides of cloud. It comes from a coarse map of where the lit windows
@@ -253,6 +253,10 @@ function whileLit(glow: () => any) {
  * The sea's mirror is drawn from under the sea, where the volume doesn't
  * look: there it's as without one. (?off=airglow for no volume,
  * ?off=vertexglow for surfaces by the pixel.)
+ *
+ * Skipping the steps isn't the whole of it: a shader's dearer for having them
+ * in it at all. With a volume the scene's own fog never asks for a surface's,
+ * and only the mirror's does (glowLeftToVolume, ocean/mirrorFog.ts).
  */
 export function hazeGlowAtNight(
   from,
@@ -278,7 +282,10 @@ export function hazeGlowAtNight(
     return lit;
   })();
 
-  return seen === "surface" && !switchedOff("vertexglow") ? varying(lit) : lit;
+  if (seen !== "surface" || switchedOff("vertexglow")) return lit;
+
+  // It's all one colour, so only how much of it is handed to the pixels.
+  return COLOUR.mul(varying(lit.y.div(COLOUR.y)));
 }
 
 /** cloudGlow, skipped while the lights are off. */

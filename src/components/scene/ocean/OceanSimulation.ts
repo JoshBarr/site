@@ -31,6 +31,7 @@ import {
   workgroupBarrier,
   workgroupId,
 } from "three/tsl";
+import { computeWithFrame } from "../frame/compute";
 import { track } from "../loading";
 import { switchedOff } from "../stats";
 import { buildSpectrum, Cascade, OceanConditions } from "./spectrum";
@@ -178,8 +179,8 @@ export class OceanSimulation {
       return;
     }
 
-    // One compute pass; WebGPU orders its dispatches.
-    if (run) renderer.compute(this.passes);
+    // In the frame's one compute pass; WebGPU orders its dispatches.
+    if (run) computeWithFrame(renderer, this.passes);
   }
 
   private build() {

@@ -351,6 +351,10 @@ const drop: DrawnDrop = {
 
 const piece: DrawnThread = { x0: 0, y0: 0, x1: 0, y1: 0, radius: 0 };
 
+/** Whether there's any water on the lens. */
+export const lensWet = (renderer: WebGPURenderer) =>
+  !switchedOff("wetlens") && fieldFor(renderer).wet.value > 0;
+
 /**
  * The finished `frame`, seen through the water on the lens. `view` gives
  * the frame's colour at a screen uv, near enough, for what the drops bend

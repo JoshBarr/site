@@ -25,7 +25,7 @@ import {
   uv,
   vec3,
 } from "three/tsl";
-import { windowLights } from "../buildings/material";
+import { windowLights } from "../buildings/wall";
 import { hazeTransmittance } from "../haze";
 import { pixelAngle } from "../landmarks/common";
 import { VERTICAL_SCALE } from "../terrain/scale";

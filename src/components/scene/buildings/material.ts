@@ -1,20 +1,14 @@
-import { spill } from "../air/localLights";
-import {
-  FrontSide,
-  MeshStandardNodeMaterial,
-  type Light,
-  type Node,
-} from "three/webgpu";
+import { spill, SPILL_REACH } from "../air/localLights";
+import { type Node, type NodeMaterial } from "three/webgpu";
 import {
   Fn,
   If,
   abs,
-  attribute,
+  bool,
   cameraPosition,
   cameraViewMatrix,
   cameraWorldMatrix,
   cubeTexture,
-  context,
   dFdx,
   dFdy,
   dot,
@@ -24,30 +18,22 @@ import {
   fract,
   fwidth,
   hash,
-  lightTargetDirection,
   max,
   min,
   mix,
-  normalView,
   normalViewGeometry,
   normalWorldGeometry,
-  positionGeometry,
   positionViewDirection,
   positionWorld,
   select,
   sign,
   smoothstep,
   step,
-  varying,
   vec2,
   vec3,
   vec4,
 } from "three/tsl";
-import { AO, AO_SHOWN, aoShown, skySeenAt } from "../ao";
 import { rendererNode } from "../rendererResources";
-import { bindingsFor } from "../lighting/bindings";
-import { isSun } from "../environment";
-import { createVenueGlow } from "../events/glow";
 import { switchedOff } from "../stats";
 import { SKY_RANGE, vehicleSkyFor } from "../traffic/vehicleSky";
 import { STYLE, FORM } from "./character";
@@ -56,32 +42,47 @@ import { roomMap } from "./roomMap";
 import { cladding, ironSlope } from "./finishes";
 import { createFloodlights } from "./floodlights";
 import type { BuildingsManifest } from "./manifest";
-import { ABOVE_GROUND } from "./decode";
+import type { Shade } from "./pool";
 import { WALL as LAYOUT_WALL, WindowAtlas, wallOpening } from "./windowAtlas";
 import {
   CLADDING,
   DARK_BUILDINGS,
   LATER_ROWS,
-  TOWER_ROWS,
   OCCUPANCY_OFFSET,
-  SEED_RANDOM,
   STOREY,
-  WINDOWLESS_SEED,
 } from "./seed";
+import { createBareMaterial, createDistantMaterial } from "./distant";
+import {
+  BAY,
+  LAMP_SPACING,
+  STREET_BUSIER,
+  UNRESOLVED,
+  WALL_ROUGHNESS,
+  WARM,
+  WINDOW_BRIGHTNESS,
+  band,
+  bayAlong,
+  createSettled,
+  createWallMaterial,
+  greyOf,
+  isTower,
+  lampsAt,
+  occlude,
+  storeyAt,
+  towerOpening,
+  uprightness,
+  wallOf,
+  windowChance,
+  windowLight,
+  windowLights,
+  windowShape,
+  windowShare,
+  windowsLit,
+} from "./wall";
 
 // Buildings in the scene's greys: one tone per building, roofs from black
 // iron to pale membrane like the terrain's footprints, darker toward the
 // street. Cladding and sheet profiles affect only the lighting normal.
-
-/** Wall albedo range: dark brick and glass to pale concrete. */
-const WALL = [0.12, 0.3];
-
-/** Roofs, as the terrain shades footprints (surface.ts ROOF). */
-const ROOF = 0.12;
-const ROOF_SPREAD = [0.35, 1.9];
-
-/** Walls are this rough. */
-const WALL_ROUGHNESS = 0.85;
 
 /** Distance fades in metres, in addition to the projected pixel limits. */
 const ROOM_FADE = [24, 48];
@@ -89,68 +90,44 @@ const FINISH_FADE = [60, 95];
 const FRAME_FADE = [145, 240];
 const TOWER_FADE = [370, 640];
 
-/** Past the last visible frame or reflection, only night lighting needs the panes. */
-export function facadeReach(towers: boolean) {
-  return towers ? TOWER_FADE[1] : FRAME_FADE[1];
+/**
+ * The least shader that shows all there is to see of a tile, its nearest
+ * building and nearest tower `any` and `towers` m off; none for the full
+ * one. Code that comes to nothing is still slow to have in a shader, so
+ * there's one without each lot of it.
+ *
+ * Past the last visible frame or reflection only the night's lights need the
+ * panes: it's "distant" by night and "bare" by day. Before that it's "plain",
+ * or "daylit" by day, once the rooms and the cladding have faded out, and
+ * once it's out of reach of the street's lights if any are `spilling`. A
+ * landmark `floodlit` by night has one of its own.
+ */
+export function shadeFor(
+  { any, towers }: { any: number; towers: number },
+  {
+    night,
+    spilling,
+    floodlit,
+  }: {
+    night: boolean;
+    spilling: boolean;
+    floodlit: boolean;
+  }
+): Shade | undefined {
+  const far = any > FRAME_FADE[1] && towers > TOWER_FADE[1];
+
+  if (
+    !far &&
+    any <= Math.max(ROOM_FADE[1], FINISH_FADE[1], spilling ? SPILL_REACH : 0)
+  )
+    return undefined;
+
+  if (night && floodlit) return "floodlit";
+
+  if (!far) return night ? "plain" : "daylit";
+
+  return night ? "distant" : "bare";
 }
-
-/**
- * Walls darken over this many metres above the ground, where there's no
- * ambient occlusion to do it (see the street shade below).
- */
-const STREET_SHADE = 10;
-
-/**
- * 0..1: how far through lighting-up, for night. Each window comes on at its
- * own moment in it, so the share lit climbs from none to windowsLit.
- */
-export const windowLights = rendererNode(
-  (renderer) => bindingsFor(renderer).windowLights
-);
-
-/** Share of windows with a light on, by the hour (see windowsLitAt). */
-export const windowsLit = rendererNode(
-  (renderer) => bindingsFor(renderer).windowsLit
-);
-
-export { STOREY };
-
-/** Window bay width, metres. */
-export const BAY = 3;
-
-/** Glass within each bay and storey, 0..1 across and up. */
-const HALF_WIDTH = [0.255, 0.385];
-const SILL = [0.24, 0.36];
-const HEAD = 0.85;
-
-const GLASS =
-  (HALF_WIDTH[0] + HALF_WIDTH[1]) * (HEAD - (SILL[0] + SILL[1]) / 2);
-
-// Neutral window light at both ranges. The wall lamps and floodlights
-// retain their original tint.
-export const WINDOW_LIGHT = vec3(0.96);
-export const WARM = vec3(1, 0.96, 0.9);
-export const WINDOW_BRIGHTNESS = 2;
-
-/** Lit windows run 0.4 to 1.2 bright: on average. */
-const WINDOW_MEAN = 0.8;
-
-/**
- * Windows fade out as they shrink under a pixel, by bays or storeys per
- * pixel; the building's lights take over (see lights.ts).
- */
-export const UNRESOLVED = [0.5, 1.2];
-
-/**
- * Buildings with blank walls (stadium, sheds; the tile build flags them in
- * the seed's top bit) get a lamp every so often instead, at this height,
- * this share of them on all night.
- */
-const LAMP_SPACING = 18;
-const LAMP_HEIGHT = [3.6, 4.2];
-const LAMP_WIDTH = 0.7;
-const LAMPS_LIT = 0.5;
-const LAMP_BRIGHTNESS = 2;
 
 /**
  * Uplights at a landmark's foot: this far apart, metres, each a pool this
@@ -160,123 +137,40 @@ const UPLIGHT_SPACING = 6;
 const UPLIGHT_WIDTH = 0.8;
 const UPLIGHT_SPREAD = 0.35;
 
-/** A lit venue's uplights carry this far up its walls, m (exp(-h/reach)). */
-const VENUE_REACH = 12;
-
-/** More windows lit at street level, times. */
-export const STREET_BUSIER = 1.6;
-
 /**
- * Light from a lit window share of a wall, per m² of wall: what its windows
- * average out to when they're too small to see.
+ * The camera's materials: everything there is to a building, and the shades
+ * of it for tiles further off (see shadeFor), which leave out what comes to
+ * nothing there. `floodlit` is whether a tile has a landmark in it, and so
+ * needs the shade that can show one.
  */
-export const WINDOW_GLOW = WINDOW_MEAN * GLASS;
-
-/** Light from a blank wall's lamps, per metre along it. */
-export const LAMP_GLOW =
-  (LAMP_WIDTH *
-    (LAMP_HEIGHT[1] - LAMP_HEIGHT[0]) *
-    LAMPS_LIT *
-    LAMP_BRIGHTNESS) /
-  LAMP_SPACING;
-
-// Lights on through the evening, dwindling after midnight; Wellington time.
-// [hour, share lit]
-const OCCUPANCY: [number, number][] = [
-  [0, 0.14],
-  [2, 0.07],
-  [5, 0.05],
-  [7, 0.16],
-  [17, 0.22],
-  [19, 0.28],
-  [22, 0.22],
-  [24, 0.14],
-];
-
-/** Share of the city's windows lit at a given moment. */
-export function windowsLitAt(date: Date) {
-  const parts = new Intl.DateTimeFormat("en-NZ", {
-    timeZone: "Pacific/Auckland",
-    hour: "numeric",
-    minute: "numeric",
-    hourCycle: "h23",
-  }).formatToParts(date);
-
-  const part = (type: string) =>
-    Number(parts.find((p) => p.type === type)?.value ?? 0);
-
-  const hour = part("hour") + part("minute") / 60;
-  const next = OCCUPANCY.findIndex(([h]) => h > hour);
-  const [h0, v0] = OCCUPANCY[next - 1];
-  const [h1, v1] = OCCUPANCY[next];
-
-  return v0 + ((v1 - v0) * (hour - h0)) / (h1 - h0);
-}
-
-const ROOF_TONE_LEVELS = 31;
-
-/**
- * A building's seed as stored (0..65535, whole) taken apart: its chance,
- * whether it's windowless, and its roof's tone from the aerial photos,
- * 0..1, or -1 where they didn't give one.
- */
-export function splitSeed(stored) {
-  const raw = floor(stored.add(0.5));
-  const windowless = step(WINDOWLESS_SEED - 0.5, raw);
-  const level = floor(raw.mod(WINDOWLESS_SEED).div(SEED_RANDOM));
-  const seed = raw.sub(level.mul(SEED_RANDOM));
-  const photo = level.sub(0.5).div(ROOF_TONE_LEVELS);
-
-  return {
-    seed,
-    windowless,
-    roofTone: select(level.greaterThan(0.5), photo, float(-1)),
-  };
-}
-
-/**
- * Share of a building's windows lit on one storey: none in the dark ones,
- * and `street` times more at street level.
- */
-export function windowShare(seed, street) {
-  const occupied = hash(seed.add(OCCUPANCY_OFFSET));
-
-  return min(
-    windowsLit
-      .mul(mix(0.2, 1.8, occupied))
-      .mul(step(DARK_BUILDINGS, occupied))
-      .mul(street),
-    1
-  );
-}
-
-/** 1 between lo and hi, edges softened over w. */
-const band = (x, [lo, hi]: (number | Node<"float">)[], w) =>
-  smoothstep(w.negate(), w, x.sub(lo)).mul(
-    smoothstep(w.negate(), w, x.negate().add(hi))
-  );
-
-/** The two camera draws share the same landmark and venue maps. */
 export function createBuildingMaterials(
   { origin }: BuildingsManifest,
   split: boolean,
   atlas?: WindowAtlas
 ) {
   const floodlights = createFloodlights(origin);
-  const venues = createVenueGlow(origin);
-  const material = createBuildingMaterial(floodlights, venues, false, atlas);
+  const material = createBuildingMaterial(null, floodlights, atlas);
+  const shades: Partial<Record<Shade, NodeMaterial>> = {};
 
-  const distant = split
-    ? createBuildingMaterial(floodlights, venues, true, atlas)
-    : undefined;
+  if (split) {
+    if (!switchedOff("plainfacades")) {
+      shades.plain = createBuildingMaterial("plain", null, atlas);
+      shades.daylit = createBuildingMaterial("daylit", null, atlas);
+      shades.floodlit = createBuildingMaterial("plain", floodlights, atlas);
+    }
+
+    if (!switchedOff("distantfacades")) {
+      shades.distant = createDistantMaterial(atlas);
+      shades.bare = createBareMaterial();
+    }
+  }
 
   material.addEventListener("dispose", () => {
-    distant?.dispose();
+    for (const shade of Object.values(shades)) shade.dispose();
     floodlights.map.dispose();
-    venues.map.dispose();
   });
 
-  return { material, distant };
+  return { material, shades, floodlit: floodlights.within };
 }
 
 /**
@@ -286,88 +180,22 @@ export function createBuildingMaterials(
  * screen-space derivatives.
  */
 function createBuildingMaterial(
-  floodlights: ReturnType<typeof createFloodlights>,
-  venues: ReturnType<typeof createVenueGlow>,
-  distant: boolean,
+  finish: "plain" | "daylit" | null,
+  floodlights: ReturnType<typeof createFloodlights> | null,
   atlas?: WindowAtlas
 ) {
-  // Local height, seed, building-relative height and façade (decode.ts).
-  const extra = attribute("extra", "vec4");
+  // The others show the night's lights as they come on.
+  const night = finish !== "daylit";
+  const { settle, run } = createSettled();
 
-  const material = new MeshStandardNodeMaterial({
-    roughness: WALL_ROUGHNESS,
-    metalness: 0,
-    side: FrontSide,
-  });
+  const material = createWallMaterial();
+  const { aboveGround, up, parts, profile: packed, ends } = wallOf();
 
-  // Both direct lobes multiply by max(N·L, 0). On walls facing away
-  // from the light, skip the cloud, terrain and local shadow lookups.
-  material.contextNode = context({
-    getShadow({
-      light,
-      shadowColorNode,
-    }: {
-      light: Light;
-      shadowColorNode: Node<"vec3">;
-    }) {
-      if (!isSun(light)) return shadowColorNode;
-
-      return dot(normalView, lightTargetDirection(light))
-        .greaterThan(0)
-        .select(shadowColorNode, vec3(0));
-    },
-  });
-
-  const vertexProfile = extra.w.mul(65535).round();
-  const vertexRows = vertexProfile.mod(256);
-
-  const towerVertex = vertexRows
-    .greaterThanEqual(TOWER_ROWS)
-    .and(vertexRows.lessThan(TOWER_ROWS + 4));
-
-  const towerUV = extra.xz.mul(65535 / 32);
-
-  const aboveGround: any = varying(
-    select(
-      towerVertex,
-      towerUV.y.mul(3.6),
-      extra.x.mul(ABOVE_GROUND.range).add(ABOVE_GROUND.min)
-    )
-  );
-
-  // The same for every vertex of a building. The roof's grey is from the
-  // aerial photos where they gave one (?off=rooftone: hashed, as it was).
-  const parts = splitSeed(varying(extra.y).mul(65535));
-  const { seed, windowless } = parts;
-  const tone = hash(seed);
-  const hashedRoof = hash(seed.add(7919));
-
-  const roofTone = switchedOff("rooftone")
-    ? hashedRoof
-    : select(parts.roofTone.lessThan(0), hashedRoof, parts.roofTone);
-
-  const roof = smoothstep(0.3, 0.6, abs(normalWorldGeometry.y));
-  const wall = float(1).sub(roof);
-
-  let albedo: any = mix(
-    mix(WALL[0], WALL[1], tone),
-    float(ROOF).mul(mix(ROOF_SPREAD[0], ROOF_SPREAD[1], roofTone)),
-    roof
-  );
-
-  // The street shade: walls darker toward the ground, standing in for the
-  // sky a street shuts off. The ambient occlusion works that out (../ao.ts),
-  // so this is only what's left when that's out: faded away as it comes in,
-  // and all there is where it isn't built. ?off=streetshade for none of it.
-  if (!switchedOff("streetshade")) {
-    const shade = mix(
-      1,
-      mix(0.55, 1, smoothstep(0, STREET_SHADE, aboveGround)),
-      wall
-    );
-
-    albedo = albedo.mul(AO ? mix(shade, 1, aoShown) : shade);
-  }
+  const seed = settle("float", parts.seed);
+  const windowless = settle("float", parts.windowless);
+  const grey = greyOf({ ...parts, seed }, aboveGround);
+  const { roof } = grey;
+  const albedo = settle("float", grey.albedo);
 
   // The geometric normal determines the wall or roof even when the
   // lighting normal follows a corrugation. Snap the horizontal tangent
@@ -375,179 +203,146 @@ function createBuildingMaterial(
   // derivative normal would make both the windows and the ribs crawl.
   const p = positionWorld;
   const normal = normalWorldGeometry;
-  const across = vec2(normal.z.negate(), normal.x);
+  const across = settle("vec2", vec2(normal.z.negate(), normal.x));
 
-  const axis = sign(across).mul(
-    step(abs(across.yx).mul(Math.SQRT2 - 1), abs(across))
+  const axis = settle(
+    "vec2",
+    sign(across).mul(step(abs(across.yx).mul(Math.SQRT2 - 1), abs(across)))
   );
 
-  const tangent = axis.mul(mix(1, Math.SQRT1_2, abs(axis.x.mul(axis.y))));
+  const tangent = settle(
+    "vec2",
+    axis.mul(mix(1, Math.SQRT1_2, abs(axis.x.mul(axis.y))))
+  );
+
   const alongWall = dot(p.xz, tangent);
 
   // Project each pixel step onto the profile before measuring it. A
   // step along a rib shouldn't soften the highlight across the rib.
-  const dx = vec2(dot(dFdx(p.xz), tangent), dot(dFdy(p.xz), tangent))
-    .length()
-    .max(0.001);
+  const dx = settle(
+    "float",
+    vec2(dot(dFdx(p.xz), tangent), dot(dFdy(p.xz), tangent))
+      .length()
+      .max(0.001)
+  );
 
-  const distance = cameraPosition.distance(p);
+  const distance = settle("float", cameraPosition.distance(p));
 
   const finishWeight = float(1).sub(
     smoothstep(FINISH_FADE[0], FINISH_FADE[1], distance)
   );
 
-  // One constant per face. Unpack after interpolation to keep the
-  // same varying count and vertex stride as the old height alone.
-  const profile = varying(extra.w).mul(65535).round();
-  const face = profile.mod(256);
+  const profile = settle("float", packed);
+  const face = settle("float", profile.mod(256));
 
-  const layoutWall = face
-    .greaterThanEqual(LAYOUT_WALL)
-    .and(face.lessThan(LAYOUT_WALL + 8));
+  const layoutWall = settle(
+    "bool",
+    face.greaterThanEqual(LAYOUT_WALL).and(face.lessThan(LAYOUT_WALL + 8))
+  );
 
-  const insetPane = face.greaterThanEqual(244).and(face.lessThan(249));
+  const insetPane = settle(
+    "bool",
+    face.greaterThanEqual(244).and(face.lessThan(249))
+  );
 
-  const tower = face
-    .greaterThanEqual(TOWER_ROWS)
-    .and(face.lessThan(TOWER_ROWS + 4));
+  const tower = settle("bool", isTower(face));
 
-  const postwar = face
-    .greaterThanEqual(LATER_ROWS)
-    .and(face.lessThan(LATER_ROWS + 16));
+  const postwar = settle(
+    "bool",
+    face.greaterThanEqual(LATER_ROWS).and(face.lessThan(LATER_ROWS + 16))
+  );
 
   const rows = select(postwar, face.sub(LATER_ROWS), face);
-  const kind = floor(profile.div(256)).mod(4);
+  const kind = settle("float", floor(profile.div(256)).mod(4));
   const iron = floor(profile.div(1024)).mod(2);
 
-  const style = floor(profile.div(2048))
-    .mod(4)
-    .add(select(postwar, 4, 0));
+  const style = settle(
+    "float",
+    floor(profile.div(2048))
+      .mod(4)
+      .add(select(postwar, 4, 0))
+  );
 
   const state = style.equal(FORM.state);
   const split = style.equal(FORM.split);
   const stucco = style.equal(FORM.stucco);
   const terrace = style.equal(FORM.terrace);
-  const rise = floor(profile.div(8192)).mul(0.25);
   const sash = style.equal(STYLE.villa).or(style.equal(STYLE.bay));
+  const dy = settle("float", fwidth(up).max(0.001));
 
-  // Count storeys from the building's ground so hills don't tip them.
-  const up = switchedOff("levelstoreys")
-    ? aboveGround
-    : select(
-        face.greaterThanEqual(208),
-        aboveGround,
-        varying(extra.z.mul(ABOVE_GROUND.range).add(ABOVE_GROUND.min))
-      );
+  const upright = settle("float", uprightness(normal));
 
-  const dy = fwidth(up).max(0.001);
+  const finishes = !finish && !switchedOff("finishes");
 
-  // Keep downhill foundations blank below the surveyed window rows.
-  const houseStorey = select(
-    style.equal(STYLE.unknown),
-    up,
-    max(up.sub(rise), 0)
-  ).div(select(postwar, 2.85, STOREY));
+  // A miss on a layout wall is solid cladding, never a second procedural
+  // grid.
+  //
+  // Past the frames only the night's lights need the baked rectangles, and
+  // not where there'd be no light to show: panes too small to be drawn,
+  // and a building with nobody in. The lookup's up to seven reads a pixel.
+  const unseen =
+    finish && !floodlights
+      ? max(dx.div(BAY), dy.div(STOREY))
+          .greaterThanEqual(UNRESOLVED[1])
+          .or(hash(seed.add(OCCUPANCY_OFFSET)).lessThan(DARK_BUILDINGS))
+      : bool(false);
 
-  const upright = float(1).sub(smoothstep(0.1, 0.25, abs(normal.y)));
-  const finishes = !distant && !switchedOff("finishes");
-
-  // End on a whole bay at each wall corner. The vertices are shared
-  // between faces, so interpolate all four street directions and pick
-  // the wall's direction in the fragment. Very short returns can stay
-  // blank. No extra tile attributes or splits at corners.
-  const { x: east, z: south } = positionGeometry;
-  const phase = hash(extra.y.mul(65535).round().mod(SEED_RANDOM).add(1237));
-
-  // Mapped panels reuse the grid varying for local UV, id and width.
-  // Decode corner bits before interpolation. Occupancy stays constant
-  // across the entire opening, including those spanning a storey line.
-  const corner = extra.z.mul(65535).round();
-
-  // Space the broader 1970s picture windows further apart. A townhouse
-  // module is two narrower bays, one for an entry and one for a slider.
-  const laterVertex = vertexRows
-    .greaterThanEqual(LATER_ROWS)
-    .and(vertexRows.lessThan(LATER_ROWS + 16));
-
-  const variant = floor(vertexProfile.div(2048)).mod(4);
-
-  const spacing = select(
-    laterVertex,
-    select(
-      variant.equal(0),
-      3.35,
-      select(variant.equal(1), 4.1, select(variant.equal(2), 3.1, 2.55))
-    ),
-    BAY
-  );
-
-  const ends = varying(
-    select(
-      towerVertex,
-      vec4(towerUV, 0, 0),
-      select(
-        vertexRows.greaterThanEqual(208),
-        vec4(
-          corner.mod(2),
-          floor(corner.div(2)).mod(2),
-          floor(corner.div(8)),
-          floor(corner.div(4)).mod(2)
-        ),
-        vec4(
-          east,
-          south,
-          east.add(south).mul(Math.SQRT1_2),
-          east.sub(south).mul(Math.SQRT1_2)
-        )
-          .div(spacing)
-          .add(phase)
-          .floor()
-      )
-    )
-  );
-
-  // At distance only night emission needs the baked rectangles. A miss
-  // on a layout wall is solid cladding, never a second procedural grid.
   const opening =
     atlas &&
-    wallOpening(
-      atlas.map,
-      layoutWall.and(
-        distance.lessThan(FRAME_FADE[1]).or(windowLights.greaterThan(0))
-      ),
-      profile,
-      ends
+    settle(
+      "vec4",
+      wallOpening(
+        atlas.map,
+        layoutWall.and(
+          night
+            ? distance
+                .lessThan(FRAME_FADE[1])
+                .or(windowLights.greaterThan(0).and(unseen.not()))
+            : distance.lessThan(FRAME_FADE[1])
+        ),
+        profile,
+        ends
+      )
     );
 
-  const code = opening ? select(layoutWall, opening.w, face) : face;
-  const panel = opening ? select(layoutWall, opening.xyz, ends.xyz) : ends.xyz;
-  const planned = code.greaterThanEqual(208).and(code.lessThan(224));
-  const mapped = code.greaterThanEqual(254).or(planned).or(insetPane);
-  const diagonal = axis.x.mul(axis.y);
+  const code = opening
+    ? settle("float", select(layoutWall, opening.w, face))
+    : face;
 
-  const storey = select(tower, ends.y, houseStorey);
-  const level = select(mapped, 0, floor(storey));
+  const panel = opening
+    ? settle("vec3", select(layoutWall, opening.xyz, ends.xyz))
+    : ends.xyz;
 
-  const bay = select(
-    tower,
-    ends.x,
-    select(
-      mapped,
-      panel.z.round(),
-      mix(
-        dot(ends.xy, axis),
-        select(diagonal.greaterThan(0), ends.z, ends.w).mul(axis.x),
-        abs(diagonal)
-      )
-    )
+  const planned = settle(
+    "bool",
+    code.greaterThanEqual(208).and(code.lessThan(224))
+  );
+
+  const mapped = settle(
+    "bool",
+    code.greaterThanEqual(254).or(planned).or(insetPane)
+  );
+
+  const storey = settle(
+    "float",
+    select(tower, ends.y, storeyAt(up, profile, style, postwar))
+  );
+
+  const level = settle("float", select(mapped, 0, floor(storey)));
+
+  const bay = settle(
+    "float",
+    select(tower, ends.x, select(mapped, panel.z.round(), bayAlong(ends, axis)))
   );
 
   const x = fract(bay);
   const y = fract(storey);
   // Diffuse grey, transmitted light, reflective glass and the whole
   // window including its frame. Keep the cladding off all four edges.
-  const glass = !distant && !switchedOff("windows");
-  const rooms = glass && !switchedOff("interiors") ? roomMap() : undefined;
+  const glass = !switchedOff("windows");
+
+  const rooms =
+    glass && !finish && !switchedOff("interiors") ? roomMap() : undefined;
 
   if (rooms) material.addEventListener("dispose", () => rooms.dispose());
 
@@ -562,78 +357,17 @@ function createBuildingMaterial(
   // Repetition on large façades is visible from across the harbour.
   const near = distance.lessThan(select(tower, TOWER_FADE[1], FRAME_FADE[1]));
 
-  const surface = Fn(() => {
+  const facade = Fn(() => {
     const result = vec4(albedo, 0, 0, 0).toVar();
 
     // Take derivatives before branching on distance and wall orientation.
     const w = dx.div(BAY).toVar();
     const h = dy.div(STOREY).toVar();
-    // Narrow sash, paired sash in bay villas and broad bungalow windows.
-    // Use the same opening for the reflected sky and the light behind it.
-    const width = hash(seed.add(6037));
 
-    // Vary rooms on the same wall. Narrow utility lights alternate
-    // with picture windows and sliders. Never vary within one opening.
-    const room = hash(floor(bay).add(seed.mul(123)).add(level.mul(71)));
-    const small = room.lessThan(0.22);
-
-    const entry = level
-      .equal(0)
-      .and(style.greaterThan(0))
-      .and(room.greaterThan(0.87));
-
-    const upper = level.greaterThan(0);
-
-    const traditional = select(
-      style.equal(STYLE.unknown),
-      mix(HALF_WIDTH[0], HALF_WIDTH[1], width),
-      select(
-        style.equal(STYLE.villa),
-        mix(0.18, 0.22, width),
-        mix(0.32, 0.39, width)
-      )
+    const { entry, small, half, centre, left, right, sill, head } = windowShape(
+      { seed, style, postwar, bay: floor(bay), level }
     );
 
-    const later = select(
-      state,
-      select(small, 0.15, 0.31),
-      select(
-        split,
-        select(small, 0.19, 0.415),
-        select(stucco, select(small, 0.17, 0.34), select(upper, 0.27, 0.427))
-      )
-    );
-
-    const half = select(entry, 0.15, select(postwar, later, traditional));
-    const centre = select(postwar.and(entry.not()), mix(0.45, 0.55, room), 0.5);
-    const left = centre.sub(half);
-    const right = centre.add(half);
-
-    const baseSill = select(
-      sash,
-      0.22,
-      select(
-        style.equal(STYLE.bungalow),
-        0.32,
-        mix(SILL[0], SILL[1], hash(seed.add(3517)))
-      )
-    );
-
-    const sill = select(
-      entry,
-      0.015,
-      select(
-        postwar,
-        select(
-          terrace,
-          select(upper, 0.17, 0.055),
-          select(small, 0.44, select(state, 0.3, select(split, 0.22, 0.14)))
-        ),
-        baseSill
-      )
-    );
-
-    const head = select(entry, 0.75, select(postwar, 0.8, HEAD));
     const pane = band(x, [left, right], w).mul(band(y, [sill, head], h));
 
     const resolved = float(1).sub(
@@ -646,119 +380,114 @@ function createBuildingMaterial(
 
     // At a rectangle edge the next pixel can be on the blank wall.
     // Limit that UV jump so filtering cannot light the outer frame.
-    const footprint = fwidth(distant ? ends.xy : panel.xy).max(0.001);
+    const footprint = fwidth(panel.xy).max(0.001);
 
-    const uvWidth = (
-      distant ? footprint : select(layoutWall, footprint.min(0.03), footprint)
-    ).toVar();
+    const uvWidth = select(layoutWall, footprint.min(0.03), footprint).toVar();
 
-    If(tower, () => {
-      // Punched openings, ribbons, continuous fins and curtain wall.
-      const pattern = code.sub(TOWER_ROWS);
-
-      const margin = select(
-        pattern.equal(0),
-        0.2,
-        select(pattern.equal(2), 0.18, 0.025)
-      );
-
-      const belt = select(pattern.lessThan(2), 0.19, 0.045);
-
-      const clear = band(x, [margin, float(1).sub(margin)], uvWidth.x).mul(
-        band(y, [belt, float(1).sub(belt)], uvWidth.y)
-      );
-
-      const fade = float(1).sub(
-        smoothstep(TOWER_FADE[0], TOWER_FADE[1], distance)
-      );
-
-      const coverage = clear.mul(resolved);
-      result.y.assign(coverage);
-
-      if (glass) {
-        const glassMask = coverage.mul(fade);
-        result.w.assign(glassMask);
-        result.z.assign(glassMask);
-        result.x.assign(mix(result.x, mix(0.035, 0.088, y), glassMask));
-      }
+    // A roof has none of it: most of what's seen of the city from the air.
+    If(upright.lessThanEqual(0).and(tower.not()).and(mapped.not()), () => {
+      result.x.assign(albedo);
     })
+      .ElseIf(tower, () => {
+        const clear = towerOpening(code, x, y, uvWidth);
+
+        const fade = float(1).sub(
+          smoothstep(TOWER_FADE[0], TOWER_FADE[1], distance)
+        );
+
+        const coverage = clear.mul(resolved);
+        result.y.assign(coverage);
+
+        if (glass) {
+          const glassMask = coverage.mul(fade);
+          result.w.assign(glassMask);
+          result.z.assign(glassMask);
+          result.x.assign(mix(result.x, mix(0.035, 0.088, y), glassMask));
+        }
+      })
       .ElseIf(mapped, () => {
         const u = panel.x;
         const v = panel.y;
         const door = rows.equal(255).or(code.equal(208)).or(code.equal(245));
         const opaque = door.or(insetPane.and(code.notEqual(244)));
 
-        // The distant pool only receives tiles beyond the frame fade.
-        // Keep the same lit opening without shading its bars and trim.
-        if (distant) {
-          result.y.assign(select(opaque, 0, resolved));
+        // Past the frame fade there's only the lit opening, without its bars
+        // and trim.
+        result.y.assign(select(opaque, 0, resolved));
 
-          return;
-        }
-
-        const inset = band(u, [0.05, 0.95], uvWidth.x).mul(
-          band(v, [0.04, 0.96], uvWidth.y)
-        );
-
-        const mullion = band(u, [0.48, 0.52], uvWidth.x).mul(ends.w);
-        const rail = band(v, [0.48, 0.52], uvWidth.y).mul(select(sash, 1, 0));
-        const grid = code.sub(208);
-        const panes = grid.mod(4).max(1);
-        const crossbar = floor(grid.div(4));
-
-        const barAt = select(
-          crossbar.equal(1),
-          0.5,
-          select(crossbar.equal(2), 0.74, 0.78)
-        );
-
-        const bars = band(
-          fract(u.mul(panes)),
-          [0.018, 0.982],
-          uvWidth.x.mul(panes)
-        );
-
-        const horizontal = band(v.sub(barAt), [-0.013, 0.013], uvWidth.y).mul(
-          select(crossbar.equal(0), 0, 1)
-        );
-
-        const painted = band(u, [0.033, 0.967], uvWidth.x)
-          .mul(band(v, [0.034, 0.966], uvWidth.y))
-          .mul(bars)
-          .mul(float(1).sub(horizontal));
-
-        const clear = select(
-          insetPane,
-          select(code.equal(244), 1, 0),
-          select(planned, painted, inset.mul(float(1).sub(max(mullion, rail))))
-        );
-
-        result.y.assign(select(opaque, 0, mix(1, clear, detail)).mul(resolved));
-
-        if (glass) {
-          const shade = select(
-            door,
-            mix(0.32, 0.065, inset),
-            mix(0.36, mix(0.032, 0.079, v), clear)
+        If(distance.lessThan(FRAME_FADE[1]), () => {
+          const inset = band(u, [0.05, 0.95], uvWidth.x).mul(
+            band(v, [0.04, 0.96], uvWidth.y)
           );
 
-          result.w.assign(detail);
+          const mullion = band(u, [0.48, 0.52], uvWidth.x).mul(ends.w);
+          const rail = band(v, [0.48, 0.52], uvWidth.y).mul(select(sash, 1, 0));
+          const grid = code.sub(208);
+          const panes = grid.mod(4).max(1);
+          const crossbar = floor(grid.div(4));
 
-          const joinery = select(
-            code.equal(244),
-            mix(0.032, 0.079, v),
+          const barAt = select(
+            crossbar.equal(1),
+            0.5,
+            select(crossbar.equal(2), 0.74, 0.78)
+          );
+
+          const bars = band(
+            fract(u.mul(panes)),
+            [0.018, 0.982],
+            uvWidth.x.mul(panes)
+          );
+
+          const horizontal = band(v.sub(barAt), [-0.013, 0.013], uvWidth.y).mul(
+            select(crossbar.equal(0), 0, 1)
+          );
+
+          const painted = band(u, [0.033, 0.967], uvWidth.x)
+            .mul(band(v, [0.034, 0.966], uvWidth.y))
+            .mul(bars)
+            .mul(float(1).sub(horizontal));
+
+          const clear = select(
+            insetPane,
+            select(code.equal(244), 1, 0),
             select(
-              code.equal(245),
-              0.07,
-              select(code.equal(246), 0.36, select(code.equal(247), 0.16, 0.28))
+              planned,
+              painted,
+              inset.mul(float(1).sub(max(mullion, rail)))
             )
           );
 
-          result.x.assign(
-            mix(result.x, select(insetPane, joinery, shade), detail)
-          );
-          result.z.assign(select(door, 0, clear.mul(detail)));
-        }
+          result.y.mulAssign(mix(1, clear, detail));
+
+          if (glass) {
+            const shade = select(
+              door,
+              mix(0.32, 0.065, inset),
+              mix(0.36, mix(0.032, 0.079, v), clear)
+            );
+
+            result.w.assign(detail);
+
+            const joinery = select(
+              code.equal(244),
+              mix(0.032, 0.079, v),
+              select(
+                code.equal(245),
+                0.07,
+                select(
+                  code.equal(246),
+                  0.36,
+                  select(code.equal(247), 0.16, 0.28)
+                )
+              )
+            );
+
+            result.x.assign(
+              mix(result.x, select(insetPane, joinery, shade), detail)
+            );
+            result.z.assign(select(door, 0, clear.mul(detail)));
+          }
+        });
       })
       .ElseIf(
         windowless
@@ -766,13 +495,16 @@ function createBuildingMaterial(
           .and(rows.greaterThan(0))
           .and(layoutWall.not())
           .and(upright.greaterThan(0))
-          .and(near.or(windowLights.greaterThan(0))),
+          .and(night ? near.or(windowLights.greaterThan(0)) : near),
         () => {
           const fits = step(level.add(1), rows).mul(
             smoothstep(0.2, 0.85, aboveGround)
           );
 
-          const opening = pane.mul(fits).mul(resolved).mul(upright);
+          // Held before the select below: worked out inside it, the opening's
+          // shape is worked out again for the frame.
+          const opening = pane.mul(fits).mul(resolved).mul(upright).toVar();
+
           result.y.assign(select(entry, 0, opening));
 
           if (glass) {
@@ -838,10 +570,18 @@ function createBuildingMaterial(
     return result;
   })();
 
-  // With no visible glass or cladding, the only remaining consumer of
-  // the window layout is the uniform lighting branch below. Daylight
-  // and opaque shadow draws can use the plain wall and roof albedo.
-  material.colorNode = vec3(distant ? albedo : surface.x);
+  const surface = settle("vec4", facade);
+
+  // Filled ahead of the colour, not by it: three takes the colour's alpha
+  // into the shadow maps' own materials, which would work out the façade.
+  const { setupDiffuseColor } = material;
+
+  material.setupDiffuseColor = (builder) => {
+    run();
+    setupDiffuseColor.call(material, builder);
+  };
+
+  material.colorNode = vec3(surface.x);
 
   if (finishes) {
     material.normalNode = Fn(() => {
@@ -891,91 +631,42 @@ function createBuildingMaterial(
   // Busier at street level: shops, lobbies, front rooms.
   const street = mix(STREET_BUSIER, 1, step(0.5, abs(level)));
   // Landmarks keep theirs on late.
-  const hero = floodlights.lookup(p);
-  // And venues while something's on in them (events/glow.ts).
-  const venue = venues.lookup(p);
+  const hero = floodlights?.lookup(p);
+  const usual = windowShare(seed, street);
 
-  const share = max(
-    max(windowShare(seed, street), min(hero.windows.mul(street), 1)),
-    venue.windows
-  );
+  const share = hero ? max(usual, min(hero.windows.mul(street), 1)) : usual;
 
-  // Hash whole bays and storeys. Count floors below the building's
-  // ground (downhill on a slope) from 100, apart from the rest.
-  const counted = select(level.lessThan(0), level.negate().add(99), level);
-  const row = hash(seed.mul(128).add(counted)).mul(1e6);
-
-  const id = hash(floor(bay).add(1e5).add(row));
+  const id = windowChance(seed, floor(bay), level);
   const lit = step(id, share.mul(windowLights));
-
-  const windows = WINDOW_LIGHT.mul(mix(0.4, 1.2, hash(id.mul(1e6).add(7))))
-    .mul(lit)
-    .mul(surface.y);
+  const windows = windowLight(id).mul(lit).mul(surface.y);
 
   const lampBay = dot(p.xz, across)
     .div(max(across.length(), 1e-4))
     .div(LAMP_SPACING);
 
-  const lampId = hash(floor(lampBay).add(1e5).add(hash(seed).mul(1e6)));
-  const halfWidth = (LAMP_WIDTH / LAMP_SPACING) * 0.5;
-
-  const lamp = band(
-    fract(lampBay),
-    [0.5 - halfWidth, 0.5 + halfWidth],
-    fwidth(lampBay)
-  )
-    .mul(band(aboveGround, LAMP_HEIGHT, fwidth(aboveGround)))
-    .mul(step(lampId, windowLights.mul(LAMPS_LIT)));
-
-  const lampAverage =
-    ((LAMP_WIDTH * (LAMP_HEIGHT[1] - LAMP_HEIGHT[0])) /
-      (LAMP_SPACING * STOREY)) *
-    LAMPS_LIT;
-
-  const lamps = WARM.mul(
-    mix(
-      windowLights.mul(lampAverage),
-      lamp.mul(LAMP_BRIGHTNESS),
-      float(1).sub(smoothstep(0.03, 0.08, fwidth(lampBay)))
-    )
-  );
-
   // Uplights along a landmark's walls, each a pool of light spreading as it
   // climbs. Far off, where the pools blur together, their average.
-  const along = lampBay.mul(LAMP_SPACING / UPLIGHT_SPACING);
+  const uplights = LAMP_SPACING / UPLIGHT_SPACING;
+  const along = lampBay.mul(uplights);
 
   const spread = aboveGround.mul(UPLIGHT_SPREAD).add(UPLIGHT_WIDTH);
   const offset = fract(along).sub(0.5).mul(UPLIGHT_SPACING).div(spread);
 
-  const walls = Fn(() => {
-    // Evaluate derivatives before branching on the wall's lighting.
-    const footprint = fwidth(along).toVar();
-    const light = float(0).toVar();
-
-    If(hero.flood.greaterThan(0).or(venue.flood.greaterThan(0)), () => {
-      const pools = mix(
-        exp(offset.mul(offset).negate()),
-        min(spread.mul(Math.sqrt(Math.PI) / UPLIGHT_SPACING), 1),
-        smoothstep(0.15, 0.4, footprint)
-      );
-
-      light.assign(
-        hero.flood
-          .mul(pools)
-          .mul(exp(max(aboveGround, 0).div(hero.reach).negate()))
-          .add(
-            venue.flood
-              .mul(pools)
-              .mul(exp(max(aboveGround, 0).div(VENUE_REACH).negate()))
-          )
-          .mul(upright)
-      );
-    });
-
-    return light;
-  })();
-
-  const flood = walls.add(hero.crown.add(venue.crown).mul(roof));
+  /** Their light on the wall, a pixel `footprint` of the way between them. */
+  const uplit = (
+    { flood, reach }: { flood: any; reach: any },
+    footprint: Node<"float">
+  ) =>
+    flood
+      .mul(
+        mix(
+          exp(offset.mul(offset).negate()),
+          min(spread.mul(Math.sqrt(Math.PI) / UPLIGHT_SPACING), 1),
+          smoothstep(0.15, 0.4, footprint)
+        )
+      )
+      .mul(exp(max(aboveGround, 0).div(reach).negate()))
+      .mul(upright);
 
   // Floodlights come on at dusk, ahead of most windows. By day none of it
   // shows, so it's skipped: about 0.45 ms at 2160x1350 on an M1. The branch
@@ -1042,34 +733,47 @@ function createBuildingMaterial(
       });
     }
 
+    if (!night) return emitted;
+
     If(windowLights.greaterThan(0), () => {
-      emitted.addAssign(
-        mix(
-          rooms ? windows.mul(transmission) : windows,
-          lamps.mul(upright),
-          windowless
-        )
-          .mul(WINDOW_BRIGHTNESS)
-          .add(
-            WARM.mul(albedo)
-              .mul(flood)
-              .mul(smoothstep(0, 0.2, windowLights))
-          )
-      );
+      // The derivatives before anything that goes by the pixel.
+      const lampStep = fwidth(lampBay).toVar();
+      const high = fwidth(aboveGround).toVar();
+      const flood = float(0).toVar();
+
+      // Only on walls, and each only where there's some to work out: roofs
+      // and blank wall are most of the city, and dark.
+      If(upright.greaterThan(0), () => {
+        If(windowless.greaterThan(0.5), () => {
+          emitted.addAssign(
+            lampsAt({ seed, bay: lampBay, aboveGround }, lampStep, high)
+              .mul(upright)
+              .mul(WINDOW_BRIGHTNESS)
+          );
+        }).ElseIf(surface.y.greaterThan(0), () => {
+          emitted.addAssign(
+            (rooms ? windows.mul(transmission) : windows).mul(WINDOW_BRIGHTNESS)
+          );
+        });
+
+        if (hero)
+          If(hero.flood.greaterThan(0), () => {
+            flood.assign(uplit(hero, lampStep.mul(uplights)));
+          });
+      }).Else(() => {
+        if (hero) flood.assign(hero.crown.mul(roof));
+      });
+
+      if (hero)
+        emitted.addAssign(
+          WARM.mul(albedo)
+            .mul(flood)
+            .mul(smoothstep(0, 0.2, windowLights))
+        );
     });
 
-    return distant ? emitted : emitted.add(spill());
+    return finish ? emitted : emitted.add(spill());
   })();
 
-  // The sky's light less what the buildings and the ground around a point
-  // shut off, by the last frame's depth (../ao.ts).
-  if (AO) material.aoNode = skySeenAt(positionWorld);
-
-  // And that alone, to look at (?aoshow).
-  if (AO_SHOWN) {
-    material.colorNode = vec3(0);
-    material.emissiveNode = vec3(skySeenAt(positionWorld).mul(0.04));
-  }
-
-  return material;
+  return occlude(material);
 }

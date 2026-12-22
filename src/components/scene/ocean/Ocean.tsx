@@ -4,10 +4,12 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
 } from "react";
 import { WorldQuery } from "../world/sources";
 import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import {
+  type WebGPURenderer,
   Camera,
   LinearFilter,
   Mesh,
@@ -98,6 +100,7 @@ import {
   MIRROR_WIDE,
   placeMirror,
 } from "./keptMirror";
+import { drawInMirrorFog } from "./mirrorFog";
 import { OceanSimulation } from "./OceanSimulation";
 import { quakeGlow } from "../quakes/glow";
 import { hazeGlowAtNight } from "../skyglow";
@@ -106,9 +109,12 @@ import {
   DEFAULT_CONDITIONS,
   OceanConditions,
 } from "./spectrum";
+import { glowLeftToVolume } from "../hazeVolume";
 import { isWebGPU, useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 import { createStillView } from "../stillView";
+import { scheduleFor } from "../stagger";
+import { devicePixelAngle } from "../landmarks/common";
 import { LAST_DEPTH, lastDepthFor } from "../lastDepth";
 import { exposeForCost } from "../cost";
 import {
@@ -124,7 +130,13 @@ import { hasFirstViewLoaded } from "../loading";
 import { VIEW_PRIORITY } from "../frameOrder";
 import { canMultiDraw } from "../multiDraw";
 import { createSurfaceGeometry, FAR_RADIUS } from "./surfaceGeometry";
-import { hiddenRadius, seaInView, seaWedge, wedgeSlices } from "./seaWedge";
+import {
+  hiddenRadius,
+  nearestWater,
+  seaInView,
+  seaWedge,
+  wedgeSlices,
+} from "./seaWedge";
 
 export interface OceanQuality {
   /** FFT resolution per cascade. */
@@ -184,6 +196,16 @@ const seaView = {
   wedge: !switchedOff("seawedge"),
   skip: !switchedOff("seaskip"),
 };
+
+/**
+ * The waves are worked out every other frame where a pixel of the nearest
+ * water in view is this wide, m, or wider: in one frame a wave goes half as
+ * far. That's from half a kilometre off, at two pixels to a CSS one. It's the
+ * haze's off turn (../frame/runFrame.ts), so a frame has the one or the
+ * other. ?off=waveturns has them new every frame.
+ */
+const WAVES_REST = switchedOff("waveturns") ? Infinity : 0.35;
+const WAVES_TURN = 0;
 
 /**
  * How many standard deviations up a normal distribution leaves `share` of
@@ -309,6 +331,7 @@ function roughMirror(mirror: ReturnType<typeof reflector>, slope, rough, view) {
 
 /** Without a simulation the sea is flat but shaded the same way. */
 function createMaterial(
+  renderer: WebGPURenderer,
   simulation: OceanSimulation | null,
   water: Texture,
   coast: Texture,
@@ -678,9 +701,11 @@ function createMaterial(
     gone
   );
 
-  const hazed = hazeColor(positionWorld.sub(cameraPosition), varying).add(
-    hazeGlowAtNight(cameraPosition, positionWorld, "surface")
-  );
+  const haze = hazeColor(positionWorld.sub(cameraPosition), varying);
+
+  const hazed = glowLeftToVolume(renderer)
+    ? haze
+    : haze.add(hazeGlowAtNight(cameraPosition, positionWorld, "surface"));
 
   const hazing = float(1).sub(seen).mul(outsideClearing(positionWorld));
 
@@ -913,6 +938,7 @@ export function Ocean({
   const camera = useThree((state) => state.camera);
   const world = useContext(WorldQuery);
   const supported = isWebGPU(renderer);
+  const rested = useRef(false);
 
   const reflected = useMemo(
     () => (reflection && !switchedOff("reflection") ? new Camera() : null),
@@ -929,90 +955,96 @@ export function Ocean({
   const water = useLoader(TextureLoader, `${TERRAIN_URL}/water.png`);
   const coast = useLoader(TextureLoader, COAST_URL);
 
-  const { simulation, mesh, mirror, calm, kept, sheet } = useMemo(() => {
-    for (const map of [water, coast]) {
-      // Greys, read for .r: one byte a texel, where the image would be four.
-      map.format = RedFormat;
-      map.colorSpace = NoColorSpace;
-      // Row 0 is the northern edge, matching world -z.
-      map.flipY = false;
-      map.minFilter = map.magFilter = LinearFilter;
-      map.generateMipmaps = false;
-    }
+  const { simulation, mesh, mirror, calm, kept, sheet, travel } =
+    useMemo(() => {
+      for (const map of [water, coast]) {
+        // Greys, read for .r: one byte a texel, where the image would be four.
+        map.format = RedFormat;
+        map.colorSpace = NoColorSpace;
+        // Row 0 is the northern edge, matching world -z.
+        map.flipY = false;
+        map.minFilter = map.magFilter = LinearFilter;
+        map.generateMipmaps = false;
+      }
 
-    // The simulation needs compute shaders writing storage textures, which
-    // the WebGL 2 fallback can't do.
-    const simulation = supported
-      ? new OceanSimulation(quality.fftSize, createCascades(CASCADE_SIZES))
-      : null;
-
-    const { material, mirror, calm, behind } = createMaterial(
-      simulation,
-      water,
-      coast,
-      index,
-      quality
-    );
-
-    if (behind) holdDepth(behind, camera);
-
-    const sheet =
-      LAST_DEPTH && simulation
-        ? createDeepSheet(calm, index.manifest.rootSize, 48)
+      // The simulation needs compute shaders writing storage textures, which
+      // the WebGL 2 fallback can't do.
+      const simulation = supported
+        ? new OceanSimulation(quality.fftSize, createCascades(CASCADE_SIZES))
         : null;
 
-    const { segments } = quality;
-    const indirect = canMultiDraw(renderer);
-
-    const { geometry, draw } = createSurfaceGeometry(
-      segments,
-      indirect ? "indirect" : "direct"
-    );
-
-    const mesh = new Mesh(geometry, material);
-
-    // The slices the camera it's drawn for can see, and no more.
-    mesh.onBeforeRender = (_renderer, _scene, viewer) => {
-      const { start, count } = seaView.wedge
-        ? wedgeSlices(seaWedge(viewer, seaLevel.value), segments)
-        : { start: 0, count: segments };
-
-      // Allow for the strongest local gust, both displacement scales
-      // and rounding in the FFT and its half-float storage.
-      const travel = simulation
-        ? simulation.excursion *
-            MAX_WAVE_GAIN *
-            Math.max(VERTICAL_SCALE, Math.abs(simulation.choppiness.value)) *
-            1.05 +
-          1
-        : 0;
-
-      draw(
-        start,
-        count,
-        indirect && seaView.wedge
-          ? hiddenRadius(viewer, seaLevel.value, travel)
-          : 0
+      const { material, mirror, calm, behind } = createMaterial(
+        renderer,
+        simulation,
+        water,
+        coast,
+        index,
+        quality
       );
-    };
 
-    mirror.reflector.getVirtualCamera(camera).layers.set(REFLECTION_LAYER);
+      if (behind) holdDepth(behind, camera);
 
-    // The land and buildings kept, the sky new (?off=mirrorkeep for all of
-    // it drawn every frame).
-    const kept =
-      MIRROR_KEEP && supported && !switchedOff("reflection")
-        ? keepMirror(mirror, camera, quality.reflectionScale)
-        : null;
+      const sheet =
+        LAST_DEPTH && simulation
+          ? createDeepSheet(calm, index.manifest.rootSize, 48)
+          : null;
 
-    mesh.frustumCulled = false;
-    // After the terrain, so the depth behind the water is known.
-    mesh.renderOrder = 1;
+      const { segments } = quality;
+      const indirect = canMultiDraw(renderer);
 
-    exposeForCost({ sea: { simulation, mirror: mirror.reflector, seaView } });
+      const { geometry, draw } = createSurfaceGeometry(
+        segments,
+        indirect ? "indirect" : "direct"
+      );
 
-    return { simulation, mesh, mirror, calm, kept, sheet };
-  }, [index, quality, water, coast, supported, camera, renderer]);
+      const mesh = new Mesh(geometry, material);
+
+      // As far as a wave can carry a point: allow for the strongest local
+      // gust, both displacement scales and rounding in the FFT and its
+      // half-float storage.
+      const travel = () =>
+        simulation
+          ? simulation.excursion *
+              MAX_WAVE_GAIN *
+              Math.max(VERTICAL_SCALE, Math.abs(simulation.choppiness.value)) *
+              1.05 +
+            1
+          : 0;
+
+      // The slices the camera it's drawn for can see, and no more.
+      mesh.onBeforeRender = (_renderer, _scene, viewer) => {
+        const { start, count } = seaView.wedge
+          ? wedgeSlices(seaWedge(viewer, seaLevel.value), segments)
+          : { start: 0, count: segments };
+
+        draw(
+          start,
+          count,
+          indirect && seaView.wedge
+            ? hiddenRadius(viewer, seaLevel.value, travel())
+            : 0
+        );
+      };
+
+      mirror.reflector.getVirtualCamera(camera).layers.set(REFLECTION_LAYER);
+
+      // The land and buildings kept, the sky new (?off=mirrorkeep for all of
+      // it drawn every frame).
+      const kept =
+        MIRROR_KEEP && supported && !switchedOff("reflection")
+          ? keepMirror(mirror, camera, quality.reflectionScale)
+          : null;
+
+      drawInMirrorFog(mirror.reflector);
+
+      mesh.frustumCulled = false;
+      // After the terrain, so the depth behind the water is known.
+      mesh.renderOrder = 1;
+
+      exposeForCost({ sea: { simulation, mirror: mirror.reflector, seaView } });
+
+      return { simulation, mesh, mirror, calm, kept, sheet, travel };
+    }, [index, quality, water, coast, supported, camera, renderer]);
 
   // The frame's depth kept for the next, while the sea reads it.
   useEffect(
@@ -1102,7 +1134,15 @@ export function Ocean({
 
     if (sheet) sheet.visible = seen;
 
-    simulation?.update(renderer, state.clock.elapsedTime, seen);
+    // Never two frames running, whoever's counting the turns.
+    const rests =
+      !rested.current &&
+      !scheduleFor(camera).turn(2, WAVES_TURN) &&
+      nearestWater(camera, seaLevel.value, travel()) * devicePixelAngle.value >=
+        WAVES_REST;
+
+    rested.current = rests;
+    simulation?.update(renderer, state.clock.elapsedTime, seen && !rests);
   }, VIEW_PRIORITY);
 
   return (

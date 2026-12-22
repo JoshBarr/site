@@ -13,11 +13,13 @@ import {
   exp,
   float,
   hash,
+  log,
   max,
   mix,
   normalize,
   select,
   smoothstep,
+  sqrt,
   step,
   uv,
   varying,
@@ -34,7 +36,6 @@ import {
   BAY,
   WINDOW_LIGHT,
   LAMP_GLOW,
-  STOREY,
   STREET_BUSIER,
   UNRESOLVED,
   WARM,
@@ -43,7 +44,8 @@ import {
   splitSeed,
   windowLights,
   windowShare,
-} from "./material";
+} from "./wall";
+import { STOREY } from "./seed";
 
 // Buildings as points of light, or a stack up a tall one: from a few
 // kilometres a lit house is a speck anyway, and a tower a column of light.
@@ -60,6 +62,12 @@ const FALLOFF = 6;
 
 /** ...which covers this much of the sprite's square. */
 const PROFILE_AREA = (Math.PI / (4 * FALLOFF)) * (1 - Math.exp(-FALLOFF));
+
+/**
+ * The least light worth drawing, of the scene's own: a grey level or two on a
+ * black screen. ?off=lighttrim draws every light out to its square's edge.
+ */
+const FAINTEST = 6e-4;
 
 /**
  * Of what the windows would give out: a speck reads brighter than the same
@@ -339,30 +347,36 @@ export function createLightsMaterial({ rel }: TileFrame["encoding"]) {
   const colour = mix(WINDOW_LIGHT, WARM, windowless);
 
   const size = distance.mul(pixelAngle).mul(MIN_PIXELS);
-  // Dark buildings collapse to nothing rather than drawing black.
-  material.scaleNode = size.mul(step(1e-4, glow));
+
+  // What it adds to the picture at its middle.
+  const peak = colour
+    .mul(glow.div(size.mul(size).mul(PROFILE_AREA)))
+    .mul(hazeTransmittance(cameraPosition, position))
+    .mul(windowLights)
+    .mul(WINDOW_BRIGHTNESS)
+    .toVar();
+
+  // Drawn out to where that's faded to nothing, and no further: most of a
+  // far suburb's are so faint that they're done well inside their square, and
+  // there are more pixels to their edges than their middles. One too faint
+  // to show at all, or on a dark building, collapses to a point.
+  const reach = !switchedOff("lighttrim")
+    ? sqrt(log(max(peak.x.div(FAINTEST), 1)).div(FALLOFF)).min(1)
+    : step(1e-4, glow);
+
+  material.scaleNode = size.mul(reach);
   // A little toward the camera, clear of the roof and the ground.
   material.positionNode = position.add(normalize(toCamera).mul(size.mul(0.5)));
 
-  const r = uv().sub(0.5).length().mul(2);
+  // All but the profile is the same across a light: worked out at its
+  // corners, not at each of its pixels.
+  const r = varying(uv().sub(0.5).mul(2).mul(reach)).length();
 
   const profile = exp(r.mul(r).mul(-FALLOFF)).mul(
     float(1).sub(smoothstep(0.9, 1, r))
   );
 
-  // All but the profile is the same across a light: worked out at its
-  // corners, not at each of its pixels (?off=lightvaryings).
-  const perLight = (node) =>
-    switchedOff("lightvaryings") ? node : varying(node);
-
-  material.colorNode = perLight(
-    colour
-      .mul(glow.div(size.mul(size).mul(PROFILE_AREA)))
-      .mul(hazeTransmittance(cameraPosition, position))
-  )
-    .mul(profile)
-    .mul(windowLights)
-    .mul(WINDOW_BRIGHTNESS);
+  material.colorNode = varying(peak).mul(profile);
 
   return material;
 }

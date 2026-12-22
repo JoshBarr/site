@@ -21,6 +21,7 @@ import { createStillView } from "../stillView";
 import { scheduleFor } from "../stagger";
 import { keepLastDepth, lastDepthFor } from "../lastDepth";
 import { AO, aoFor, updateAO } from "../ao";
+import { sendCompute } from "./compute";
 import type { FrameGraph } from "./graph";
 import { createViewHistory } from "./viewHistory";
 
@@ -34,6 +35,17 @@ const HAZE_HELD = switchedOff("stillhaze") ? 1 : 4;
 
 /** Which of those frames is its turn (see ../stillView.ts). */
 const HAZE_TURN = 1;
+
+/**
+ * With the camera moving, every other frame, so long as it goes no further
+ * between than this, m, and turns no more than this, degrees: it's read as it
+ * lay from where it was filled (../hazeVolume.ts), and what it holds stands
+ * still in the world but for where a ridge hides new air. The frames between
+ * are the buildings' occlusion's, and a far sea's waves' (../ocean/Ocean.tsx).
+ * ?off=hazeturns fills it on each.
+ */
+const HAZE_STEP = switchedOff("hazeturns") ? 0 : 40;
+const HAZE_DEGREES = 1.5;
 
 // AO shades buildings only. With an unchanged view, allow at most three
 // intervening frames of moving occluders. Leave the sea's depth current.
@@ -88,14 +100,14 @@ export function createFrameRunner(
   const schedule = scheduleFor(camera);
   const resting = createSkyRest();
   const backing = new Vector2();
-  const occlusion = AO ? createStillView(camera, AO_HELD, 3) : null;
+
+  const occlusion = AO
+    ? createStillView(camera, AO_HELD, 3, { movingTurn: HAZE_TURN + 1 })
+    : null;
 
   const haze = {
-    // The city's glow is smoothed over 700 m. Limit its motion to a
-    // quarter degree and four metres from the last fill over two frames.
     view: createStillView(camera, HAZE_HELD, HAZE_TURN, {
-      movingFrames: 2,
-      degrees: 0.25,
+      degrees: HAZE_DEGREES,
     }),
     filled: false,
     hasDepth: false,
@@ -214,7 +226,7 @@ export function createFrameRunner(
         !useDepth ||
         !haze.filled ||
         volume.dynamic ||
-        !haze.view.stands(width, height, volume.ambientOnly ? 4 : 0)
+        !haze.view.stands(width, height, HAZE_STEP)
       ) {
         haze.filled = volume.update(
           renderer,
@@ -228,10 +240,14 @@ export function createFrameRunner(
           haze.view.made(useDepth ? width : 0, useDepth ? height : 0);
       }
 
+      volume.follow();
+
       glowInAir.value = haze.filled && inAir ? 1 : 0;
     } else {
       glowInAir.value = 0;
     }
+
+    sendCompute(renderer);
 
     // A precompile leaves the scene pass bound and can suppress the draw.
     // Keep the previous real depth and its producer on every backend.

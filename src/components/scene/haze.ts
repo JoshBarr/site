@@ -16,7 +16,13 @@ import {
 } from "three/tsl";
 import { moonlit, skyHorizon, sunDirection, sunIntensity } from "./environment";
 import { sunUnderCloud } from "./cloudLight";
-import { hazeLobes, hazeRadiance, nightSky } from "./sky/skyModel";
+import {
+  hazeLobes,
+  hazeRadiance,
+  hazeRadianceFromUniforms,
+  hazeSunFull,
+  nightSky,
+} from "./sky/skyModel";
 
 // Atmospheric haze: extinction falls off exponentially with height, so the
 // boundary layer over the harbour is thick and the hilltops clear above it.
@@ -177,7 +183,11 @@ export function hazeGlowToward(toward, strength: number) {
  * cheapest: a table read, which the fog on every material would otherwise
  * make at every pixel.
  */
-export function hazeColor(direction, model = (glow) => glow) {
+export function hazeColor(
+  direction,
+  model = (glow) => glow,
+  radiance = hazeRadiance
+) {
   const along = normalize(direction);
   const toward = dot(along, sunDirection);
 
@@ -192,5 +202,21 @@ export function hazeColor(direction, model = (glow) => glow) {
   return hazeGrey
     .mul(nightSky)
     .add(moon)
-    .add(model(hazeRadiance(along)));
+    .add(model(radiance(along)));
 }
+
+/**
+ * The sun's share of the haze's glow along `direction` (a unit vector), or
+ * the moon's by night, with nothing in its way: what a ray's haze has of it
+ * goes by how much of that haze it reaches (./hazeVolume.ts, ./hazeShadow.ts).
+ */
+export function hazeSunlit(direction) {
+  const lobe = hazeGlowToward(dot(direction, sunDirection), 0.6);
+  const moon = moonlit.equal(0).select(float(0), lobe.mul(moonlit));
+
+  return hazeSunFull(direction).add(moon);
+}
+
+/** hazeColor for the fog on every material, without a texture read. */
+export const hazeColorFromUniforms = (direction) =>
+  hazeColor(direction, (glow) => glow, hazeRadianceFromUniforms);

@@ -54,7 +54,11 @@ function fakeRenderer() {
     isWebGPUBackend: true,
     device,
     createRenderPipeline(
-      renderObject: { label: string; context: { fullscreenPass: boolean } },
+      renderObject: {
+        label: string;
+        material?: Material;
+        context: { fullscreenPass: boolean };
+      },
       promises: Promise<void>[] | null
     ) {
       descriptor.label = renderObject.label;
@@ -74,8 +78,11 @@ function fakeRenderer() {
 
   const renderer = { backend };
 
-  const draw = (label: string, fullscreenPass = false) =>
-    backend.createRenderPipeline({ label, context: { fullscreenPass } }, null);
+  const draw = (label: string, fullscreenPass = false, material?: Material) =>
+    backend.createRenderPipeline(
+      { label, material, context: { fullscreenPass } },
+      null
+    );
 
   return { renderer, backend, device, compiles, made, draw };
 }
@@ -131,6 +138,31 @@ describe("compiling in the background", () => {
 
     expect(l.loadingCount()).toBe(0);
     expect(l.loadedShare()).toBe(1);
+  });
+
+  it("lets a full-screen draw wait where something's drawn over it", async () => {
+    const l = await load();
+    const fake = fakeRenderer();
+    const material = new MeshBasicMaterial();
+    const built = vi.fn();
+
+    // Nothing compiles in the background yet, so there's nothing to wait for.
+    expect(l.letWait(fake.renderer, material, built)).toBe(false);
+
+    l.compileInBackground(fake.renderer);
+    l.finishFirstView();
+    expect(l.letWait(fake.renderer, material, built)).toBe(true);
+    fake.draw("plain", true, material);
+    expect(fake.made).toEqual({ sync: [], async: ["plain"] });
+    await settle();
+    expect(built).not.toHaveBeenCalled();
+    fake.compiles[0].finish();
+    await settle();
+    expect(built).toHaveBeenCalledOnce();
+
+    // Only the once: made again, it's the picture itself, and can't be late.
+    fake.draw("plain", true, material);
+    expect(fake.made.sync).toEqual(["plain"]);
   });
 
   it("takes fewer at once on fewer cores", async () => {

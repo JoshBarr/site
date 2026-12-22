@@ -1,4 +1,4 @@
-import { spill } from "../air/localLights";
+import { localLightsFor, spill } from "../air/localLights";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -56,6 +56,7 @@ import {
   portalVersion,
   splitPortals,
 } from "../tunnels/portals";
+import { ALL, DARK, NEAR, splitLit } from "./lit";
 import { VERTICAL_SCALE } from "./scale";
 import { decodeHeight, TileCache } from "./TileCache";
 import {
@@ -84,7 +85,8 @@ import {
   splitAirfield,
 } from "../airport/surface";
 import { FAR_LAND_EAST } from "../farland/mesh";
-import { quakeGlow } from "../quakes/glow";
+import { marks, quakeGlow } from "../quakes/glow";
+import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
 
 /** Must match ROAD_ZERO and ROAD_UNIT in build_tiles.py. */
@@ -298,6 +300,7 @@ function createMaterial(
     shadowOnly = false,
     surface,
     coverUnderSea = false,
+    lit = true,
   }: {
     smooth: boolean;
     gridSize: number;
@@ -305,6 +308,8 @@ function createMaterial(
     shadowOnly?: boolean;
     /** The ground cover's worked out under the sea too (see below). */
     coverUnderSea?: boolean;
+    /** Lamps, head lamps and earthquakes' circles can show on it. */
+    lit?: boolean;
     /** Ground cover; stand-ins without it get flat tones. */
     surface?: SurfaceMaps & {
       ground: DataArrayTexture;
@@ -509,7 +514,7 @@ function createMaterial(
   // carries this position, so cover and quake markers can share it.
   const world = positionWorld.xz;
 
-  material.emissiveNode = quakeGlow(world).add(spill());
+  if (lit) material.emissiveNode = quakeGlow(world).add(spill());
 
   // The footprints painted on the ground stand in for the buildings the
   // coarser levels leave out: from afar the houses are only this paint, and
@@ -623,14 +628,16 @@ const eye = new Vector3();
  * and lens, and what the cache holds. The same again, so's the choice.
  */
 class ViewInputs {
-  private readonly last = new Float64Array(34).fill(NaN);
+  private readonly last = new Float64Array(35).fill(NaN);
 
   /** Whether they're as they were last time; keeps them for the next. */
-  same(camera: Camera, version: number) {
+  same(camera: Camera, version: number, lit: number) {
     const { last } = this;
     const world = camera.matrixWorld.elements;
     const lens = camera.projectionMatrix.elements;
-    let same = last[32] === version && last[33] === portalVersion;
+
+    let same =
+      last[32] === version && last[33] === portalVersion && last[34] === lit;
 
     for (let i = 0; i < 16; i++) {
       if (last[i] !== world[i]) {
@@ -646,6 +653,7 @@ class ViewInputs {
 
     last[32] = version;
     last[33] = portalVersion;
+    last[34] = lit;
 
     return same;
   }
@@ -850,7 +858,11 @@ export function Terrain({
   const batches = useMemo(() => {
     const cache = new TileCache(index, quality.slots);
 
-    const shadedWith = (airfield: boolean, coverUnderSea: boolean) =>
+    const shadedWith = (
+      airfield: boolean,
+      coverUnderSea: boolean,
+      lit: boolean
+    ) =>
       createMaterial(cache.texture, index, {
         smooth: true,
         gridSize: quality.gridSize,
@@ -861,11 +873,12 @@ export function Terrain({
           roads: cache.roads,
         },
         coverUnderSea,
+        lit,
       });
 
-    const makeBatch = (airfield: boolean, cuts: boolean) => {
+    const makeBatch = (airfield: boolean, cuts: boolean, lit = true) => {
       const shade = (underSea: boolean) => {
-        const material = shadedWith(airfield, underSea);
+        const material = shadedWith(airfield, underSea, lit);
 
         if (cuts && !switchedOff("tunnels"))
           material.maskNode = outsidePortals();
@@ -900,8 +913,10 @@ export function Terrain({
     };
 
     // Opaque ground after roads and houses, before the cutout tree cards.
-    const main = makeBatch(false, false);
+    const main = makeBatch(false, false, switchedOff("darkground"));
     main.mesh.renderOrder = -0.5;
+    const lit = makeBatch(false, false);
+    lit.mesh.renderOrder = main.mesh.renderOrder;
     const airport = makeBatch(true, false);
     airport.mesh.renderOrder = main.mesh.renderOrder;
     // A coarse patch can cover both the airport and a tunnel mouth.
@@ -937,6 +952,7 @@ export function Terrain({
     return {
       cache,
       main,
+      lit,
       airport,
       portals,
       airportPortals,
@@ -945,8 +961,18 @@ export function Terrain({
     };
   }, [index, quality, surface]);
 
-  const { cache, main, airport, portals, airportPortals, reflection, caster } =
-    batches;
+  const {
+    cache,
+    main,
+    lit,
+    airport,
+    portals,
+    airportPortals,
+    reflection,
+    caster,
+  } = batches;
+
+  const { grid, active } = localLightsFor(useRenderer());
 
   useEffect(
     () =>
@@ -989,13 +1015,14 @@ export function Terrain({
     () => () => {
       cache.dispose();
       main.dispose();
+      lit.dispose();
       airport.dispose();
       portals.dispose();
       airportPortals.dispose();
       reflection.dispose();
       caster.dispose();
     },
-    [cache, main, airport, portals, airportPortals, reflection, caster]
+    [cache, main, lit, airport, portals, airportPortals, reflection, caster]
   );
 
   // What the casters drew last: slot and uvScale per node.
@@ -1006,13 +1033,14 @@ export function Terrain({
       terrain: {
         coverUnderSea(on: boolean) {
           main.coverUnderSea(on);
+          lit.coverUnderSea(on);
           airport.coverUnderSea(on);
           portals.coverUnderSea(on);
           airportPortals.coverUnderSea(on);
         },
       },
     });
-  }, [main, airport, portals, airportPortals]);
+  }, [main, lit, airport, portals, airportPortals]);
 
   // Options for each selection.
   const mainOptions = useMemo(
@@ -1038,8 +1066,17 @@ export function Terrain({
     // As of the last cache.update(): every tile asked for is in or failed.
     const settled = keeping && cache.idle;
 
-    if (view.same(camera, version) && settled) {
+    const shining = marks.some((mark) => mark.value.y > 0)
+      ? ALL
+      : grid.count > 0 || active.value > 0
+        ? NEAR
+        : DARK;
+
+    eye.setFromMatrixPosition(camera.matrixWorld);
+
+    if (view.same(camera, version, shining) && settled) {
       main.keep(cache);
+      lit.keep(cache);
       airport.keep(cache);
       portals.keep(cache);
       airportPortals.keep(cache);
@@ -1051,12 +1088,11 @@ export function Terrain({
           airportPortals.update((cuts) => splitPortals(out, cuts));
         });
         portals.update((out) => splitPortals(ground, out));
+        lit.update((out) => splitLit(shining, eye, ground, out));
       });
     }
 
     // It asks for nothing, so needn't wait on the cache.
-    eye.setFromMatrixPosition(camera.matrixWorld);
-
     if (
       keeping &&
       mirror.version === version &&
@@ -1102,6 +1138,7 @@ export function Terrain({
   return (
     <>
       <primitive object={main.mesh} name="terrain" />
+      <primitive object={lit.mesh} />
       <primitive object={airport.mesh} />
       <primitive object={portals.mesh} />
       <primitive object={airportPortals.mesh} />

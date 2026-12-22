@@ -29,6 +29,29 @@ function compileSlots() {
   return Math.max(1, Math.min(MAX_COMPILING, Math.floor(cores / 2)));
 }
 
+/** Renderers whose pipelines compile in the background. */
+const inBackground = new WeakSet<object>();
+
+/** Materials whose draws can wait for their pipelines, and whom to tell. */
+const patient = new WeakMap<object, () => void>();
+
+/**
+ * Has the next pipeline made for `material` compile in the background even in
+ * a full-screen pass, for one that something else is drawn over until then.
+ * `built` is called when it's there. False if this renderer's are all made as
+ * they're drawn, and it needn't wait.
+ */
+export function letWait(
+  renderer: { backend: object },
+  material: Material,
+  built: () => void
+) {
+  if (!inBackground.has(renderer)) return false;
+  patient.set(material, built);
+
+  return true;
+}
+
 /**
  * Has the scene's pipelines compile in the background, a few at a time,
  * and each drawn from the first frame it's ready.
@@ -115,9 +138,24 @@ export function compileInBackground(renderer: { backend: object }) {
   const ownPipeline = backend.createRenderPipeline;
 
   backend.createRenderPipeline = (
-    renderObject: { context: { fullscreenPass?: boolean } },
+    renderObject: {
+      material?: Material;
+      context: { fullscreenPass?: boolean };
+    },
     promises: Promise<void>[] | null
   ) => {
+    const { material } = renderObject;
+    const built = material && patient.get(material);
+
+    if (material && built && promises === null) {
+      patient.delete(material);
+      const compiled: Promise<void>[] = [];
+      ownPipeline.call(backend, renderObject, compiled);
+      void Promise.all(compiled).then(built);
+
+      return;
+    }
+
     // compileAsync()'s own, and a pass that's better late than blank.
     const asIs =
       promises !== null ||
@@ -128,12 +166,15 @@ export function compileInBackground(renderer: { backend: object }) {
     ownPipeline.call(backend, renderObject, asIs ? promises : []);
   };
 
+  inBackground.add(renderer);
+
   const remove = addLoadingSource(
     () => compiling,
     () => waiting.length
   );
 
   return () => {
+    inBackground.delete(renderer);
     device.createRenderPipelineAsync = ownRender;
     device.createComputePipelineAsync = ownCompute;
     backend.createRenderPipeline = ownPipeline;

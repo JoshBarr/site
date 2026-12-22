@@ -10,6 +10,7 @@ import {
   NEAR_SHADOW_LAYER,
   REFLECTION_LAYER,
 } from "../environment";
+import { precompileHidden } from "../pipelines";
 import { sendRange } from "../upload";
 import { longFrames } from "../longFrames";
 import type { TileStorage } from "../world/memory";
@@ -34,7 +35,8 @@ import { type BuildingData, EXTRA_SIZE } from "./decode";
 
 /** Where a tile's buildings are in the shared buffers. */
 export interface PoolRange {
-  towers?: boolean;
+  /** How high they stand across the tile (./peaks.ts). */
+  peaks?: Float32Array;
   /** Which chunk of them. */
   chunk: number;
   vertex: number;
@@ -43,10 +45,16 @@ export interface PoolRange {
   indices: number;
 }
 
+/** The shaders with only part of what there is to a building (./material.ts). */
+const SHADES = ["plain", "daylit", "distant", "bare", "floodlit"] as const;
+
+export type Shade = (typeof SHADES)[number];
+
 /** Where a tile's drawn this frame (see PooledBuildings.draw). */
 export interface TileDraw {
   seen: boolean;
-  distant?: boolean;
+  /** The least shader that shows all of it in the view: the full one, if none. */
+  shade?: Shade;
   mirrored: boolean;
   near: boolean;
   mid: boolean;
@@ -103,6 +111,35 @@ interface Chunk {
   sent: boolean;
 }
 
+/**
+ * A point of a triangle in the pool's layout, never drawn, for a shade's
+ * shader to be built with the rest: some have no tile until dusk, or until
+ * the camera's somewhere else, and building one then holds up a frame. Not a
+ * chunk's own mesh, as three would send its buffers while they're empty.
+ */
+function standIn(material: Material) {
+  const geometry = new InstancedBufferGeometry();
+  geometry.setAttribute(
+    "position",
+    new BufferAttribute(new Float32Array(9), 3)
+  );
+  geometry.setAttribute(
+    "extra",
+    new BufferAttribute(new Uint16Array(3 * EXTRA_SIZE), EXTRA_SIZE, true)
+  );
+  geometry.setIndex(new BufferAttribute(new Uint16Array(3), 1));
+  geometry.boundingSphere = pooledBounds();
+
+  const mesh = new Mesh(geometry, material);
+  mesh.name = "shade stand-in";
+  mesh.receiveShadow = true;
+  mesh.matrixAutoUpdate = false;
+  mesh.visible = false;
+  precompileHidden(mesh);
+
+  return mesh;
+}
+
 /** What a chunk's buffers come to, MB. */
 const megabytes = ({ positions, extras, indexArray }: Chunk) =>
   (
@@ -115,13 +152,14 @@ export class PooledBuildings {
   readonly object = new Group();
   private readonly passes: Pass[];
   private readonly chunks: Chunk[] = [];
-  private readonly distant: number = MAIN;
+  /** The camera's passes other than the main one. */
+  private readonly shades: Partial<Record<Shade, number>> = {};
 
   /** `mirrored`: a mesh for the sea's mirror too. */
   constructor(
     private readonly material: Material,
     private readonly mirrored: boolean,
-    distant?: Material
+    shades: Partial<Record<Shade, Material>> = {}
   ) {
     this.object.matrixAutoUpdate = false;
     this.object.name = "pooled buildings";
@@ -139,20 +177,34 @@ export class PooledBuildings {
       };
     }
 
-    // Both camera lists point at the same tile buffers. The shadow
-    // override only needs opacity, which is constant for both finishes.
-    if (distant) {
-      this.passes[SHADOW].material = this.passes[MID_SHADOW].material = distant;
-      this.distant = this.passes.length;
+    const { bare } = shades;
+
+    // Every camera list points at the same tile buffers. The shadow
+    // override only needs opacity, which is constant for all of them.
+    if (bare)
+      this.passes[SHADOW].material = this.passes[MID_SHADOW].material = bare;
+
+    const camera = (material: Material) =>
       this.passes.push({
         layer: 0,
         castShadow: false,
         receiveShadow: true,
-        material: distant,
-      });
+        material,
+      }) - 1;
+
+    for (const shade of SHADES) {
+      const material = shades[shade];
+
+      if (material) this.shades[shade] = camera(material);
     }
 
     this.addChunk(CHUNK_VERTICES, CHUNK_INDICES);
+
+    for (const shade of SHADES) {
+      const material = shades[shade];
+
+      if (material) this.object.add(standIn(material));
+    }
   }
 
   /** A new chunk of buffers, empty, and its object in each pass. */
@@ -240,7 +292,7 @@ export class PooledBuildings {
    * chunk with room, or a new one (as big as the tile, should one ever be
    * bigger than a chunk).
    */
-  add({ position, extra, index, towers }: BuildingData): PoolRange {
+  add({ position, extra, index, peaks }: BuildingData): PoolRange {
     const vertices = position.length / 3;
     const indices = index.length;
     let at = 0;
@@ -285,7 +337,7 @@ export class PooledBuildings {
       sendRange(chunk.index, first, indices);
     }
 
-    return { chunk: at, vertex, vertices, index: first, indices, towers };
+    return { chunk: at, vertex, vertices, index: first, indices, peaks };
   }
 
   /** What `add` sends to the GPU for a tile, bytes. */
@@ -323,7 +375,7 @@ export class PooledBuildings {
     }
   }
 
-  /** Each range has a unique first index within its chunk. */
+  /** Each range has a unique first index in the chunk. */
   selected({ chunk, index }: PoolRange, layer: number) {
     return this.chunks[chunk].views.some(
       ({ mesh, list }) =>
@@ -347,10 +399,11 @@ export class PooledBuildings {
    * sides, for the mirror), in the mirror if `mirrored`, and in the near
    * and mid shadow maps if they take it in.
    */
-  draw(range: PoolRange, { seen, mirrored, near, mid, distant }: TileDraw) {
+  draw(range: PoolRange, tile: TileDraw) {
+    const { seen, shade, mirrored, near, mid } = tile;
     const { views } = this.chunks[range.chunk];
 
-    if (seen) drawTile(views[distant ? this.distant : MAIN], range);
+    if (seen) drawTile(views[(shade && this.shades[shade]) ?? MAIN], range);
 
     if (near) drawTile(views[SHADOW], range);
 
@@ -380,6 +433,11 @@ export class PooledBuildings {
   dispose() {
     for (const { views } of this.chunks) {
       for (const { mesh } of views) mesh.geometry.dispose();
+    }
+
+    // What's left are the stand-ins.
+    for (const child of this.object.children) {
+      if (child instanceof Mesh) child.geometry.dispose();
     }
 
     this.chunks.length = 0;

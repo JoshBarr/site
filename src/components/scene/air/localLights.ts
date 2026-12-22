@@ -45,6 +45,12 @@ const CELL = 5;
 const BINS = SIDE * SIDE;
 const CAPACITY = 1024;
 const REACH = 130;
+
+/** How far a head lamp's beam goes, m: the furthest of any of them. */
+const BEAM = 32;
+
+/** No surface further from the eye than this is lit by any of them, m. */
+export const SPILL_REACH = REACH + BEAM;
 const SHADOW_START = (BINS + CAPACITY * 2) * 4;
 
 export const HEAD = 1,
@@ -115,7 +121,7 @@ export class LightGrid {
       this.depth.fill(255, id * DIRECTIONS, (id + 1) * DIRECTIONS);
 
       const radius =
-        kind === HEAD ? 32 : kind === POLE ? 18 : kind === TAIL ? 4 : 6;
+        kind === HEAD ? BEAM : kind === POLE ? 18 : kind === TAIL ? 4 : 6;
 
       const down = kind === POLE ? 5 : kind === WINDOW ? 2 : 0.4;
 
@@ -199,7 +205,7 @@ export class LightGrid {
     const head = kind === HEAD;
 
     if (head || kind === TAIL) this.moving = true;
-    const radius = head ? 32 : kind === POLE ? 18 : window ? 6 : 4;
+    const radius = head ? BEAM : kind === POLE ? 18 : window ? 6 : 4;
 
     const cx = x / CELL - this.corner.x,
       cz = z / CELL - this.corner.y;

@@ -2,17 +2,14 @@ import type { Node } from "three/webgpu";
 import { float, If, max, vec3 } from "three/tsl";
 import { hazeAlongRay, hazeColor } from "../haze";
 import { lightHaze } from "../hazeShadow";
-import type { createHazeVolume } from "../hazeVolume";
+import type { HazeVolume } from "../hazeVolume";
 import { airGlow, glowInAir, hazeGlowAtNight } from "../skyglow";
 
 type Scalar = Node<"float">;
 
 type Vec3 = Node<"vec3">;
 
-export type AirVolume = Pick<
-  ReturnType<typeof createHazeVolume>,
-  "prefix" | "rays"
->;
+export type AirVolume = Pick<HazeVolume, "along" | "rays">;
 
 /** Weather stores added light in RGB and transmission in A. */
 export function throughWeather(behind: Vec3, weather: Node<"vec4">) {
@@ -28,18 +25,18 @@ export function throughWeather(behind: Vec3, weather: Node<"vec4">) {
 export function weatherAir(
   eye: Vec3,
   direction: Vec3,
-  uv: Node<"vec2">,
   volume: AirVolume | null
 ) {
   const clearAt = hazeAlongRay(eye.y, direction.y);
   const amount = float(0).toVar();
   const moment = float(0).toVar();
   const lighting = volume && vec3(0).toVar();
+  const lit = volume?.along(direction);
 
   return {
     /** Keep the prefix. Return the weight of the sample's own radiance. */
     contribute(at: Scalar, covered: Scalar, fade?: Scalar) {
-      const prefix = volume?.prefix(uv, at);
+      const prefix = lit?.(at);
       const air = prefix ? clearAt(at).mul(prefix.a.oneMinus()) : clearAt(at);
       const clear = fade ? air.mul(fade) : air;
       const visible = covered.mul(clear).toVar();
@@ -68,7 +65,7 @@ export function weatherAir(
         const base = hazeColor(direction).add(glow).mul(amount);
 
         if (volume && lighting) {
-          const shaded = lightHaze(base, direction, {
+          const shaded = lightHaze(base, {
             lost: lighting.r,
             lit: lighting.g,
             rays: volume.rays,

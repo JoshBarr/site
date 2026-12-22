@@ -73,8 +73,39 @@ function segmentDistance(
   return Math.hypot(x - ax - t * dx, y - ay - t * dy);
 }
 
+/** Where a tile's buildings reach, m. */
+interface Extent {
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+}
+
+/** Whether `ring` grown by `grow` could reach into a tile. */
+function reaches(
+  ring: number[][],
+  { minX, minZ, maxX, maxZ }: Extent,
+  grow: number
+) {
+  let [west, north, east, south] = [Infinity, Infinity, -Infinity, -Infinity];
+
+  for (const [x, z] of ring) {
+    west = Math.min(west, x);
+    east = Math.max(east, x);
+    north = Math.min(north, z);
+    south = Math.max(south, z);
+  }
+
+  return (
+    west - grow <= maxX &&
+    east + grow >= minX &&
+    north - grow <= maxZ &&
+    south + grow >= minZ
+  );
+}
+
 /** Within `grow` of the polygon `ring`, or inside it. */
-export function covers(ring: number[][], x: number, y: number, grow: number) {
+function covers(ring: number[][], x: number, y: number, grow: number) {
   let inside = false;
 
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -177,5 +208,9 @@ export function createFloodlights([e0, n0]: readonly number[]) {
     };
   };
 
-  return { lookup, map };
+  /** Whether the lookup finds anything in a tile, to a texel. */
+  const within = (tile: Extent) =>
+    rings.some(({ ring }) => reaches(ring, tile, GROW + TEXEL));
+
+  return { lookup, within, map };
 }

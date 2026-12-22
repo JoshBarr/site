@@ -3,9 +3,12 @@ import {
   FloatType,
   HalfFloatType,
   LinearFilter,
+  Node,
   RedFormat,
+  RepeatWrapping,
   Storage3DTexture,
   Vector2,
+  Vector3,
   WebGPURenderer,
 } from "three/webgpu";
 import {
@@ -35,6 +38,7 @@ import {
 import { rainDeck, measuredDeck } from "./rainField";
 import { bindingsFor } from "../lighting/bindings";
 import { sunDirection } from "../environment";
+import { computeWithFrame } from "../frame/compute";
 import { track } from "../loading";
 import { switchedOff } from "../stats";
 
@@ -44,9 +48,9 @@ import { switchedOff } from "../stats";
 // m): the first, a few metres off, is what lights a cloud's edge, and stays
 // in the march; the rest, the cloud further on toward the sun, read the
 // same at points a texel apart, and come from here. Over the country around
-// the camera, in slices up through the layers; a slice a frame is made new,
-// so the clouds' drift and the sun's turning are taken up a few times a
-// second.
+// the camera, in slices up through the layers; a part of a slice is made new
+// each frame, so the clouds' drift and the sun's turning are taken up about
+// once a second.
 
 /** Texels across and along, and slices up through the layers. */
 const SIZE = 256;
@@ -70,10 +74,85 @@ const EXTENT = (() => {
 const TEXEL = EXTENT / SIZE;
 
 /**
- * The map's re-centred on the camera once it's gone this far from its
- * centre, m: drawn whole again that frame.
+ * Frames to a slice. A whole one each frame renewed the map four times a
+ * second; in that time the clouds drift a few metres, and in the second it
+ * takes now a tenth of a texel or so. It saves up to 0.1 ms of a frame at
+ * 2880x1408 on an M1 (2026-12-22).
  */
-const RECENTRE = EXTENT / 8;
+const PARTS = 4;
+
+/**
+ * How far the sun can turn during a pass over the map before it's taken up
+ * faster, a whole slice a frame, rad: a tenth of a degree. It's a second's
+ * worth when time's run at some thirty times its pace.
+ */
+const SUN_STILL = 0.002;
+
+/**
+ * The camera's this far from the middle of the map, m, only when it has
+ * jumped: it's all drawn again that frame.
+ */
+const JUMP = EXTENT / 8;
+
+/** A window of the country, by the cell at its corner. */
+interface Corner {
+  x: number;
+  y: number;
+}
+
+/**
+ * Which country the map holds while it follows the camera. Its texels stay
+ * where they are on the ground, and wrap round: as the window moves on, the
+ * cells it leaves behind are written over by the ones it comes to. A pass
+ * over the map writes the window as it was when the pass began, so until
+ * it's done, what holds good is what's in both that window and the last.
+ *
+ * Redrawn whole every 5 km instead, a flight had a frame 7 ms long each time.
+ */
+export class MapWindow {
+  /** The window this pass writes, and the last one that was all written. */
+  readonly corner: Corner = { x: 0, y: 0 };
+  private readonly written: Corner = { x: 0, y: 0 };
+
+  private at(x: number, z: number) {
+    this.corner.x = Math.round(x / TEXEL) - SIZE / 2;
+    this.corner.y = Math.round(z / TEXEL) - SIZE / 2;
+  }
+
+  /** Starts again around (x, z), m, all of it about to be written. */
+  reset(x: number, z: number) {
+    this.at(x, z);
+    Object.assign(this.written, this.corner);
+  }
+
+  /** Starts the next pass around (x, z), the last one done. */
+  advance(x: number, z: number) {
+    Object.assign(this.written, this.corner);
+    this.at(x, z);
+  }
+
+  /** Whether (x, z)'s too far from the window for it to catch up. */
+  lost(x: number, z: number) {
+    return (
+      Math.abs(x - (this.corner.x + SIZE / 2) * TEXEL) > JUMP ||
+      Math.abs(z - (this.corner.y + SIZE / 2) * TEXEL) > JUMP
+    );
+  }
+
+  /** The middle of what holds good and half its size, m. */
+  held(centre: Vector2, half: Vector2) {
+    const { corner, written } = this;
+
+    for (const axis of ["x", "y"] as const) {
+      const low = Math.max(corner[axis], written[axis]);
+      const high = Math.min(corner[axis], written[axis]) + SIZE;
+
+      centre[axis] = ((low + high) / 2) * TEXEL;
+      // A texel in, as the filter reads its neighbour.
+      half[axis] = Math.max((high - low) / 2 - 1, 0) * TEXEL;
+    }
+  }
+}
 
 /** On unless ?off=sunmap. */
 export const SUN_MAP =
@@ -167,9 +246,14 @@ export function createSunDepth(
   }
 
   volume.magFilter = volume.minFilter = LinearFilter;
+  volume.wrapS = volume.wrapT = RepeatWrapping;
   volume.generateMipmaps = false;
 
+  const window = new MapWindow();
+  const corner = uniform(new Vector2(), "ivec2");
   const centre = uniform(new Vector2());
+  const half = uniform(new Vector2());
+  /** The first cell to write, along, across and up. */
   const from = uniform(0, "uint");
   const ready = uniform(0);
 
@@ -184,16 +268,21 @@ export function createSunDepth(
 
   const build = (count: number) =>
     Fn(() => {
-      const i = instanceIndex.toVar();
+      const i = instanceIndex.add(from).toVar();
       const x = i.mod(SIZE).toVar();
       const z = i.div(SIZE).mod(SIZE).toVar();
+      const slice = i.div(SIZE * SIZE).toVar();
 
-      const slice = i
-        .div(SIZE * SIZE)
-        .add(from)
-        .toVar();
+      // The cell of the window that wraps round to this texel.
+      const cellAt = (texel: Node<"uint">, corner: Node<"int">) =>
+        corner.add(
+          int(texel)
+            .sub(corner)
+            .bitAnd(SIZE - 1)
+        );
 
-      const xz = centre.add(vec2(x, z).add(0.5).div(SIZE).sub(0.5).mul(EXTENT));
+      const cell = vec2(cellAt(x, corner.x), cellAt(z, corner.y));
+      const xz = cell.add(0.5).mul(TEXEL);
       const y = bottom.add(height.mul(float(slice).add(0.5).div(SLICES)));
       const p = vec3(xz.x, y, xz.y).toVar();
       const underMid = y.lessThan(mid.shape.x);
@@ -213,6 +302,9 @@ export function createSunDepth(
       ).toStack();
     })().compute(count);
 
+  const cells = SIZE * SIZE * SLICES;
+
+  let part: ComputeNode | null = null;
   let slice: ComputeNode | null = null;
   let whole: ComputeNode | null = null;
   let compiled: Promise<void> | null = null;
@@ -220,20 +312,31 @@ export function createSunDepth(
   let next = 0;
   let filled = false;
 
+  /** Where the sun was when this pass began. */
+  const sun = new Vector3();
+
+  /** Has the shader write, and the march read, where the window is now. */
+  const follow = () => {
+    corner.value.set(window.corner.x, window.corner.y);
+    window.held(centre.value, half.value);
+  };
+
   return {
     /** 1 once the map's filled: 0 has the march go on without it. */
     ready,
 
     /** The cloud toward the sun past the march's first step, at p. */
     read(p) {
-      const at = p.xz.sub(centre).div(EXTENT).add(0.5);
       const w = p.y.sub(bottom).div(height);
-      const edge = max(abs(at.x.sub(0.5)), abs(at.y.sub(0.5)));
+      const past = abs(p.xz.sub(centre)).sub(half).toVar();
+
       // Read in a march's loop: its mip can't be left to the neighbours.
-      const depth = texture3D(volume, vec3(at, w)).level(float(0)).r;
+      const depth = texture3D(volume, vec3(p.xz.div(EXTENT), w)).level(
+        float(0)
+      ).r;
 
       return {
-        inside: ready.greaterThan(0).and(edge.lessThan(0.5 - 1 / SIZE)),
+        inside: ready.greaterThan(0).and(max(past.x, past.y).lessThan(0)),
         depth,
       };
     },
@@ -251,44 +354,57 @@ export function createSunDepth(
         return;
       }
 
+      part ??= build((SIZE * SIZE) / PARTS);
       slice ??= build(SIZE * SIZE);
-      whole ??= build(SIZE * SIZE * SLICES);
+      whole ??= build(cells);
 
       // Compiled in the background: three dispatches a compute pass
       // whether its pipeline's ready or not (see pipelines.ts).
       if (!compiledOk) {
-        compiled ??= Promise.all([
-          track(renderer.compileComputeAsync(slice)),
-          track(renderer.compileComputeAsync(whole)),
-        ]).then(() => {
+        compiled ??= Promise.all(
+          [part, slice, whole].map((pass) =>
+            track(renderer.compileComputeAsync(pass))
+          )
+        ).then(() => {
           compiledOk = true;
         });
 
         return;
       }
 
-      const { value } = centre;
+      const light = bindingsFor(renderer).sunDirection.value;
 
-      if (
-        !filled ||
-        Math.abs(x - value.x) > RECENTRE ||
-        Math.abs(z - value.y) > RECENTRE
-      ) {
-        value.set(Math.round(x / TEXEL) * TEXEL, Math.round(z / TEXEL) * TEXEL);
+      if (!filled || window.lost(x, z)) {
+        window.reset(x, z);
+        follow();
+        sun.copy(light);
         from.value = 0;
-        renderer.compute(whole);
+        computeWithFrame(renderer, whole);
+        next = cells;
         filled = true;
         ready.value = 1;
 
         return;
       }
 
+      const turning = sun.distanceTo(light) > SUN_STILL;
+
+      if (next >= cells) {
+        next = 0;
+        window.advance(x, z);
+        follow();
+        sun.copy(light);
+      }
+
+      // A slice from partway through one ends partway through another, and
+      // past the last there's nothing for it to write.
       from.value = next;
-      renderer.compute(slice);
-      next = (next + 1) % SLICES;
+      computeWithFrame(renderer, turning ? slice : part);
+      next += turning ? SIZE * SIZE : (SIZE * SIZE) / PARTS;
     },
 
     dispose() {
+      part?.dispose();
       slice?.dispose();
       whole?.dispose();
       volume.dispose();

@@ -521,7 +521,7 @@ it("rests the cloud history and sun map while the scene keeps drawing, then wake
   }
 });
 
-it("releases a rainy night graph once without retiring borrowed resources or the next overlay", () => {
+it("releases a rainy night graph once without retiring borrowed resources or the next overlay", async () => {
   const options = view();
   const { sceneDepthNode } = overlaysFor(options.renderer);
   const emptyDepth = sceneDepthNode.value;
@@ -557,6 +557,8 @@ it("releases a rainy night graph once without retiring borrowed resources or the
   const next = createFrameGraph(options);
   graph.dispose();
   graph.dispose();
+  // The haze volume waits a turn, for the graph after to take it over.
+  await Promise.resolve();
 
   for (const dispose of disposed) expect(dispose).toHaveBeenCalledOnce();
   expect(material).not.toHaveBeenCalled();
@@ -607,8 +609,11 @@ it("keeps one governor through noise arrival, showers, twilight and the map", as
 
   try {
     expect(lifetime).toBeGreaterThan(0);
+    // A graph's first frame draws both of its pictures (frame/present.ts).
     await root.advanceFrames(1, delta);
-    expect(draw).toHaveBeenCalledOnce();
+    expect(draw).toHaveBeenCalledTimes(2);
+    await root.advanceFrames(1, delta);
+    expect(draw).toHaveBeenCalledTimes(3);
     const initial = getSceneDepth(renderer);
     expect(initial).not.toBeNull();
     await root.update(frame(true, 0, 0));
@@ -627,14 +632,15 @@ it("keeps one governor through noise arrival, showers, twilight and the map", as
     expect(getSceneDepth(renderer)).not.toBe(shower);
     expect(sceneDepthNode.value).toBe(getSceneDepth(renderer));
     await root.advanceFrames(1, delta);
-    expect(draw).toHaveBeenCalledTimes(2);
+    expect(draw).toHaveBeenCalledTimes(5);
     expect(created).toHaveBeenCalledTimes(lifetime);
   } finally {
     await root.unmount();
   }
 
   expect(getSceneDepth(renderer)).toBeNull();
-  expect(retired).toHaveBeenCalledTimes(remounts + 4);
+  // Four graphs, two pictures each.
+  expect(retired).toHaveBeenCalledTimes(remounts + 8);
 });
 
 it.each([true, false])(
@@ -718,14 +724,15 @@ it("resolves depth once between the MSAA scene and its postprocessing", async ()
   expect(shared.valid.value).toBe(0);
 });
 
-it("only reuses broad haze across small steps and refreshes on a cut", () => {
+it("fills the haze every other frame on the move, and at once on a cut", () => {
   const graph = createFrameGraph({ ...view(), noiseReady: true });
   const { camera, volume } = graph;
 
   if (!volume) throw new Error("missing haze pass");
 
-  const ambient = vi.spyOn(volume, "ambientOnly", "get").mockReturnValue(true);
+  const nearby = vi.spyOn(volume, "dynamic", "get").mockReturnValue(false);
   const update = vi.spyOn(volume, "update").mockReturnValue(true);
+  const follow = vi.spyOn(volume, "follow");
   const run = createFrameRunner(graph);
 
   const frame = () =>
@@ -736,22 +743,30 @@ it("only reuses broad haze across small steps and refreshes on a cut", () => {
       false
     );
 
+  /** Which of so many frames, each this far on from the last, fill it. */
+  const filled = (frames: number, metres: number) =>
+    Array.from({ length: frames }, () => {
+      update.mockClear();
+      camera.translateX(metres);
+      frame();
+
+      return update.mock.calls.length > 0;
+    });
+
   try {
     frame();
     frame();
-    update.mockClear();
-    camera.translateX(1);
-    frame();
-    expect(update).not.toHaveBeenCalled();
+    follow.mockClear();
+    expect(filled(4, 20)).toEqual([false, true, false, true]);
+    // Between fills it's still told how far the eye has come.
+    expect(follow).toHaveBeenCalledTimes(4);
     markCameraCut(camera);
+    expect(filled(1, 0)).toEqual([true]);
     frame();
-    expect(update).toHaveBeenCalledOnce();
-    frame();
-    update.mockClear();
-    ambient.mockReturnValue(false);
-    camera.translateX(1);
-    frame();
-    expect(update).toHaveBeenCalledOnce();
+    // Further in a frame than it can be read back from.
+    expect(filled(3, 50)).toEqual([true, true, true]);
+    nearby.mockReturnValue(true);
+    expect(filled(3, 1)).toEqual([true, true, true]);
   } finally {
     graph.dispose();
   }

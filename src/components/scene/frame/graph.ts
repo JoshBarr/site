@@ -1,7 +1,6 @@
 import {
   type Camera,
   HalfFloatType,
-  RenderPipeline,
   RGFormat,
   Scene,
   Vector2,
@@ -25,10 +24,11 @@ import { gaussianBlur } from "three/addons/tsl/display/GaussianBlurNode.js";
 import { throughWeather } from "../air/composition";
 import { airDiagnostic } from "../air/diagnostic";
 import { nightGlow } from "../glow";
-import { depthOfField } from "../lens";
+import { depthOfField, readForLens } from "../lens";
+import { createPresenter } from "./present";
 import { dithered } from "../dither";
 
-import { quakeWarp } from "../quakes/glow";
+import { quakeWarp, waves } from "../quakes/glow";
 import { tvScreen } from "../time/tv";
 import { switchedOff } from "../stats";
 import { type CloudQuality, createCloudNode } from "../clouds/cloudNode";
@@ -39,14 +39,18 @@ import { createDrops } from "../clouds/drops";
 import type { RainUniforms } from "../clouds/rain";
 import { cloudHistory } from "../clouds/temporal";
 import { skyMarchedFor, skyRest } from "../clouds/clearSky";
-import { wetLens } from "../clouds/wetLens";
+import { lensWet, wetLens } from "../clouds/wetLens";
 import { isWebGPU } from "../renderer";
-import { overCloudsPass, overlayPass, overlaysFor } from "../overClouds";
+import {
+  anyShown,
+  overCloudsPass,
+  overlayPass,
+  overlaysFor,
+} from "../overClouds";
 import { hazeColor } from "../haze";
-import { hazeShadow, shadedHaze } from "../hazeShadow";
+import { shadedHaze, walkedHaze } from "../hazeShadow";
 import { airGlow } from "../skyglow";
-import { lightsFor } from "../environment";
-import { createHazeVolume } from "../hazeVolume";
+import { hasHazeVolume, shareHazeVolume } from "../hazeVolume";
 import { stopDown } from "../sky/skyModel";
 import { LAST_DEPTH, LAST_DEPTH_DRAWN, lastDepthFor } from "../lastDepth";
 import { exposeForCost } from "../cost";
@@ -57,13 +61,6 @@ import { ownedTargets } from "../owned";
  * model's glow ahead is bright, then tone mapped and dithered.
  */
 const shown = (frame) => dithered(vec4(frame.rgb.mul(stopDown), frame.a));
-
-/** The haze's shares in shadow and in the sun, by the march (hazeShadow). */
-function walkedHaze(view: Parameters<typeof hazeShadow>[0]) {
-  const walked = hazeShadow(view);
-
-  return { lost: walked.r, lit: walked.g };
-}
 
 /** Only structural changes need a new graph. The rain uniforms are borrowed. */
 interface FrameOptions {
@@ -96,9 +93,7 @@ export function createFrameGraph({
   const { cloudsSeen } = bindingsFor(renderer);
   const skyMarched = skyMarchedFor(renderer);
   const { keep, dispose } = ownedTargets();
-  const pipeline = keep(new RenderPipeline(renderer));
-  // Tone mapped and dithered by hand, as its last node (see dithered).
-  pipeline.outputColorTransform = false;
+  const pipeline = keep(createPresenter(renderer));
   const inAir = !switchedOff("airglow");
 
   const webgpu = isWebGPU(renderer);
@@ -151,7 +146,7 @@ export function createFrameGraph({
   const output = scenePass.getTextureNode("output");
 
   const overlayDepth = scenePass.getTexture("depth");
-  const { sceneDepthNode, empty, exhaust } = overlaysFor(renderer);
+  const { sceneDepthNode, empty, exhaust, overClouds } = overlaysFor(renderer);
   sceneDepthNode.value = overlayDepth;
   keep({
     dispose() {
@@ -174,7 +169,7 @@ export function createFrameGraph({
   const diagnostic = airDiagnostic(scene, camera, depth, output, keep);
 
   if (diagnostic) {
-    pipeline.outputNode = diagnostic;
+    pipeline.show(diagnostic);
 
     return {
       ...baseFrame,
@@ -201,20 +196,35 @@ export function createFrameGraph({
   // Bent where a quake's wave is passing.
   const displacement = overlayPass(exhaust, camera, keep, 0.5)();
   const heat = displacement.xy.sub(displacement.z).mul(3.2).div(screenSize);
-  const seen = output.sample(quakeWarp(depth, camera).add(heat));
-  const color = glow ? seen.add(glow) : seen;
+  const at = quakeWarp(depth, camera).add(heat);
+  const lights = (seen) => (glow ? seen.add(glow) : seen);
+  const color = lights(output.sample(at));
+  const steady = lights(output.sample(screenUV));
+  const coarse = lights(readForLens(renderer, output, at));
 
-  const present = (picture) => {
-    const tv = keep(tvScreen(picture));
-    pipeline.outputNode = shown(tv.node);
+  /** `whole` has what's now and then in the picture, `plain` none of it. */
+  const present = (whole, plain) => {
+    const tv = keep(tvScreen(whole));
+
+    pipeline.show(shown(tv.node), {
+      plain: shown(plain),
+      shows: () =>
+        tv.on ||
+        waves.value > 0 ||
+        lensWet(renderer) ||
+        anyShown(exhaust) ||
+        anyShown(overClouds),
+    });
 
     return tv;
   };
 
   if (!noiseReady || switchedOff("clouds")) {
+    const { through } = depthOfField(renderer, coarse, depth, keep);
+
     return {
       ...baseFrame,
-      tv: present(lay(depthOfField(renderer, color, depth, keep).image)),
+      tv: present(lay(through(color)), through(steady)),
       history: null,
       drops: null,
       volume: null,
@@ -251,18 +261,15 @@ export function createFrameGraph({
 
   // Both the weather and the opaque frame can read the accumulated light
   // in front of their own hits. The fallback walks to opaque depth only.
-  const volume =
-    webgpu && !switchedOff("hazeshadow") && !switchedOff("froxels")
-      ? keep(
-          createHazeVolume(
-            renderer,
-            eye,
-            camera,
-            quality.resolutionScale >= 0.5 && !switchedOff("fineair"),
-            lightsFor(renderer)
-          )
+  const volume = hasHazeVolume(renderer)
+    ? keep(
+        shareHazeVolume(
+          renderer,
+          camera,
+          quality.resolutionScale >= 0.5 && !switchedOff("fineair")
         )
-      : null;
+      ).volume
+    : null;
 
   const cloudNode = createCloudNode({
     depth,
@@ -300,40 +307,40 @@ export function createFrameGraph({
 
   const air = volume?.sample(depth);
 
-  // The forward image already has analytic haze. The extra opacity
-  // takes it to the combined transmission with the same base air colour.
-  // Apply the integrated lighting correction once, after this blend.
-  const fogged = air
-    ? Fn(() => {
-        const result = color.rgb.toVar();
-        If(air.fog.greaterThan(0), () => {
-          result.assign(mix(result, hazeColor(air.direction), air.fog));
+  const rays = switchedOff("hazeshadow")
+    ? null
+    : air && volume
+      ? { ...air, rays: volume.rays }
+      : walkedHaze({
+          depth,
+          ...eye,
+          layers,
+          resolutionScale: quality.resolutionScale / renderer.getPixelRatio(),
+          keep,
         });
 
-        return result;
-      })()
-    : color.rgb;
+  const lit = (color) => {
+    if (!rays) return color.rgb;
 
-  const shaded: typeof color.rgb = switchedOff("hazeshadow")
-    ? color.rgb
-    : shadedHaze(
-        fogged,
-        air && volume
-          ? { ...air, rays: volume.rays }
-          : walkedHaze({
-              depth,
-              ...eye,
-              layers,
-              resolutionScale:
-                quality.resolutionScale / renderer.getPixelRatio(),
-              keep,
-            }),
-        { depth, ...eye }
-      );
+    // The forward image already has analytic haze. The extra opacity
+    // takes it to the combined transmission with the same base air colour.
+    // Apply the integrated lighting correction once, after this blend.
+    const fogged = air
+      ? Fn(() => {
+          const result = color.rgb.toVar();
+          If(air.fog.greaterThan(0), () => {
+            result.assign(mix(result, hazeColor(air.direction), air.fog));
+          });
 
-  // And lit by the city at night, where the volume sums that up too.
-  const lit: typeof color.rgb =
-    air && inAir ? shaded.add(airGlow(air.glow)) : shaded;
+          return result;
+        })()
+      : color.rgb;
+
+    const shaded = shadedHaze(fogged, rays, depth);
+
+    // And lit by the city at night, where the volume sums that up too.
+    return air && inAir ? shaded.add(airGlow(air.glow)) : shaded;
+  };
 
   // Just enough blur to dissolve the march's jitter grain.
   const settled = history?.getTextureNode() ?? clouds;
@@ -355,6 +362,7 @@ export function createFrameGraph({
     scene,
     camera,
     scenePass,
+    pipeline,
     clouds,
     history,
     soft,
@@ -373,19 +381,23 @@ export function createFrameGraph({
 
   // Keep the scene and haze outside the branch so both the lens and
   // the final shader emit them once.
-  const picture = Fn(() => {
-    const base = lit.toVar();
-    const sky = soft.getTextureNode().sample(screenUV.add(heat));
+  const picture = (color, at = screenUV.add(heat)) =>
+    Fn(() => {
+      const base = lit(color).toVar();
+      const sky = soft.getTextureNode().sample(at);
 
-    return vec4(withWeather(base, sky), 1);
-  })();
+      return vec4(withWeather(base, sky), 1);
+    })();
 
-  const { image: composite, bokeh } = depthOfField(
+  const { through, bokeh } = depthOfField(
     renderer,
-    picture,
+    picture(coarse),
     depth,
     keep
   );
+
+  const composite = through(picture(color));
+  const plain = through(picture(steady, screenUV));
 
   // Drops refract a soft image. Reuse the filtered scene, including haze
   // and glow, instead of compositing the weather again at every tap.
@@ -401,7 +413,7 @@ export function createFrameGraph({
     return {
       ...frame,
       drops: null,
-      tv: present(wetLens(renderer, lay(composite), behind)),
+      tv: present(wetLens(renderer, lay(composite), behind), plain),
     };
   }
 
@@ -423,10 +435,13 @@ export function createFrameGraph({
   // skip both the streak pass and its reads through the wet lens.
   const streaks = overlayPass(rainScene, camera, keep);
 
+  const rained = (under) => vec4(over(under.rgb, streaks()), 1);
+
   const tv = present(
-    wetLens(renderer, vec4(over(lay(composite).rgb, streaks()), 1), (uv) =>
+    wetLens(renderer, rained(lay(composite)), (uv) =>
       over(behind(uv), streaks(uv))
-    )
+    ),
+    rained(plain)
   );
 
   return { ...frame, drops, tv };

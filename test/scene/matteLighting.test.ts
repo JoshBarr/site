@@ -1,0 +1,79 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { DataUtils, MeshStandardNodeMaterial, Texture } from "three/webgpu";
+import { float } from "three/tsl";
+import { expect, it } from "vitest";
+import {
+  fitFor,
+  isMatte,
+  SMOOTHEST,
+} from "../../src/components/scene/lighting/matte";
+
+// three's own table, 16 roughnesses by 16 angles, two halves each. It's not
+// exported, so it's read out of the source: a new three that changes it
+// should fail here and have the fits made again.
+const source = readFileSync(
+  createRequire(import.meta.url)
+    .resolve("three")
+    .replace(/build.*/, "src/nodes/functions/BSDF/DFGLUT.js"),
+  "utf8"
+);
+
+const table = [...source.matchAll(/0x([0-9a-f]{4})/g)].map(([, hex]) =>
+  DataUtils.fromHalfFloat(parseInt(hex, 16))
+);
+
+/** What three makes of its table at a texel: PhysicalLightingModel.js. */
+function own(row: number, column: number) {
+  const at = (column * 16 + row) * 2;
+  const [x, y] = [table[at], table[at + 1]];
+  const once = 0.04 * x + y;
+  const lost = 1 - x - y;
+  const average = 0.04 + 0.96 * 0.047619;
+
+  return {
+    reflected: once + ((once * average) / (1 - lost * average)) * lost,
+    raised: 1 + 0.04 * (1 / (x + y) - 1),
+  };
+}
+
+const polynomial = (c: number[], x: number) =>
+  c.reduceRight((sum, each) => sum * x + each, 0);
+
+it("fits three's table closely enough not to show", () => {
+  expect(table).toHaveLength(512);
+
+  for (let row = 8; row < 16; row++) {
+    const roughness = (row + 0.5) / 16;
+    expect(roughness).toBeGreaterThanOrEqual(SMOOTHEST);
+    const fit = fitFor(roughness);
+
+    for (let column = 0; column < 16; column++) {
+      const turned = 1 - (column + 0.5) / 16;
+      const { reflected, raised } = own(row, column);
+
+      // Taken from one, and that's a surface's brightness: half a percent.
+      expect(
+        Math.abs(polynomial(fit.reflected, turned) - reflected)
+      ).toBeLessThan(0.0055);
+      expect(Math.abs(polynomial(fit.raised, turned) - raised)).toBeLessThan(
+        0.002
+      );
+    }
+  }
+});
+
+it("leaves metal, and whatever reflects a map, to three", () => {
+  expect(isMatte(new MeshStandardNodeMaterial(), false)).toBe(true);
+  expect(isMatte(new MeshStandardNodeMaterial(), true)).toBe(false);
+
+  const metal = new MeshStandardNodeMaterial({ metalness: 0.1 });
+  expect(isMatte(metal, false)).toBe(false);
+
+  const painted = new MeshStandardNodeMaterial();
+  painted.metalnessNode = float(0.5);
+  expect(isMatte(painted, false)).toBe(false);
+
+  const chrome = new MeshStandardNodeMaterial({ envMap: new Texture() });
+  expect(isMatte(chrome, false)).toBe(false);
+});

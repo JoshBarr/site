@@ -83,7 +83,8 @@ export const AO_SHOWN = AO && asked.has("aoshow");
 const AO_RADIUS = 20;
 
 /**
- * That reach is never less than this many of the scene's pixels (far off
+ * That reach is never less than this many of the scene's pixels, at a half
+ * size picture (far off
  * it grows with the distance, so a street seen from across the harbour is
  * still dark between its buildings), nor more (close up, points too far
  * apart on screen are each new to the GPU's texture cache).
@@ -193,6 +194,13 @@ export const aoFor = perRenderer(
     /** The half-size pictures' size, pixels. */
     const size = uniform(new Vector2(1, 1));
 
+    /**
+     * The scene's pixels to one of theirs, each way: 2, or 3 on a canvas of
+     * two pixels to a CSS one, where they're as fine on the screen as at 1.5
+     * and it's blurred besides.
+     */
+    const stride = uniform(2);
+
     /** 1 / the projection's scale across and up: a pixel's tangent. */
     const lens = uniform(new Vector2(1, 1));
 
@@ -234,7 +242,7 @@ export const aoFor = perRenderer(
 
       worked.fragmentNode = Fn(() => {
         // The scene's pixel at this one's top left.
-        const pixel = floor(screenCoordinate.xy).mul(2).toVar();
+        const pixel = floor(screenCoordinate.xy).mul(stride).toVar();
         const depth = depthAt(pixel).toVar();
         // No further than half a float holds: the sky's at the far plane.
         const far = min(metres(depth), FARTHEST).toVar();
@@ -268,7 +276,7 @@ export const aoFor = perRenderer(
 
           const pixels = radius
             .mul(perMetre)
-            .clamp(PIXELS[0], PIXELS[1])
+            .clamp(stride.mul(PIXELS[0] / 2), stride.mul(PIXELS[1] / 2))
             .toVar();
 
           const reach = pixels.div(perMetre).toVar();
@@ -397,8 +405,8 @@ export const aoFor = perRenderer(
         const uv = vec2(at.x.mul(0.5).add(0.5), at.y.mul(-0.5).add(0.5));
 
         // The four half-size pixels round the point: each stands at the top
-        // left of its four of the scene's.
-        const among = uv.mul(lastDepth.size).sub(0.5).div(2);
+        // left of its own of the scene's.
+        const among = uv.mul(lastDepth.size).sub(0.5).div(stride);
         const corner = floor(among);
         const within = among.sub(corner);
         const here = was.w;
@@ -478,8 +486,9 @@ export const aoFor = perRenderer(
         return;
       }
 
-      const w = Math.ceil(width / 2);
-      const h = Math.ceil(height / 2);
+      const every = Math.max(2, Math.round(renderer.getPixelRatio() * 1.5));
+      const w = Math.ceil(width / every);
+      const h = Math.ceil(height / every);
 
       if (raw.width !== w || raw.height !== h) {
         raw.setSize(w, h);
@@ -487,6 +496,7 @@ export const aoFor = perRenderer(
       }
 
       size.value.set(w, h);
+      stride.value = every;
       into.value.copy(lastDepth.into.value);
 
       lens.value.set(

@@ -8,7 +8,16 @@ import {
   Vector3,
   WebGPURenderer,
 } from "three/webgpu";
-import { abs, clamp, float, smoothstep, uniform } from "three/tsl";
+import {
+  abs,
+  clamp,
+  float,
+  screenSize,
+  smoothstep,
+  uniform,
+  vec2,
+  vec4,
+} from "three/tsl";
 import { lensPasses } from "./lensPasses";
 import { switchedOff } from "./stats";
 import type { Keep } from "./owned";
@@ -262,23 +271,58 @@ export const lensBlur = (distance) =>
     ? float(0)
     : smoothstep(0, 1, abs(blurAt(distance.negate())));
 
-/** The same lens and scene planes apply to both weather paths. */
+/**
+ * How big the lens's passes are, of the canvas each way. Half of it, but no
+ * finer on the screen than at 1.5 pixels to a CSS one: what's out of focus
+ * has nothing to show for it.
+ */
+export const lensSize = (renderer: Pick<WebGPURenderer, "getPixelRatio">) =>
+  0.5 * Math.min(1, 1.5 / renderer.getPixelRatio());
+
+/**
+ * `image` at `at` as the lens's passes read it. One reading between four
+ * pixels is their average, which is all there is under a texel at half size.
+ * Smaller than that and it steps over some of them: a far window would have
+ * its halo or not by where it fell, and flicker. So it's read in four places.
+ */
+export function readForLens(
+  renderer: Pick<WebGPURenderer, "getPixelRatio">,
+  image: TextureNode,
+  at: Node<"vec2">
+) {
+  if (lensSize(renderer) === 0.5) return image.sample(at);
+
+  const { x, y } = screenSize.reciprocal().mul(0.25);
+
+  return [vec2(x, y), vec2(x.negate(), y), vec2(x, y.negate())]
+    .concat(vec2(x.negate(), y.negate()))
+    .map((by) => image.sample(at.add(by)))
+    .reduce<Node<"vec4">>((sum, each) => sum.add(each), vec4(0))
+    .mul(0.25);
+}
+
+/**
+ * The same lens and scene planes apply to both weather paths. `coarse` is the
+ * picture made from readForLens; `through` gives a sharp one as the lens has it.
+ */
 export function depthOfField(
   renderer: WebGPURenderer,
-  color: Node<"vec4">,
+  coarse: Node<"vec4">,
   depth: TextureNode,
   keep: Keep
 ) {
-  if (switchedOff("dof")) return { image: color, bokeh: null };
+  if (switchedOff("dof")) {
+    return { through: (color: Node<"vec4">) => color, bokeh: null };
+  }
 
   const { radius, near, far } = lensFor(renderer);
 
   const reversed = renderer.reversedDepthBuffer;
+  const size = lensSize(renderer);
 
   return lensPasses(
-    color,
     depth,
-    { radius, near, far, blurAt, reversed },
+    { radius, near, far, blurAt, reversed, size, coarse },
     keep
   );
 }

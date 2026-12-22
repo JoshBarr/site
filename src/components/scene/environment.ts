@@ -1,6 +1,7 @@
 import { perRenderer, rendererNode } from "./rendererResources";
 import { bindingsFor } from "./lighting/bindings";
 import {
+  type Camera,
   Color,
   DirectionalLight,
   DirectionalLightNode,
@@ -9,6 +10,7 @@ import {
   Matrix4,
   type Node,
   type NodeBuilder,
+  OrthographicCamera,
   RedFormat,
   type RenderTarget,
   Vector3,
@@ -213,19 +215,37 @@ export const SHADOW_MAP_SIZE = globalThis.matchMedia?.("(pointer: coarse)")
   : 4096;
 
 /**
- * `node`, a light's shadow, with one byte to a texel of its map's colour
- * texture, not four. three gives every shadow map a colour texture beside
- * its depth, which only coloured shadows through glass read
- * (renderer.shadowMap.transmitted, off here); a render target can't go
- * without one, so it's the smallest there is: 16 MB a 4096 map, not 64.
+ * `node`, a sun's shadow, without what three spends on what it isn't.
+ *
+ * Its map's colour texture has one byte to a texel, not four. three gives
+ * every shadow map a colour texture beside its depth, which only coloured
+ * shadows through glass read (renderer.shadowMap.transmitted, off here); a
+ * render target can't go without one, so it's the smallest there is: 16 MB
+ * a 4096 map, not 64.
+ *
+ * And its places in the map aren't divided by their w. A sun's shadow camera
+ * is orthographic, so that's always one, but the shader can't know it: every
+ * lit pixel worked it out and divided by it for each of its maps, which was
+ * 0.3 ms of a night's frame at 2880x1408 on an M1 (2026-12-22), nearly all
+ * the shadows cost.
  */
-function slimMap<T extends object>(node: T) {
+function slimMap<T extends object>(node: T, { camera }: { camera: Camera }) {
   // SAFETY: ShadowNode.setupRenderTarget (ShadowNode.js) makes the map's
-  // target and depth texture before either's on the GPU; three's types leave
-  // it out. A three without it leaves the colour texture as it was.
+  // target and depth texture before either's on the GPU, and its
+  // setupShadowCoord takes a surface's place in the light's clip space to one
+  // in the map; three's types leave both out. A three without them leaves the
+  // colour texture and the divide as they were.
   const made = node as T & {
     setupRenderTarget?: (...of: unknown[]) => { shadowMap: RenderTarget };
+    setupShadowCoord?: (builder: NodeBuilder, place: Node<"vec4">) => Node;
   };
+
+  const coordinate = made.setupShadowCoord?.bind(made);
+
+  if (coordinate && camera instanceof OrthographicCamera) {
+    made.setupShadowCoord = (builder, place) =>
+      coordinate(builder, vec4(place.xyz, 1));
+  }
 
   const setup = made.setupRenderTarget?.bind(made);
 
@@ -344,7 +364,10 @@ export const lightsFor = perRenderer(
      * the light; self-shaded ones like the water sample it directly. One node, so
      * one shadow map, rendered once.
      */
-    const sunShadow = slimMap(shadow(sunLight, sunLight.shadow));
+    const sunShadow = slimMap(
+      shadow(sunLight, sunLight.shadow),
+      sunLight.shadow
+    );
 
     filterOnce(sunLight);
     suns.add(sunLight);
@@ -354,7 +377,10 @@ export const lightsFor = perRenderer(
     const nearShadowLight = standIn(NEAR_SHADOW_LAYER);
 
     /** The near map's shadow factor (1 lit, 0 shadowed). */
-    const nearShadow = slimMap(shadow(nearShadowLight, nearShadowLight.shadow));
+    const nearShadow = slimMap(
+      shadow(nearShadowLight, nearShadowLight.shadow),
+      nearShadowLight.shadow
+    );
 
     /**
      * Casts the mid shadow map: the buildings alone, over what's in view out to
@@ -364,7 +390,10 @@ export const lightsFor = perRenderer(
     const midShadowLight = standIn(MID_SHADOW_LAYER);
 
     /** The mid map's shadow factor. */
-    const midShadow = slimMap(shadow(midShadowLight, midShadowLight.shadow));
+    const midShadow = slimMap(
+      shadow(midShadowLight, midShadowLight.shadow),
+      midShadowLight.shadow
+    );
 
     /**
      * World to the near map's clip space, as last fitted: where a surface is in
@@ -387,7 +416,10 @@ export const lightsFor = perRenderer(
 
     liveShadowLight.shadow.needsUpdate = false;
 
-    const liveShadow = slimMap(shadow(liveShadowLight, liveShadowLight.shadow));
+    const liveShadow = slimMap(
+      shadow(liveShadowLight, liveShadowLight.shadow),
+      liveShadowLight.shadow
+    );
 
     // SAFETY: as nearFactor.
     const liveFactor = float(liveShadow as any);

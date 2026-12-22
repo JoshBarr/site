@@ -8,6 +8,7 @@ import {
 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import {
+  lightsFor,
   LIVE_SHADOW_LAYER,
   NEAR_SHADOW_LAYER,
 } from "../../src/components/scene/environment";
@@ -29,6 +30,26 @@ const {
   liveBounds,
   nearShadowLight,
 } = castersFor(rendererKey());
+
+// What lets the shaders leave out the divide (slimMap, environment.ts).
+it("finds a place in every sun's map with no w to divide by", () => {
+  const lights = lightsFor(rendererKey());
+
+  for (const light of [
+    lights.sunLight,
+    lights.nearShadowLight,
+    lights.midShadowLight,
+    lights.liveShadowLight,
+  ]) {
+    light.position.set(300, 900, -200);
+    light.target.position.set(20, 5, 60);
+    light.updateMatrixWorld();
+    light.target.updateMatrixWorld();
+    light.shadow.updateMatrices(light);
+    const e = light.shadow.matrix.elements;
+    expect([e[3], e[7], e[11], e[15]]).toEqual([0, 0, 0, 1]);
+  }
+});
 
 describe("live foreground shadows", () => {
   it("hands over only on a near refresh, with a margin on re-entry", () => {

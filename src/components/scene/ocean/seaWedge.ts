@@ -83,6 +83,19 @@ export function hiddenRadius(
   return Math.max(0, (height * up) / Math.max(across, 1e-6) - displacement);
 }
 
+/** No water in `camera`'s view can be nearer than this, m. */
+export function nearestWater(
+  camera: Camera,
+  level: number,
+  displacement: number
+) {
+  const height = camera.matrixWorld.elements[13] - level - displacement;
+
+  return height > 0
+    ? Math.hypot(height, hiddenRadius(camera, level, displacement))
+    : 0;
+}
+
 /** How far the origin is from the segment a–b, in the plane. */
 function fromSegment(ax: number, az: number, bx: number, bz: number) {
   const dx = bx - ax;

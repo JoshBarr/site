@@ -3,10 +3,13 @@ import {
   ComputeNode,
   HalfFloatType,
   LinearFilter,
+  Matrix4,
   type Node,
   Storage3DTexture,
-  Texture,
+  type Texture,
+  type TextureNode,
   Vector2,
+  Vector3,
   WebGPURenderer,
 } from "three/webgpu";
 import {
@@ -23,11 +26,13 @@ import {
   int,
   ivec2,
   ivec3,
+  max,
   min,
   normalize,
   screenUV,
   sqrt,
   storageTexture3D,
+  texture,
   texture3D,
   textureLoad,
   uniform,
@@ -36,15 +41,18 @@ import {
   vec4,
 } from "three/tsl";
 import { lightsFor, SHADOW_MAP_SIZE } from "./environment";
-import { windowLights } from "./buildings/material";
-import { clearRadius, hazeAlongRay, outsideClearing } from "./haze";
+import { windowLights } from "./buildings/wall";
+import { clearRadius, hazeAlongRay, hazeSunlit, outsideClearing } from "./haze";
 import { cityLightAt } from "./skyglow";
 import { bindingsFor } from "./lighting/bindings";
 import { skyForRenderer } from "./sky/skyModel";
 import { createVolumeHistory } from "./air/volumeHistory";
 import { fogBanksFor, fogOpticalDepth } from "./air/fogBanks";
 import { localLightsFor, localLightAt } from "./air/localLights";
+import { computeWithFrame } from "./frame/compute";
 import { track } from "./loading";
+import { isWebGPU } from "./renderer";
+import { perRenderer } from "./rendererResources";
 import { switchedOff } from "./stats";
 
 // The haze's light and shadow as a volume: a grid over the view, a cell for
@@ -93,25 +101,95 @@ function askedRays() {
   return asked === null ? 1 : Number(asked) || 1;
 }
 
-interface Eye {
-  cameraPosition: Node<"vec3">;
-  cameraWorld: Node<"mat4">;
-  projectionInverse: Node<"mat4">;
-}
+/** Whether the scene's frames have the volume (see frame/graph.ts). */
+export const hasHazeVolume = (renderer: { backend: object }) =>
+  isWebGPU(renderer) &&
+  !["clouds", "hazeshadow", "froxels"].some((name) => switchedOff(name));
 
 /**
- * The volume, for the scene camera `eye`. `update` fills it, each frame
+ * Whether the volume carries the city's glow in the haze for the camera's own
+ * view, and so what's drawn there needs nothing in its fog for it. The sea's
+ * mirror is drawn from under the sea, where the volume doesn't look: it has a
+ * fog of its own (see mirrorFog). The code for it was in every shader and never
+ * run, and a night frame was 0.45 ms longer for it (an M1 at 2880x1408).
+ */
+export const glowLeftToVolume = (renderer: { backend: object }) =>
+  hasHazeVolume(renderer) && !switchedOff("airglow");
+
+/** The one a renderer's frames share, and how many of them have it. */
+interface Shared {
+  volume: HazeVolume | null;
+  camera: Camera | null;
+  fine: boolean;
+  users: number;
+}
+
+const sharedFor = perRenderer((): Shared => ({
+  volume: null,
+  camera: null,
+  fine: false,
+  users: 0,
+}));
+
+/**
+ * The volume for `camera`, kept while the frame's passes are made again (rain
+ * starting, say): a new one has to be compiled, and for the frames that takes
+ * the city's glow would be out. `dispose` gives it back.
+ */
+export function shareHazeVolume(
+  renderer: WebGPURenderer,
+  camera: Camera,
+  fine: boolean
+) {
+  const shared = sharedFor(renderer);
+
+  if (shared.camera !== camera || shared.fine !== fine) {
+    shared.volume?.dispose();
+    shared.volume = null;
+  }
+
+  const volume = (shared.volume ??= createHazeVolume(
+    renderer,
+    camera,
+    fine,
+    lightsFor(renderer)
+  ));
+
+  shared.camera = camera;
+  shared.fine = fine;
+  shared.users++;
+
+  return {
+    volume,
+    dispose() {
+      shared.users--;
+
+      // The next ones are made in the same turn as these are given up.
+      queueMicrotask(() => {
+        if (shared.users || shared.volume !== volume) return;
+        volume.dispose();
+        shared.volume = null;
+      });
+    },
+  };
+}
+
+export type HazeVolume = ReturnType<typeof createHazeVolume>;
+
+/**
+ * The volume, for the scene's `camera`. `update` fills it, each frame
  * before the scene's drawn; `sample` reads it at a pixel, by the scene's
  * depth texture.
  */
-export function createHazeVolume(
+function createHazeVolume(
   renderer: WebGPURenderer,
-  eye: Eye,
   camera: Camera,
   fine: boolean,
   { cloudShadowMap, sunLight }: ReturnType<typeof lightsFor>
 ) {
-  const { cameraPosition, cameraWorld, projectionInverse } = eye;
+  const cameraPosition = uniform(camera.position);
+  const cameraWorld = uniform(camera.matrixWorld);
+  const projectionInverse = uniform(camera.projectionMatrixInverse);
   const banks = fogBanksFor(renderer);
   const local = localLightsFor(renderer);
   const scatter = !switchedOff("localscatter") && !switchedOff("locallights");
@@ -121,15 +199,6 @@ export function createHazeVolume(
   const { sunIntensity } = bindingsFor(renderer);
   const directional = daylight.greaterThan(0).or(sunIntensity.greaterThan(0));
 
-  // Only the broad glow field can tolerate small camera steps. Require
-  // both the last fill and this frame to be free of beams and banks.
-  const ambientOnly = () =>
-    daylight.value === 0 &&
-    sunIntensity.value === 0 &&
-    !local.active.value &&
-    banks.density.value.lengthSq() === 0;
-
-  let ambient = false;
   const dense = uniform(0);
   const near = uniform(0);
   // Extra vertical samples resolve a shallow bank against the horizon.
@@ -171,13 +240,16 @@ export function createHazeVolume(
   /** How far along a ray, 0..1 of REACH, cell boundary `u` lies. */
   // Cubic spacing buys twelve intervals in the first 150 m, versus
   // five. Keep the quadratic allocation when no local lights are near.
-  const along = (u) =>
+  const boundary = (u) =>
     u
       .mul(u)
       .mul(mix(1, u, near))
       .mul(REACH);
 
-  const build = (sunDepth: Texture | null, sceneDepth: Texture | null) =>
+  // Each lot of the frame's passes has a depth of its own.
+  let groundDepth: TextureNode | null = null;
+
+  const build = (sunDepth: Texture | null, sceneDepth: TextureNode | null) =>
     Fn(() => {
       const x = instanceIndex.mod(columns).toVar();
       const y = instanceIndex.div(columns).toVar();
@@ -253,15 +325,25 @@ export function createHazeVolume(
 
       const transmittance = hazeAlongRay(cameraPosition.y, direction.y);
 
+      // How the haze glows this way where the sun's on it. The shares of it
+      // lit and shadowed are kept as that much light: it changes over tens
+      // of degrees, a ray's a fraction of one, and by the ray it's 23,000
+      // lobes and table reads a frame in place of one or two a pixel.
+      const glowing = float(0).toVar();
+
+      If(directional, () => {
+        glowing.assign(hazeSunlit(direction));
+      });
+
       Loop(DEPTH, ({ i }) => {
-        const far = along(float(i).add(1).div(DEPTH)).toVar();
+        const far = boundary(float(i).add(1).div(DEPTH)).toVar();
 
         // The hills' shadows are sharp, and a ray toward a low sun runs
         // along their edges: asked several times a slice. Under the ground
         // the answer's kept from the last of the air: it's the pixels beside
         // this ray, seeing past the ground it met, that read these cells.
         const p = cameraPosition.add(
-          direction.mul(along(float(i).add(0.5).div(DEPTH)))
+          direction.mul(boundary(float(i).add(0.5).div(DEPTH)))
         );
 
         const seen = float(0).toVar();
@@ -269,7 +351,9 @@ export function createHazeVolume(
           const hills = float(0).toVar();
 
           for (let sub = 0; sub < SUB; sub++) {
-            const t = along(float(i).add(jitter.add(sub).div(SUB)).div(DEPTH));
+            const t = boundary(
+              float(i).add(jitter.add(sub).div(SUB)).div(DEPTH)
+            );
 
             If(t.lessThan(ground), () => {
               hill.assign(overHills(t));
@@ -350,6 +434,7 @@ export function createHazeVolume(
                 far,
                 near,
                 current,
+                glowing,
                 REACH,
                 DEPTH
               )
@@ -360,7 +445,7 @@ export function createHazeVolume(
         write = storageTexture3D(
           volume,
           ivec3(int(x), int(y), i) as any,
-          resolved
+          vec4(resolved.rg.mul(glowing), resolved.ba)
         );
         write.toStack();
       });
@@ -370,23 +455,44 @@ export function createHazeVolume(
   let compiled: Promise<void> | null = null;
   let ready = false;
 
-  // Accumulated shadow, sun and city light between the eye and a point on
-  // this ray. The cloud march uses the same prefix as the opaque scene, but
-  // at its own subpixel and distance. There are no mipmaps in the volume.
-  function prefix(uv: Node<"vec2">, distance: Node<"float">) {
-    const fraction = min(distance, REACH).div(REACH);
-    const w = near.greaterThan(0).select(fraction.pow(1 / 3), sqrt(fraction));
+  // The view the volume was last filled for, about its own eye, and how far
+  // the eye's come since: with the camera moving it's filled every other
+  // frame (frame/runFrame.ts), and read between as it lay from there.
+  const filled = uniform(new Matrix4());
+  const moved = uniform(new Vector3());
+  const eyeThen = new Vector3();
 
-    // A cell holds the sum to its far side. Before the first such boundary
-    // the sum grows from nothing at the eye.
-    return shown
-      .sample(vec3(uv, w.sub(0.5 / DEPTH)))
-      .level(float(0))
-      .mul(min(w.mul(DEPTH), 1));
+  /**
+   * Accumulated between the eye and a point so far along the ray that looks
+   * in `direction`: the sun's glow its haze is without and the glow it has
+   * (hazeSunlit), the city's light, and what the fog banks take. The cloud march reads it as
+   * the opaque scene does, but at its own subpixel and distances. What it
+   * leaves out between fills is the air the eye itself has come through.
+   */
+  function along(direction: Node<"vec3">) {
+    const step = filled.mul(vec4(direction, 0)).toVar();
+    const start = filled.mul(vec4(moved, 0)).toVar();
+
+    return (distance: Node<"float">) => {
+      const clip = step.mul(distance).add(start);
+
+      const uv = clip.xy.div(max(clip.w, 1e-4)).mul(vec2(0.5, -0.5)).add(0.5);
+
+      const away = direction.mul(distance).add(moved).length();
+      const fraction = min(away, REACH).div(REACH);
+      const w = near.greaterThan(0).select(fraction.pow(1 / 3), sqrt(fraction));
+
+      // A cell holds the sum to its far side. Before the first such boundary
+      // the sum grows from nothing at the eye. There are no mipmaps.
+      return shown
+        .sample(vec3(uv, w.sub(0.5 / DEPTH)))
+        .level(float(0))
+        .mul(min(w.mul(DEPTH), 1));
+    };
   }
 
   return {
-    prefix,
+    along,
     invalidate() {
       history?.invalidate();
     },
@@ -401,9 +507,6 @@ export function createHazeVolume(
         ready,
       };
     },
-    get ambientOnly() {
-      return ambient && ambientOnly();
-    },
     get dynamic() {
       return scatter && local.refresh;
     },
@@ -411,15 +514,16 @@ export function createHazeVolume(
     rays: uniform(askedRays()),
 
     /**
-     * Of a pixel's haze, the share (of the whole frame's light, 0..1) in
-     * shadow, and the share lit: `depth` is the scene's depth texture node.
+     * Of the sun's glow in a pixel's haze, what's lost to shadow, and what's
+     * there, as light: `depth` is the scene's depth texture node.
      * And `glow`, the city's light summed over it by night, for airGlow.
      */
     sample(depth) {
       const sceneDepth = depth.sample(screenUV).r.toVar();
       const view = getViewPosition(screenUV, sceneDepth, projectionInverse);
       const sky = sceneDepth.greaterThanEqual(0.99999);
-      const read = prefix(screenUV, sky.select(float(REACH), view.length()));
+      const direction = normalize(cameraWorld.mul(vec4(view, 0)).xyz);
+      const read = along(direction)(sky.select(float(REACH), view.length()));
 
       // No haze is drawn around a followed vehicle; none to take back.
       const world = cameraWorld.mul(vec4(view, 1)).xyz;
@@ -432,7 +536,7 @@ export function createHazeVolume(
       return {
         sky,
         fog: read.a.mul(cleared),
-        direction: normalize(cameraWorld.mul(vec4(view, 0)).xyz),
+        direction,
         lost: read.r.mul(cleared),
         lit: read.g.mul(cleared),
         // The sky's own is the backdrop's under ?off=airsky.
@@ -440,6 +544,11 @@ export function createHazeVolume(
           switchedOff("airsky") ? sky.select(float(0), cleared) : cleared
         ),
       };
+    },
+
+    /** Asked each frame, filled for it or not: where the eye is now. */
+    follow() {
+      moved.value.subVectors(camera.position, eyeThen);
     },
 
     /**
@@ -460,8 +569,11 @@ export function createHazeVolume(
 
         if (hills && !sunDepth) return false;
 
-        pass = build(hills ? sunDepth : null, hills ? sceneDepth : null);
+        groundDepth = hills ? texture(sceneDepth) : null;
+        pass = build(hills ? sunDepth : null, groundDepth);
       }
+
+      if (groundDepth) groundDepth.value = sceneDepth;
 
       depthSize.value.set(width, height);
       dense.value = banks.density.value.lengthSq() > 0 ? 1 : 0;
@@ -483,11 +595,17 @@ export function createHazeVolume(
         source.value = shown.value;
         const target = source.value === volume ? alternate : volume;
         write.value = target;
-        renderer.compute(pass);
+        computeWithFrame(renderer, pass);
         shown.value = target;
         history.accept(!!near.value, local.grid.moving, banks.density.value);
-      } else renderer.compute(pass);
-      ambient = ambientOnly();
+      } else computeWithFrame(renderer, pass);
+
+      filled.value.multiplyMatrices(
+        camera.projectionMatrix,
+        camera.matrixWorldInverse
+      );
+      eyeThen.copy(camera.position);
+      moved.value.set(0, 0, 0);
 
       return true;
     },

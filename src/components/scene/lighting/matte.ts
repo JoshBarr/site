@@ -1,0 +1,226 @@
+import {
+  LightingModel,
+  type LightingModelDirectInput,
+  MeshStandardNodeMaterial,
+  type Node,
+  type NodeBuilder,
+} from "three/webgpu";
+import {
+  clamp,
+  D_GGX,
+  DFGLUT,
+  diffuseContribution,
+  F_Schlick,
+  float,
+  normalView,
+  positionViewDirection,
+  roughness,
+  V_GGX_SmithCorrelated,
+  vec2,
+} from "three/tsl";
+import { switchedOff } from "../stats";
+
+// three's lighting for a standard material, with what comes to nothing here
+// left out. Its physical model works out reflections of an environment map
+// and the tint of a metal at every pixel, and the scene has no such map and
+// next to no metal: concrete, paint, leaves and grass, lit by the sun and a
+// sky that's all diffuse. What's left is the same sums.
+//
+// ?off=matte has three's own back.
+
+/** What an even, non-metal surface throws straight back, face on. */
+const F0 = 0.04;
+
+/** Of that at a grazing angle, averaged over all of them (three's 1/21). */
+const AVERAGE = F0 + (1 - F0) * 0.047619;
+
+/**
+ * For a roughness of (row + 4.5) / 16, the share of the sky's light a
+ * surface throws back before it's coloured, and what the sun's highlight is
+ * raised by for light bounced about in its grain: each a polynomial in how
+ * far it's turned from the eye (1 less the cosine). Both are fitted to
+ * three's table (DFGLUT.js), which every pixel would otherwise read; the
+ * first is within 0.005 of it from a roughness of 0.55, and 0.009 from 0.35.
+ */
+const FITS = [
+  [0.0288, 0.4302, -2.6128, 4.9722, -2.3689, 0.9991, 0.0042, 0.0016],
+  [0.0313, 0.3182, -1.9319, 3.7506, -1.8074, 0.9994, 0.0096, -0.0047],
+  [0.032, 0.252, -1.458, 2.7849, -1.3213, 1.0001, 0.0138, -0.0101],
+  [0.0318, 0.2037, -1.1209, 2.0867, -0.9671, 1.0015, 0.0173, -0.0155],
+  [0.031, 0.1669, -0.8813, 1.5978, -0.7227, 1.0037, 0.0196, -0.0204],
+  [0.0294, 0.1414, -0.7191, 1.263, -0.5551, 1.0073, 0.0196, -0.0244],
+  [0.0271, 0.1224, -0.6005, 1.0236, -0.4373, 1.0122, 0.0178, -0.0278],
+  [0.0242, 0.1093, -0.5159, 0.8536, -0.3544, 1.0191, 0.0129, -0.0299],
+  [0.0211, 0.1004, -0.4535, 0.7273, -0.2925, 1.0293, -0.0003, -0.0268],
+  [0.0179, 0.0949, -0.4106, 0.6384, -0.2487, 1.0414, -0.0151, -0.0237],
+  [0.0148, 0.091, -0.3785, 0.5722, -0.216, 1.057, -0.0357, -0.0185],
+  [0.0119, 0.0882, -0.3556, 0.5244, -0.1921, 1.0771, -0.064, -0.0099],
+];
+
+/** The smoothest surface they're used for. Below it, the table's read. */
+export const SMOOTHEST = 0.5;
+
+/** FITS at a roughness, between its rows as the table is between texels. */
+export function fitFor(roughness: number) {
+  const row = Math.min(Math.max(roughness * 16 - 4.5, 0), FITS.length - 1);
+  const i = Math.min(Math.floor(row), FITS.length - 2);
+  const at = FITS[i].map((a, k) => a + (FITS[i + 1][k] - a) * (row - i));
+
+  return { reflected: at.slice(0, 5), raised: at.slice(5) };
+}
+
+/** c[0] + c[1] x + c[2] x² + … */
+function polynomial(c: number[], x: Node<"float">) {
+  return c.reduceRight<Node<"float">>(
+    (sum, each, i) => (i === c.length - 1 ? sum : sum.mul(x).add(each)),
+    float(c[c.length - 1])
+  );
+}
+
+/** three's types leave out what these of its nodes come to. */
+const typed = <T extends "float" | "vec2" | "vec3">(
+  node: Node | ReturnType<typeof F_Schlick>
+) =>
+  // SAFETY: each is asked for as what its shader function returns.
+  node as Node<T>;
+
+class MatteLighting extends LightingModel {
+  private facing!: Node<"float">;
+  /** Of the sky's light, what never reaches the colour under the surface. */
+  private reflected!: Node<"float">;
+  /** What the highlight's raised by. */
+  private raised!: Node<"float">;
+
+  /** `even` is the material's roughness, if it's the same all over. */
+  constructor(private readonly even: number | null) {
+    super();
+  }
+
+  start(builder: NodeBuilder) {
+    this.facing = clamp(normalView.dot(positionViewDirection), 0, 1).toVar();
+
+    if (this.even !== null && this.even >= SMOOTHEST) {
+      const fit = fitFor(this.even);
+      const turned = this.facing.oneMinus();
+      this.reflected = polynomial(fit.reflected, turned);
+      this.raised = polynomial(fit.raised, turned);
+    } else {
+      const table = vec2(
+        typed<"vec2">(DFGLUT({ roughness, dotNV: this.facing }))
+      ).toVar();
+
+      const once = table.x.mul(F0).add(table.y);
+      const lost = table.x.add(table.y).oneMinus();
+
+      this.reflected = once.add(
+        once.mul(AVERAGE).div(lost.mul(AVERAGE).oneMinus()).mul(lost)
+      );
+      this.raised = lost.oneMinus().reciprocal().sub(1).mul(F0).add(1);
+    }
+
+    super.start(builder);
+  }
+
+  direct({
+    lightDirection,
+    lightColor,
+    reflectedLight,
+  }: LightingModelDirectInput) {
+    const toLight = typed<"vec3">(lightDirection);
+    const diffuse = typed<"vec3">(reflectedLight.directDiffuse);
+    const specular = typed<"vec3">(reflectedLight.directSpecular);
+
+    const dotNL = clamp(normalView.dot(toLight), 0, 1).toVar();
+    const arriving = dotNL.mul(typed<"vec3">(lightColor)).toVar();
+    const half = toLight.add(positionViewDirection).normalize().toVar();
+    const alpha = roughness.mul(roughness).toVar();
+
+    const mirrored = float(
+      typed<"float">(
+        F_Schlick({
+          f0: float(F0),
+          f90: float(1),
+          dotVH: positionViewDirection.dot(half).clamp(),
+        })
+      )
+    ).toVar();
+
+    const shape = typed<"float">(
+      V_GGX_SmithCorrelated({ alpha, dotNL, dotNV: this.facing })
+    ).mul(
+      typed<"float">(D_GGX({ alpha, dotNH: normalView.dot(half).clamp() }))
+    );
+
+    diffuse.addAssign(
+      arriving
+        .mul(diffuseContribution)
+        .mul(mirrored.oneMinus().mul(1 / Math.PI))
+    );
+
+    specular.addAssign(arriving.mul(mirrored.mul(shape).mul(this.raised)));
+  }
+
+  indirect(builder: NodeBuilder) {
+    // SAFETY: LightingContextNode sets these up before the model starts.
+    const { irradiance, ambientOcclusion, reflectedLight } =
+      builder.context as {
+        irradiance: Node<"vec3">;
+        ambientOcclusion: Node<"float">;
+        reflectedLight: { indirectDiffuse: Node<"vec3"> };
+      };
+
+    reflectedLight.indirectDiffuse.addAssign(
+      irradiance.mul(diffuseContribution).mul(
+        this.reflected
+          .oneMinus()
+          .mul(ambientOcclusion)
+          .mul(1 / Math.PI)
+      )
+    );
+  }
+}
+
+/** Whether three's model would add nothing to MatteLighting's for this one. */
+export function isMatte(
+  material: MeshStandardNodeMaterial,
+  hasEnvironment: boolean
+) {
+  return (
+    material.metalness === 0 &&
+    !material.metalnessNode &&
+    !material.metalnessMap &&
+    !material.envMap &&
+    !material.envNode &&
+    !hasEnvironment
+  );
+}
+
+/**
+ * Has every standard material that's matte lit by MatteLighting, by the one
+ * method three asks for it. Call it before any is built.
+ */
+export function lightMattePlainly() {
+  if (typeof location !== "undefined" && switchedOff("matte")) return;
+
+  const { prototype } = MeshStandardNodeMaterial;
+
+  // SAFETY: three passes the builder, which its types leave out.
+  const own = prototype.setupLightingModel as (
+    builder: NodeBuilder
+  ) => LightingModel;
+
+  // SAFETY: the same method, answering with a sibling of the model it names.
+  prototype.setupLightingModel = function (
+    this: MeshStandardNodeMaterial,
+    builder?: NodeBuilder
+  ) {
+    // SAFETY: an untyped field, null without a Scene.environment.
+    const { environmentNode } = builder as { environmentNode?: unknown };
+
+    if (!isMatte(this, !!environmentNode)) return own.call(this, builder!);
+
+    return new MatteLighting(
+      this.roughnessNode || this.roughnessMap ? null : this.roughness
+    );
+  } as typeof prototype.setupLightingModel;
+}
