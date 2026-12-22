@@ -1,11 +1,17 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { DataUtils, MeshStandardNodeMaterial, Texture } from "three/webgpu";
-import { float } from "three/tsl";
-import { expect, it } from "vitest";
+import {
+  DataUtils,
+  MeshStandardNodeMaterial,
+  type NodeBuilder,
+  Texture,
+} from "three/webgpu";
+import { float, vec3 } from "three/tsl";
+import { expect, it, vi } from "vitest";
 import {
   fitFor,
   isMatte,
+  lightMattePlainly,
   SMOOTHEST,
 } from "../../src/components/scene/lighting/matte";
 
@@ -77,3 +83,32 @@ it("leaves metal, and whatever reflects a map, to three", () => {
   const chrome = new MeshStandardNodeMaterial({ envMap: new Texture() });
   expect(isMatte(chrome, false)).toBe(false);
 });
+
+// three r188 added this, and the satellites' metal came out up to twice as
+// bright as it was set by eye.
+it.each([0, 0.75])(
+  "keeps a surface of metalness %d from mirroring the ambient light",
+  (metalness) => {
+    const { prototype } = MeshStandardNodeMaterial;
+    const own = prototype.setupLightingModel;
+
+    try {
+      lightMattePlainly();
+
+      // SAFETY: all it's asked for is whether the scene has an environment.
+      const builder = { environmentNode: null } as any;
+      const material = new MeshStandardNodeMaterial({ metalness });
+
+      // SAFETY: three passes the builder, which its types leave out.
+      const setUp = material.setupLightingModel as (
+        builder: NodeBuilder
+      ) => ReturnType<typeof own>;
+
+      const radianceAt = vi.fn(() => vec3(1));
+      setUp.call(material, builder).indirectRadiance(radianceAt, builder);
+      expect(radianceAt).not.toHaveBeenCalled();
+    } finally {
+      prototype.setupLightingModel = own;
+    }
+  }
+);

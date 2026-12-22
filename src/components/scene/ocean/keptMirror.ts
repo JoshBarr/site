@@ -517,21 +517,6 @@ export function keepMirror(
 
     still.made(width, height);
     draw(frame);
-
-    // three keys every draw's shader by the scene's lights and fog, worked
-    // out once a render call and kept by the calls' count (NodeManager's
-    // getCacheKey). The mirror's a render call inside the scene's: what it
-    // keeps is by the mirror camera's lights, and the rest of the scene's
-    // pass, all that's drawn after the sea, then takes that for its own.
-    // Drawn every frame that's always so, and nothing's the wiser; drawn
-    // some frames and not others, the trails and lights after the sea have
-    // one key one frame and another the next, and three builds each of them
-    // a new pipeline every time (and leaves them out until it's built). So
-    // the count's moved on: the scene's pass works its key out again, the
-    // same as it had before the sea.
-    // SAFETY: three's types have the count read-only; three itself counts
-    // it up the same way, at each render call.
-    (renderer.info as { calls: number }).calls++;
   };
 
   return {

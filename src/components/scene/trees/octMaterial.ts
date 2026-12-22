@@ -267,17 +267,13 @@ export function createOctMaterial(
   inspection?: TreeInspection
 ) {
   const id = shadow
-    ? storage(shadow.ids, "uint", shadow.ids.count)
-        .toReadOnly()
-        .element(instanceIndex)
+    ? storage(shadow.ids, "uint").toReadOnly().element(instanceIndex)
     : instanceIndex;
 
   // The camera reads normalised uint16x4. The indirect shadow draw
   // accesses those same eight bytes by the compacted instance ID.
   const packed = shadow
-    ? storage(shadow.trees, "uvec2", shadow.trees.count)
-        .toReadOnly()
-        .element(id)
+    ? storage(shadow.trees, "uvec2").toReadOnly().element(id)
     : null;
 
   const tree = packed

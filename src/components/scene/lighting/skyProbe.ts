@@ -1,8 +1,9 @@
 import {
   AnalyticLightNode,
-  LightProbe,
+  Light,
   type Node,
   type NodeBuilder,
+  SphericalHarmonics3,
   Vector3,
   Vector4,
 } from "three/webgpu";
@@ -10,11 +11,14 @@ import { Fn, If, normalWorld, uniform, vec3 } from "three/tsl";
 import { type diffuseSky, fitDiffuse } from "./diffuse";
 
 /**
- * The Wellington probe has identical RGB coefficients. Fold Three's
- * cosine convolution into a scalar polynomial once per sky change. Keep
- * the original SH on the light for inspection and CPU sampling.
+ * The sky's light from every side, as spherical harmonics. It's grey, so
+ * Three's cosine convolution folds into a scalar polynomial once per sky
+ * change. Keep the original SH on the light for inspection and CPU sampling.
+ * Not a LightProbe, which Three stopped drawing with in r188.
  */
-export class SkyProbe extends LightProbe {
+export class SkyProbe extends Light {
+  readonly type = "SkyProbe";
+  readonly sh = new SphericalHarmonics3();
   readonly linear = uniform(new Vector4(0, 0, 0, 0));
   readonly diagonal = uniform(new Vector4(0, 0, 0, 0));
   readonly cross = uniform(new Vector3());
@@ -64,7 +68,7 @@ export class SkyProbe extends LightProbe {
 class SkyProbeNode extends AnalyticLightNode<SkyProbe> {
   setup(builder: NodeBuilder) {
     // SAFETY: Three establishes the vec3 irradiance accumulator before
-    // calling analytic light nodes, as in its built-in LightProbeNode.
+    // calling analytic light nodes, as for its own AmbientLightNode.
     const context = builder.context as { irradiance: Node<"vec3"> };
     context.irradiance.addAssign(vec3(this.light!.irradiance(normalWorld)));
 
@@ -72,5 +76,4 @@ class SkyProbeNode extends AnalyticLightNode<SkyProbe> {
   }
 }
 
-// Register only our achromatic light. RGB probes elsewhere keep Three's node.
 SkyProbe.registerNode<SkyProbe>(SkyProbeNode);

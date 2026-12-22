@@ -530,7 +530,7 @@ export function Trains({
       }
 
       playheads.current.set(train.id, playhead);
-      trails.playheads.array[i] = playhead;
+      trails.playheads.array![i] = playhead;
       watch?.see(run, playhead, target);
 
       // The fix is taken as the middle of the train; it runs toward +s.

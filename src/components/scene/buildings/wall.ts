@@ -1,9 +1,4 @@
-import {
-  FrontSide,
-  MeshStandardNodeMaterial,
-  type Light,
-  type Node,
-} from "three/webgpu";
+import { FrontSide, MeshStandardNodeMaterial, type Node } from "three/webgpu";
 import {
   abs,
   attribute,
@@ -13,11 +8,9 @@ import {
   floor,
   fract,
   hash,
-  lightTargetDirection,
   max,
   min,
   mix,
-  normalView,
   normalWorldGeometry,
   positionGeometry,
   positionWorld,
@@ -30,7 +23,6 @@ import {
   vec4,
 } from "three/tsl";
 import { AO, AO_SHOWN, aoShown, skySeenAt } from "../ao";
-import { isSun } from "../environment";
 import { bindingsFor } from "../lighting/bindings";
 import { rendererNode } from "../rendererResources";
 import { switchedOff } from "../stats";
@@ -241,24 +233,9 @@ export function createSettled() {
 
 /**
  * Both direct lobes multiply by max(N·L, 0). On faces turned away from the
- * light, skip the cloud, terrain and local shadow lookups.
+ * sun, skip the cloud, terrain and local shadow lookups (../environment.ts).
  */
-const shadowsFacingLight = () =>
-  context({
-    getShadow({
-      light,
-      shadowColorNode,
-    }: {
-      light: Light;
-      shadowColorNode: Node<"vec3">;
-    }) {
-      if (!isSun(light)) return shadowColorNode;
-
-      return dot(normalView, lightTargetDirection(light))
-        .greaterThan(0)
-        .select(shadowColorNode, vec3(0));
-    },
-  });
+const shadowsFacingLight = () => context({ shadowsFacingSun: true });
 
 /**
  * A building's grey, roof or wall by how the face is turned, `aboveGround` m

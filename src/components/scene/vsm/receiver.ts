@@ -59,10 +59,10 @@ export const FEEDBACK_INTERVAL = params.get("vsm") === "1" ? 1 : 3;
 
 function createAtlas() {
   const tags = new StorageBufferAttribute(new Float32Array(COUNT * 4), 4);
-  const table = storage(tags, "vec4", COUNT).toReadOnly();
+  const table = storage(tags, "vec4").toReadOnly();
   const count = CAPACITY * (PAGE * PAGE + Number(FULL));
   const depth = new StorageBufferAttribute(new Float32Array(count), 1);
-  const pool = storage(depth, "float", count).toReadOnly();
+  const pool = storage(depth, "float").toReadOnly();
   const basis = uniform(new Matrix4());
   const eye = uniform(new Vector3());
 

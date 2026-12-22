@@ -101,7 +101,7 @@ const CONSTANT = 0.886227;
 const LINEAR = 2 * 0.511664;
 const UP = new Vector3(0, 1, 0);
 
-/** Project once per sky update. Both mesh and card pass their world normal to LightProbe. */
+/** Project once per sky update. Both mesh and card pass their world normal to SkyProbe. */
 export function fitDiffuse(
   { dome, scale, uniform, ground, skylight }: ReturnType<typeof diffuseSky>,
   order: 1 | 2 = 2

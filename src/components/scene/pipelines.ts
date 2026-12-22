@@ -201,10 +201,11 @@ const LOOK_EVERY = 1000;
 const sweeping = new WeakMap<Renderer, number>();
 
 /**
- * Whether a precompile is under way. three's PassNode.compileAsync() leaves
- * the pass's target as the renderer's until it's done, frames drawn in the
- * meantime included, so whoever draws to the canvas sets it back to null
- * first while this is true.
+ * Whether a precompile is under way. Up to r187 three's
+ * PassNode.compileAsync() left the pass's target as the renderer's until it
+ * was done, frames drawn in the meantime included, so whoever draws to the
+ * canvas sets it back to null first while this is true. r188 puts it back
+ * itself, and what keeps a frame for the next still waits for the end.
  */
 export function precompiling(renderer: Renderer) {
   return sweeping.has(renderer);

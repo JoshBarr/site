@@ -1,9 +1,10 @@
-import { useEffect, useMemo } from "react";
-import { Color, LightProbe } from "three/webgpu";
+import { useEffect, useLayoutEffect, useMemo } from "react";
+import { Color } from "three/webgpu";
 import { GROUND_BOUNCE } from "./daylight";
 import { ModelBuilder } from "../models/builder";
 import { sunDirection } from "../sun";
-import { diffuseSky, fitDiffuse } from "./diffuse";
+import { diffuseSky } from "./diffuse";
+import { SkyProbe } from "./skyProbe";
 import { lightingAt, type Lighting } from "./snapshot";
 
 export type PreviewLightMode = "studio" | "hemisphere" | "directional";
@@ -40,15 +41,15 @@ function DirectionalSky({
   lighting: Lighting;
   azimuth: number;
 }) {
-  const probe = useMemo(() => new LightProbe(), []);
+  const probe = useMemo(() => new SkyProbe(), []);
 
-  const sh = useMemo(() => {
+  useLayoutEffect(() => {
     const sun = { ...lighting.sun, azimuth };
 
-    return fitDiffuse(diffuseSky({ ...lighting, sun }));
-  }, [lighting, azimuth]);
+    probe.setSky(diffuseSky({ ...lighting, sun }));
+  }, [probe, lighting, azimuth]);
 
-  return <primitive object={probe} sh={sh} />;
+  return <primitive object={probe} />;
 }
 
 export function PreviewLights({

@@ -673,7 +673,7 @@ export function Wind({
     const ratio = u.reach.value / u.near.value;
 
     for (let i = 0; i <= MARCH; i++) {
-      u.distances.array[i] = u.near.value * ratio ** (i / MARCH);
+      u.distances.array![i] = u.near.value * ratio ** (i / MARCH);
     }
 
     u.fadeFrom.value = Math.min(state.distance * FADE_FROM, MAX_REACH * 0.6);

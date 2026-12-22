@@ -274,7 +274,7 @@ function Cars({
       layTrails(trails, line, runs, epoch);
     }
 
-    trails.playheads.array[0] = trails.playheads.array[1] =
+    trails.playheads.array![0] = trails.playheads.array![1] =
       (now - epoch) / 1000;
 
     // Before the day's first run, the cars wait for it: car 0 at the top.

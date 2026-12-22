@@ -390,8 +390,8 @@ export function Crossings({ watch }: { watch: Watch }) {
     for (const [i, { on, off }] of watch.signals.entries()) {
       const { x, y, z } = watch.crossings[i];
 
-      signals.ons.array[i] = on;
-      signals.offs.array[i] = off;
+      signals.ons.array![i] = on;
+      signals.offs.array![i] = off;
       nearest = Math.min(nearest, eye.distanceTo({ x, y, z }));
       lit ||= flashing(on, off, now);
     }

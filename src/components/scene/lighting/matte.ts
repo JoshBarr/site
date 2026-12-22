@@ -217,7 +217,16 @@ export function lightMattePlainly() {
     // SAFETY: an untyped field, null without a Scene.environment.
     const { environmentNode } = builder as { environmentNode?: unknown };
 
-    if (!isMatte(this, !!environmentNode)) return own.call(this, builder!);
+    if (!isMatte(this, !!environmentNode)) {
+      const model = own.call(this, builder!);
+
+      // Since r188 three has metal mirror the hemisphere and ambient lights
+      // too. The satellites' were set by eye without it, and with it foil
+      // and solar panels are up to twice as bright (scope/Telescope.tsx).
+      model.indirectRadiance = () => {};
+
+      return model;
+    }
 
     return new MatteLighting(
       this.roughnessNode || this.roughnessMap ? null : this.roughness

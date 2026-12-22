@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import ReactThreeTestRenderer from "@react-three/test-renderer";
-import { LightProbe, type SphericalHarmonics3, Vector3 } from "three/webgpu";
+import { type SphericalHarmonics3, Vector3 } from "three/webgpu";
 import { expect, it, vi } from "vitest";
 import { skylightFor } from "../../src/components/scene/environment";
 import { skyFor } from "../../src/components/scene/lighting/daylight";
@@ -185,14 +185,14 @@ it("defaults to the probe in the preview and keeps just one direct light", async
         .map((light) => light.type)
         .sort();
 
-    expect(kinds()).toEqual(["DirectionalLight", "LightProbe"]);
+    expect(kinds()).toEqual(["DirectionalLight", "SkyProbe"]);
     await root.update(
       <PreviewLights mode="directional" sky="low" azimuth={0} />
     );
-    expect(kinds()).toEqual(["DirectionalLight", "LightProbe"]);
-    const probe = lights().find((light) => light instanceof LightProbe);
+    expect(kinds()).toEqual(["DirectionalLight", "SkyProbe"]);
+    const probe = lights().find((light) => light instanceof SkyProbe);
 
-    if (!(probe instanceof LightProbe)) throw Error("Missing preview probe");
+    if (!(probe instanceof SkyProbe)) throw Error("Missing preview probe");
     const wall = read(probe.sh, north);
 
     await root.update(

@@ -1232,7 +1232,7 @@ function createPoolTable(index: TreeIndex, kept: number) {
   const attribute = new StorageBufferAttribute(array, 4);
 
   const node: TreePool = {
-    table: storage(attribute, "vec4", slots).toReadOnly(),
+    table: storage(attribute, "vec4").toReadOnly(),
     slotShift: SLOT_SHIFT,
     size: index.tiles[0]?.size ?? 1,
   };

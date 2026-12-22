@@ -6,13 +6,10 @@ import {
   DirectionalLight,
   DirectionalLightNode,
   HemisphereLight,
-  type Light,
   Matrix4,
   type Node,
   type NodeBuilder,
   OrthographicCamera,
-  RedFormat,
-  type RenderTarget,
   Vector3,
 } from "three/webgpu";
 import {
@@ -20,9 +17,12 @@ import {
   Fn,
   If,
   abs,
+  dot,
   float,
+  lightTargetDirection,
   max,
   mix,
+  normalView,
   normalWorld,
   positionWorld,
   shadow,
@@ -215,28 +215,18 @@ export const SHADOW_MAP_SIZE = globalThis.matchMedia?.("(pointer: coarse)")
   : 4096;
 
 /**
- * `node`, a sun's shadow, without what three spends on what it isn't.
- *
- * Its map's colour texture has one byte to a texel, not four. three gives
- * every shadow map a colour texture beside its depth, which only coloured
- * shadows through glass read (renderer.shadowMap.transmitted, off here); a
- * render target can't go without one, so it's the smallest there is: 16 MB
- * a 4096 map, not 64.
- *
- * And its places in the map aren't divided by their w. A sun's shadow camera
- * is orthographic, so that's always one, but the shader can't know it: every
+ * `node`, a sun's shadow, without what three spends on what it isn't: its
+ * places in the map aren't divided by their w. A sun's shadow camera is
+ * orthographic, so that's always one, but the shader can't know it: every
  * lit pixel worked it out and divided by it for each of its maps, which was
  * 0.3 ms of a night's frame at 2880x1408 on an M1 (2026-12-22), nearly all
  * the shadows cost.
  */
 function slimMap<T extends object>(node: T, { camera }: { camera: Camera }) {
-  // SAFETY: ShadowNode.setupRenderTarget (ShadowNode.js) makes the map's
-  // target and depth texture before either's on the GPU, and its
-  // setupShadowCoord takes a surface's place in the light's clip space to one
-  // in the map; three's types leave both out. A three without them leaves the
-  // colour texture and the divide as they were.
+  // SAFETY: ShadowNode.setupShadowCoord (ShadowNode.js) takes a surface's
+  // place in the light's clip space to one in the map; three's types leave it
+  // out. A three without it leaves the divide as it was.
   const made = node as T & {
-    setupRenderTarget?: (...of: unknown[]) => { shadowMap: RenderTarget };
     setupShadowCoord?: (builder: NodeBuilder, place: Node<"vec4">) => Node;
   };
 
@@ -245,17 +235,6 @@ function slimMap<T extends object>(node: T, { camera }: { camera: Camera }) {
   if (coordinate && camera instanceof OrthographicCamera) {
     made.setupShadowCoord = (builder, place) =>
       coordinate(builder, vec4(place.xyz, 1));
-  }
-
-  const setup = made.setupRenderTarget?.bind(made);
-
-  if (setup) {
-    made.setupRenderTarget = (...of) => {
-      const target = setup(...of);
-      target.shadowMap.texture.format = RedFormat;
-
-      return target;
-    };
   }
 
   return node;
@@ -268,13 +247,9 @@ function slimMap<T extends object>(node: T, { camera }: { camera: Camera }) {
  * and the water look both maps up at every pixel.
  */
 function filterOnce(light: DirectionalLight) {
-  // SAFETY: three's WebGPU ShadowNode reads shadow.filterNode before its
-  // default filter (ShadowNode.js setupShadow); the types leave it out.
-  const lightShadow = light.shadow as typeof light.shadow & {
-    filterNode: typeof BasicShadowFilter;
-  };
-
-  lightShadow.filterNode = BasicShadowFilter;
+  // Assigned, not set: it takes its inputs as the one object three gives a
+  // filterNode (ShadowFilterNode.js), and its types have them apart.
+  Object.assign(light.shadow, { filterNode: BasicShadowFilter });
 }
 
 /**
@@ -292,8 +267,6 @@ function standIn(layer: number, size = SHADOW_MAP_SIZE) {
 
   return light;
 }
-
-const suns = new WeakSet<Light>();
 
 // Keep a single pipeline through sunrise. Even with zero light colour
 // Three evaluates both direct BRDF lobes unless the entire contribution
@@ -325,10 +298,6 @@ class SunNode extends DirectionalLightNode {
 }
 
 Sun.registerNode<Sun>(SunNode);
-
-export function isSun(light: Light) {
-  return suns.has(light);
-}
 
 export const lightsFor = perRenderer(
   (renderer) => {
@@ -370,7 +339,6 @@ export const lightsFor = perRenderer(
     );
 
     filterOnce(sunLight);
-    suns.add(sunLight);
     const atlas = VIRTUAL ? atlasFor(renderer) : null;
 
     /** Casts the near shadow map: fine, following the view, everything in it. */
@@ -496,7 +464,7 @@ export const lightsFor = perRenderer(
      */
     // A closed deck already blocks all direct light. Test the actual sample
     // so gaps, high ground and the map's edge still get the full shadow test.
-    const sunlit = Fn(() => {
+    const sunlit = Fn((builder) => {
       // The bias uses the geometric normal. On flat-shaded water that needs
       // screen derivatives, so compute it before neighbouring pixels diverge.
       normalWorld.toStack();
@@ -504,7 +472,20 @@ export const lightsFor = perRenderer(
       // SAFETY: as above.
       const ground = float(sunShadow as any).mul(localShadow);
 
-      return cloudShadow.greaterThan(0).select(ground.mul(cloudShadow), 0);
+      const clouded = cloudShadow
+        .greaterThan(0)
+        .select(ground.mul(cloudShadow), 0);
+
+      // SAFETY: a material's own context, untyped. See buildings/wall.ts.
+      const { shadowsFacingSun } = builder.context as {
+        shadowsFacingSun?: boolean;
+      };
+
+      return shadowsFacingSun
+        ? dot(normalView, lightTargetDirection(sunLight))
+            .greaterThan(0)
+            .select(clouded, 0)
+        : clouded;
     })();
 
     // When both lights are below the horizon, the direct light is zero.

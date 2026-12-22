@@ -463,7 +463,7 @@ function Fleet({
       }
 
       playheads.current.set(bus.id, playhead);
-      trails.playheads.array[i] = playhead;
+      trails.playheads.array![i] = playhead;
 
       const hold = Math.max(
         (holds.current.get(bus.id) ?? 0) - LET_GO * delta,

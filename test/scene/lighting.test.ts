@@ -1,5 +1,5 @@
 import { rendererKey } from "./rendererKey";
-import { LightProbe, Vector3 } from "three/webgpu";
+import { Vector3 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import { bindingsFor } from "../../src/components/scene/lighting/bindings";
 import { lightsFor } from "../../src/components/scene/environment";
@@ -12,6 +12,7 @@ import {
   lightingAt,
   nightFor,
 } from "../../src/components/scene/lighting/snapshot";
+import { SkyProbe } from "../../src/components/scene/lighting/skyProbe";
 import { skyForRenderer } from "../../src/components/scene/sky/skyModel";
 import { sunDirection } from "../../src/components/scene/sun";
 import { vehicleSkyFor } from "../../src/components/scene/traffic/vehicleSky";
@@ -67,7 +68,7 @@ describe("Wellington lighting", () => {
   function irradiance(normal: Vector3) {
     const probe = environment.skyDome;
 
-    if (!(probe instanceof LightProbe)) throw Error("Missing scene probe");
+    if (!(probe instanceof SkyProbe)) throw Error("Missing scene probe");
 
     return probe.sh.getIrradianceAt(normal, new Vector3()).x * probe.intensity;
   }

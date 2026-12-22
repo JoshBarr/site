@@ -49,7 +49,7 @@ export function createCasters(renderer: WebGPURenderer) {
     depthBuffer: false,
   });
 
-  const pool = storage(depth, "uint", depth.count).toAtomic();
+  const pool = storage(depth, "uint").toAtomic();
 
   const cards = WORLD
     ? uniform(0).onObjectUpdate(({ object }) =>

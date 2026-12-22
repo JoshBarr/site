@@ -363,7 +363,7 @@ export function BucketFountain({
     tipping.step(delta);
 
     for (let i = 0; i < BUCKETS.length; i++) {
-      buckets.tips.array[i] = tipping.tip[i];
+      buckets.tips.array![i] = tipping.tip[i];
     }
 
     spray.mesh.visible = true;

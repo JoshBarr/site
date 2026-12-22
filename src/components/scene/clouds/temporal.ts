@@ -253,7 +253,7 @@ class CloudHistoryNode extends Node {
     this.reset.value = 1;
     this.stationary.value = this.still.value = 0;
     this.frame = 0;
-    this.offset.value = 0;
+    this.jitter.value = 0;
     this.sub?.value.set(...ORDER[0]);
   }
 
@@ -276,7 +276,7 @@ class CloudHistoryNode extends Node {
     private march: any,
     distance: any,
     private camera: Camera,
-    private offset: any,
+    private jitter: any,
     private sub: any = null
   ) {
     super("vec4");
@@ -466,7 +466,7 @@ class CloudHistoryNode extends Node {
 
     if (this.reset.value) this.resetCount++;
     this.reset.value = 0;
-    this.offset.value = (this.offset.value + GOLDEN) % 1;
+    this.jitter.value = (this.jitter.value + GOLDEN) % 1;
 
     // The march has drawn this frame's already; the next frame's pixel.
     if (this.sub) {
