@@ -19,9 +19,9 @@ import {
 // exported, so it's read out of the source: a new three that changes it
 // should fail here and have the fits made again.
 const source = readFileSync(
-  createRequire(import.meta.url)
-    .resolve("three")
-    .replace(/build.*/, "src/nodes/functions/BSDF/DFGLUT.js"),
+  createRequire(import.meta.url).resolve(
+    "three/src/nodes/functions/BSDF/DFGLUT.js"
+  ),
   "utf8"
 );
 
