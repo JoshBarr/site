@@ -2373,13 +2373,19 @@ export function Scene({
  */
 const HIDDEN_FPS = 30;
 
-/** The most canvas pixels to a CSS one: 1.5, or what ?dpr= asks for. */
+/**
+ * The most canvas pixels to a CSS one: 2, 1.5 on a phone or tablet, or what
+ * ?dpr= asks for. Asked of the browser here, not by useIsMobile, which only
+ * knows after the first frame.
+ */
 function mostPixels() {
   const asked = Number(
     new URLSearchParams(globalThis.location?.search ?? "").get("dpr")
   );
 
-  return asked >= 1 && asked <= 3 ? asked : 1.5;
+  if (asked >= 1 && asked <= 3) return asked;
+
+  return globalThis.matchMedia?.("(pointer: coarse)").matches ? 1.5 : 2;
 }
 
 /** Draws a frame `fps` times a second, for a Canvas on demand. */
@@ -2478,8 +2484,9 @@ export const WellingtonScene: React.FC<{
         // Scrolled past, the scene stops drawing. Under the wireframe it ticks at HIDDEN_FPS.
         frameloop={!inView ? "never" : hidden ? "demand" : "always"}
         shadows="percentage"
-        // With 4× MSAA in the scene pass, 2× buys little over 1.5× at
-        // nearly twice the fill. ?dpr=2 draws the display's own.
+        // A desktop gets the display's own pixels, up to 2×: an M1 flies the
+        // whole loop at that. A slower machine's governor draws the scene
+        // smaller.
         dpr={[1, mostPixels()]}
         gl={async (props) => {
           const renderer = new WebGPURenderer({
