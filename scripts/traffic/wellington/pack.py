@@ -140,7 +140,7 @@ def align_controls(data, seal, vertices, index):
     return moved
 
 
-def trim(data, seal, vertices, index):
+def trim(data, seal, vertices, index, mouths):
     def covered(points):
         _, ids = index.query(points[:, :2])
         inside = g.contains_xy(seal, *points[:, :2].T)
@@ -171,11 +171,12 @@ def trim(data, seal, vertices, index):
     # Centre each limit line in its approach lane. A generous spatial
     # query alone could move a post onto the opposite side of a junction.
     for control in data["controls"]:
-        x, z, y, angle, _, kind, _ = control
+        x, z, y, angle, width, kind, _ = control
         point = np.array([x, z]) * [0.1, -0.1]
         axis = np.array([np.cos(angle / 1e4), np.sin(angle / 1e4)])
         if kind == 2 or not covered(np.array([[*point, y / 100]]))[0]:
             continue
+        at_mouth = mouths.query(point)[0] < 12
         for back in np.arange(0, 13, 1):
             c = point + axis[::-1] * [-1, 1] * back
             along = np.arange(-8, 10.1, 0.2)
@@ -190,6 +191,11 @@ def trim(data, seal, vertices, index):
                 along[hits[hits < 40][-1]] + 0.1,
                 along[hits[hits > 40][0]] - 0.1,
             )
+            # On a reconstructed side street we know the original lane
+            # width. Back up beyond the flare so the give-way triangle
+            # behind the line doesn't land on the returning footpath.
+            if at_mouth and right - left > 2 * width + 0.5:
+                continue
             if 5.2 < right - left < 12:
                 w = (right - left) / 2
                 stop = c + axis * (right - w / 2)
@@ -213,7 +219,8 @@ def run():
     mesh = np.load(CACHE / "surface.npz")
     vertices, indexes = mesh["xyz"], mesh["ids"]
     index = cKDTree(vertices[:, :2])
-    ends = cKDTree(np.load(CACHE / "ends.npy"))
+    mouths = cKDTree(np.load(CACHE / "mouths.npy"))
+    ends = cKDTree(np.vstack([np.load(CACHE / "ends.npy"), mouths.data]))
     surveyed = seal
     areas = list(islands(seal))
     caps = caps_for_tiles(areas, vertices, index)
@@ -250,7 +257,7 @@ def run():
             )
         if file.stem in caps:
             data["pilot"] = caps[file.stem].export()
-        trim(data, seal, vertices, index)
+        trim(data, seal, vertices, index, mouths)
         signals += align_controls(data, surveyed, vertices, index)
         after += sum(len(r["rows"]) // 9 - 1 for r in data["roads"])
         side, wear, _, paint = block["finish"].T

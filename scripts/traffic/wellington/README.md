@@ -26,6 +26,7 @@ The manifest stores the council object ID, local east, drawn height, local south
 ## How the surfaces meet
 
 - Merge the council seal polygons before clipping them into 1,024 m tiles. Constrained triangulation preserves junction outlines, turning heads and holes for islands. Quantise positions on one city grid and reconcile shared vertices before grading.
+- Where the survey omits a side street, `approaches.py` follows the regional street graph from a shared junction. It rebuilds the sides from the original cross-sections across tile boundaries, rounds the corners and merges the approach into the seal before grading. Both footpath detail levels then follow the same outline. This pass covers residential, living and unclassified streets. It leaves decks, ramps, routes below sea level, branches already mostly surveyed and groups longer than 512 m with the existing bake.
 - Fit local planes to kerb heights close to the expected road level. Blend into a common plane near coincident centreline ends. Bound slopes along connected triangles, match bridge approaches and preserve separate highway, deck, ramp and tunnel geometry. Bolton Street reuses the pilot's bridge clearance fit.
 - Cut the fine terrain and clear its painted road mask by the new pavement. Check the filtered result at vertices, edge midpoints and triangle centres. The bake repairs low clearances and stops on unresolved probes.
 - Fit kerbs, verges, footpaths and driveways to the same edges. Realign lamps and exclude conflicting trees, shrubs and parked cars. The cut terrain has no painted road mask under the seal, so shrubs rely on `shrubs.bin` here. It lists only those with stems on the asphalt. Kerbs, berms and footpaths keep theirs. The list also covers the regional streets, where the mask can miss the drawn kerb or a newer street. The runtime expands 256 m edge pages as needed. Near pages show raised kerbs within 120 m when screen detail allows. Simpler strips extend to 450 m. Distances are measured to page bounds.
@@ -46,6 +47,15 @@ Each edge page begins with four unsigned 32-bit counts for vertices, segments, s
 The bake stores one compact profile for both levels of detail. A worker expands just the requested mesh and computes its normals. The renderer keeps one request in flight, installs at most one page per frame and keeps the previous mesh until a replacement is ready. If workers are unavailable the same expansion runs locally. Geometry is released after 500 m and the compact source is retained until 640 m.
 
 ## Review
+
+To check a change at the Northland junctions and three other side streets, capture the same cameras before and after rebuilding. Open `.cache/shots/street-junctions.html` to compare them.
+
+```sh
+node scripts/shots/shoot.mjs junctions-before --base http://localhost:3000 --street-views --only join-
+# Rebuild the Wellington assets and reload the scene.
+node scripts/shots/shoot.mjs junctions-after --base http://localhost:3000 --street-views --only join-
+node scripts/traffic/pilot/review.mjs junctions-before junctions-after --junctions
+```
 
 The bake checks every packed triangle against the surface used for clearance and compares traffic tracks with the originals. To repeat those checks with the bake cache present, run `.venv-terrain/bin/python scripts/traffic/wellington/check.py`. The regional audit in `npm run check:roads` checks the original network separately.
 

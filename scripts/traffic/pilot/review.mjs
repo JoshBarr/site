@@ -4,6 +4,8 @@ import { streetViews } from "./views.mjs";
 
 const detail = process.argv.includes("--detail");
 const city = process.argv.includes("--city");
+const junctions = process.argv.includes("--junctions");
+const updated = detail || junctions;
 
 const grading = process.argv.includes("--grading");
 
@@ -14,7 +16,7 @@ const [
 ] = process.argv
   .slice(2)
   .filter(
-    (arg) => arg !== "--grading" && arg !== "--city" && arg !== "--detail"
+    (arg) => !["--grading", "--city", "--detail", "--junctions"].includes(arg)
   );
 
 const root = ".cache/shots";
@@ -28,6 +30,8 @@ async function frame(run, name) {
 const views = [];
 
 for (const { name, label, query } of streetViews) {
+  if (junctions !== name.startsWith("join-")) continue;
+
   if (detail !== name.startsWith("detail-")) continue;
 
   if (city !== name.startsWith("city-")) continue;
@@ -63,15 +67,15 @@ figure:focus-within{outline:2px solid #adf9df}
 footer{margin-top:18px;border-top:1px solid #38403e;padding:14px 0}
 @media(max-width:590px){body{padding:12px}nav,.compare{gap:6px}button,select{font-size:14px;padding:7px}.links{margin-left:0}}
 </style>
-<header><h1>Wellington streets</h1><small>${detail ? "Frontages and markings" : city ? "Citywide · WCC" : grading ? "WCC grading · Three sites" : "Four sites"} · ${views.length} views</small></header>
+<header><h1>Wellington streets</h1><small>${junctions ? "Side street junctions" : detail ? "Frontages and markings" : city ? "Citywide · WCC" : grading ? "WCC grading · Three sites" : "Four sites"} · ${views.length} views</small></header>
 <nav><button id="back" aria-label="Previous view">←</button><select id="pick" aria-label="View"></select><button id="next" aria-label="Next view">→</button>
-<div class="links"><a id="original" ${detail ? "hidden" : ""}>Original scene ↗</a><a id="pilot">${detail ? "Updated" : city ? "WCC" : "Pilot"} scene ↗</a></div></nav>
+<div class="links"><a id="original" ${updated ? "hidden" : ""}>Original scene ↗</a><a id="pilot">${updated ? "Updated" : city ? "WCC" : "Pilot"} scene ↗</a></div></nav>
 <figure id="pair">
 <img id="right" alt="Updated street"><img id="left" alt="Original street">
 <div id="divider"></div>
 <input id="drag" type="range" min="0" max="100" value="50" aria-label="Percentage of original scene shown">
 </figure>
-<div class="compare"><button data-pos="100">${detail ? "Previous WCC" : "Original"}</button><button data-pos="50">Split view</button><button data-pos="0">${detail ? "Updated" : city ? "WCC" : "Pilot"}</button>
+<div class="compare"><button data-pos="100">${updated ? "Previous WCC" : "Original"}</button><button data-pos="50">Split view</button><button data-pos="0">${updated ? "Updated" : city ? "WCC" : "Pilot"}</button>
 <small id="counter" aria-live="polite"></small></div>
 <footer>Drag the divider to compare the same camera and light. Local scene links require the development server.<br>
 Carriageways, kerbs and footpaths adapted from <a href="https://data-wcc.opendata.arcgis.com/">Wellington City Council</a> (CC BY 4.0). Terrain from LINZ. © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.</footer>
@@ -87,7 +91,7 @@ function show(value){
  el("left").src=view.old;
  el("right").src=view.fresh;
  el("original").href=view.url+"&oldstreets";
- el("pilot").href=view.url+${city || detail ? '""' : '"&streetpilot"'};
+ el("pilot").href=view.url+${city || updated ? '""' : '"&streetpilot"'};
  el("counter").textContent=(i+1)+" / "+views.length;
 }
 function move(p){
@@ -106,12 +110,14 @@ show(0);
 
 await writeFile(
   root +
-    (detail
-      ? "/street-frontages.html"
-      : city
-        ? "/street-city.html"
-        : grading
-          ? "/street-grading.html"
-          : "/street-pilot.html"),
+    (junctions
+      ? "/street-junctions.html"
+      : detail
+        ? "/street-frontages.html"
+        : city
+          ? "/street-city.html"
+          : grading
+            ? "/street-grading.html"
+            : "/street-pilot.html"),
   page
 );

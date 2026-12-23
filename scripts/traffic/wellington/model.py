@@ -9,6 +9,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import approaches
 import numpy as np
 import shapely as g
 from fetch import CACHE, features
@@ -118,6 +119,8 @@ def source():
     print("merged", g.get_num_coordinates(network), flush=True)
     network = network.buffer(0.09, quad_segs=1).buffer(-0.09, quad_segs=1)
     network = g.orient_polygons(g.simplify(network, 0.14))
+    network, mouths = approaches.extend(network, STREETS)
+    np.save(CACHE / "mouths.npy", np.asarray(mouths).reshape(-1, 2))
     print("simplified", g.get_num_coordinates(network), network.area, flush=True)
     (CACHE / "seal.wkb").write_bytes(g.to_wkb(network))
     np.save(CACHE / "axis.npy", np.vstack(waypoints))
@@ -179,6 +182,7 @@ class Heights:
         ends = np.load(CACHE / "ends.npy")
         ids = cKDTree(ends).query_ball_point(ends, 0.75)
         centres = np.unique([ends[v].mean(axis=0) for v in ids if len(v) >= 3], axis=0)
+        centres = np.vstack([centres, np.load(CACHE / "mouths.npy")])
         self.junctions = cKDTree(centres)
         self.coeff = self.fit(centres, 64, 8)[0]
 

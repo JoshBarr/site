@@ -186,13 +186,29 @@ export function controlGeometry(controls: number[][], surface: Asphalt) {
         return p;
       };
 
-      quad(
-        ink,
-        road(-w / 2, back),
-        road(w / 2, back),
-        road(w / 2, front),
-        road(-w / 2, front)
-      );
+      const a = road(-w / 2, back);
+      const b = road(w / 2, back);
+      const c = road(w / 2, front);
+      const d = road(-w / 2, front);
+
+      // A wide limit line can cut through the crown of a sloping
+      // junction. Only split solid paint, keeping the symbol UVs intact.
+      if (ink >= 6) {
+        const midBack = road(0, back);
+        const midFront = road(0, front);
+
+        if (
+          Math.abs(midBack[1] - (a[1] + b[1]) / 2) > 0.012 ||
+          Math.abs(midFront[1] - (c[1] + d[1]) / 2) > 0.012
+        ) {
+          quad(ink, a, midBack, midFront, d);
+          quad(ink, midBack, b, c, midFront);
+
+          return;
+        }
+      }
+
+      quad(ink, a, b, c, d);
     }
 
     paint(kind === 1 ? 7 : 6, width - 0.18, -0.17, 0.17);

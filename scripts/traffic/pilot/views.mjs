@@ -1,5 +1,37 @@
 const shots = [
   [
+    "join-northland-lower",
+    "Northland · Lower junction",
+    [1747778, 5428842, 224, 1747764, 5428824, 210],
+    "2026-12-23T04:50:00.000Z",
+  ],
+  [
+    "join-northland-upper",
+    "Northland · Upper junction",
+    [1747748, 5428806, 230.5, 1747733, 5428794, 215],
+    "2026-12-23T04:50:00.000Z",
+  ],
+  [
+    "join-northland",
+    "Northland · Side street at the give-way line",
+    [1747779.26, 5428835.82, 255.56, 1747732.69, 5428785.02, 214.22],
+  ],
+  [
+    "join-denbigh",
+    "Denbigh Way · Sloping approach",
+    [1747821, 5430009, 199, 1747840, 5430019, 183.5],
+  ],
+  [
+    "join-flint",
+    "Flint Way · Footpath at the give-way line",
+    [1747514, 5429161, 304, 1747523, 5429183, 291],
+  ],
+  [
+    "join-stratford",
+    "Stratford Way · Bend across a tile edge",
+    [1747626, 5430006, 168, 1747649, 5429993, 153],
+  ],
+  [
     "shelter-courtenay",
     "Te Aro · Courtenay Place shelters",
     [1749267.61, 5427094.02, 6.23, 1749265.86, 5427101.89, 4.98],
@@ -156,11 +188,13 @@ const shots = [
   ],
 ];
 
-export const streetViews = shots.map(([name, label, cam]) => ({
+export const streetViews = shots.map(([name, label, cam, time]) => ({
   name,
   label,
   query:
     "cam=" +
     cam.join(",") +
-    "&t=2026-11-09T20:45:00Z&cloud=0&rain=0&vis=30000&freeze&wind=8,340",
+    (time
+      ? `&t=${time}&cloud=0&rain=0&freeze`
+      : "&t=2026-11-09T20:45:00Z&cloud=0&rain=0&vis=30000&freeze&wind=8,340"),
 }));

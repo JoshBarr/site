@@ -77,7 +77,7 @@ def pack(xyz, a, b, sections, details):
     print(len(pages), "edge pages", len(a), "segments")
 
 
-def furniture(xyz, a, b, normal, rise, seal, ground):
+def furniture(xyz, a, b, normal, rise, seal, mouths):
     # Project onto the closest actual segment, not a sparsely sampled vertex.
     delta = xyz[b, :2] - xyz[a, :2]
     mid = (xyz[a, :2] + xyz[b, :2]) / 2
@@ -97,7 +97,10 @@ def furniture(xyz, a, b, normal, rise, seal, ground):
     outward = unit(normal[left] * (1 - frac[:, None]) + normal[right] * frac[:, None])
     new = near[:, :2] + outward * 0.47
     h = near[:, 2] + (rise[left] * (1 - frac) + rise[right] * frac) / SCALE
-    use = (dist[key] < 2.4) & (abs(lamps["f2"] * 0.1 - h) < 2)
+    # An old lamp on the through kerb may now be in the middle of the
+    # side street. Allow it to reach the nearest corner on the same level.
+    in_mouth = (mouths.query(xy)[0] < 12) & g.contains_xy(seal, *xy.T)
+    use = (dist[key] < np.where(in_mouth, 6, 2.4)) & (abs(lamps["f2"] * 0.1 - h) < 2)
     use &= ~g.contains_xy(seal, *new.T)
     lamps["f0"][use], lamps["f1"][use] = np.rint(new[use].T * np.array([[10], [-10]]))
     lamps["f2"][use] = np.rint(h[use] * 10)
@@ -143,6 +146,20 @@ def run():
     xy = xyz[:, :2]
     seal = g.from_wkb((CACHE / "seal.wkb").read_bytes())
     g.prepare(seal)
+    # Cutting the seal at the triangulation grid can split a rounded
+    # corner a few centimetres from a tangent. Span those tiny segments
+    # with one kerb, otherwise the offset paths pinch shut or leave a gap.
+    mouths = cKDTree(np.load(CACHE / "mouths.npy"))
+    corner = mouths.query(xy, distance_upper_bound=12)[0] < 12
+    for _ in range(3):
+        short = corner[a] & (np.linalg.norm(xy[b] - xy[a], axis=1) < 0.25)
+        if not short.any():
+            break
+        remap = np.arange(len(xy))
+        remap[a[short]] = b[short]
+        a, b = remap[a], remap[b]
+        keep = a != b
+        a, b = a[keep], b[keep]
     incoming = np.arange(len(xy))
     outgoing = np.arange(len(xy))
     incoming[b] = a
@@ -172,6 +189,9 @@ def run():
     drop = ((drives - 1.05) / 1.3).clip(0, 1)
     rise = np.where(kerb, 0.145, 0.055) * (0.13 + 0.87 * drop)
     start = np.where(path, (path_d - 0.77).clip(0.24, 1.85), 0.24)
+    # The mapped path often continues straight through a missing side
+    # street. Follow its new kerb instead of widening the verge mid-turn.
+    start[corner] = 0.24
     end = start + np.where(path, 1.54, 0.47)
     reach = end + 0.95
     # Do not cross opposite kerbs at tight corners and island tips.
@@ -229,7 +249,7 @@ def run():
     caps = g.union_all([p.buffer(0.04) for p in islands(seal)])
     g.prepare(caps)
     keep &= ~g.contains_xy(caps, *mid.T)
-    furniture(xyz, a[keep], b[keep], normal, rise, seal, ground)
+    furniture(xyz, a[keep], b[keep], normal, rise, seal, mouths)
     road = markings.Surface(mesh)
     lines, poses = markings.bays(seal)
     markings.parked(poses, road, ramps, drive)
@@ -237,7 +257,7 @@ def run():
         road.lines(crossing_paint, 620),
         road.lines(lines, 457),
         markings.poles(posts, ground),
-        *frontage.surfaces(mesh, sections, ground),
+        *frontage.surfaces({"xyz": xyz, "a": a, "b": b}, sections, ground),
     ]
     pack(xyz, a[keep], b[keep], sections, details)
 

@@ -19,6 +19,7 @@ import {
 } from "../../src/components/scene/traffic/busShelters";
 import { clearStreetObstructions } from "../../src/components/scene/buildings/roadClearance";
 import { Asphalt } from "../../src/components/scene/traffic/surface";
+import { controlGeometry } from "../../src/components/scene/traffic/controls";
 
 const root = "public/roads/wellington";
 
@@ -60,6 +61,83 @@ it("keeps Owen Street wheel contact on the graded asphalt and releases its index
   expect(h).toBeLessThan(34);
   geo.dispose();
   expect(surface.height(1330.4, 2872.5, 0)).toBe(0);
+});
+
+it("joins both Northland side streets across the full width of the footpath", () => {
+  const { data, geo } = decodeStreet(unpack("streets/-1_-1"), "-1_-1");
+  const asphalt = new Asphalt();
+  asphalt.add(geo);
+
+  // From each intersection centre along the original regional approach.
+  // Both lanes must share the main road's surface through the give-way line.
+  for (const [id, x, z, dx, dz] of [
+    [64044202, -267.5, -794.7, 0.46, 0.89],
+    [64044201, -237.1, -825.2, 0.52, 0.85],
+  ]) {
+    expect(data.roads.some((road) => road.id === id)).toBe(false);
+
+    // A line fitted across the flare pulls the painted triangle onto
+    // the footpath. Its full width belongs in one 3.5 m lane.
+    const lines = data.controls!.filter(
+      ([u, v, , , , kind]) =>
+        kind === 0 && Math.hypot(u / 10 - x, v / 10 - z) < 12
+    );
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0][4]).toBeLessThan(4);
+
+    const page = Math.floor(x / 256);
+    const edges = unpack(`edges/${page}_-4`);
+    const paths = new Asphalt();
+
+    const meshes = [true, false].map((close) =>
+      decodeEdges(edges, page, -4, close)
+    );
+
+    for (const mesh of meshes) paths.add(mesh);
+
+    for (const across of [-2.5, 0, 2.5]) {
+      let last = 0;
+
+      for (let d = 0; d <= 10; d += 0.5) {
+        const u = x + dx * d - dz * across;
+        const v = z + dz * d + dx * across;
+        const y = asphalt.height(u, v, 0);
+        expect(y).toBeGreaterThan(200);
+
+        if (d) expect(Math.abs(y - last)).toBeLessThan(0.2);
+        last = y;
+        expect(paths.height(u, v, 0)).toBe(0);
+      }
+    }
+
+    for (const mesh of meshes) mesh.dispose();
+  }
+
+  geo.dispose();
+});
+
+it("keeps the Denbigh Way limit line above the crown of the junction", () => {
+  const { data, geo } = decodeStreet(unpack("streets/-1_-2"), "-1_-2");
+  const asphalt = new Asphalt();
+  asphalt.add(geo);
+
+  const sign = data.controls!.find(
+    ([x, z]) => Math.hypot(x / 10 + 160, z / 10 + 2014) < 5
+  )!;
+
+  const paint = controlGeometry([sign], asphalt);
+  const line = paint.getAttribute("position");
+
+  for (const i of [0, 4]) {
+    const x = (line.getX(i) + line.getX(i + 1)) / 2;
+    const z = (line.getZ(i) + line.getZ(i + 1)) / 2;
+    const y = (line.getY(i) + line.getY(i + 1)) / 2;
+    expect(y).toBeGreaterThan(asphalt.height(x, z, 0));
+  }
+
+  paint.dispose();
+  geo.dispose();
 });
 
 it("keeps both footpath LODs near the associated asphalt page", () => {
