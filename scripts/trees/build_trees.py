@@ -47,6 +47,7 @@ Usage:
   .venv-terrain/bin/python -I scripts/trees/build_species.py fetch
   .venv-terrain/bin/python -I scripts/trees/build_species.py
   node scripts/traffic/clearance.mjs --write
+  .venv-terrain/bin/python -I scripts/trees/build_understorey.py
 
 The tiles this writes carry no kinds (the scene then guesses each tree's
 from its proportions); build_species.py decides them and stores them in

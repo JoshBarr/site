@@ -19,7 +19,12 @@ export interface Species {
   cut: [number, number];
   /** Both sides share an upward normal. Keep partial coverage at the tips. */
   thinBlades?: boolean;
+  /** Metres across, so it has to lie along the slope it stands on. */
+  leans?: boolean;
   cardTone: number;
+  /** The albedo that's white in its views, or 1. A dark plant's few steps of
+   * grey don't survive compression otherwise. */
+  lightest?: number;
   /** Tip displacement per m/s of wind, in metres. */
   sway: number;
 }

@@ -145,7 +145,10 @@ await checkPage({ width: 800, height: 800 }, async (page, base, webgl) => {
     if (origin !== base || !/^\/(trees|ships|basis|aircraft)\//.test(pathname))
       return route.abort();
 
-    if (author && pathname.endsWith(".bin")) {
+    if (
+      author &&
+      (pathname.endsWith(".bin") || pathname.includes("/understorey/"))
+    ) {
       const body = staged.get(pathname);
 
       // Never fall through to an old copy in public on a path mismatch.

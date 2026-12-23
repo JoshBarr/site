@@ -21,6 +21,7 @@ import {
 } from "three/webgpu";
 import {
   Fn,
+  If,
   abs,
   attribute,
   clamp,
@@ -71,6 +72,7 @@ import {
 import {
   type AtlasLayout,
   TREE_ATLAS,
+  DEPTH_SHRINK,
   FRAMES,
   frameDirection,
   frameAxes,
@@ -454,6 +456,7 @@ export function octCard({
   sun = sunDirection,
   partialCoverage = false,
   single = false,
+  lean = null,
   fit = null,
   layer = float(0),
   layout = TREE_ATLAS,
@@ -472,10 +475,13 @@ export function octCard({
   partialCoverage?: boolean;
   layer?: Node<"float">;
   single?: boolean;
+  /** How far it's sheared up the ground, east and south, for its light. The
+   * caller shears the card itself. */
+  lean?: Node<"vec2"> | null;
   fit?: ReturnType<typeof octOption>["fit"];
   layout?: AtlasLayout;
 }) {
-  const { frameSize, columns, rows, levels, albedoScale, cut } = layout;
+  const { frameSize, columns, rows, levels, albedoScale, cut, depths } = layout;
   const row = floor(layer.div(columns));
   const block = vec2(layer.sub(row.mul(columns)), row).mul(FRAMES);
 
@@ -487,12 +493,22 @@ export function octCard({
       direction.z.mul(c).sub(direction.x.mul(s)).div(across)
     );
 
-  const view = normalize(toModel(eye));
+  // The atlas ends at the horizon. A slope can put the eye below it in
+  // clump space. Use the side view there, including for the depth projection.
+  const local = toModel(eye);
+
+  const view = normalize(
+    depths ? vec3(local.x, max(local.y, 0), local.z) : local
+  );
 
   /** Across and up a picture taken from a direction, and half its height. */
   const axes = (toward: any) => {
     const level = max(length(toward.xz), 1e-4);
-    const right = vec3(toward.z, 0, toward.x.negate()).div(level);
+    const horizontal = vec3(toward.z, 0, toward.x.negate()).div(level);
+
+    const right = depths
+      ? select(level.greaterThan(1e-4), horizontal, vec3(1, 0, 0))
+      : horizontal;
 
     return {
       right,
@@ -536,7 +552,7 @@ export function octCard({
   // keep the smaller of their distances to the two opposite edges.
   const diagonal = within.x.add(within.y);
 
-  const frames = single
+  const frames: { frame: Node<"vec2">; weight: Node<"float"> }[] = single
     ? [{ frame: floor(grid.add(0.5)), weight: float(1) }]
     : [
         {
@@ -553,6 +569,30 @@ export function octCard({
         },
       ];
 
+  // Put the strongest view first at every vertex of the clump. This
+  // order is constant across the card, so whole groups of pixels can
+  // skip the other texture reads outside a transition.
+  if (depths && !single) {
+    const rank = (a: number, b: number) => {
+      const left = frames[a],
+        right = frames[b];
+
+      const swap = right.weight.greaterThan(left.weight);
+      frames[a] = {
+        frame: select(swap, right.frame, left.frame),
+        weight: max(left.weight, right.weight),
+      };
+      frames[b] = {
+        frame: select(swap, left.frame, right.frame),
+        weight: min(left.weight, right.weight),
+      };
+    };
+
+    rank(0, 1);
+    rank(0, 2);
+    rank(1, 2);
+  }
+
   // The mip level the frames are read at: a frame's texels to the pixels
   // the card covers.
   const pixel = max(distance.mul(pixelAngle), 1e-4);
@@ -562,7 +602,7 @@ export function octCard({
     .div(pixel);
 
   const lod: any = clamp(
-    log2(float(frameSize).div(max(covers, 1))).add(LOD_BIAS),
+    log2(float(frameSize).div(max(covers, 1))).add(depths ? -1 : LOD_BIAS),
     0,
     levels - 1
   );
@@ -597,25 +637,76 @@ export function octCard({
 
   const place = card(facing, corner);
 
-  // Where the eye's ray through the corner meets each frame's picture: the
-  // picture as a card through the tree's middle, facing where it was taken
-  // from.
+  const sheet = vec2(
+    columns * FRAMES,
+    (rows + (depths ? 1 / DEPTH_SHRINK : 0)) * FRAMES
+  );
+
+  // Intersect the view ray with each picture plane. The signed distance
+  // to the plane matters even for a leaf at zero depth in that picture.
   const pictures = frames.map(({ frame, weight }) => {
     const { toward, right, up, half } = pictureAxes(frame);
+    const square = max(dot(view, toward), 0.2);
+    const plane = dot(place, toward).negate().div(square);
+    const origin = block.add(frame);
 
-    const met = place.sub(
-      view.mul(dot(place, toward).div(max(dot(view, toward), 0.2)))
-    );
+    const project = (distance: Node<"float">) => {
+      const point = place.add(view.mul(distance));
 
-    return {
-      // Its corner in the atlas, in frames.
-      origin: block.add(frame),
-      weight,
-      at: vec2(dot(met, right).div(girth), dot(met, up).div(half))
+      return vec2(dot(point, right).div(girth), dot(point, up).div(half))
         .mul(0.5)
-        .add(0.5),
+        .add(0.5);
     };
+
+    const at = project(plane);
+
+    if (!depths) return { origin, weight, at, relief: float(0) };
+
+    // A clump has a centre vertex as well as its corners. Read a broad
+    // patch just inside the silhouette, since the corners are usually air.
+    // A coarse depth mip follows the bushes without tracking individual leaves.
+    const strip = vec2(layer.mul(FRAMES), rows * FRAMES * DEPTH_SHRINK);
+    const edge = (2 * DEPTH_SHRINK) / frameSize;
+    const inside = clamp(mix(vec2(0.5), at, 0.7), edge, 1 - edge);
+
+    const depth: any = atlas
+      .sample(strip.add(frame).add(inside).div(sheet.mul(DEPTH_SHRINK)))
+      .level(float(2));
+
+    const reach = sqrt(girth.mul(girth).add(0.25));
+
+    const relief = plane
+      .add(depth.r.mul(2).sub(1).mul(reach).div(square))
+      .toVar();
+
+    return { origin, weight, at: project(relief), relief };
   });
+
+  // Move the vertices along the ray. Rasterisation now handles intersections
+  // with the ground and other clumps, with no fragment depth writes.
+  let surface = place;
+
+  if (depths) {
+    // Keep the broad depth blend as the camera turns. For colour, fade
+    // each neighbour to zero when it falls below 80% of the best weight.
+    // The strongest always survives, even at a three-way tie.
+    const limit = pictures[0].weight.mul(0.8);
+    let distance: Node<"float"> = float(0);
+    let total: Node<"float"> = float(0);
+    let colour: Node<"float"> = float(0);
+
+    for (const picture of pictures) {
+      const weight = pow(picture.weight, 4).toVar();
+      distance = distance.add(picture.relief.mul(weight));
+      total = total.add(weight);
+      picture.weight = max(picture.weight.sub(limit), 0).toVar();
+      colour = colour.add(picture.weight);
+    }
+
+    surface = place.add(view.mul(distance.div(total)));
+
+    for (const picture of pictures) picture.weight = picture.weight.div(colour);
+  }
 
   const toWorld = (point: any) =>
     vec3(
@@ -627,7 +718,7 @@ export function octCard({
   const material = new MeshLambertNodeMaterial();
 
   // Handed to the pixels four at a time: there are only so many varyings.
-  const [first, second, third] = [0, 1, 2].map(
+  const [first, second, third]: any[] = [0, 1, 2].map(
     (k) => pictures[Math.min(k, pictures.length - 1)]
   );
 
@@ -648,23 +739,44 @@ export function octCard({
 
   // A frame's read no nearer its edge than half a texel, or its neighbour
   // in the atlas would show.
-  const inset = pow(float(2), level).mul(0.5 / frameSize);
+  const inset: Node<"float"> = depths
+    ? varying(pow(float(2), lod).mul(0.5 / frameSize))
+    : pow(float(2), level).mul(0.5 / frameSize);
 
   const read = (origin: any, at: any, mip = level, margin = inset): any =>
     atlas
-      .sample(
-        origin
-          .add(clamp(at, margin, float(1).sub(margin)))
-          .div(vec2(columns * FRAMES, rows * FRAMES))
-      )
+      .sample(origin.add(clamp(at, margin, float(1).sub(margin))).div(sheet))
       .level(mip);
 
-  let mixed: any = read(origins.xy, places.xy).mul(shares.x);
+  const picture = (origin: Node<"vec2">, uv: Node<"vec2">) => {
+    if (!depths) return read(origin, uv);
 
-  if (pictures.length > 1) {
+    // Reprojection can leave the frame. Extending the clamped edge would
+    // draw a streak where a leaf touches the last row or column.
+    const delta = abs(uv.sub(0.5));
+
+    return read(origin, uv).mul(step(max(delta.x, delta.y), 0.5));
+  };
+
+  let mixed: any = picture(origins.xy, places.xy).mul(shares.x);
+
+  if (depths && !single) {
+    const primary = mixed;
+    mixed = Fn(() => {
+      const colour = primary.toVar();
+      If(shares.y.greaterThan(0), () => {
+        colour.addAssign(picture(origins.zw, places.zw).mul(shares.y));
+      });
+      If(shares.z.greaterThan(0), () => {
+        colour.addAssign(picture(last.xy, last.zw).mul(shares.z));
+      });
+
+      return colour;
+    })();
+  } else if (!single) {
     mixed = mixed
-      .add(read(origins.zw, places.zw).mul(shares.y))
-      .add(read(last.xy, last.zw).mul(shares.z));
+      .add(picture(origins.zw, places.zw).mul(shares.y))
+      .add(picture(last.xy, last.zw).mul(shares.z));
   }
 
   const cover = mixed.a;
@@ -680,13 +792,19 @@ export function octCard({
   // The model's normal out into the world: against the stretch, and turned.
   const upward = ny.mul(own.z);
 
-  // transformNormalToView normalizes after the rotation and stretch.
-  const outward = vec3(
+  let outward: any = vec3(
     nx.mul(own.x).sub(nz.mul(own.y)),
     upward,
     nx.mul(own.y).add(nz.mul(own.x))
   );
 
+  // And against the shear, so a plant up a slope faces out from it.
+  if (lean) {
+    const rise: any = varying(lean);
+    outward = outward.sub(vec3(rise.x, 0, rise.y).mul(upward));
+  }
+
+  // transformNormalToView normalizes after the rotation and stretch.
   material.normalNode = transformNormalToView(outward);
 
   material.colorNode = vec3(mixed.r.div(solid).mul(albedoScale).mul(own.w));
@@ -729,7 +847,8 @@ export function octCard({
 
   return {
     material,
-    offset: toWorld(place),
+    offset: toWorld(surface),
+    flatOffset: toWorld(place),
     corner,
     shadowOffset: toWorld(shadowCard),
     shadowPixel,

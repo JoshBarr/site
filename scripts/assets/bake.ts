@@ -1,8 +1,21 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { plants, ships } from "./catalogue";
-import { type AtlasReport, bakeImpostors, indexRecipes } from "./impostors";
+import {
+  type AtlasReport,
+  bakeImpostors,
+  compress,
+  indexRecipes,
+} from "./impostors";
+import { sha256 } from "./ktx2";
+
+// What a compressed sheet was baked from, and the file's own hash for its
+// address. basisu isn't everywhere the tests run, so they compare this.
+const stamp = (id: string, file: string) =>
+  values.out === "public"
+    ? `src/components/scene/vegetation/${id}Bake.json`
+    : file + ".json";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -41,11 +54,30 @@ if (values.list) {
     const file = join(values.out, report.path);
 
     if (values.check) {
-      if (!readFileSync(file).equals(data))
-        throw new Error("Outdated atlas " + file);
+      const saved = readFileSync(file);
+
+      const current = report.compressed
+        ? isDeepStrictEqual(
+            JSON.parse(readFileSync(stamp(report.id, file), "utf8")),
+            { source: report.sha256, file: sha256(saved) }
+          )
+        : saved.equals(data);
+
+      if (!current) throw new Error("Outdated atlas " + file);
     } else {
+      const made = await compress(data, report);
       mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, data);
+      writeFileSync(file, made);
+
+      if (report.compressed)
+        writeFileSync(
+          stamp(report.id, file),
+          JSON.stringify(
+            { source: report.sha256, file: sha256(made) },
+            null,
+            2
+          ) + "\n"
+        );
     }
 
     reports.push(report);

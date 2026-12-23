@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs";
 import { InstancedMesh, Mesh, Vector3 } from "three/webgpu";
 import { expect, it } from "vitest";
-import { PooledShrubs } from "../../src/components/scene/trees/shrubBatch";
+import {
+  packShrubs,
+  PooledShrubs,
+  reaching,
+} from "../../src/components/scene/trees/shrubBatch";
 import {
   joinBands,
   TreeRecords,
@@ -43,21 +47,21 @@ it("scales shrub detail by height, caps mesh reach and defers hiding to chunks",
     x: 22.5,
     y: 0,
     z: 0,
-    kind: 0,
+    reach: 2_000,
     width: 3,
     height: 1,
     turn: 0.5,
     tone: 0.8,
   };
 
-  const plants = [
+  const patch = packShrubs(0, [
     plant,
     { ...plant, height: 2 },
     { ...plant, height: 3, x: 45 },
     { ...plant, x: 1_200 },
-  ];
+  ]);
 
-  pool.draw(plants, plants.length, eye, 0.002, false);
+  pool.draw(patch, 4, eye, 0.002, false);
   pool.end();
   const [mesh, card, shadow] = pool.object.children[0].children;
 
@@ -75,7 +79,7 @@ it("scales shrub detail by height, caps mesh reach and defers hiding to chunks",
   expect(sites.getX(2)).toBe(1_200);
 
   // At mesh reach the fast path doesn't inspect individual distances.
-  pool.draw(plants, plants.length, eye, 0.002, false, 45);
+  pool.draw(patch, 4, eye, 0.002, false, 45);
   pool.end();
   expect(mesh.count).toBe(0);
   expect(card.geometry.instanceCount).toBe(4);
@@ -94,7 +98,7 @@ it("switches shrubs to cards at the same site and keeps a shared shadow prefix",
     x: 3,
     y: 0,
     z: 0,
-    kind: 0,
+    reach: 2_000,
     width: 1.4,
     height: 1.1,
     turn: 0.7,
@@ -102,11 +106,12 @@ it("switches shrubs to cards at the same site and keeps a shared shadow prefix",
   };
 
   const distant = { ...plant, x: 156 };
-  const rest = { ...plant, x: 520 };
+  const near = packShrubs(0, [plant, distant]);
+  const rest = packShrubs(0, [{ ...plant, x: 520 }]);
 
   const draw = () => {
-    pool.draw([rest], 1, eye, 0.001, false, 450);
-    pool.draw([plant, distant], 2, eye, 0.001, true);
+    pool.draw(rest, 1, eye, 0.001, false, 450);
+    pool.draw(near, 2, eye, 0.001, true);
     pool.end();
   };
 
@@ -128,7 +133,7 @@ it("switches shrubs to cards at the same site and keeps a shared shadow prefix",
   const sites = view.geometry.getAttribute("site");
   expect(sites).toBe(shadow.geometry.getAttribute("site"));
   expect(sites.getX(0)).toBe(distant.x);
-  expect(sites.getX(1)).toBe(rest.x);
+  expect(sites.getX(1)).toBe(520);
   const version = sites.version;
   draw();
   expect(sites.version).toBe(version);
@@ -140,7 +145,7 @@ it("switches shrubs to cards at the same site and keeps a shared shadow prefix",
   expect(view.geometry.getAttribute("shape").getZ(0)).toBeCloseTo(
     -Math.sin(plant.turn)
   );
-  pool.draw(Array(600).fill(distant), 600, eye, 0.001, true, 80);
+  pool.draw(packShrubs(0, Array(600).fill(distant)), 600, eye, 0.001, true, 80);
   pool.end();
   const resized = pool.object.children[0].children[1];
 
@@ -149,4 +154,21 @@ it("switches shrubs to cards at the same site and keeps a shared shadow prefix",
   pool.end();
   expect(resized.visible).toBe(false);
   pool.dispose();
+});
+
+it("draws the plants of a patch that reach the eye, furthest-reaching first", () => {
+  const plant = { x: 0, y: 0, z: 0, width: 1, height: 1, turn: 0, tone: 1 };
+
+  const patch = packShrubs(
+    1,
+    [300, 900, 250, 500].map((reach) => ({ ...plant, x: reach, reach }))
+  );
+
+  expect([...patch.reach]).toEqual([900, 500, 300, 250]);
+  expect([0, 1, 2, 3].map((i) => patch.sites[i * 4])).toEqual([
+    900, 500, 300, 250,
+  ]);
+  expect([0, 249, 250, 400, 899, 900].map((d) => reaching(patch, d))).toEqual([
+    4, 4, 3, 2, 1, 0,
+  ]);
 });

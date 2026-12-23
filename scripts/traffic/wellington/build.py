@@ -10,6 +10,7 @@ import grade
 import model
 import numpy as np
 import pack
+import shrubs
 import surface
 from fetch import CACHE
 
@@ -33,6 +34,7 @@ def build():
     edges.run()
     pack.run()
     check.packets()
+    shrubs.bake()
 
 
 if __name__ == "__main__":

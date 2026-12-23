@@ -34,11 +34,15 @@
 #              each tree's kind, from the land cover (LCDB) and
 #              OpenStreetMap's named trees (build_species.py). Low plant
 #              pages use the canopy, garden photos and LCDB (build_shrubs.py).
+#              The bush floor between and under the trees comes last
+#              (build_understorey.py): it keeps clear of the drawn streets,
+#              so the streets and wellington steps run it again.
 #   impostors  public/trees/impostors.ktx2: the trees' impostor atlas, drawn
 #              from their models (trees/impostor.ts) and compressed (needs
 #              basisu: brew install basis_universal). Not from data: run it
 #              when the models change (test/scene/impostorBake.test.ts says)
-#              Also bakes atlas.bin and wetland.bin in public/trees/shrubs.
+#              Also bakes atlas.bin and wetland.bin in public/trees/shrubs, and
+#              public/trees/understorey/atlas.ktx2.
 #   aircraft   public/aircraft: paint and window masks for the Wellington fleet.
 #   ships      public/ships: ferry paint and ship impostors for the harbour and model browser.
 #              Run after changing the ship models or view layout.
@@ -225,6 +229,9 @@ if wants wellington; then
   run wellington "$PY" scripts/traffic/wellington/build.py
 elif wants shelters; then
   run shelters "$PY" scripts/traffic/wellington/shelters.py
+fi
+if wants trees || wants streets || wants wellington; then
+  run understorey "$PY" -I scripts/trees/build_understorey.py
 fi
 wants sheep && run sheep "$PY" -I scripts/details/build_sheep.py
 wants buses && run buses node scripts/buses/build_routes.mjs

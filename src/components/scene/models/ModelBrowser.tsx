@@ -8,6 +8,7 @@ import { shelterPreviews } from "../traffic/ShelterPreview";
 import { vehiclePreviews, VehicleFloor } from "../traffic/VehiclePreview";
 import { shipPreviews } from "../vessels/ShipPreview";
 import { kanukaPreview } from "../trees/TreePreview";
+import { bushPreview } from "../vegetation/BushPreview";
 import { plantPreviews } from "../vegetation/PlantPreview";
 import {
   PreviewLights,
@@ -47,7 +48,7 @@ const categories = [
   { name: "Ships", items: shipPreviews },
   { name: "Vehicles", items: vehiclePreviews },
   { name: "Bus shelters", items: shelterPreviews },
-  { name: "Plants", items: [...plantPreviews, kanukaPreview] },
+  { name: "Plants", items: [...plantPreviews, bushPreview, kanukaPreview] },
 ];
 
 function useDrawing(

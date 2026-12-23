@@ -1,9 +1,21 @@
-import { Color, Group, InstancedMesh, type Vector3 } from "three/webgpu";
+import {
+  type BufferAttribute,
+  Color,
+  Group,
+  InstancedMesh,
+  type Texture,
+  type Vector3,
+} from "three/webgpu";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { precompileHidden } from "../pipelines";
 import { send } from "../upload";
-import { plantCards, PLANT_BYTES } from "../vegetation/cards";
+import {
+  PLANT_BYTES,
+  PLANT_FRAME_SIZE,
+  plantCards,
+  type PlantViews,
+} from "../vegetation/cards";
 import { createModel } from "../vegetation/layer";
 import {
   type PlantPose,
@@ -11,54 +23,189 @@ import {
   writeMeshPose,
 } from "../vegetation/pose";
 import { shrubs } from "../vegetation/shrubs";
+import { CLUMP_FRAME, undergrowth } from "../vegetation/undergrowth";
 import type { Species } from "../vegetation/planting";
 
-const meshReach = Math.max(...shrubs.map((s) => s.lod.meshReach));
+/** What a plant's `kind` counts through: surveyed shrubs, then clumps. */
+export const kinds = [...shrubs, ...undergrowth];
+
+const meshReach = Math.max(...kinds.map((s) => s.lod.meshReach));
 
 if (!Number.isFinite(meshReach))
   throw new RangeError("Pooled shrubs need a finite mesh distance");
 
-export interface Shrub extends PlantPose {
+/** A chunk's plants of one kind, as the cards' attributes hold them. Dense
+ * bush has a quarter of a million in reach, so there's no object to each. */
+export interface ShrubPatch {
   kind: number;
+  sites: Float32Array;
+  shapes: Float32Array;
+  leans?: Float32Array;
+  /** How far off each is still drawn, m, furthest first. */
+  reach: Float32Array;
 }
 
-// Keep the previous order so a stationary camera doesn't upload again.
-// The shadow pass reads just the prefix of cards inside the shadow volume.
-class Instances {
-  private previous: Shrub[] = [];
-  private count = 0;
-  private retained = 0;
+export type ShrubPose = PlantPose & { reach: number };
 
-  add(plant: Shrub) {
-    if (this.count === this.retained && this.previous[this.count] === plant)
-      this.retained++;
-    else this.previous[this.count] = plant;
-    this.count++;
+export function packShrubs(kind: number, plants: ShrubPose[]): ShrubPatch {
+  const sorted = plants.toSorted((a, b) => b.reach - a.reach);
+  const count = sorted.length;
+
+  const patch: ShrubPatch = {
+    kind,
+    sites: new Float32Array(count * 4),
+    shapes: new Float32Array(count * 4),
+    leans: kinds[kind].leans ? new Float32Array(count * 2) : undefined,
+    reach: Float32Array.from(sorted, (p) => p.reach),
+  };
+
+  sorted.forEach((p, i) =>
+    writeCardPose(p, i, patch.sites, patch.shapes, patch.leans)
+  );
+
+  return patch;
+}
+
+/** How many of a patch are drawn from `distance`. */
+export function reaching({ reach }: ShrubPatch, distance: number) {
+  let low = 0;
+  let high = reach.length;
+
+  // Near enough for the whole patch, as most are.
+  if (high && reach[high - 1] > distance) return high;
+
+  while (low < high) {
+    const middle = (low + high) >> 1;
+
+    if (reach[middle] > distance) low = middle + 1;
+    else high = middle;
+  }
+
+  return low;
+}
+
+const pose: PlantPose & { lean?: [number, number] } = {
+  x: 0,
+  y: 0,
+  z: 0,
+  width: 0,
+  height: 0,
+  turn: 0,
+  tone: 0,
+};
+
+/** Read one back, for its mesh. The same object each time. */
+function poseOf({ sites, shapes, leans }: ShrubPatch, i: number) {
+  pose.x = sites[i * 4];
+  pose.y = sites[i * 4 + 1];
+  pose.z = sites[i * 4 + 2];
+  pose.width = sites[i * 4 + 3];
+  pose.height = shapes[i * 4];
+  pose.turn = Math.atan2(-shapes[i * 4 + 2], shapes[i * 4 + 1]);
+  pose.tone = shapes[i * 4 + 3];
+  pose.lean = leans && [leans[i * 2], leans[i * 2 + 1]];
+
+  return pose;
+}
+
+/** Copy `count` items of `size` from one attribute's array to another's. */
+function copy(
+  from: Float32Array,
+  first: number,
+  count: number,
+  to: BufferAttribute,
+  at: number
+) {
+  const size = to.itemSize;
+  const whole = count * size === from.length;
+  to.array.set(
+    whole ? from : from.subarray(first * size, (first + count) * size),
+    at * size
+  );
+}
+
+// Runs of plants from the chunks' patches, in the order drawn. Keep the
+// previous ones so a stationary camera doesn't upload again. The shadow pass
+// reads just the prefix of cards inside the shadow volume.
+class Runs {
+  private patches: ShrubPatch[] = [];
+  private spans: number[] = [];
+  private runs = 0;
+  private keptRuns = 0;
+  private kept = 0;
+  count = 0;
+
+  add(patch: ShrubPatch, first: number, count: number) {
+    const i = this.runs++;
+    this.count += count;
+
+    if (
+      i === this.keptRuns &&
+      this.patches[i] === patch &&
+      this.spans[i * 2] === first &&
+      this.spans[i * 2 + 1] === count
+    ) {
+      this.keptRuns++;
+      this.kept += count;
+
+      return;
+    }
+
+    this.patches[i] = patch;
+    this.spans[i * 2] = first;
+    this.spans[i * 2 + 1] = count;
+  }
+
+  /** Follow these with another's, and empty it. */
+  append(other: Runs) {
+    for (let i = 0; i < other.runs; i++)
+      this.add(other.patches[i], other.spans[i * 2], other.spans[i * 2 + 1]);
+    other.clear();
   }
 
   finish(
-    write: (plant: Shrub, i: number) => void,
+    write: (
+      patch: ShrubPatch,
+      first: number,
+      count: number,
+      at: number
+    ) => void,
     upload: (count: number, start: number) => void,
     reset = false
   ) {
-    const start = reset ? 0 : this.retained;
+    const start = reset ? 0 : this.kept;
+    let at = start;
 
-    for (let i = start; i < this.count; i++) write(this.previous[i], i);
+    for (let i = reset ? 0 : this.keptRuns; i < this.runs; i++) {
+      const count = this.spans[i * 2 + 1];
+      write(this.patches[i], this.spans[i * 2], count, at);
+      at += count;
+    }
+
     upload(this.count, start);
-    this.previous.length = this.count;
-    this.count = this.retained = 0;
+    this.clear();
+  }
+
+  private clear() {
+    // Let go of chunks no longer drawn.
+    this.patches.length = this.runs;
+    this.runs = this.keptRuns = this.kept = this.count = 0;
   }
 }
 
-function pool(species: Species, shadows: boolean, baked: Uint8Array) {
-  const model = createModel(species, baked);
+function pool(
+  species: Species,
+  shadows: boolean,
+  views: PlantViews,
+  frame: number
+) {
+  const model = createModel(species, views, frame);
   const group = new Group();
   group.name = species.name;
 
-  const near = new Instances(),
-    far = new Instances();
-
-  const rest: Shrub[] = [];
+  const near = new Runs(),
+    far = new Runs(),
+    rest = new Runs();
 
   // One site per 4 m cell. Even a full square around the eye fits.
   const side = Math.ceil((species.lod.meshReach * 2) / 4) + 2;
@@ -72,10 +219,12 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
   precompileHidden(mesh);
 
   function allocate(capacity: number) {
-    const cards = plantCards(model.cards.material, capacity);
+    const cards = plantCards(model.cards.material, capacity, species.leans);
     const shadow = plantCards(model.cards.material, 0).mesh;
     shadow.geometry.setAttribute("site", cards.sites);
     shadow.geometry.setAttribute("shape", cards.shapes);
+
+    if (cards.leans) shadow.geometry.setAttribute("lean", cards.leans);
     shadow.layers.set(NEAR_SHADOW_LAYER);
     shadow.castShadow = true;
     cards.mesh.receiveShadow = true;
@@ -97,8 +246,19 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
   precompileHidden(cards.mesh);
   let casters = 0;
 
-  function writeMesh(p: Shrub, i: number) {
-    writeMeshPose(p, i, mesh.instanceMatrix.array, mesh.instanceColor!.array);
+  function writeMesh(
+    patch: ShrubPatch,
+    first: number,
+    count: number,
+    at: number
+  ) {
+    for (let i = 0; i < count; i++)
+      writeMeshPose(
+        poseOf(patch, first + i),
+        at + i,
+        mesh.instanceMatrix.array,
+        mesh.instanceColor!.array
+      );
   }
 
   function uploadMesh(count: number, start: number) {
@@ -108,8 +268,16 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
     send(mesh.instanceColor!, count, start);
   }
 
-  function writeCard(p: Shrub, i: number) {
-    writeCardPose(p, i, cards.sites.array, cards.shapes.array);
+  function writeCards(
+    patch: ShrubPatch,
+    first: number,
+    count: number,
+    at: number
+  ) {
+    copy(patch.sites, first, count, cards.sites, at);
+    copy(patch.shapes, first, count, cards.shapes, at);
+
+    if (patch.leans) copy(patch.leans, first, count, cards.leans!, at);
   }
 
   function uploadCards(count: number, start: number) {
@@ -119,32 +287,28 @@ function pool(species: Species, shadows: boolean, baked: Uint8Array) {
     cards.shadow.geometry.instanceCount = casters;
     send(cards.sites, count, start);
     send(cards.shapes, count, start);
+
+    if (cards.leans) send(cards.leans, count, start);
   }
 
   return {
     group,
-    add(plant: Shrub, close: boolean, cast: boolean) {
-      if (close) near.add(plant);
-      else if (cast) {
-        far.add(plant);
-        casters++;
-      } else rest.push(plant);
-    },
+    mesh: near,
+    casters: far,
+    cards: rest,
     finish() {
       near.finish(writeMesh, uploadMesh);
-
-      const total = casters + rest.length;
-      const grow = total > cards.sites.count;
+      casters = far.count;
+      far.append(rest);
+      const grow = far.count > cards.sites.count;
 
       if (grow) {
-        const capacity = Math.max(cards.sites.count * 2, total);
+        const capacity = Math.max(cards.sites.count * 2, far.count);
         cards.dispose();
         cards = allocate(capacity);
       }
 
-      for (const plant of rest) far.add(plant);
-      far.finish(writeCard, uploadCards, grow);
-      casters = rest.length = 0;
+      far.finish(writeCards, uploadCards, grow);
     },
     dispose() {
       cards.dispose();
@@ -161,48 +325,68 @@ export class PooledShrubs {
   readonly object = new Group();
   private readonly pools: ReturnType<typeof pool>[];
 
-  constructor(shadows: boolean, atlas: Uint8Array) {
-    this.pools = shrubs.map((species, i) =>
+  /** Without a sheet of clumps there can't be any plants of those kinds. */
+  constructor(shadows: boolean, atlas: Uint8Array, clumps?: Texture) {
+    this.pools = shrubs.map((s, i) =>
       pool(
-        species,
+        s,
         shadows,
-        atlas.subarray(i * PLANT_BYTES, (i + 1) * PLANT_BYTES)
+        atlas.subarray(i * PLANT_BYTES, (i + 1) * PLANT_BYTES),
+        PLANT_FRAME_SIZE
       )
     );
+
+    if (clumps) {
+      const rows = undergrowth.length;
+
+      for (const [row, s] of undergrowth.entries())
+        this.pools.push(
+          pool(s, shadows, { map: clumps, row, rows }, CLUMP_FRAME)
+        );
+    }
 
     for (const batch of this.pools) this.object.add(batch.group);
   }
 
+  /** The first `count` of a patch: see `reaching`. */
   draw(
-    plants: Shrub[],
+    patch: ShrubPatch,
     count: number,
     eye: Vector3,
     pixelAngle: number,
     cast: boolean,
     chunkDistance = 0
   ) {
+    const { mesh, casters, cards } = this.pools[patch.kind];
+    const flat = cast ? casters : cards;
+
     if (chunkDistance >= meshReach) {
-      for (let i = 0; i < count; i++) {
-        const p = plants[i];
-        this.pools[p.kind].add(p, false, cast);
-      }
+      flat.add(patch, 0, count);
 
       return;
     }
 
-    for (let i = 0; i < count; i++) {
-      const p = plants[i];
+    const { lod } = kinds[patch.kind];
+    const { sites, shapes } = patch;
+    let first = 0;
+    let modelled = false;
 
-      const distanceSquared =
-        (p.x - eye.x) ** 2 + (p.y - eye.y) ** 2 + (p.z - eye.z) ** 2;
+    for (let i = 0; i <= count; i++) {
+      const next =
+        i < count &&
+        lod.selectSquared(
+          (sites[i * 4] - eye.x) ** 2 +
+            (sites[i * 4 + 1] - eye.y) ** 2 +
+            (sites[i * 4 + 2] - eye.z) ** 2,
+          pixelAngle,
+          shapes[i * 4]
+        ) === "mesh";
 
-      const level = shrubs[p.kind].lod.selectSquared(
-        distanceSquared,
-        pixelAngle,
-        p.height
-      );
+      if (i < count && next === modelled) continue;
 
-      this.pools[p.kind].add(p, level === "mesh", cast);
+      if (i > first) (modelled ? mesh : flat).add(patch, first, i - first);
+      first = i;
+      modelled = next;
     }
   }
   end() {

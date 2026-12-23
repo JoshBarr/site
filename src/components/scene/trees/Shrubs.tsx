@@ -3,23 +3,46 @@ import { lightsFor } from "../environment";
 import { useRenderer } from "../renderer";
 import { useEffect, useMemo, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { Box3, Frustum, Matrix4, Vector3 } from "three/webgpu";
-import { PooledShrubs, type Shrub } from "./shrubBatch";
-import { shrubAtlas } from "../assets/atlas";
+import {
+  Box3,
+  Frustum,
+  Matrix4,
+  type Texture,
+  Vector3,
+  type WebGPURenderer,
+} from "three/webgpu";
+import {
+  kinds,
+  packShrubs,
+  PooledShrubs,
+  reaching,
+  type ShrubPatch,
+  type ShrubPose,
+} from "./shrubBatch";
+import { loadPlantAtlas, shrubAtlas } from "../assets/atlas";
 import { casterFrustum } from "../landmarks/nearShadow";
 import { pixelAngle } from "../landmarks/common";
 import { drawnAssets } from "../sceneInfo";
 import { PLANT_BYTES } from "../vegetation/cards";
+import { loadPlantSheet } from "../vegetation/loadSheet";
+import { undergrowthSheet } from "../vegetation/plantSheets";
 import { shrubs } from "../vegetation/shrubs";
 import type { TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import type { RailNetwork } from "../trains/network";
 import type { TileCache } from "../terrain/TileCache";
+import { wellington } from "../streetPilot";
+import { switchedOff } from "../stats";
+import { random2 } from "../random";
 import { TREES_URL } from "./manifest";
+import { treeViewer } from "./material";
+import { undergrowth } from "./understorey";
 
 export interface ShrubsQuality {
   /** Every shrub is drawn this close, m; further out, fewer. */
   fullDistance: number;
+  /** The same for the clumps on the bush floor, in the open and in shade. */
+  bushDistance: { open: number; shaded: number };
   /** None beyond, m. */
   maxDistance: number;
   /** Cast into the near shadow map, this close, m; 0 for none. */
@@ -30,6 +53,7 @@ export interface ShrubsQuality {
 
 export const SHRUBS_DESKTOP: ShrubsQuality = {
   fullDistance: 250,
+  bushDistance: { open: 340, shaded: 180 },
   maxDistance: 900,
   shadowDistance: 400,
   budget: { chunks: 6, ms: 3 },
@@ -37,6 +61,7 @@ export const SHRUBS_DESKTOP: ShrubsQuality = {
 
 export const SHRUBS_MOBILE: ShrubsQuality = {
   fullDistance: 100,
+  bushDistance: { open: 160, shaded: 100 },
   maxDistance: 350,
   shadowDistance: 0,
   budget: { chunks: 3, ms: 2 },
@@ -63,31 +88,64 @@ const RECHECK = 24;
 const ROAD_ZERO = 128;
 const ROAD_UNIT = 8;
 
+/**
+ * Shrubs standing on the drawn asphalt, as
+ * scripts/traffic/wellington/shrubs.py lists them: page in the high bits,
+ * cell in the low 20, sorted and stored as differences. The terrain's kerb
+ * field can't keep these off: it's cleared under Wellington's surveyed seal
+ * and can be off the drawn kerb elsewhere.
+ */
+export function decodeCleared(buffer: ArrayBuffer) {
+  const cells = new Uint32Array(buffer);
+
+  for (let i = 1; i < cells.length; i++) cells[i] += cells[i - 1];
+
+  return cells;
+}
+
+/** Empties a page's cells that are in `cleared`. */
+export function clearPage(
+  page: Uint8Array,
+  cleared: Uint32Array,
+  x: number,
+  z: number
+) {
+  const first = (x * 16 + z) * page.length;
+
+  for (const cell of cleared) {
+    if (cell >= first + page.length) break;
+
+    if (cell >= first) page[cell - first] = 0;
+  }
+
+  return page;
+}
+
 // A page covers 4 km. Only request those touching the view and bound
 // decoded memory as the camera crosses the region.
-class Cover {
+class Pages {
   private readonly pages = new Map<string, Uint8Array | null>();
   constructor(
+    private folder: string,
     private available: Set<string>,
-    private half: number,
-    readonly atlas: Uint8Array
+    private prepare = (page: Uint8Array, _x: number, _z: number) => page
   ) {}
 
-  page(cx: number, cz: number) {
-    const x = Math.floor((cx * CHUNK + this.half) / (PAGE * SPACING));
-    const z = Math.floor((cz * CHUNK + this.half) / (PAGE * SPACING));
+  /** Null while it's on its way, undefined if there isn't one. */
+  get(x: number, z: number) {
     const key = x + "_" + z;
 
     if (!this.available.has(key)) return undefined;
 
     if (!this.pages.has(key)) {
       this.pages.set(key, null);
-      loadChannel(TREES_URL + "/shrubs/" + key + ".png").then(
+      loadChannel(`${TREES_URL}/${this.folder}/${key}.png`).then(
         (data) => {
-          if (this.pages.has(key)) this.pages.set(key, data);
+          if (this.pages.has(key))
+            this.pages.set(key, this.prepare(data, x, z));
         },
         (e) => {
-          console.error("shrubs", e);
+          console.error(this.folder, e);
           this.pages.delete(key);
           this.available.delete(key);
         }
@@ -98,6 +156,39 @@ class Cover {
     }
 
     return this.pages.get(key);
+  }
+}
+
+/** The surveyed shrubs over a page, and the bush floor between its trees. */
+interface Planted {
+  shrubs?: Uint8Array;
+  bush?: Uint8Array;
+}
+
+class Cover {
+  constructor(
+    private shrubs: Pages,
+    private bush: Pages | null,
+    private half: number,
+    readonly atlas: Uint8Array,
+    /** A texture of its own, to let go of with `dispose`. */
+    readonly clumps?: Texture
+  ) {}
+
+  dispose() {
+    this.clumps?.dispose();
+  }
+
+  /** What's planted about a chunk, or undefined until it has all loaded. */
+  page(cx: number, cz: number): Planted | undefined {
+    const x = Math.floor((cx * CHUNK + this.half) / (PAGE * SPACING));
+    const z = Math.floor((cz * CHUNK + this.half) / (PAGE * SPACING));
+    const shrubs = this.shrubs.get(x, z);
+    const bush = this.bush?.get(x, z);
+
+    return shrubs === null || bush === null || !(shrubs || bush)
+      ? undefined
+      : { shrubs, bush };
   }
 }
 
@@ -127,34 +218,57 @@ async function loadChannel(url: string) {
   return values;
 }
 
-async function loadCover(terrain: TileIndex) {
-  const [response, baked] = await Promise.all([
-    fetch(TREES_URL + "/shrubs/index.json"),
-    fetch(TREES_URL + shrubAtlas),
-  ]);
+async function loadCleared() {
+  if (!wellington) return new Uint32Array();
+  const response = await fetch("/roads/wellington/shrubs.bin");
 
-  const atlas = new Uint8Array(await baked.arrayBuffer());
+  if (!response.ok || !response.body)
+    throw new Error("shrub clearance: " + response.status);
 
-  if (!baked.ok || atlas.length !== shrubs.length * PLANT_BYTES)
-    throw new Error("Invalid shrub atlas");
-
-  if (!response.ok) throw new Error("shrub pages: " + response.status);
-
-  return new Cover(
-    new Set(await response.json()),
-    terrain.manifest.rootSize / 2,
-    atlas
+  return decodeCleared(
+    await new Response(
+      response.body.pipeThrough(new DecompressionStream("gzip"))
+    ).arrayBuffer()
   );
 }
 
-/** 0..1 from integer coordinates and a salt. */
-function hash2(x: number, y: number, salt: number) {
-  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263);
-  h ^= Math.imul(salt, 144665);
-  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
-  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+async function loadIndex(folder: string) {
+  const response = await fetch(`${TREES_URL}/${folder}/index.json`);
 
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  if (!response.ok) throw new Error(`${folder} pages: ${response.status}`);
+
+  return new Set<string>(await response.json());
+}
+
+/** Where there's bush, and its plants. */
+async function loadBush(renderer: WebGPURenderer) {
+  if (switchedOff("understorey")) return null;
+
+  const [index, atlas] = await Promise.all([
+    loadIndex("understorey"),
+    loadPlantSheet(renderer, undergrowthSheet),
+  ]);
+
+  return { pages: new Pages("understorey", index), atlas };
+}
+
+async function loadCover(renderer: WebGPURenderer, terrain: TileIndex) {
+  const [surveyed, atlas, bush, cleared] = await Promise.all([
+    loadIndex("shrubs"),
+    loadPlantAtlas(TREES_URL + shrubAtlas, shrubs.length * PLANT_BYTES),
+    loadBush(renderer),
+    loadCleared(),
+  ]);
+
+  return new Cover(
+    new Pages("shrubs", surveyed, (page, x, z) =>
+      clearPage(page, cleared, x, z)
+    ),
+    bush?.pages ?? null,
+    terrain.manifest.rootSize / 2,
+    atlas,
+    bush?.atlas
+  );
 }
 
 // The 64 km terrain is only 1,024 chunks across. A numeric key avoids
@@ -167,13 +281,30 @@ interface Chunk {
   cz: number;
   /** Terrain level its ground came from. */
   level: number;
-  count: number;
   minY: number;
   maxY: number;
-  plants: Shrub[];
+  /** One for each kind of plant in it. */
+  patches: ShrubPatch[];
 }
 
 const surface = { building: 0, kerb: 0 };
+
+/** Metres either side the slope under a clump is measured over. */
+const FOOTING = 2;
+
+/** Past this a clump would be drawn out down a cliff. */
+const STEEPEST = 1.1;
+
+/** Rise of the drawn ground east or south of a point, by the metre. */
+function slope(cache: TileCache, x: number, z: number, dx: number, dz: number) {
+  const up = cache.heightAt(x + dx, z + dz);
+  const down = cache.heightAt(x - dx, z - dz);
+
+  if (up === undefined || down === undefined) return 0;
+  const rise = ((up - down) * VERTICAL_SCALE) / (2 * FOOTING);
+
+  return Math.max(-STEEPEST, Math.min(STEEPEST, rise));
+}
 
 /** Ground kept clear of shrubs (a pool, say): world x, z and radius, m. */
 type Clearing = readonly [number, number, number];
@@ -230,17 +361,37 @@ function inClearing(
   return false;
 }
 
-// Retain the measured location and height. Randomise bearing, spread,
-// tone and draw order independently of the camera and terrain LOD.
-function scatter(page: Uint8Array, cache: TileCache, cx: number, cz: number) {
+/** A surveyed shrub, at its measured place and height. */
+function surveyed(sample: number, gx: number, gz: number) {
+  const height = 0.85 + (sample & 15) * 0.15;
+
+  return {
+    kind: (sample >> 4) & 3,
+    x: ((sample >> 6) & 1) / 2,
+    z: (sample >> 7) / 2,
+    height,
+    radius: height * (0.53 + random2(gx, gz, 4) * 0.36),
+    shaded: false,
+  };
+}
+
+// Randomise bearing, tone and draw order independently of the camera and
+// terrain LOD. On the bush floor a clump stands in for any single shrub.
+function scatter(
+  page: Planted,
+  cache: TileCache,
+  cx: number,
+  cz: number,
+  quality: ShrubsQuality
+) {
   const scale = VERTICAL_SCALE;
 
   const centreX = (cx + 0.5) * CHUNK,
     centreZ = (cz + 0.5) * CHUNK;
 
   const track = hasTrack(centreX, centreZ) ? railway : null;
-  // A chunk's half-diagonal plus the widest possible crown (3.1 × 0.89 m).
-  const reach = CHUNK * Math.SQRT1_2 + 3;
+  // A chunk's half-diagonal plus the widest possible crown.
+  const reach = CHUNK * Math.SQRT1_2 + 4;
   const nearby: Clearing[] = [];
 
   for (const area of clearings) {
@@ -250,7 +401,8 @@ function scatter(page: Uint8Array, cache: TileCache, cx: number, cz: number) {
       nearby.push(area);
   }
 
-  const found: (Shrub & { rank: number })[] = [];
+  const { open, shaded: under } = quality.bushDistance;
+  const found = new Map<number, ShrubPose[]>();
   let minY = Infinity;
   let maxY = -Infinity;
 
@@ -258,18 +410,23 @@ function scatter(page: Uint8Array, cache: TileCache, cx: number, cz: number) {
     for (let i = 0; i < CELLS; i++) {
       const gx = cx * CELLS + i;
       const gz = cz * CELLS + j;
-      const sample = page[(gz & (PAGE - 1)) * PAGE + (gx & (PAGE - 1))];
+      const cell = (gz & (PAGE - 1)) * PAGE + (gx & (PAGE - 1));
+      const bush = page.bush?.[cell];
+      const sample = page.shrubs?.[cell];
 
-      if (!sample) continue;
-      const kind = (sample >> 4) & 3;
-      const x = gx * SPACING + ((sample >> 6) & 1) * 2;
-      const z = gz * SPACING + (sample >> 7) * 2;
-      const height = 0.85 + (sample & 15) * 0.15;
+      const plant = bush
+        ? undergrowth(bush, gx, gz)
+        : sample
+          ? surveyed(sample, gx, gz)
+          : null;
+
+      if (!plant) continue;
+      const { kind, height, radius, shaded } = plant;
+      const x = (gx + plant.x) * SPACING;
+      const z = (gz + plant.z) * SPACING;
       const ground = cache.heightAt(x, z);
 
       if (ground === undefined || ground < 0.5) continue;
-
-      const radius = height * (0.53 + hash2(gx, gz, 4) * 0.36);
 
       if (nearby.length && inClearing(x, z, radius, nearby)) continue;
 
@@ -283,7 +440,10 @@ function scatter(page: Uint8Array, cache: TileCache, cx: number, cz: number) {
       if (cache.surfaceAt(x, z, surface)) {
         const kerb = (surface.kerb * 255 - ROAD_ZERO) / ROAD_UNIT;
 
-        if (kerb < KERB_CLEARANCE + radius * 0.6) continue;
+        // A clump has leaf out to its radius, where a shrub has a few twigs.
+        const wide = radius * (bush ? 0.7 : 0.6);
+
+        if (kerb < KERB_CLEARANCE + wide) continue;
 
         if (surface.building > MAX_BUILDING) continue;
       }
@@ -291,24 +451,34 @@ function scatter(page: Uint8Array, cache: TileCache, cx: number, cz: number) {
       const y = ground * scale;
       minY = Math.min(minY, y);
       maxY = Math.max(maxY, y + height);
-      const species = shrubs[kind];
-      found.push({
+      const species = kinds[kind];
+      let alike = found.get(kind);
+
+      if (!alike) found.set(kind, (alike = []));
+      alike.push({
         x,
         y,
         z,
-        kind,
         height: height / (species.height - species.root),
         width: radius / species.radius,
-        turn: hash2(gx, gz, 1) * Math.PI * 2,
-        tone: 0.62 + hash2(gx, gz, 2) * 0.55,
-        rank: hash2(gx, gz, 6),
+        turn: random2(gx, gz, 1) * Math.PI * 2,
+        lean: species.leans
+          ? [slope(cache, x, z, FOOTING, 0), slope(cache, x, z, 0, FOOTING)]
+          : undefined,
+        tone: (0.62 + random2(gx, gz, 2) * 0.55) * (shaded ? 0.8 : 1),
+        // Thinned with the square of the distance past the full one.
+        reach:
+          (bush ? (shaded ? under : open) : quality.fullDistance) /
+          Math.sqrt(random2(gx, gz, 6)),
       });
     }
   }
 
-  found.sort((a, b) => a.rank - b.rank);
+  const patches = Array.from(found, ([kind, plants]) =>
+    packShrubs(kind, plants)
+  );
 
-  return { plants: found, minY, maxY };
+  return { patches, minY, maxY };
 }
 
 const box = new Box3();
@@ -318,10 +488,10 @@ const projScreen = new Matrix4();
 const cameraPosition = new Vector3();
 
 function setBox(cx: number, cz: number, minY: number, maxY: number) {
-  // Allow for the crown, wind and the buried part of the stem.
+  // Allow for the crown, wind, a clump down a slope and the buried part.
   const margin = 7;
-  box.min.set(cx * CHUNK - margin, minY - 2, cz * CHUNK - margin);
-  box.max.set((cx + 1) * CHUNK + margin, maxY + 4, (cz + 1) * CHUNK + margin);
+  box.min.set(cx * CHUNK - margin, minY - 5, cz * CHUNK - margin);
+  box.max.set((cx + 1) * CHUNK + margin, maxY + 5, (cz + 1) * CHUNK + margin);
 
   return box;
 }
@@ -336,19 +506,26 @@ export function Shrubs({
   cache: TileCache;
   quality: ShrubsQuality;
 }) {
+  const renderer = useRenderer();
   const [cover, setCover] = useState<Cover | null>(null);
 
   useEffect(() => {
     let live = true;
-    loadCover(terrain).then(
-      (cover) => live && setCover(cover),
+    let loaded: Cover | undefined;
+
+    loadCover(renderer, terrain).then(
+      (cover) => {
+        if (live) setCover((loaded = cover));
+        else cover.dispose();
+      },
       (e) => console.error(`shrubs: ${e}`)
     );
 
     return () => {
       live = false;
+      loaded?.dispose();
     };
-  }, [terrain]);
+  }, [renderer, terrain]);
 
   return cover && <ShrubChunks cover={cover} cache={cache} quality={quality} />;
 }
@@ -369,7 +546,11 @@ function ShrubChunks({
   const { chunks, draws } = useMemo(
     () => ({
       chunks: new Map<number, Chunk>(),
-      draws: new PooledShrubs(quality.shadowDistance > 0, cover.atlas),
+      draws: new PooledShrubs(
+        quality.shadowDistance > 0,
+        cover.atlas,
+        cover.clumps
+      ),
     }),
     [quality, cover, cache]
   );
@@ -400,6 +581,7 @@ function ShrubChunks({
     }
 
     cameraPosition.setFromMatrixPosition(camera.matrixWorld);
+    treeViewer.value.copy(cameraPosition);
     projScreen.multiplyMatrices(
       camera.projectionMatrix,
       camera.matrixWorldInverse
@@ -444,32 +626,34 @@ function ShrubChunks({
           chunk?.maxY ?? ground + 50
         ).distanceToPoint(cameraPosition);
 
-        const share =
-          distance >= reach
-            ? 0
-            : Math.min(1, (quality.fullDistance / Math.max(distance, 1)) ** 2);
-
-        if (!share || !frustum.intersectsBox(box)) continue;
+        if (distance >= reach || !frustum.intersectsBox(box)) continue;
 
         if (!chunk) {
           if (cover.page(cx, cz)) wanted.push({ cx, cz, distance });
           continue;
         }
 
-        if (!chunk.count) continue;
-        const count = Math.ceil(chunk.count * share);
-        visible += count;
+        if (!chunk.patches.length) continue;
 
-        draws.draw(
-          chunk.plants,
-          count,
-          cameraPosition,
-          pixelAngle.value,
+        const cast =
           shadows &&
-            distance < quality.shadowDistance &&
-            shadowFrustum.intersectsBox(box),
-          distance
-        );
+          distance < quality.shadowDistance &&
+          shadowFrustum.intersectsBox(box);
+
+        for (const patch of chunk.patches) {
+          const count = reaching(patch, distance);
+
+          if (!count) continue;
+          visible += count;
+          draws.draw(
+            patch,
+            count,
+            cameraPosition,
+            pixelAngle.value,
+            cast,
+            distance
+          );
+        }
       }
     }
 
@@ -534,8 +718,7 @@ function ShrubChunks({
     const page = cover.page(cx, cz);
 
     if (!page) return;
-    const { plants, minY, maxY } = scatter(page, cache, cx, cz);
-    const count = plants.length;
+    const { patches, minY, maxY } = scatter(page, cache, cx, cz, quality);
     // An empty chunk is boxed at its middle's ground, to be let go in time.
     const middle = (cache.heightAt(x, z) ?? 0) * VERTICAL_SCALE;
 
@@ -544,10 +727,9 @@ function ShrubChunks({
       cx,
       cz,
       level,
-      count,
-      plants,
-      minY: count ? minY : middle,
-      maxY: count ? maxY : middle,
+      patches,
+      minY: patches.length ? minY : middle,
+      maxY: patches.length ? maxY : middle,
     };
 
     chunks.set(key, chunk);

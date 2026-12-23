@@ -38,7 +38,7 @@ export function resources(renderer, render) {
     for (const buffer of buffers) geometryBytes += buffer.array.byteLength;
 
     for (const map of textures) {
-      let bytes = info.memoryMap.get(map);
+      let bytes = info.memoryMap.get(map)?.size;
 
       // Three records one byte for compressed textures and can miss the
       // dimensions of a cube uploaded as six DataTextures (the vehicle sky).

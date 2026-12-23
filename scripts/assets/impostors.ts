@@ -1,11 +1,17 @@
-import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { BufferGeometry } from "three/webgpu";
 import type { LOD } from "../../src/components/scene/assets/lod";
-import { FRAMES } from "../../src/components/scene/trees/impostor";
+import {
+  DEPTH_SHRINK,
+  FRAMES,
+  mipLevels,
+} from "../../src/components/scene/trees/impostor";
 import {
   bakePlant,
+  depthBytes,
   plantBytes,
+  plantLevels,
   PLANT_FRAME_SIZE,
 } from "../../src/components/scene/vegetation/cards";
 import { plantFrames } from "../../src/components/scene/vegetation/plantSheets";
@@ -19,11 +25,14 @@ import {
   type ShipFrame,
 } from "../../src/components/scene/vessels/shipBake";
 import { bakeView, loadPaint, shipSource } from "../vessels/raster";
+import { encodeKtx2, sha256 } from "./ktx2";
 
 type Sheet = {
   kind: "octahedral";
   id: string;
   species: readonly Species[];
+  frame?: number;
+  compressed?: boolean;
   path: string;
 };
 
@@ -45,6 +54,8 @@ export interface AtlasReport {
   views: number;
   bytes: number;
   sha256: string;
+  /** The file's to be made from these bytes by `compress`. */
+  compressed?: boolean;
   layers: (ReturnType<typeof describeMesh> & { coverage: number })[];
 }
 
@@ -95,13 +106,22 @@ function coverage(bytes: Uint8Array, first: number) {
   return sum / (255 * Math.ceil((bytes.length - first) / 4));
 }
 
-function sheet(recipe: Sheet, frame = PLANT_FRAME_SIZE) {
+function sheet(recipe: Sheet, frame = recipe.frame ?? PLANT_FRAME_SIZE) {
   if (!plantFrames.includes(frame))
     throw Error("Unsupported plant frame " + frame);
 
   if (!recipe.species.length) throw new Error("Empty atlas " + recipe.id);
   const bytes = plantBytes(frame);
-  const data = Buffer.alloc(bytes * recipe.species.length);
+  const pictures = bytes * recipe.species.length;
+
+  const data = Buffer.alloc(
+    pictures + (recipe.compressed ? depthBytes(frame) : 0)
+  );
+
+  const strip = recipe.compressed && data.subarray(pictures);
+
+  if (strip && recipe.species.length > DEPTH_SHRINK)
+    throw new Error("No room for every depth in " + recipe.id);
 
   const layers = recipe.species.map((species, index) => {
     const mesh = species.geometry();
@@ -122,7 +142,13 @@ function sheet(recipe: Sheet, frame = PLANT_FRAME_SIZE) {
           throw new Error(species.name + " extends outside its card bounds");
       }
 
-      const pixels = bakePlant(mesh, species, frame);
+      const pixels = bakePlant(
+        mesh,
+        species,
+        frame,
+        strip ? { strip, row: index } : undefined
+      );
+
       const offset = index * bytes;
       data.set(pixels, offset);
 
@@ -144,6 +170,7 @@ function sheet(recipe: Sheet, frame = PLANT_FRAME_SIZE) {
     frameSize: frame,
     views: FRAMES ** 2,
     layers,
+    compressed: recipe.compressed,
     data,
   };
 }
@@ -235,6 +262,20 @@ export function indexRecipes(recipes: readonly AtlasRecipe[]) {
   return byId;
 }
 
+/** The file to publish: the bytes as baked, or a sheet of them as KTX2. */
+export function compress(data: Buffer, { id, ...report }: AtlasReport) {
+  if (!report.compressed) return data;
+  const width = report.frameSize * FRAMES;
+  const levels = mipLevels(data, width, plantLevels(report.frameSize));
+
+  return encodeKtx2(
+    levels,
+    width,
+    data.length / 4 / width,
+    join(".cache", "trees", id)
+  );
+}
+
 /** Stream one file at a time. Always finish a shared sheet as a unit. */
 export async function* bakeImpostors(
   recipes: readonly AtlasRecipe[],
@@ -253,12 +294,12 @@ export async function* bakeImpostors(
         if (!layer.coverage)
           throw new Error("Empty impostor for " + layer.name);
 
-      const report = {
+      const report: AtlasReport = {
         id: recipe.id,
         kind: recipe.kind,
         ...layout,
         bytes: data.byteLength,
-        sha256: createHash("sha256").update(data).digest("hex"),
+        sha256: sha256(data),
       };
 
       yield { data, report };

@@ -9,6 +9,8 @@ export interface PlantPose {
   height: number;
   turn: number;
   tone: number;
+  /** The slope it lies along, for a species that leans: rise east and south. */
+  lean?: readonly [east: number, south: number];
 }
 
 const matrix = new Matrix4();
@@ -23,6 +25,16 @@ export function writeMeshPose(
   matrix.makeRotationY(p.turn);
   matrix.scale(scale.set(p.width, p.height, p.width));
   matrix.setPosition(p.x, p.y, p.z);
+
+  // Shear it, so stems stay upright.
+  if (p.lean) {
+    const { elements } = matrix;
+
+    for (const column of [0, 8])
+      elements[column + 1] =
+        elements[column] * p.lean[0] + elements[column + 2] * p.lean[1];
+  }
+
   matrix.toArray(matrices, i * 16);
   colours[i * 3] = colours[i * 3 + 1] = colours[i * 3 + 2] = p.tone;
 }
@@ -31,7 +43,8 @@ export function writeCardPose(
   p: PlantPose,
   i: number,
   sites: TypedArray,
-  shapes: TypedArray
+  shapes: TypedArray,
+  leans?: TypedArray
 ) {
   const offset = i * 4;
   sites[offset] = p.x;
@@ -43,4 +56,9 @@ export function writeCardPose(
   shapes[offset + 1] = Math.cos(p.turn);
   shapes[offset + 2] = -Math.sin(p.turn);
   shapes[offset + 3] = p.tone;
+
+  if (leans) {
+    leans[i * 2] = p.lean?.[0] ?? 0;
+    leans[i * 2 + 1] = p.lean?.[1] ?? 0;
+  }
 }

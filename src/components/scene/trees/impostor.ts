@@ -46,7 +46,18 @@ export interface AtlasLayout {
   levels: number;
   albedoScale: number;
   cut: number[];
+  /** How far before the card each part of a view is, in a strip below the
+   * last row: the views again, a DEPTH_SHRINK of the size, a layer's after
+   * another's (depthFrame). */
+  depths?: boolean;
 }
+
+/** Depth's smooth enough at this much under a view's size. */
+export const DEPTH_SHRINK = 4;
+
+/** The furthest any part of a model is from its middle, which is half way up
+ * it: the depth that's white, and black behind. */
+export const depthReach = (girth: number) => Math.hypot(girth, 0.5);
 
 export const TREE_ATLAS: AtlasLayout = {
   frameSize: FRAME,
@@ -125,25 +136,29 @@ export function bakeAtlas() {
     }
   }
 
+  return mipLevels(base, ATLAS_WIDTH, LEVELS);
+}
+
+/** An atlas and the smaller copies of it, each half the last. */
+export function mipLevels(base: Uint8Array, width: number, count: number) {
+  const height = base.length / 4 / width;
   const levels = [base];
 
-  for (let level = 1; level < LEVELS; level++) {
+  for (let level = 1; level < count; level++) {
     levels.push(
-      halve(
-        levels[level - 1],
-        ATLAS_WIDTH >> (level - 1),
-        ATLAS_HEIGHT >> (level - 1)
-      )
+      halve(levels[level - 1], width >> (level - 1), height >> (level - 1))
     );
   }
 
   return levels;
 }
 
-/** Reuse the same projection and multisampling for smaller plant atlases. */
+/** Reuse the same projection and multisampling for smaller plant atlases.
+ * `drawn` is handed each frame's depths, a square of samples to a side. */
 export function frameBaker(
   base: Uint8Array,
-  { frameSize: frame, columns, albedoScale }: AtlasLayout
+  { frameSize: frame, columns, albedoScale, depths = false, cut }: AtlasLayout,
+  drawn?: (depth: Float32Array, side: number, i: number, j: number) => void
 ) {
   const side = frame * SAMPLES;
   const depth = new Float32Array(side * side);
@@ -174,7 +189,18 @@ export function frameBaker(
         }
 
         depth.fill(-Infinity);
-        draw(model, placed, depth, seen, side);
+        // Clumps show whole sprays at the mesh cut. Filter the leaf picture
+        // for that footprint (two samples per texel and a little minification)
+        // and cut it as the close mesh does.
+        draw(
+          model,
+          placed,
+          depth,
+          seen,
+          side,
+          depths ? cut[0] : LEAF_CUT,
+          depths ? 1.5 : 0
+        );
         resolve(
           depth,
           seen,
@@ -183,8 +209,10 @@ export function frameBaker(
           (left + i) * frame,
           (top + j) * frame,
           columns * FRAMES * frame,
-          albedoScale
+          albedoScale,
+          depths
         );
+        drawn?.(depth, side, i, j);
       }
     }
   };
@@ -200,7 +228,9 @@ function draw(
   placed: Float32Array,
   depth: Float32Array,
   seen: Float32Array,
-  side: number
+  side: number,
+  leafCut: number,
+  mipBias: number
 ) {
   for (let f = 0; f < index.length; f += 3) {
     const a = index[f];
@@ -225,7 +255,8 @@ function draw(
       FOLIAGE_SIZE *
       FOLIAGE_SIZE;
 
-    const level = 0.5 * Math.log2(Math.max(texels / Math.abs(area), 1));
+    const level =
+      0.5 * Math.log2(Math.max(texels / Math.abs(area), 1)) + mipBias;
 
     const fromX = Math.max(Math.floor(Math.min(ax, bx, cx)), 0);
     const toX = Math.min(Math.ceil(Math.max(ax, bx, cx)), side - 1);
@@ -262,7 +293,7 @@ function draw(
                 level
               );
 
-        if (cover < LEAF_CUT) continue;
+        if (cover < leafCut) continue;
 
         depth[at] = near;
         seen[at * 3] =
@@ -287,7 +318,8 @@ function resolve(
   left: number,
   top: number,
   width: number,
-  albedoScale: number
+  albedoScale: number,
+  crisp: boolean
 ) {
   const frame = side / SAMPLES;
   const each = 1 / (SAMPLES * SAMPLES);
@@ -295,6 +327,7 @@ function resolve(
   for (let y = 0; y < frame; y++) {
     for (let x = 0; x < frame; x++) {
       let cover = 0;
+      let leaf: number | undefined;
       let albedo = 0;
       let nx = 0;
       let nz = 0;
@@ -305,10 +338,16 @@ function resolve(
 
           if (depth[at] === -Infinity) continue;
           cover += each;
-          albedo += seen[at * 3] * each;
+
+          // Keep all four samples for coverage. In a dense clump even a
+          // single texel can see four different leaves. Take the first
+          // covered sample's colour and normal together, so each spray
+          // keeps its own light through compression and view blending.
+          const sample = crisp ? (leaf ??= at) : at;
+          albedo += seen[sample * 3] * each;
           // A normal's turned up or level: its y is left to be worked out.
-          nx += (seen[at * 3 + 1] * 0.5 + 0.5) * each;
-          nz += (seen[at * 3 + 2] * 0.5 + 0.5) * each;
+          nx += (seen[sample * 3 + 1] * 0.5 + 0.5) * each;
+          nz += (seen[sample * 3 + 2] * 0.5 + 0.5) * each;
         }
       }
 
@@ -319,6 +358,81 @@ function resolve(
       atlas[to + 3] = cover * 255 + 0.5;
     }
   }
+}
+
+/**
+ * A frame's depths, `size` texels across: the mean of what's drawn in each,
+ * and where nothing is, what's round about. A leaf's edge is looked for from
+ * outside it, so the gaps have to lead there.
+ */
+export function depthFrame(depth: Float32Array, side: number, size: number) {
+  const each = side / size;
+  let sums = new Float32Array(size * size);
+  let counts = new Float32Array(size * size);
+
+  for (let i = 0; i < depth.length; i++) {
+    if (depth[i] === -Infinity) continue;
+
+    const to =
+      Math.floor(Math.floor(i / side) / each) * size +
+      Math.floor((i % side) / each);
+
+    sums[to] += depth[i];
+    counts[to]++;
+  }
+
+  // Down to one texel, then back up, each level filling in the one above.
+  const levels = [{ sums, counts, width: size }];
+
+  for (let width = size / 2; width >= 1; width /= 2) {
+    const last = levels[levels.length - 1];
+    sums = new Float32Array(width * width);
+    counts = new Float32Array(width * width);
+
+    for (let i = 0; i < last.sums.length; i++) {
+      const to =
+        (Math.floor(i / last.width) >> 1) * width + ((i % last.width) >> 1);
+
+      sums[to] += last.sums[i];
+      counts[to] += last.counts[i];
+    }
+
+    levels.push({ sums, counts, width });
+  }
+
+  let wide = new Float32Array(1);
+  let half = 1;
+
+  for (const { sums, counts, width } of levels.toReversed()) {
+    const from = wide;
+    const last = half;
+
+    const read = (x: number, y: number) =>
+      from[
+        Math.min(Math.max(y, 0), last - 1) * last +
+          Math.min(Math.max(x, 0), last - 1)
+      ];
+
+    wide = Float32Array.from(sums, (sum, i) => {
+      const x = (i % width) / 2 - 0.25;
+      const y = Math.floor(i / width) / 2 - 0.25;
+      const [left, top] = [Math.floor(x), Math.floor(y)];
+      const [a, b] = [x - left, y - top];
+
+      const about =
+        (read(left, top) * (1 - a) + read(left + 1, top) * a) * (1 - b) +
+        (read(left, top + 1) * (1 - a) + read(left + 1, top + 1) * a) * b;
+
+      if (!counts[i]) return about;
+      // A few samples of a leaf aren't the whole texel's.
+      const own = Math.min(counts[i] / (each * each * 0.5), 1);
+
+      return (sum / counts[i]) * own + about * (1 - own);
+    });
+    half = width;
+  }
+
+  return wide;
 }
 
 /** The next mip level: each texel the mean of four. */

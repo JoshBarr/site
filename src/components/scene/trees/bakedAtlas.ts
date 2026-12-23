@@ -11,28 +11,42 @@ import { TREES_URL } from "./manifest";
  */
 const TRANSCODER = "/basis/";
 
+interface BakedAtlas {
+  url: string;
+  width: number;
+  height: number;
+  levels: number;
+}
+
+/** The trees' own, as scripts/trees/bake_atlas.ts baked it. */
+const TREES: BakedAtlas = {
+  ...bake,
+  url: `${TREES_URL}/impostors.ktx2?v=${bake.file.slice(0, 12)}`,
+};
+
 /**
- * The impostors' atlas as scripts/trees/bake_atlas.ts baked it: UASTC,
- * transcoded here to BC7 or ASTC (ETC2 or plain RGBA without either), using
- * a quarter of the uncompressed bytes on BC7 and ASTC devices.
+ * An impostor atlas baked ahead (scripts/assets/ktx2.ts): UASTC, transcoded
+ * here to BC7 or ASTC (ETC2 or plain RGBA without either), using a quarter of
+ * the uncompressed bytes on BC7 and ASTC devices.
  */
-export async function loadBakedAtlas(renderer: WebGPURenderer) {
+export async function loadBakedAtlas(
+  renderer: WebGPURenderer,
+  { url, width, height, levels } = TREES
+) {
   const loader = new KTX2Loader()
     .setTranscoderPath(TRANSCODER)
     .detectSupport(renderer);
 
   try {
-    const map: CompressedTexture = await loader.loadAsync(
-      `${TREES_URL}/impostors.ktx2?v=${bake.file.slice(0, 12)}`
-    );
+    const map: CompressedTexture = await loader.loadAsync(url);
 
     if (
-      map.image.width !== bake.width ||
-      map.image.height !== bake.height ||
-      map.mipmaps?.length !== bake.levels
+      map.image.width !== width ||
+      map.image.height !== height ||
+      map.mipmaps?.length !== levels
     ) {
       map.dispose();
-      throw new Error("the baked atlas isn't the size it was baked at");
+      throw new Error(`${url} isn't the size it was baked at`);
     }
 
     return atlasFromBake(map);

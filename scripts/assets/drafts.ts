@@ -1,7 +1,13 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { plants, ships } from "./catalogue";
-import { bakeImpostors, indexRecipes, type AtlasReport } from "./impostors";
+import {
+  bakeImpostors,
+  compress,
+  indexRecipes,
+  type AtlasReport,
+} from "./impostors";
+import { sha256 } from "./ktx2";
 
 const recipes = indexRecipes([...plants, ...ships]);
 
@@ -32,7 +38,15 @@ export function drafts(out: string) {
       const key = job.id + "-" + frame;
 
       if (!files.has(key)) {
-        for await (const { report, data } of bakeImpostors([job], frame)) {
+        for await (const baked of bakeImpostors([job], frame)) {
+          const data = await compress(baked.data, baked.report);
+
+          const report = {
+            ...baked.report,
+            bytes: data.byteLength,
+            sha256: sha256(data),
+          };
+
           const file = "atlases/" + frame + "/" + report.path;
           const path = join(out, file);
           await mkdir(dirname(path), { recursive: true });

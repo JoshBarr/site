@@ -10,10 +10,12 @@ import type { AtlasRecipe } from "./impostors";
 // One entry per independently published set. Keep the surveyed species in
 // their original order. A new ship design gets all resolutions automatically.
 export const plants: AtlasRecipe[] = plantSheets.map(
-  ({ id, path, species }) => ({
+  ({ id, path, species, frame, compressed }) => ({
     id,
     kind: "octahedral",
     species,
+    frame,
+    compressed: !!compressed,
     path: "trees" + path,
   })
 );

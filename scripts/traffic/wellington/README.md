@@ -11,9 +11,9 @@ npm run build:assets -- wellington
 npm run check:roads
 ```
 
-The first command caches the council extracts in `.cache/traffic/wellington` and reuses the pilot's bridge survey in `.cache/traffic/street-pilot`. To refresh the survey, move both caches aside before running it again. Rebuild after changes to the regional inputs, including tree order or height exaggeration.
+The first command caches the council extracts in `.cache/traffic/wellington` and reuses the pilot's bridge survey in `.cache/traffic/street-pilot`. To refresh the survey, move both caches aside before running it again. Rebuild after changes to the regional inputs, including the tree order, shrub pages or height exaggeration. If only the shrub pages changed, run `.venv-terrain/bin/python scripts/traffic/wellington/shrubs.py`. The bush floor keeps 4 m clear of these streets, so run `.venv-terrain/bin/python -I scripts/trees/build_understorey.py` after any rebuild that moves one.
 
-Keep the generated files in `public/roads/wellington` together. They include the street tiles, edge pages, terrain edits, indexes, lamps, parking, tree exclusions and building obstruction records. The original regional files are still required. Dev startup and the terrain build apply the sparse edits to the base terrain and write the result to the ignored `public/terrain-baked/wellington` directory. These steps run locally without downloading GIS data.
+Keep the generated files in `public/roads/wellington` together. They include the street tiles, edge pages, terrain edits, indexes, lamps, parking, tree and shrub exclusions and building obstruction records. The original regional files are still required. Dev startup and the terrain build apply the sparse edits to the base terrain and write the result to the ignored `public/terrain-baked/wellington` directory. These steps run locally without downloading GIS data.
 
 ## Bus shelters
 
@@ -28,7 +28,7 @@ The manifest stores the council object ID, local east, drawn height, local south
 - Merge the council seal polygons before clipping them into 1,024 m tiles. Constrained triangulation preserves junction outlines, turning heads and holes for islands. Quantise positions on one city grid and reconcile shared vertices before grading.
 - Fit local planes to kerb heights close to the expected road level. Blend into a common plane near coincident centreline ends. Bound slopes along connected triangles, match bridge approaches and preserve separate highway, deck, ramp and tunnel geometry. Bolton Street reuses the pilot's bridge clearance fit.
 - Cut the fine terrain and clear its painted road mask by the new pavement. Check the filtered result at vertices, edge midpoints and triangle centres. The bake repairs low clearances and stops on unresolved probes.
-- Fit kerbs, verges, footpaths and driveways to the same edges. Realign lamps and exclude conflicting trees and parked cars. The runtime expands 256 m edge pages as needed. Near pages show raised kerbs within 120 m when screen detail allows. Simpler strips extend to 450 m. Distances are measured to page bounds.
+- Fit kerbs, verges, footpaths and driveways to the same edges. Realign lamps and exclude conflicting trees, shrubs and parked cars. The cut terrain has no painted road mask under the seal, so shrubs rely on `shrubs.bin` here. It lists only those with stems on the asphalt. Kerbs, berms and footpaths keep theirs. The list also covers the regional streets, where the mask can miss the drawn kerb or a newer street. The runtime expands 256 m edge pages as needed. Near pages show raised kerbs within 120 m when screen detail allows. Simpler strips extend to 450 m. Distances are measured to page bounds.
 - Keep the regional traffic tracks. Sample the visible asphalt for wheel heights. An extra mapped road can appear without simulated traffic. Streets outside the WCC survey still use the regional meshes.
 
 Widths, kerb drops, markings, paving and island treatments are estimates. The survey does not establish a vertical datum for the kerb samples. Inspect steep retaining edges, older building footprints, traffic through islands and transitions to regional roads visually.

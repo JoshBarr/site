@@ -24,7 +24,7 @@ import { foliageMap } from "../trees/octMaterial";
 import { SHADE_SCALE } from "../trees/foliage";
 import { send } from "../upload";
 import { random } from "../random";
-import { cardMaterial, faceUp, plantCards } from "./cards";
+import { cardMaterial, faceUp, plantCards, type PlantViews } from "./cards";
 import type { PlantSite, Species } from "./planting";
 import { writeCardPose, writeMeshPose } from "./pose";
 import { bend, MAX_WIND } from "./wind";
@@ -163,9 +163,13 @@ export function createPlantMesh(species: Species) {
   return { geometry, material };
 }
 
-export function createModel(species: Species, baked: Uint8Array) {
+export function createModel(
+  species: Species,
+  views: PlantViews,
+  frame?: number
+) {
   const { geometry, material } = createPlantMesh(species);
-  const cards = cardMaterial(species, baked);
+  const cards = cardMaterial(species, views, undefined, frame);
 
   return {
     geometry,
@@ -193,7 +197,7 @@ function createPlanting(plan: Planting, model: ReturnType<typeof createModel>) {
   const mesh = new InstancedMesh(model.geometry, model.material, sites.length);
   mesh.name = species.name + " mesh";
   mesh.setColorAt(0, new Color());
-  const cards = plantCards(model.cards.material, sites.length);
+  const cards = plantCards(model.cards.material, sites.length, species.leans);
   cards.mesh.name = species.name + " impostors";
   const group = new Group();
   group.name = species.name;

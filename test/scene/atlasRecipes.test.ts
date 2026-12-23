@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { plants, ships } from "../../scripts/assets/catalogue";
 import {
@@ -7,9 +6,11 @@ import {
   indexRecipes,
   type AtlasRecipe,
 } from "../../scripts/assets/impostors";
+import { sha256 } from "../../scripts/assets/ktx2";
+import undergrowthBake from "../../src/components/scene/vegetation/undergrowthBake.json";
 import { compileLOD } from "../../src/components/scene/assets/lod";
 import { wetlandGrass } from "../../src/components/scene/vegetation/wetlandGrass";
-import { PLANT_BYTES } from "../../src/components/scene/vegetation/cards";
+import { plantBytes } from "../../src/components/scene/vegetation/cards";
 import { readPack, views } from "../../src/components/scene/vessels/shipBake";
 
 it("detects collisions across the catalogue before publishing any files", () => {
@@ -25,13 +26,31 @@ it("bakes every plant in the reader's order and reports the runtime cuts", async
   const paths: string[] = [];
 
   for await (const { data, report } of bakeImpostors(plants)) {
-    expect(data.equals(readFileSync("public/" + report.path))).toBe(true);
-    expect(createHash("sha256").update(data).digest("hex")).toBe(report.sha256);
+    const file = readFileSync("public/" + report.path);
+    expect(sha256(data)).toBe(report.sha256);
+
+    if (report.compressed) {
+      // Not every machine has the encoder, so hold both ends to its record.
+      expect(
+        undergrowthBake,
+        "the clumps changed: run npm run bake:impostors -- undergrowth"
+      ).toEqual({ source: report.sha256, file: sha256(file) });
+
+      // Every grey fits under its sheet's white.
+      let white = 0;
+
+      for (let i = 0; i < data.length; i += 4) white = Math.max(white, data[i]);
+      expect(white).toBeGreaterThan(150);
+      expect(white).toBeLessThan(255);
+    } else expect(data.equals(file)).toBe(true);
     expect(report.views).toBe(64);
     paths.push(report.path);
 
     for (const [i, layer] of report.layers.entries()) {
-      expect(layer).toMatchObject({ offset: i * PLANT_BYTES, level: "card" });
+      expect(layer).toMatchObject({
+        offset: i * plantBytes(report.frameSize),
+        level: "card",
+      });
       expect(layer.coverage).toBeGreaterThan(0);
       expect(layer.coverage).toBeLessThan(1);
 
@@ -40,8 +59,12 @@ it("bakes every plant in the reader's order and reports the runtime cuts", async
     }
   }
 
-  expect(paths).toEqual(["trees/shrubs/atlas.bin", "trees/shrubs/wetland.bin"]);
-});
+  expect(paths).toEqual([
+    "trees/shrubs/atlas.bin",
+    "trees/shrubs/wetland.bin",
+    "trees/understorey/atlas.ktx2",
+  ]);
+}, 20_000);
 
 it("preserves a range-readable hull pack and disposes the model on early exit", async () => {
   const recipe = ships.find((job) => job.id === "kaitaki");

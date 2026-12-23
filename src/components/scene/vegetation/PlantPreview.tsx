@@ -1,38 +1,46 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useFrame } from "@react-three/fiber";
-import { Vector3 } from "three/webgpu";
+import { useFrame, useThree } from "@react-three/fiber";
+import { type Texture, Vector3, WebGPURenderer } from "three/webgpu";
 import { uniform } from "three/tsl";
 import { plantFrames, plantSheets, type PlantSheet } from "./plantSheets";
+import { loadPlantAtlas } from "../assets/atlas";
 import type { Species } from "./planting";
 import type { PreviewModel, Report } from "../models/preview";
 import { FRAMES } from "../trees/impostor";
 import { TREES_URL } from "../trees/manifest";
 import {
   cardMaterial,
+  cardTriangles,
   plantCards,
   plantBytes,
   PLANT_FRAME_SIZE,
+  type PlantViews,
 } from "./cards";
 import { createPlantMesh } from "./layer";
+import { loadPlantSheet } from "./loadSheet";
 import { writeCardPose } from "./pose";
 
 function PlantCard({
-  bytes,
+  views,
   wire,
   frame,
   species,
 }: {
-  bytes: Uint8Array;
+  views: PlantViews;
   wire: boolean;
   frame: number;
   species: Species;
 }) {
-  const centre = species.height * 0.5 - species.root;
-
   const card = useMemo(() => {
     const eye = uniform(new Vector3());
-    const cards = cardMaterial(species, bytes, eye, frame);
-    const { mesh, sites, shapes } = plantCards(cards.material, 1);
+    const cards = cardMaterial(species, views, eye, frame);
+
+    const { mesh, sites, shapes } = plantCards(
+      cards.material,
+      1,
+      species.leans
+    );
+
     mesh.frustumCulled = false;
     mesh.geometry.instanceCount = 1;
     writeCardPose(
@@ -43,7 +51,7 @@ function PlantCard({
     );
 
     return { mesh, eye, cards };
-  }, [bytes, species, frame]);
+  }, [views, species, frame]);
 
   useEffect(
     () => () => {
@@ -56,7 +64,6 @@ function PlantCard({
   useFrame(({ camera, size, viewport }) => {
     const { mesh, eye } = card;
     mesh.worldToLocal(eye.value.copy(camera.position));
-    eye.value.y -= centre;
 
     if ("isOrthographicCamera" in camera && camera.isOrthographicCamera) {
       // Parallel rays. octCard uses 0.001 radians for orthographic views.
@@ -69,6 +76,7 @@ function PlantCard({
       camera
         .getWorldDirection(eye.value)
         .multiplyScalar(-1 / (0.001 * pixels * scale));
+      eye.value.y += species.height * 0.5 - species.root;
     }
 
     if (mesh.material.wireframe !== wire) {
@@ -97,56 +105,73 @@ function PlantAtlas({
   triangles: number;
   children: ReactNode;
 }) {
-  const [bytes, setBytes] = useState<Uint8Array | null>();
+  const gl = useThree((state) => state.gl);
+  const species = sheet.species[layer];
+  const [views, setViews] = useState<PlantViews | null>();
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    const rows = sheet.species.length;
+    let map: Texture | undefined;
 
-    async function load() {
-      try {
-        const response = await fetch(TREES_URL + sheet.path, { signal });
+    async function load(): Promise<PlantViews> {
+      if (sheet.compressed) {
+        if (!(gl instanceof WebGPURenderer))
+          throw new Error("a compressed sheet needs three's WebGPURenderer");
 
-        if (!response.ok) throw new Error(response.statusText);
-        const atlas = new Uint8Array(await response.arrayBuffer());
+        map = await loadPlantSheet(gl, sheet, frame);
 
-        const size = plantBytes(frame);
-
-        if (atlas.length !== sheet.species.length * size)
-          throw new Error("Invalid plant atlas " + sheet.id);
-
-        if (signal.aborted) return;
-        setBytes(atlas.subarray(layer * size, (layer + 1) * size));
-      } catch {
-        if (!signal.aborted) setBytes(null);
+        return { map, row: layer, rows };
       }
+
+      const size = plantBytes(frame);
+
+      const atlas = await loadPlantAtlas(
+        TREES_URL + sheet.path,
+        rows * size,
+        signal
+      );
+
+      return atlas.subarray(layer * size, (layer + 1) * size);
     }
 
-    void load();
+    load().then(
+      (views) => {
+        if (signal.aborted) map?.dispose();
+        else setViews(views);
+      },
+      () => {
+        if (!signal.aborted) setViews(null);
+      }
+    );
 
-    return () => controller.abort();
-  }, [sheet, layer, frame]);
+    return () => {
+      controller.abort();
+      map?.dispose();
+    };
+  }, [gl, sheet, layer, frame]);
 
   useEffect(() => {
     report(
-      bytes
+      views
         ? {
             drawn: "Far",
             state: "ready",
-            triangles: 2,
+            triangles: cardTriangles(species.leans),
             frame,
           }
         : {
             drawn: "Close",
-            state: bytes === null ? "error" : "loading",
+            state: views === null ? "error" : "loading",
             triangles,
           }
     );
-  }, [bytes, report, triangles, frame]);
+  }, [views, report, triangles, frame, species.leans]);
 
-  return bytes ? (
+  return views ? (
     <PlantCard
-      bytes={bytes}
+      views={views}
       wire={wire}
       species={sheet.species[layer]}
       frame={frame}
@@ -159,7 +184,7 @@ function PlantAtlas({
 function plantPreview(
   sheet: PlantSheet,
   layer: number,
-  frame = PLANT_FRAME_SIZE
+  frame = sheet.frame ?? PLANT_FRAME_SIZE
 ): PreviewModel {
   const species = sheet.species[layer];
   const { height, root, radius, lod, name } = species;
@@ -201,7 +226,7 @@ function plantPreview(
       const triangles = geometry.attributes.position.count / 3;
 
       return {
-        triangles: level === "Far" ? 2 : triangles,
+        triangles: level === "Far" ? cardTriangles(species.leans) : triangles,
         dispose() {
           geometry.dispose();
           material.dispose();
