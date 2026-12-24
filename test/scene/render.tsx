@@ -291,7 +291,7 @@ export async function renderScene(
   const drawn = (name: string) => scene.getObjectsByProperty("name", name);
 
   /** Frames, a few ms apart, until `done` (or it gives up). */
-  const until = async (done: () => boolean, timeout = 10_000) => {
+  const until = async (done: () => boolean, timeout = 20_000) => {
     const start = Date.now();
 
     while (Date.now() - start < timeout) {

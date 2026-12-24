@@ -24,6 +24,9 @@ export default defineConfig({
     include: ["test/**/*.test.{ts,tsx}"],
     setupFiles: ["test/setup.ts"],
     unstubEnvs: true,
+    // Only to stop a test that hangs. Vercel's build machines vary: the same
+    // suite has taken anything from 5 to 10 minutes there, against 1 or 2 here.
+    testTimeout: 30_000,
     // What the API routes read, set to what the tests serve. Each test can
     // stub them otherwise.
     env: {

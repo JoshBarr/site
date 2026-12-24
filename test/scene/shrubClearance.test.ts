@@ -166,4 +166,4 @@ it("leaves no surveyed shrub or clump of bush on any drawn street", async () => 
 
   const none = { shrubs: 0, clumps: 0 };
   expect({ city, regional }).toEqual({ city: none, regional: none });
-}, 20_000);
+});

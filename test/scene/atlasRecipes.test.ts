@@ -65,7 +65,7 @@ it("bakes every plant in the reader's order and reports the runtime cuts", async
     "trees/shrubs/wetland.bin",
     "trees/understorey/atlas.ktx2",
   ]);
-}, 20_000);
+}, 60_000);
 
 it("preserves a range-readable hull pack and disposes the model on early exit", async () => {
   const recipe = ships.find((job) => job.id === "kaitaki");
