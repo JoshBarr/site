@@ -1,5 +1,5 @@
 import { Vector3 } from "three/webgpu";
-import { CSM, lightsFor, SPLIT_CASTERS } from "../environment";
+import { lightsFor } from "../environment";
 import { perRenderer } from "../rendererResources";
 import { bindingsFor } from "../lighting/bindings";
 import { createCascades } from "./cascades";
@@ -93,14 +93,13 @@ export const castersFor = perRenderer((renderer) => {
   ) {
     const live = liveRegion.owns(id, position, radius, moving);
 
-    if (moving && (!live || SPLIT_CASTERS))
-      movingCaster(position, radius, live);
+    if (moving) movingCaster(position, radius, live);
 
     if (!live) return false;
 
     // Start the handover before a vehicle drives out of the live square.
     // Ownership itself must stay fixed until the cached map is rewritten.
-    if (CSM && (!moving || !liveRegion.includes(position, radius + 8)))
+    if (!moving || !liveRegion.includes(position, radius + 8))
       nearActivity.request();
     requestLiveShadow(rate === "auto" && distant);
 

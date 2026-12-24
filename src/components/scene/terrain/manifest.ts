@@ -1,18 +1,22 @@
-import {
-  roadTerrain,
-  streetPilot,
-  prepareStreetPilot,
-  pilotAsset,
-} from "../streetPilot";
-
 // Mirrors the manifest written by scripts/terrain/build_tiles.py.
 
 // Tiles can be served from elsewhere (e.g. Vercel Blob) without code changes.
 export const TERRAIN_URL =
   process.env.NEXT_PUBLIC_TERRAIN_URL ?? "/terrain-baked";
 
+// The sun uses the whole level, independent of the camera.
+export const CASTER_LEVEL = 3;
+
+interface TerrainPage {
+  version: string;
+  ranges: Record<string, [number, number]>;
+}
+
 export interface TerrainManifest {
+  casterPages?: TerrainPage[];
   crs: string;
+  /** Per-tile content hashes for the packed height and surface planes. */
+  versions?: Record<string, string>;
   /** Ramp underpasses in the street bake. World x, z, unscaled level and half-width. */
   roadCuts?: [number, number, number, number][];
   origin: [number, number];
@@ -62,11 +66,12 @@ export interface TileInfo {
 /**
  * A tile's key, as a number: Maps hash numbers without building a string,
  * and the terrain's walked by key a few thousand times a frame. Exact for
- * x and y under 2²¹ (a level's 2 million tiles across) and levels under
- * 2¹¹.
+ * x and y under 2¹² (tiles 16 m across, the terrain's root being 65 km) and
+ * levels under 2⁶, which keeps every key under 2³⁰: V8 holds those as they
+ * are, where a bigger number's a new object on the heap for each lookup.
  */
 export function tileKey(level: number, x: number, y: number) {
-  return (level * 2 ** 21 + x) * 2 ** 21 + y;
+  return (level * 2 ** 12 + x) * 2 ** 12 + y;
 }
 
 /**
@@ -77,12 +82,20 @@ export class TileIndex {
   readonly manifest: TerrainManifest;
   readonly maxLevel: number;
   readonly samples: number;
+  private pages = new Map<
+    string,
+    { page: number; start: number; end: number }
+  >();
   private tiles = new Map<number, TileInfo>();
   /** Each level's generated range, [x0, x1, y0, y1], by level. */
   private ranges: ([number, number, number, number] | undefined)[] = [];
 
   constructor(manifest: TerrainManifest) {
     this.manifest = manifest;
+    manifest.casterPages?.forEach(({ ranges }, page) => {
+      for (const [key, [start, end]] of Object.entries(ranges))
+        this.pages.set(key, { page, start, end });
+    });
     this.maxLevel = Math.max(...manifest.levels.map((l) => l.level));
     this.samples = manifest.tileCells + 1 + 2 * manifest.apron;
 
@@ -135,11 +148,27 @@ export class TileIndex {
     return [-half + x * size, -half + y * size];
   }
 
-  url(level: number, x: number, y: number) {
-    if (roadTerrain(level, x, y))
-      return `${TERRAIN_URL}/wellington/${level}/${x}/${y}.webp`;
+  source(level: number, x: number, y: number) {
+    const range = this.pages.get([level, x, y].join("/"));
 
-    return pilotAsset(`${TERRAIN_URL}/${level}/${x}/${y}.webp`);
+    if (range)
+      return {
+        url:
+          TERRAIN_URL +
+          "/caster-" +
+          range.page +
+          ".bin?v=" +
+          this.manifest.casterPages![range.page].version,
+        range,
+      };
+
+    return { url: this.url(level, x, y) };
+  }
+
+  url(level: number, x: number, y: number) {
+    const key = [level, x, y].join("/");
+
+    return `${TERRAIN_URL}/${key}.webp?v=${this.manifest.versions?.[key] ?? "planes"}`;
   }
 }
 
@@ -153,7 +182,6 @@ export function nztmToWorld(
 }
 
 export async function loadManifest(): Promise<TileIndex> {
-  if (streetPilot) await prepareStreetPilot();
   const response = await fetch(`${TERRAIN_URL}/manifest.json`);
 
   if (!response.ok) {

@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import { InstancedMesh, Matrix4, Mesh, Texture, Vector3 } from "three/webgpu";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
@@ -11,6 +12,7 @@ import {
   packShrubs,
   PooledShrubs,
 } from "../../src/components/scene/trees/shrubBatch";
+import { resolvePlant } from "../../scripts/cities/wellington/understorey";
 import { undergrowth } from "../../src/components/scene/trees/understorey";
 import { shrubs } from "../../src/components/scene/vegetation/shrubs";
 import {
@@ -21,7 +23,11 @@ import {
 /** Every cell of a 64-cell square of one kind of bush. */
 const patch = (cell: number) =>
   Array.from({ length: 64 * 64 }, (_, i) =>
-    undergrowth(cell, 5_000 + (i % 64), 9_000 + Math.floor(i / 64))
+    undergrowth(
+      resolvePlant(cell, 5_000 + (i % 64), 9_000 + Math.floor(i / 64)),
+      5_000 + (i % 64),
+      9_000 + Math.floor(i / 64)
+    )
   );
 
 describe("the bush floor", () => {
@@ -33,6 +39,7 @@ describe("the bush floor", () => {
     const bake = frameBaker(data, {
       ...TREE_ATLAS,
       frameSize: 1,
+      samples: 2,
       columns: 1,
       rows: 1,
       albedoScale: 1,
@@ -104,7 +111,7 @@ describe("the bush floor", () => {
 
     const pool = new PooledShrubs(
       true,
-      readFileSync("public/trees/shrubs/atlas.bin"),
+      gunzipSync(readFileSync("public/trees/shrubs/atlas.bin")),
       sheet
     );
 

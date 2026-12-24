@@ -1,3 +1,4 @@
+import type { Models } from "../assets/modelPack";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
@@ -10,22 +11,23 @@ import {
   useFollowCandidates,
   useFollowSpots,
 } from "../follow/store";
-import { LIVE_SHADOWS } from "../environment";
+
 import { useRenderer } from "../renderer";
 import { castersFor } from "../landmarks/liveShadow";
 import { MovingModels } from "../models/moving";
-import { createModelMaterial } from "../models/lod";
+import { pixelAngle } from "../landmarks/common";
+import { isNear, createModelMaterial } from "../models/lod";
 import { switchedOff } from "../stats";
-import { TileIndex } from "../terrain/manifest";
+import type { CableData, PackedWay } from "../trains/prepared";
 import { RAIL_TOP } from "../trains/network";
 import { Tracks } from "../trains/Railway";
-import { railBores } from "../tunnels/bores";
+
 import { Bores } from "../tunnels/Tunnels";
 import { seenUnderground } from "../tunnels/reveal";
 import { orient } from "../trains/run";
 import { createRunTrails } from "../trains/Trains";
-import { CAR, createCableCarGeometry } from "./model";
-import { CableCarLine, CarWay, loadCableCarLine, pointAlong } from "./line";
+import { CAR } from "./model";
+import { CableCarLine, CarWay, pointAlong } from "./line";
 import {
   addDays,
   carsAt,
@@ -61,13 +63,7 @@ const MAX_TRAIL_SEGMENTS = 4096;
 /** Above the railhead, m: inside the car, so it comes out behind it. */
 const TRAIL_HEIGHT = 1.6;
 
-/**
- * The line's tunnels: from a track to the wall, and the floor to the crown,
- * m. A car's 2.5 m wide; the rest is a guess. Its three are each about
- * 100 m long, and the passing loop starts inside the top one: its far side
- * there is mapped as a tunnel of its own, 10 m long, kept.
- */
-const BORE = { half: 2, height: 4.6, shortest: 5 };
+type RunningLine = Omit<CableCarLine, "network">;
 
 /** The cars' names in the list to follow, by which is which here. */
 const CAR_NAMES = ["Car 1", "Car 2"];
@@ -103,7 +99,7 @@ function place(way: CarWay, at: number) {
  */
 function layTrails(
   trails: Trails,
-  line: CableCarLine,
+  line: RunningLine,
   runs: Run[],
   epoch: number
 ) {
@@ -152,7 +148,7 @@ function layTrails(
 }
 
 /** The runs of the day in Wellington at `time`, and when that day is. */
-function dayOf(timetable: Schedule, line: CableCarLine, time: number) {
+function dayOf(timetable: Schedule, line: RunningLine, time: number) {
   const day = dayAt(time);
 
   return {
@@ -167,11 +163,13 @@ function dayOf(timetable: Schedule, line: CableCarLine, time: number) {
  * behind them.
  */
 function Cars({
+  pack,
   line,
   timetable,
   lights,
 }: {
-  line: CableCarLine;
+  line: RunningLine;
+  pack: Models<unknown>;
   timetable: Schedule;
   lights: number;
 }) {
@@ -202,11 +200,13 @@ function Cars({
     const { material, lit } = createModelMaterial({ roughness: 0.5 });
 
     // Seen through the ground in their tunnels, when followed.
-    const models = new MovingModels(createCableCarGeometry(), material, 2);
+    const models = new MovingModels(pack.geometry("car"), material, 2);
+    const distant = new MovingModels(pack.geometry("distant"), material, 2);
+    seenUnderground(distant.mesh);
     seenUnderground(models.mesh);
 
-    return { models, material, lit };
-  }, []);
+    return { models, distant, material, lit };
+  }, [pack]);
 
   const trails = useMemo(
     () =>
@@ -240,6 +240,7 @@ function Cars({
   useEffect(
     () => () => {
       cars.models.dispose();
+      cars.distant.dispose();
       cars.material.dispose();
       trails.lines.geometry.dispose();
       trails.material.dispose();
@@ -320,26 +321,27 @@ function Cars({
     });
   });
 
-  useFrame(() => {
+  useFrame(({ camera }) => {
     cars.models.begin();
+    cars.distant.begin();
     poses.forEach((matrix, car) => {
       centre.setFromMatrixPosition(matrix);
-      cars.models.add(
+      const distance = camera.position.distanceTo(centre);
+      const batch = isNear(CAR.length, distance) ? cars.models : cars.distant;
+
+      if (distance * pixelAngle.value > CAR.length) return;
+      batch.add(
         matrix,
-        LIVE_SHADOWS &&
-          castsLive(
-            "cable:" + car,
-            centre,
-            CAR.length * 0.6,
-            told.current.moving
-          )
+        castsLive("cable:" + car, centre, CAR.length * 0.6, told.current.moving)
       );
     });
     cars.models.end(nearShadowLight.shadow.needsUpdate);
+    cars.distant.end(nearShadowLight.shadow.needsUpdate);
   }, VISIBILITY_PRIORITY);
 
   return (
     <>
+      <primitive object={cars.distant.mesh} name="distant cable cars" />
       <primitive object={cars.models.mesh} name="cable cars" />
       <primitive object={trails.lines} name="cable car trails" />
     </>
@@ -348,18 +350,22 @@ function Cars({
 
 /** The top terminus, glazed, so a car's seen standing in it. */
 function Terminal({
-  index,
-  line,
+  models,
   lights,
 }: {
-  index: TileIndex;
-  line: CableCarLine;
+  models: Models<unknown>;
   lights: number;
 }) {
-  const terminal = useMemo(
-    () => createTerminal(index, line.ways[0]),
-    [index, line]
-  );
+  const terminal = useMemo(() => createTerminal(models), [models]);
+
+  useFrame(({ camera }) => {
+    const metres =
+      terminal.body.geometry.boundingBox!.distanceToPoint(camera.position) *
+      pixelAngle.value;
+
+    terminal.windows.visible = metres < 2;
+    terminal.body.visible = metres < 14;
+  }, VISIBILITY_PRIORITY);
 
   useEffect(() => terminal.light(lights), [terminal, lights]);
   useEffect(() => () => terminal.dispose(), [terminal]);
@@ -379,31 +385,35 @@ function Terminal({
  * their windows for night.
  */
 export function CableCar({
-  index,
+  models,
   lights = 0,
 }: {
-  index: TileIndex;
+  models: Models<CableData>;
   lights?: number;
 }) {
-  const [line, setLine] = useState<CableCarLine | null>(null);
+  const line = useMemo((): RunningLine => {
+    const { ways, stops } = models.metadata;
+
+    const unpack = ({ points, ...rest }: PackedWay): CarWay => ({
+      ...rest,
+      points: points.map((p) => new Vector3(...p)),
+    });
+
+    return { ways: [unpack(ways[0]), unpack(ways[1])], stops };
+  }, [models]);
+
   const timetable = useTimetable();
-
-  useEffect(() => {
-    loadCableCarLine(index).then(setLine, (e) => console.error(e));
-  }, [index]);
-
-  const bores = useMemo(() => line && railBores(line.network, BORE), [line]);
-
-  if (!line || !bores) return null;
 
   return (
     <>
-      <Tracks network={line.network} />
+      <Tracks local={models} />
       {!switchedOff("tunnels") && (
-        <Bores bores={bores} name="cable car tunnels" />
+        <Bores models={models} name="cable car tunnels" />
       )}
-      <Terminal index={index} line={line} lights={lights} />
-      {timetable && <Cars line={line} timetable={timetable} lights={lights} />}
+      <Terminal models={models} lights={lights} />
+      {timetable && (
+        <Cars pack={models} line={line} timetable={timetable} lights={lights} />
+      )}
     </>
   );
 }

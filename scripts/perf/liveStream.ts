@@ -1,4 +1,4 @@
-// npx jiti scripts/perf/liveStream.ts <cameraPaths --stream> <cameraPaths --ahead>
+// npx jiti scripts/perf/liveStream.ts <baseline folder> <candidate folder>
 // Or --residency <layer-first --stream> <demand-first --stream>
 // Reconstruct only the reads and installations that happened in Chrome.
 // The two runs drive the controls independently and may differ in duration.
@@ -10,7 +10,7 @@ import { Demand, Layer } from "../../src/components/scene/world/residency";
 import { replayStream, type Recording } from "./treeStream";
 
 const index = new TreeIndex(
-  JSON.parse(readFileSync("public/trees/manifest.json", "utf8"))
+  JSON.parse(readFileSync("public/trees/pages/manifest.json", "utf8"))
 );
 
 const residency = process.argv.includes("--residency");
@@ -24,8 +24,6 @@ function report(folder: string, route: string, second: boolean) {
   );
 
   const { stream } = trace;
-  const ahead = !residency && second;
-  assert.equal(stream.ahead, ahead);
 
   if (residency) assert.equal(stream.byLayer, !second);
   const { frames, jobs } = stream;
@@ -58,8 +56,8 @@ function report(folder: string, route: string, second: boolean) {
     ? second
       ? "demand"
       : "layer"
-    : ahead
-      ? "ahead"
+    : second
+      ? "candidate"
       : "current";
 
   const common = {

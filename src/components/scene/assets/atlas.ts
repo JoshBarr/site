@@ -1,3 +1,4 @@
+import { inflate } from "./gzip";
 import type { FrameSize } from "../vessels/shipBake";
 
 // The build and streaming readers share these names. Plant files are
@@ -6,7 +7,7 @@ export const wetlandAtlas = "/shrubs/wetland.bin";
 export const shrubAtlas = "/shrubs/atlas.bin";
 export const undergrowthAtlas = "/understorey/atlas.ktx2";
 
-/** Fetch an uncompressed plant atlas of a known size. */
+/** Unpack a lossless plant atlas of a known size. */
 export async function loadPlantAtlas(
   url: string,
   bytes: number,
@@ -15,7 +16,7 @@ export async function loadPlantAtlas(
   const response = await fetch(url, { signal });
 
   if (!response.ok) throw new Error(`Plant atlas ${url}: ${response.status}`);
-  const atlas = new Uint8Array(await response.arrayBuffer());
+  const atlas = new Uint8Array(await inflate(response));
 
   if (atlas.length !== bytes) throw new Error("Invalid plant atlas " + url);
 

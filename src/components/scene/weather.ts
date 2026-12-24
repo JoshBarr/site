@@ -1,3 +1,4 @@
+import { city } from "../../city";
 import { useEffect, useState } from "react";
 import type { Conditions } from "../../lib/weather";
 import { layerUrl, useSeek } from "./clock";
@@ -6,23 +7,8 @@ import { arrive } from "./time/jump";
 
 export type { Conditions };
 
-/** Used until (or if never) the forecast arrives: a fair-weather northerly. */
-const DEFAULT_CONDITIONS: Conditions = {
-  time: new Date(0).toISOString(),
-  cloudCover: 0.35,
-  cloudBase: 900,
-  visibility: 30000,
-  humidity: 0.7,
-  precipitation: 0,
-  wind: { speed: 7, direction: 340 },
-  windAloft: { speed: 10, direction: 340 },
-};
-
-/**
- * Forecast rain below this is dry, mm/h. The model smears trace amounts over
- * sunny afternoons and is rarely exactly 0.
- */
-const RAIN_THRESHOLD = 0.3;
+const DEFAULT_CONDITIONS: Conditions = city.fallbackWeather;
+const RAIN_THRESHOLD = city.rainThreshold;
 
 function withoutTrace(conditions: Conditions): Conditions {
   return conditions.precipitation < RAIN_THRESHOLD

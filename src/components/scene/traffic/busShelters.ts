@@ -273,9 +273,10 @@ export function shelterPage(
   near: boolean,
   materials: ReturnType<typeof shelterMaterials>
 ) {
-  const group = new Group();
-  group.name = "WCC bus shelters";
+  return shelterGroup(shelterGeometry(rows, near), materials);
+}
 
+export function shelterGeometry(rows: Shelter[], near: boolean) {
   const frames: BufferGeometry[] = [],
     windows: BufferGeometry[] = [];
 
@@ -286,14 +287,27 @@ export function shelterPage(
     if (glass) windows.push(glass);
   }
 
-  const structure = new Mesh(mergeGeometries(frames), materials.frame);
+  return {
+    frame: mergeGeometries(frames),
+    glass: windows.length ? mergeGeometries(windows) : undefined,
+  };
+}
+
+export function shelterGroup(
+  parts: { frame: BufferGeometry; glass?: BufferGeometry },
+  materials: ReturnType<typeof shelterMaterials>
+) {
+  const group = new Group();
+  group.name = "WCC bus shelters";
+
+  const { frame, glass } = parts;
+  const structure = new Mesh(frame, materials.frame);
   structure.receiveShadow = true;
   structure.castShadow = true;
   structure.layers.enable(NEAR_SHADOW_LAYER);
   group.add(structure);
 
-  if (windows.length)
-    group.add(new Mesh(mergeGeometries(windows), materials.glass));
+  if (glass) group.add(new Mesh(glass, materials.glass));
 
   return {
     group,

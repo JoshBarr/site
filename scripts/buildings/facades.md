@@ -87,7 +87,7 @@ npm run build:assets -- buildings
 
 ## Residential rules and central-city measurements
 
-The normal `buildings` step infers house types before simplifying any roof. The [house rules](../../src/components/scene/buildings/character.ts) use area, approximate width, height, pitch, roof depth and triangle count. A building seed breaks ties deterministically. The seven families are villa, bay villa, bungalow, state house, broad 1970s–80s glazing, plaster-era house and contemporary terrace. These describe the artwork. They do not establish actual age, condition or residential use.
+The normal `buildings` step infers house types before simplifying any roof. The [house rules](../cities/wellington/character.ts) use area, approximate width, height, pitch, roof depth and triangle count. A building seed breaks ties deterministically. The seven families are villa, bay villa, bungalow, state house, broad 1970s–80s glazing, plaster-era house and contemporary terrace. These describe the artwork. They do not establish actual age, condition or residential use.
 
 [The tower measurements](tower_patterns.json) are derived from the 2022 WCC and AAM textured models (CC BY 4.0). Rebuild the roof dump with `npm run build:assets -- character` first. With the Python environment above, run the following to refresh the measurements and tiles. This uses no PyTorch or paid API.
 

@@ -31,7 +31,6 @@ import {
 } from "../environment";
 import { hazeColor } from "../haze";
 import { WATER_LEVEL } from "./layout";
-import { MALL_BEARING, POOL, toLocal } from "./site";
 
 // The pool under the fountain: shallow water over a pale-painted floor,
 // mirroring what stands over it (the fountain, the mall's buildings, the
@@ -74,8 +73,8 @@ const RING_SLOPE = 0.05;
 const G = 9.81;
 
 /** The pool's outline at its water level, in the fountain's frame. */
-export function createPoolGeometry() {
-  const outline = POOL.map(([e, n]) => new Vector2(...toLocal(e, n)));
+export function createPoolGeometry(edge: [number, number][]) {
+  const outline = edge.map(([x, z]) => new Vector2(x, z));
   const triangles = ShapeUtils.triangulateShape(outline, []);
   const position = outline.flatMap(({ x, y }) => [x, WATER_LEVEL, y]);
 
@@ -92,9 +91,11 @@ export function createPoolGeometry() {
  */
 export function createPoolMaterial({
   mirrored,
+  yaw,
   resolutionScale,
 }: {
   mirrored: boolean;
+  yaw: number;
   resolutionScale: number;
 }) {
   const clock = uniform(0);
@@ -129,7 +130,7 @@ export function createPoolMaterial({
     .add(xz.div(r).mul(ring.mul(RING_SLOPE).mul(near)));
 
   // Turned into the world's frame for the light.
-  const b = (MALL_BEARING * Math.PI) / 180;
+  const b = -yaw;
 
   const worldTilt = vec2(
     tilt.x.mul(Math.cos(b)).sub(tilt.y.mul(Math.sin(b))),

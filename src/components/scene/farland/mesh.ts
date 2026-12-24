@@ -8,15 +8,10 @@ import { nztmToWorld, type TerrainManifest } from "../terrain/manifest";
 //   int16 x 3 each vertex: column east of west, row south of north, height (m)
 //   uint16 x 3     each triangle, the farthest from the scene first
 
-const FAR_LAND_URL = "/farland/land.bin";
-
-/**
- * The mesh's eastern edge, an NZTM easting (EAST in the build script): all
- * the land west of it is the South Island's. The terrain's root reaches
- * 9 km past it, over the tip of Arapawa Island and the Brothers, which it
- * leaves to the mesh (see `sunk` in ../terrain/Terrain.tsx).
- */
-export const FAR_LAND_EAST = 1724000;
+export interface Backdrop {
+  name: string;
+  url: string;
+}
 
 /** The header's uint32s, and a vertex's int16s. */
 const HEADER = 5;
@@ -82,10 +77,10 @@ export function parseFarLand(
   return { rootSize: manifest.rootSize, positions, indices: indices.slice() };
 }
 
-export async function loadFarLand(manifest: TerrainManifest) {
-  const response = await fetch(FAR_LAND_URL);
+export async function loadFarLand(manifest: TerrainManifest, source: Backdrop) {
+  const response = await fetch(source.url);
 
-  if (!response.ok) throw new Error(`far land: HTTP ${response.status}`);
+  if (!response.ok) throw new Error(`${source.name}: HTTP ${response.status}`);
 
-  return parseFarLand(await response.arrayBuffer(), manifest);
+  return { ...source, ...parseFarLand(await response.arrayBuffer(), manifest) };
 }

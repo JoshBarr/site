@@ -1,12 +1,12 @@
+import type { Span, Structure } from "../../src/components/scene/power/grid";
 import { describe, expect, it } from "vitest";
 import {
   CABLES,
-  type Span,
   SPANS,
-  type Structure,
   STRUCTURES,
-} from "../../src/components/scene/power/grid";
-import { layOut, WIRE_STRIDE } from "../../src/components/scene/power/network";
+} from "../../scripts/cities/wellington/grid";
+import { WIRE_STRIDE } from "../../src/components/scene/power/grid";
+import { layOut } from "../../src/components/scene/power/network";
 import {
   drawnHeight,
   gantryHeight,

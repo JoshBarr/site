@@ -1,6 +1,8 @@
+import { city } from "../../../city";
 import { localLightsFor, spill } from "../air/localLights";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo, useRef } from "react";
+import { focalPixels } from "../landmarks/common";
 import { useFrame, useThree } from "@react-three/fiber";
 import { addLoadingSource } from "../loading";
 import {
@@ -35,7 +37,6 @@ import {
   int,
   ivec2,
   max,
-  min,
   mix,
   normalize,
   positionGeometry,
@@ -50,13 +51,14 @@ import {
   varying,
   vec4,
 } from "three/tsl";
-import { TERRAIN_URL, TileIndex, nztmToWorld } from "./manifest";
+import { CASTER_LEVEL, TERRAIN_URL, TileIndex, nztmToWorld } from "./manifest";
 import {
   outsidePortals,
   portalVersion,
   splitPortals,
 } from "../tunnels/portals";
 import { ALL, DARK, NEAR, splitLit } from "./lit";
+import { uploadPatches } from "./patchUpload";
 import { VERTICAL_SCALE } from "./scale";
 import { decodeHeight, TileCache } from "./TileCache";
 import {
@@ -74,7 +76,7 @@ import {
   createLandcoverBounds,
   shadeSurface,
 } from "./surface";
-import { AO, skySeenAt } from "../ao";
+import { AO, aoShown, skySeenAt } from "../ao";
 import { modelled } from "../buildings/modelled";
 import { exposeForCost } from "../cost";
 import { admissionFor } from "../world/admission";
@@ -84,7 +86,6 @@ import {
   disposeAirfieldMaps,
   splitAirfield,
 } from "../airport/surface";
-import { FAR_LAND_EAST } from "../farland/mesh";
 import { marks, quakeGlow } from "../quakes/glow";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
@@ -99,6 +100,9 @@ const ROAD_UNIT = 8;
  * than this share of it, all of them from the whole of it.
  */
 const FOOTPRINT_EDGE = 0.8;
+
+/** Of the sky's light, what a wall's foot loses while there's no AO. */
+const CONTACT = 0.5;
 
 export interface TerrainQuality {
   /** Quads per patch side. */
@@ -174,12 +178,9 @@ const REFLECTION = {
  */
 const SHADOW_CASTER = {
   // 32m data: hills, not hedgerows. Small enough to keep resident.
-  level: 3,
+  level: CASTER_LEVEL,
   gridSize: 256,
 };
-
-/** How far under the sea the South Island's tip is put, m: out of sight. */
-const SUNK = 30;
 
 const COMPONENTS = ["x", "y", "z", "w"] as const;
 
@@ -275,11 +276,10 @@ function createPatchGeometry(n: number) {
     triangle(perimeter[i + 1], skirtStart + i + 1, skirtStart + i);
   }
 
-  const geometry = new InstancedBufferGeometry();
-  geometry.setAttribute("position", new BufferAttribute(positions, 3));
-  geometry.setIndex(new BufferAttribute(indices, 1));
-
-  return geometry;
+  return {
+    position: new BufferAttribute(positions, 3),
+    index: new BufferAttribute(indices, 1),
+  };
 }
 
 /**
@@ -331,11 +331,42 @@ function createMaterial(
   // Continuous sample coordinate in the source tile.
   const texel = tileB.xy.add(local.mul(tileB.z)).mul(tileCells).add(apron);
 
-  const load = (t) =>
-    decodeHeight(
-      textureLoad(heights, ivec2(clamp(t, vec2(0), vec2(last)))).depth(slot),
-      encoding
+  const read = (at) =>
+    decodeHeight(textureLoad(heights, at).depth(slot), encoding);
+
+  const load = (t) => read(ivec2(clamp(t, vec2(0), vec2(last))));
+
+  // On the grid the spline is [1, 4, 1] / 6, its derivative [-1, 0, 1] / 2.
+  // The apron supplies both neighbours even on the outermost skirt. Keep
+  // integer offsets and one decoded row for the height and both slopes.
+  const aligned = (cell) => {
+    const at = ivec2(cell);
+
+    const tap = (x: number, z: number) =>
+      apron >= 1 ? read(at.add(ivec2(x, z))) : load(cell.add(vec2(x, z)));
+
+    const row = (z: number) => vec3(tap(-1, z), tap(0, z), tap(1, z)).toVar();
+
+    const a = row(-1),
+      b = row(0),
+      c = row(1);
+
+    const weights = vec3(1 / 6, 4 / 6, 1 / 6);
+
+    const across = vec3(
+      dot(a, weights),
+      dot(b, weights),
+      dot(c, weights)
+    ).toVar();
+
+    const slope = (r) => r.z.sub(r.x).mul(0.5);
+
+    return vec3(
+      dot(across, weights),
+      dot(vec3(slope(a), slope(b), slope(c)), weights),
+      slope(across)
     );
+  };
 
   /**
    * Height and its gradient (per texel) at a continuous texel coordinate.
@@ -344,9 +375,7 @@ function createMaterial(
    * Heights are split across two bytes, which the GPU can't filter, so this
    * filters by hand.
    */
-  const sample = (t, aligned: boolean) => {
-    const i = floor(t);
-    const f = aligned ? vec2(0) : t.sub(i);
+  const sample = (i, f) => {
     const x = bspline(f.x);
     const z = bspline(f.y);
 
@@ -354,9 +383,9 @@ function createMaterial(
     let gradientX: any = float(0);
     let gradientZ: any = float(0);
 
-    for (let j = 0; j < (aligned ? 3 : 4); j++) {
+    for (let j = 0; j < 4; j++) {
       const at = (k: number) => load(i.add(vec2(k, j - 1)));
-      const row = vec4(at(-1), at(0), at(1), aligned ? float(0) : at(2));
+      const row = vec4(at(-1), at(0), at(1), at(2));
       const wz = z.weights[COMPONENTS[j]];
       const across = dot(row, x.weights);
       height = height.add(across.mul(wz));
@@ -389,11 +418,11 @@ function createMaterial(
   // borrowing an ancestor while streaming can land between samples.
   const cubic = Fn(() => {
     const result = vec3(0).toVar();
-    const cell = floor(texel);
+    const cell = floor(texel).toVar();
     If(texel.x.equal(cell.x).and(texel.y.equal(cell.y)), () => {
-      result.assign(sample(texel, true));
+      result.assign(aligned(cell));
     }).Else(() => {
-      result.assign(sample(texel, false));
+      result.assign(sample(cell, texel.sub(cell)));
     });
 
     return result;
@@ -444,28 +473,11 @@ function createMaterial(
     .add(skirt)
     .sub(size.mul(sink / gridSize));
 
-  // The root's west edge takes in the tip of the South Island, where the
-  // scene's fog has faded everything out: a blank in front of the rest of
-  // the island, which the far land draws (../farland). So that's the far
-  // land's too, and here it's under the sea.
-  const [farLandEast] = nztmToWorld(index.manifest, FAR_LAND_EAST, 0);
-
-  // Build the filtered height before the branch. A select with the
-  // height in both arms emitted the full filter in each arm, then again
-  // outside the branch for the fragment varying.
-  const farLand = !switchedOff("farland");
-
-  material.positionNode = Fn(() => {
-    const y = surfaceHeight.toVar();
-
-    if (farLand) {
-      If(east.lessThan(farLandEast), () => {
-        y.assign(min(y, -SUNK));
-      });
-    }
-
-    return vec3(east, y, tileA.y.add(local.y.mul(size)));
-  })();
+  material.positionNode = vec3(
+    east,
+    surfaceHeight,
+    tileA.y.add(local.y.mul(size))
+  );
 
   // Gradient is per texel; the source tile's samples are this many metres apart.
   const spacing = size.div(tileB.z).div(tileCells);
@@ -541,21 +553,33 @@ function createMaterial(
   };
 
   const cover = () => {
+    const point = positionWorld.toVar();
     // Finish AO before sampling ground cover to keep fewer values live.
-    const sky = AO ? skySeenAt(positionWorld).toVar() : null;
+    const sky = AO ? skySeenAt(point).toVar() : null;
+
+    const painted = footprints(ground.y);
 
     const shaded = shadeSurface(surface, {
-      world,
+      world: point.xz,
       height,
       normal,
       relief: ground.x,
-      building: footprints(ground.y),
+      building: painted,
       kerb: roadCode.mul(255).sub(ROAD_ZERO).div(ROAD_UNIT),
       cell,
     });
 
-    // Combine relief with last frame's screen-space occlusion on land.
-    const occlusion = sky ? shaded.occlusion.mul(sky) : shaded.occlusion;
+    // Combine relief with last frame's screen-space occlusion on land. Where
+    // that's left out, the ground's still darker at the foot of a wall: the
+    // footprints' cover, filtered, spreads a sample out past it. Not where
+    // they're painted, which is a roof with nothing over it.
+    const foot = switchedOff("contact")
+      ? float(1)
+      : smoothstep(0, 0.6, ground.y.sub(painted)).mul(CONTACT).oneMinus();
+
+    const occlusion = shaded.occlusion.mul(
+      sky ? sky.mul(mix(foot, 1, aoShown)) : foot
+    );
 
     return { ...shaded, occlusion: mix(float(1), occlusion, onLand) };
   };
@@ -628,16 +652,19 @@ const eye = new Vector3();
  * and lens, and what the cache holds. The same again, so's the choice.
  */
 class ViewInputs {
-  private readonly last = new Float64Array(35).fill(NaN);
+  private readonly last = new Float64Array(36).fill(NaN);
 
   /** Whether they're as they were last time; keeps them for the next. */
-  same(camera: Camera, version: number, lit: number) {
+  same(camera: Camera, version: number, lit: number, lod: number) {
     const { last } = this;
     const world = camera.matrixWorld.elements;
     const lens = camera.projectionMatrix.elements;
 
     let same =
-      last[32] === version && last[33] === portalVersion && last[34] === lit;
+      last[32] === version &&
+      last[33] === portalVersion &&
+      last[34] === lit &&
+      last[35] === lod;
 
     for (let i = 0; i < 16; i++) {
       if (last[i] !== world[i]) {
@@ -654,6 +681,7 @@ class ViewInputs {
     last[32] = version;
     last[33] = portalVersion;
     last[34] = lit;
+    last[35] = lod;
 
     return same;
   }
@@ -661,16 +689,16 @@ class ViewInputs {
 
 /** An instanced mesh of terrain patches, refilled from a selection each frame. */
 function createPatches(
-  gridSize: number,
+  grid: ReturnType<typeof createPatchGeometry>,
   maxNodes: number,
   material: NodeMaterial,
   mirrorEncoding?: TileIndex["manifest"]["encoding"]
 ) {
-  const geometry = createPatchGeometry(gridSize);
-  const a = new Float32Array(maxNodes * 4);
-  const b = new Float32Array(maxNodes * 4);
-  const tileA = new InstancedBufferAttribute(a, 4);
-  const tileB = new InstancedBufferAttribute(b, 4);
+  const geometry = new InstancedBufferGeometry();
+  geometry.setAttribute("position", grid.position);
+  geometry.setIndex(grid.index);
+  const tileA = new InstancedBufferAttribute(new Float32Array(maxNodes * 4), 4);
+  const tileB = new InstancedBufferAttribute(new Float32Array(maxNodes * 4), 4);
   geometry.setAttribute("tileA", tileA);
   geometry.setAttribute("tileB", tileB);
   geometry.instanceCount = 0;
@@ -681,39 +709,8 @@ function createPatches(
 
   /** Upload only when the patches to draw have changed. */
   const upload = (drawn: DrawNode[]) => {
-    let changed = drawn.length !== geometry.instanceCount;
-
-    const put = (array: Float32Array, o: number, value: number) => {
-      // Stored as float32, as compared.
-      if (array[o] !== Math.fround(value)) {
-        array[o] = value;
-        changed = true;
-      }
-    };
-
-    drawn.forEach((node, i) => {
-      const o = i * 4;
-      put(a, o, node.originX);
-      put(a, o + 1, node.originZ);
-      put(a, o + 2, node.size);
-      put(a, o + 3, node.slot);
-      put(b, o, node.u0);
-      put(b, o + 1, node.v0);
-      put(b, o + 2, node.uvScale);
-      put(b, o + 3, node.level);
-    });
-
+    uploadPatches(drawn, tileA, tileB);
     geometry.instanceCount = drawn.length;
-
-    if (!drawn.length || !changed) return;
-
-    // Upload only the patches in use, not the whole buffer.
-    tileA.clearUpdateRanges();
-    tileA.addUpdateRange(0, drawn.length * 4);
-    tileA.needsUpdate = true;
-    tileB.clearUpdateRanges();
-    tileB.addUpdateRange(0, drawn.length * 4);
-    tileB.needsUpdate = true;
   };
 
   if (mirrorEncoding) {
@@ -797,7 +794,9 @@ function useSurfaceMaps(index: TileIndex) {
 
     detail.anisotropy = 8;
 
-    const airfield = createAirfieldMaps(index.manifest);
+    const airfield = city.airfield
+      ? createAirfieldMaps(index.manifest)
+      : undefined;
 
     return { landcover, landcoverBounds, detail, tone, airfield };
   }, [index]);
@@ -805,17 +804,9 @@ function useSurfaceMaps(index: TileIndex) {
   useEffect(() => {
     const worker = new Worker(new URL("./detailWorker.ts", import.meta.url));
     worker.onmessage = ({ data }) => {
-      const pixels: Uint8Array = data.data;
-      maps.detail.image.data = pixels;
+      maps.detail.image.data = data.data;
       maps.detail.needsUpdate = true;
-      // The blotches are the detail map's alpha.
-      const blotches = maps.tone.image.data;
-
-      if (blotches) {
-        for (let i = 0; i < blotches.length; i++)
-          blotches[i] = pixels[i * 4 + 3];
-      }
-
+      maps.tone.image.data = data.tone;
       maps.tone.needsUpdate = true;
       worker.terminate();
     };
@@ -827,7 +818,8 @@ function useSurfaceMaps(index: TileIndex) {
       maps.landcover.dispose();
       maps.detail.dispose();
       maps.tone.dispose();
-      disposeAirfieldMaps(maps.airfield);
+
+      if (maps.airfield) disposeAirfieldMaps(maps.airfield);
     };
   }, [maps]);
 
@@ -876,6 +868,10 @@ export function Terrain({
         lit,
       });
 
+    // The surface variants and reflection live and dispose together. Only
+    // their instance data differs, so upload the immutable grid once.
+    const grid = createPatchGeometry(quality.gridSize);
+
     const makeBatch = (airfield: boolean, cuts: boolean, lit = true) => {
       const shade = (underSea: boolean) => {
         const material = shadedWith(airfield, underSea, lit);
@@ -887,7 +883,7 @@ export function Terrain({
       };
 
       const batch = createPatches(
-        quality.gridSize,
+        grid,
         quality.maxNodes,
         shade(switchedOff("coverskip"))
       );
@@ -924,7 +920,9 @@ export function Terrain({
     const portals = makeBatch(false, true);
 
     const reflection = createPatches(
-      REFLECTION.gridSize,
+      REFLECTION.gridSize === quality.gridSize
+        ? grid
+        : createPatchGeometry(REFLECTION.gridSize),
       REFLECTION.maxNodes,
       createMaterial(cache.texture, index, {
         smooth: false,
@@ -936,7 +934,7 @@ export function Terrain({
     reflection.mesh.layers.set(REFLECTION_LAYER);
 
     const caster = createPatches(
-      SHADOW_CASTER.gridSize,
+      createPatchGeometry(SHADOW_CASTER.gridSize),
       index.tilesAt(SHADOW_CASTER.level).length,
       createMaterial(cache.texture, index, {
         smooth: false,
@@ -1061,7 +1059,7 @@ export function Terrain({
 
   const casterVersion = useRef(-1);
 
-  useFrame(() => {
+  useFrame((state) => {
     const { version } = cache;
     // As of the last cache.update(): every tile asked for is in or failed.
     const settled = keeping && cache.idle;
@@ -1074,7 +1072,14 @@ export function Terrain({
 
     eye.setFromMatrixPosition(camera.matrixWorld);
 
-    if (view.same(camera, version, shining) && settled) {
+    // Refine when a terrain sample spans about 1.5 device pixels.
+    // Keep a minimum reach for ground-level road cuts and coastline masks.
+    const lod = Math.min(
+      quality.lodFactor,
+      Math.max(1.75, focalPixels(state) / (1.5 * index.manifest.tileCells))
+    );
+
+    if (view.same(camera, version, shining, lod) && settled) {
       main.keep(cache);
       lit.keep(cache);
       airport.keep(cache);
@@ -1082,9 +1087,11 @@ export function Terrain({
       airportPortals.keep(cache);
     } else {
       main.update((ground) => {
+        mainOptions.lodFactor = lod;
         selectNodes(index, cache, camera, mainOptions, ground);
         airport.update((out) => {
-          splitAirfield(surface.airfield.bounds, camera, ground, out);
+          if (surface.airfield)
+            splitAirfield(surface.airfield.bounds, camera, ground, out);
           airportPortals.update((cuts) => splitPortals(out, cuts));
         });
         portals.update((out) => splitPortals(ground, out));

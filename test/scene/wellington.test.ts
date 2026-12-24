@@ -1,24 +1,31 @@
 import { readFileSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
-import { Frustum, Mesh, Vector3 } from "three/webgpu";
+import { gunzipSync, brotliDecompressSync } from "node:zlib";
+import {
+  BufferGeometry,
+  Float32BufferAttribute,
+  Frustum,
+  Mesh,
+  Vector3,
+} from "three/webgpu";
 import { expect, it, vi } from "vitest";
 import { pixelAngle } from "../../src/components/scene/landmarks/common";
 import {
-  expandEdges,
-  type EdgeRequest,
-} from "../../src/components/scene/traffic/streetEdges";
-import {
   decodeEdges,
   decodeStreet,
-  Wellington,
-  type WellingtonIndex,
-} from "../../src/components/scene/traffic/wellington";
+  prepareShelters,
+} from "../../scripts/traffic/surveyGeometry";
+import {
+  StreetSurvey,
+  type StreetSurveyIndex,
+} from "../../src/components/scene/traffic/survey";
 import {
   shelterMaterials,
   shelterPage,
 } from "../../src/components/scene/traffic/busShelters";
-import { clearStreetObstructions } from "../../src/components/scene/buildings/roadClearance";
+import { clearStreetObstructions } from "../../scripts/cities/wellington/roadClearance";
 import { Asphalt } from "../../src/components/scene/traffic/surface";
+import { buildStreets } from "../../src/components/scene/traffic/streets";
+import { readLamps } from "../../src/components/scene/traffic/StreetLights";
 import { controlGeometry } from "../../src/components/scene/traffic/controls";
 
 const root = "public/roads/wellington";
@@ -35,7 +42,7 @@ it("retains regional streets and their traffic outside the council survey", () =
   );
 
   const current = JSON.parse(readFileSync(root + "/manifest.json", "utf8"));
-  const changed = new Set(current.wellington.streets);
+  const changed = new Set(current.survey.streets);
   const all = new Set(current.tiles.map(([x, z]: number[]) => x + "_" + z));
 
   for (const [x, z] of original.tiles) expect(all.has(x + "_" + z)).toBe(true);
@@ -117,6 +124,228 @@ it("joins both Northland side streets across the full width of the footpath", ()
   geo.dispose();
 });
 
+it("joins both ends of Kelburn Viaduct without grading Glenmore Street up to it", () => {
+  const { data, geo } = decodeStreet(unpack("streets/-1_0"), "-1_0");
+  const surface = new Asphalt();
+  surface.add(geo);
+  const below = surface.height(-775.6, 114.2, 0);
+  expect(below).toBeGreaterThan(120);
+  expect(below).toBeLessThan(124);
+
+  // Before adding the elevated deck, the only asphalt under the span
+  // should be Glenmore Street, about 30–42 m from the west abutment.
+  for (const across of [-2.6, 0, 2.6]) {
+    for (let d = 8; d <= 65; d++) {
+      const x = -809 + 0.964 * d + 0.265 * across;
+      const z = 123.1 - 0.265 * d + 0.964 * across;
+      const y = surface.height(x, z, 0);
+
+      if (d < 28 || d > 43) expect(y).toBe(0);
+
+      if (d >= 32 && d <= 40) expect(y).toBeCloseTo(below, 0);
+    }
+  }
+
+  // The side street and Glenmore St both have council surfaces. Neither
+  // should also carry the original regional strip through the junction.
+  for (const id of [1151083371, 1351682688]) {
+    expect(data.roads.some((road) => road.id === id)).toBe(false);
+  }
+
+  expect(data.roads.find((road) => road.id === 176335987)?.pilotWalks).toBe(
+    true
+  );
+  const { geometry } = buildStreets(data);
+  surface.add(geometry);
+  expect(surface.height(-775.6, 114.2, below)).toBeCloseTo(below);
+  expect(surface.height(-775.6, 114.2, 142)).toBeGreaterThan(below + 20);
+
+  // The give-way line belongs in the narrow lane beyond the parapet.
+  const giveWay = data.controls!.filter(
+    ([x, z, , , , kind]) =>
+      kind === 0 && Math.hypot(x / 10 + 735, z / 10 - 110) < 6
+  );
+
+  expect(giveWay).toHaveLength(1);
+  expect(giveWay[0][4]).toBeLessThan(2.6);
+  const paint = controlGeometry(giveWay, surface);
+  const line = paint.getAttribute("position");
+
+  for (let i = 0; i < 4; i++) {
+    expect(surface.height(line.getX(i), line.getZ(i), 0)).toBeGreaterThan(143);
+  }
+
+  paint.dispose();
+
+  // Sample each lane through both abutments and down the side street.
+  // A fallback below the deck makes any gap fail the height check.
+  for (const [x, z, dx, dz, length] of [
+    [-809, 123.1, 0.964, -0.265, 75],
+    [-734.5, 103, 0, 1, 7],
+    [-735, 111, -0.32, 0.95, 14],
+  ]) {
+    for (const lane of [-1.5, 1.5]) {
+      let last = 0;
+
+      for (let d = -2; d <= length; d += 0.25) {
+        const y = surface.height(
+          x + dx * d - dz * lane,
+          z + dz * d + dx * lane,
+          140
+        );
+
+        expect(y, JSON.stringify({ x, lane, d })).toBeGreaterThan(143);
+
+        if (last) expect(Math.abs(y - last)).toBeLessThan(0.15);
+        last = y;
+      }
+    }
+  }
+
+  geometry.dispose();
+  geo.dispose();
+});
+
+it("stands the four Kelburn Viaduct lamps on the footpaths facing the lanes", () => {
+  const { data, geo } = decodeStreet(unpack("streets/-1_0"), "-1_0");
+  const paths = new Asphalt();
+  const { vertices, near } = data.pilot!;
+  const deck = new BufferGeometry();
+  deck.setAttribute(
+    "position",
+    new Float32BufferAttribute(
+      vertices.filter((_, i) => i % 6 < 3).map((v) => v / 1000),
+      3
+    )
+  );
+  deck.setIndex(near);
+  paths.add(deck);
+  const bytes = readFileSync(root + "/lamps.bin");
+  const { cells } = readLamps(new Uint8Array(bytes).buffer);
+  let poles = 0;
+
+  for (const { poses } of cells.values()) {
+    for (const { elements: m } of poses) {
+      const [x, y, z] = m.slice(12, 15);
+      const along = (x + 809) * 0.964 - (z - 123.1) * 0.265;
+      const across = (x + 809) * 0.265 + (z - 123.1) * 0.964;
+
+      if (along < 0 || along > 72 || Math.abs(across) > 6) continue;
+      poles++;
+      expect(y).toBeGreaterThan(144);
+      expect(Math.abs(y - paths.height(x, z, 0))).toBeLessThan(0.07);
+      expect((m[0] * 0.265 + m[2] * 0.964) * Math.sign(across)).toBeLessThan(
+        -0.99
+      );
+    }
+  }
+
+  expect(poles).toBe(4);
+  deck.dispose();
+  geo.dispose();
+});
+
+it("uses the elevated survey once at Hawkestone and retains Westchester's piers", () => {
+  for (const [tile, way, x, z, y] of [
+    ["0_-2", 48951537, 617.9, -1216.3, 32.7],
+    ["3_-10", 239677434, 3902.8, -9233.2, 90],
+  ] as const) {
+    const { data, geo } = decodeStreet(unpack("streets/" + tile), tile);
+    const road = data.roads.find((r) => r.id === way)!;
+    expect(road.surveyDeck).toBe(true);
+    const seal = new Asphalt();
+    seal.add(geo);
+    expect(seal.height(x, z, 0)).toBeCloseTo(y, 0);
+
+    const { geometry, nearCount } = buildStreets({
+      roads: [road],
+      corners: [],
+      tracks: [],
+    });
+
+    if (way === 239677434) {
+      expect(nearCount).toBeGreaterThan(0);
+      const piers = new Asphalt();
+      piers.add(geometry);
+      expect(piers.height(x, z, 0)).toBe(0);
+    } else {
+      expect(nearCount).toBe(0);
+    }
+
+    geometry.dispose();
+    geo.dispose();
+  }
+});
+
+it("keeps the Clifton motorway ramp connected beyond the end of the survey", () => {
+  const { data, geo } = decodeStreet(unpack("streets/0_-1"), "0_-1");
+  const surface = new Asphalt();
+  surface.add(geo);
+  expect(surface.height(461.5, -140.1, 0)).toBe(0);
+  const { geometry } = buildStreets(data);
+  surface.add(geometry);
+
+  for (const [x, z] of [
+    [457.6, -132],
+    [455, -148.2],
+  ]) {
+    for (let i = 0; i <= 20; i++) {
+      const h = surface.height(
+        x + ((463.4 - x) * i) / 20,
+        z + ((-144.1 - z) * i) / 20,
+        0
+      );
+
+      expect(h).toBeGreaterThan(48);
+      expect(h).toBeLessThan(50);
+    }
+  }
+
+  geometry.dispose();
+  geo.dispose();
+});
+
+it("preserves Boulcott Street and Kumutoto Lane below the two Terrace bridges", () => {
+  for (const [tile, x, z, gapX, gapZ] of [
+    ["0_0", 506.2, 13.4, 504.8, 17.2],
+    ["0_-1", 476.8, -51.2, 459.5, -60.7],
+  ] as const) {
+    const { data, geo } = decodeStreet(unpack("streets/" + tile), tile);
+    const surface = new Asphalt();
+    surface.add(geo);
+    const below = surface.height(x, z, 0);
+    expect(below).toBeGreaterThan(40);
+    expect(surface.height(gapX, gapZ, 0)).toBe(0);
+    const { geometry } = buildStreets(data);
+    surface.add(geometry);
+    expect(surface.height(x, z, below)).toBeCloseTo(below);
+    expect(surface.height(x, z, below + 6)).toBeGreaterThan(below + 4);
+    expect(surface.height(gapX, gapZ, 0)).toBeGreaterThan(46);
+    geometry.dispose();
+    geo.dispose();
+  }
+});
+
+it("mounts the Kenepuru lamps along the curved west barrier facing traffic", () => {
+  const bytes = readFileSync(root + "/lamps.bin");
+  const { cells } = readLamps(new Uint8Array(bytes).buffer);
+  const poses = [...cells.values()].flatMap((cell) => cell.poses);
+
+  for (const [x, z, h] of [
+    [6468.4, -14955, 45],
+    [6473, -14919.1, 48.8],
+    [6483.7, -14885.1, 52.2],
+  ]) {
+    const nearby = poses.filter(
+      ({ elements: m }) => Math.hypot(m[12] - x, m[14] - z) < 3
+    );
+
+    expect(nearby).toHaveLength(1);
+    expect(nearby[0].elements[13]).toBeCloseTo(h, 0);
+    expect(nearby[0].elements[0]).toBeGreaterThan(0.9);
+  }
+});
+
 it("keeps the Denbigh Way limit line above the crown of the junction", () => {
   const { data, geo } = decodeStreet(unpack("streets/-1_-2"), "-1_-2");
   const asphalt = new Asphalt();
@@ -172,132 +401,107 @@ it("matches the area-weighted lighting normals on both footpath meshes", () => {
   }
 });
 
-it("bounds worker jobs and discards obsolete footpaths after a turn", async () => {
-  const requests: EdgeRequest[] = [];
-  const terminate = vi.fn();
+it("cancels a departed page and ignores a late profile", async () => {
   let complete: () => void;
 
-  class TestWorker {
-    onmessage!: (event: { data: ReturnType<typeof expandEdges> }) => void;
-    terminate = terminate;
-    postMessage(args: EdgeRequest) {
-      requests.push(args);
-      complete = () => this.onmessage({ data: expandEdges(...args) });
-    }
-  }
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(
+    () =>
+      new Promise<Response>((resolve) => {
+        complete = () => resolve(new Response(unpack("edges/5_11")));
+      })
+  );
 
-  vi.stubGlobal("Worker", TestWorker);
-
-  const fetchPage = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(
-      async () => new Response(readFileSync(root + "/edges/5_11.bin"))
-    );
-
-  const city = new Wellington({ streets: [], edges: [[5, 11, 10, 55]] });
-  const eye = new Vector3(1330, 35, 2872);
-  const view = new Frustum();
-  const angle = pixelAngle.value;
-
-  try {
-    pixelAngle.value = 0.001;
-    await vi.waitFor(() => {
-      city.update(eye, view);
-      expect(requests).toHaveLength(1);
-    });
-    expect(requests[0][3]).toBe(true);
-    city.update(eye, view);
-    expect(requests).toHaveLength(1);
-    complete!();
-    city.update(eye.setX(1720), view);
-    expect(city.group.children).toHaveLength(0);
-    expect(requests[1][3]).toBe(false);
-    complete!();
-    city.update(eye, view);
-    const mesh = city.group.children[0];
-
-    if (!(mesh instanceof Mesh)) throw Error("Missing distant mesh");
-    const geo = mesh.geometry;
-    city.update(eye.setX(1330), view);
-    expect(mesh.geometry).toBe(geo);
-    expect(requests).toHaveLength(3);
-    city.update(eye.setX(2300), view);
-    complete!();
-    city.update(eye, view);
-    expect(city.group.children).toHaveLength(0);
-    expect(fetchPage).toHaveBeenCalledOnce();
-  } finally {
-    city.dispose();
-    fetchPage.mockRestore();
-    pixelAngle.value = angle;
-    vi.unstubAllGlobals();
-  }
-
-  expect(terminate).toHaveBeenCalledOnce();
-});
-
-it("streams one edge page, switches detail in place and evicts it on departure", async () => {
-  const city = new Wellington({
+  const city = new StreetSurvey("/other-city", {
     streets: [],
     edges: [[5, 11, 10, 55]],
-    shelters: [[1, 1330, 33, 2872, 0, 3, 1.4, "glass"]],
   });
 
-  const eye = new Vector3(1330, 35, 2872);
-  const view = new Frustum();
-  const angle = pixelAngle.value;
+  const eye = new Vector3(1330, 35, 2872),
+    view = new Frustum();
+
+  try {
+    city.update(eye, view);
+    city.update(eye.setX(1720), view);
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0][0]).toBe(
+      "/other-city/prepared/edges/5_11.bin"
+    );
+    city.update(eye.setX(2300), view);
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    complete!();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(city.group.children).toHaveLength(0);
+  } finally {
+    city.dispose();
+    request.mockRestore();
+  }
+});
+
+it("switches profile ranges without downloading or rebuilding the page", async () => {
+  const shelters: NonNullable<StreetSurveyIndex["shelters"]> = [
+    [1, 1330, 33, 2872, 0, 3, 1.4, "glass"],
+  ];
+
+  const city = new StreetSurvey("/other-city", {
+    streets: [],
+    edges: [[5, 11, 10, 55]],
+    shelters,
+  });
+
+  const eye = new Vector3(1330, 35, 2872),
+    view = new Frustum(),
+    angle = pixelAngle.value;
 
   const fetchPage = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(
-      async () => new Response(readFileSync(root + "/edges/5_11.bin"))
+      async (url) =>
+        new Response(
+          String(url).includes("/shelters/")
+            ? new Uint8Array(brotliDecompressSync(prepareShelters(shelters)))
+            : unpack("edges/5_11")
+        )
     );
 
   try {
     pixelAngle.value = 0.001;
-    city.update(eye, view);
     await vi.waitFor(() => {
       city.update(eye, view);
-      expect(city.group.children).toHaveLength(1);
+      expect(city.group.children[0]?.visible).toBe(true);
     });
-    city.update(eye, view);
     const mesh = city.group.children[0];
 
-    if (!(mesh instanceof Mesh)) throw Error("Expected a loaded footpath mesh");
-    const geo = mesh.geometry;
-    const count = geo.index!.count;
-    const shelter = mesh.children[0].children[0];
+    if (!(mesh instanceof Mesh)) throw Error("Missing street mesh");
+    const geometry = mesh.geometry;
+    expect(geometry.drawRange).toEqual({ start: 0, count: 42 });
+    expect(geometry.instanceCount).toBe(
+      new Uint32Array(unpack("edges/5_11"), 0, 4)[1]
+    );
+    const shelter = mesh.getObjectByName("WCC bus shelters")!.children[0];
 
     if (!(shelter instanceof Mesh)) throw Error("Missing shelter");
-    const releaseShelter = vi.fn();
+
+    const release = vi.fn(),
+      releaseShelter = vi.fn();
+
+    geometry.addEventListener("dispose", release);
     shelter.geometry.addEventListener("dispose", releaseShelter);
-    const release = vi.fn();
-    geo.addEventListener("dispose", release);
-    expect(mesh.visible).toBe(true);
-    expect(geo.drawRange).toEqual({ start: 0, count });
     city.update(eye.setX(1720), view);
-    expect(release).toHaveBeenCalledOnce();
     expect(releaseShelter).toHaveBeenCalledOnce();
-    expect(mesh.children).toHaveLength(1);
-    expect(mesh.children[0].children).toHaveLength(2);
-    expect(mesh.geometry.index!.count).toBeLessThan(count);
-    const releaseFar = vi.fn();
-    mesh.geometry.addEventListener("dispose", releaseFar);
-    city.update(eye.setX(2020), view);
-    expect(mesh.visible).toBe(false);
-    expect(releaseFar).not.toHaveBeenCalled();
-    city.update(eye.setX(2100), view);
-    expect(releaseFar).toHaveBeenCalledOnce();
-    expect(city.group.children).toHaveLength(0);
-    city.update(eye.setX(1400), view);
-    expect(city.group.children).toHaveLength(1);
+    expect(mesh.geometry).toBe(geometry);
+    expect(geometry.drawRange).toEqual({ start: 42, count: 18 });
+    expect(mesh.getObjectByName("WCC bus shelters")!.children).toHaveLength(2);
+    city.update(eye.setX(1330), view);
+    expect(geometry.drawRange).toEqual({ start: 0, count: 42 });
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+    expect(release).not.toHaveBeenCalled();
     city.update(eye.setX(2300), view);
+    expect(release).toHaveBeenCalledOnce();
     expect(city.group.children).toHaveLength(0);
-    expect(fetchPage).toHaveBeenCalledOnce();
   } finally {
+    city.dispose();
     fetchPage.mockRestore();
     pixelAngle.value = angle;
-    city.dispose();
   }
 });
 
@@ -310,10 +514,9 @@ it("clears the surveyed Brooklyn carriageway only for the matching tile and loca
     index: new Uint16Array([0, 0, 0, 1, 1, 1, 2, 2, 2]),
   };
 
-  clearStreetObstructions("7/62/69", data, false);
-  clearStreetObstructions("7/62/68", data, true);
+  clearStreetObstructions("7/62/68", data);
   expect(data.index.length).toBe(9);
-  clearStreetObstructions("7/62/69", data, true);
+  clearStreetObstructions("7/62/69", data);
   expect(Array.from(data.index)).toEqual([1, 1, 1, 2, 2, 2]);
 });
 
@@ -362,9 +565,9 @@ it("keeps Broadway's zebra on the same asphalt through the footpath transition",
 });
 
 it("assigns each surveyed bus shelter to one published footpath page", () => {
-  const city: WellingtonIndex = JSON.parse(
+  const city: StreetSurveyIndex = JSON.parse(
     readFileSync(root + "/manifest.json", "utf8")
-  ).wellington;
+  ).survey;
 
   const rows = city.shelters!;
   const pages = new Set(city.edges.map(([x, z]) => x + "_" + z));
@@ -393,9 +596,9 @@ it("batches greyscale shelters and retains reflective glass at both distances", 
   expect(materials.glass.emissiveNode).toBeTruthy();
   expect(materials.glass.transparent).toBe(true);
 
-  const city: WellingtonIndex = JSON.parse(
+  const city: StreetSurveyIndex = JSON.parse(
     readFileSync(root + "/manifest.json", "utf8")
-  ).wellington;
+  ).survey;
 
   const samples = [
     ...new Map(city.shelters!.map((row) => [row[7], row])).values(),

@@ -84,7 +84,7 @@ import { send } from "../upload";
 import { useRenderer } from "../renderer";
 import { castersFor } from "../landmarks/liveShadow";
 import { overlaysFor } from "../overClouds";
-import { LIVE_SHADOWS } from "../environment";
+
 import { FlightModels, FlightShadows } from "./shadows";
 import {
   buildPath,
@@ -96,7 +96,8 @@ import {
 } from "./path";
 import { createClearance } from "./clearance";
 import { extend } from "./route";
-import { HOME, landing, runwayInUse, takingOff } from "./runway";
+import { city } from "../../../city";
+import { approaches } from "./runway";
 import { Aircraft, useFlights } from "./useFlights";
 import { sceneNow, useSeek } from "../clock";
 import {
@@ -1075,13 +1076,12 @@ export function Flights({
       }
     };
 
-    const direction = runwayInUse(
+    const { code, arriving, departing } = approaches(
+      city.airfield,
       flying.map(({ aircraft }) => aircraft.fixes),
-      windFrom
+      windFrom,
+      toWorld
     );
-
-    const arriving = landing(direction, toWorld);
-    const departing = takingOff(direction, toWorld);
 
     for (const { aircraft, airframe, path } of flying) {
       const trail = trailOf(aircraft, path, epoch);
@@ -1110,7 +1110,7 @@ export function Flights({
               cruise,
               toWorld,
               groundAt,
-              route.from.code === HOME ? departing : undefined
+              route.from.code === code ? departing : undefined
             ).reverse()
           : [];
 
@@ -1165,7 +1165,7 @@ export function Flights({
             cruise,
             toWorld,
             groundAt,
-            route.to.code === HOME ? arriving : undefined
+            route.to.code === code ? arriving : undefined
           ),
           () => FUTURE,
           until
@@ -1312,7 +1312,6 @@ export function Flights({
       const casts = models?.mesh.castShadow ?? false;
 
       const live =
-        LIVE_SHADOWS &&
         casts &&
         castsLive(aircraft.hex, position, size * 0.65 + 10, running, "fast");
 
@@ -1439,7 +1438,7 @@ export function Flights({
 
   return (
     <>
-      <primitive object={planes.group} name="Wellington aircraft" />
+      <primitive object={planes.group} name="aircraft" />
       <primitive object={planes.far.jet} name="jets" />
       <primitive object={planes.far.prop} name="turboprops" />
       <primitive object={planes.far.twin} name="twins" />

@@ -1,3 +1,7 @@
+import { STATIONS } from "../city/stations";
+
+export { STATIONS };
+
 import { hilltop, readings } from "./hilltop";
 
 // The wind as it's measured, at Greater Wellington Regional Council's
@@ -5,52 +9,6 @@ import { hilltop, readings } from "./hilltop";
 // The scene turns what they read into the wind out at sea, by how each has
 // read against it before (public/wind/stations.json, from
 // scripts/wind/build_stations.py, which lists the same stations).
-
-/**
- * For speeds in km/h. Hilltop says the fire weather (NRFA) stations' are
- * m/s, but Belmont's would then average 75 km/h.
- */
-const KMH = 1 / 3.6;
-
-/** Each site, its measurements, and what its speeds are multiplied by for m/s. */
-export const STATIONS = [
-  {
-    site: "Karori Stream at Samuel Marsden School",
-    speed: "Wind Speed",
-    direction: "Wind Direction",
-    scale: 1,
-  },
-  {
-    site: "NRFA at Belmont",
-    speed: "Wind Speed",
-    direction: "Wind Direction",
-    scale: KMH,
-  },
-  {
-    site: "NRFA at Remutaka Forest Park",
-    speed: "Wind Speed",
-    direction: "Wind Direction",
-    scale: KMH,
-  },
-  {
-    site: "Birch Lane AQ",
-    speed: "Wind Speed (10m)",
-    direction: "Wind Direction (10m)",
-    scale: 1,
-  },
-  {
-    site: "Upper Hutt at Savage Park AQ",
-    speed: "Wind Speed (10m)",
-    direction: "Wind Direction (10m)",
-    scale: 1,
-  },
-  {
-    site: "Willis St AQ",
-    speed: "Wind Speed (6m)",
-    direction: "Wind Direction (6m)",
-    scale: 1,
-  },
-] as const;
 
 /** A station's reading is the mean over this long to its newest, ms. */
 const MEAN_OVER = 10 * 60_000;

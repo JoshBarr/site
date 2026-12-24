@@ -74,7 +74,11 @@ yarn-error.log
 # terrain pipeline
 .venv-terrain/
 public/terrain-baked/
+public/roads/wellington/prepared/
+public/roads/streets/prepared/
+public/buildings-baked/
 public/trees/pages/
+public/trees/understorey/placed/
 .cache/
 tsconfig.tsbuildinfo
 .neon
@@ -85,5 +89,3 @@ __pycache__/
 .vercel
 .env*
 plans
-# Generated opt-in Wellington street study
-public/street-pilot/

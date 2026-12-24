@@ -1,4 +1,4 @@
-// Builds src/components/scene/landmarks/sites.ts: where the wind turbines,
+// Builds scripts/cities/wellington/sites.ts: where the wind turbines,
 // transmitter towers, lighthouses and Queens Wharf's heritage cranes stand, in NZTM, with the ground height
 // under each.
 //
@@ -19,7 +19,7 @@ const ROOT = path.resolve(
 );
 
 const TERRAIN = path.join(ROOT, "public/terrain");
-const OUT = path.join(ROOT, "src/components/scene/landmarks/sites.ts");
+const OUT = path.join(ROOT, "scripts/cities/wellington/sites.ts");
 
 const QUERY = `[out:json][timeout:60];
 (

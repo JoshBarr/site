@@ -82,7 +82,7 @@ describe("comparing a camera forecast with its later view", () => {
 });
 
 describe("potential incremental tree demand", () => {
-  it("deduplicates the packed prefix and keeps finer files independent", () => {
+  it("shares prefix and intermediate pages and keeps the densest files independent", () => {
     const index = new TreeIndex({
       attribution: "",
       version: "abc",
@@ -106,8 +106,10 @@ describe("potential incremental tree demand", () => {
     now.eye = [1024, 10, 0];
     const front = pages(now, now);
     expect([...front.values()].sort((a, b) => a - b)).toEqual([
-      200, 200, 400, 400, 400,
+      400, 400, 400, 400,
     ]);
+
+    expect(front.has("pages/abc/2/2_1.bin")).toBe(true);
 
     const away = pages(
       { ...now, rotation: [0, 1, 0, 0], eye: [1024, 10, 100] },

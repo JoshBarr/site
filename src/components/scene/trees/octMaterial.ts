@@ -3,8 +3,6 @@ import {
   DataArrayTexture,
   DataTexture,
   type Node,
-  type StorageBufferAttribute,
-  type StorageInstancedBufferAttribute,
   DoubleSide,
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -30,7 +28,6 @@ import {
   dot,
   float,
   floor,
-  hash,
   instanceIndex,
   int,
   length,
@@ -44,8 +41,6 @@ import {
   sin,
   smoothstep,
   step,
-  storage,
-  uint,
   sqrt,
   texture,
   time,
@@ -53,15 +48,12 @@ import {
   uniform,
   uniformArray,
   uniformGroup,
-  vertexIndex,
   varying,
   vec2,
   vec3,
   vec4,
 } from "three/tsl";
-import { SPLIT } from "../vsm/pages";
-import fits from "./cardFits.json";
-import { CSM, sunDirection } from "../environment";
+import { sunDirection } from "../environment";
 import { SWAY_RANGE } from "../landmarks/cascades";
 import {
   FOLIAGE_LAYERS,
@@ -101,28 +93,6 @@ import { bakedKinds, FORCED_KIND } from "./speciesOf";
 // Nearby trees use branch and leaf geometry. Beyond treeNearDistance
 // each tree uses one card with views from the baked atlas.
 
-/** Use ?treeoct=single to inspect one atlas frame without blending. */
-export function octOption() {
-  const params = new URLSearchParams(
-    typeof location === "undefined" ? "" : location.search
-  );
-
-  // Optional geometry experiments. See scripts/perf/parts-cards.mjs.
-  const cards = params.get("treecards");
-
-  return {
-    fit:
-      cards === "rect" || cards === "trapezoid" || cards === "fitted"
-        ? cards
-        : null,
-    hex: cards === "hex" || cards === "both",
-    triangle: cards === "triangle" || cards === "both",
-    single: params.get("treeoct") === "single",
-    /** `?treeoctx=4` draws every tree four times over, to find the limit. */
-    copies: Math.max(Math.floor(Number(params.get("treeoctx")) || 1), 1),
-  } as const;
-}
-
 /** Trunks start this far underground, to stand on coarse terrain too, m. */
 const SINK = 1.5;
 
@@ -131,9 +101,6 @@ const TONE = [0.72, 1.28];
 
 /** Mip levels sharper than a frame's texels to the screen's pixels. */
 const LOD_BIAS = -0.5;
-
-/** Copies of a tree (?treeoctx) stand within this of it, m. */
-const SCATTER = 9;
 
 /** The angle a pixel spans, radians. */
 const pixelAngle = uniform(0.001).onRenderUpdate(({ camera, renderer }) => {
@@ -253,45 +220,16 @@ export interface TreePool {
 export function createOctMaterial(
   manifest: Pick<TreesManifest, "encoding">,
   atlas: AtlasNode,
-  {
-    single,
-    copies,
-    hex,
-    triangle,
-    fit,
-    patches,
-  }: ReturnType<typeof octOption> & { patches?: boolean },
   pool?: TreePool,
-  shadow?: {
-    trees: StorageInstancedBufferAttribute;
-    ids: StorageBufferAttribute;
-  },
   inspection?: TreeInspection
 ) {
-  const id = shadow
-    ? storage(shadow.ids, "uint").toReadOnly().element(instanceIndex)
-    : instanceIndex;
-
-  // The camera reads normalised uint16x4. The indirect shadow draw
-  // accesses those same eight bytes by the compacted instance ID.
-  const packed = shadow
-    ? storage(shadow.trees, "uvec2").toReadOnly().element(id)
-    : null;
-
-  const tree = packed
-    ? vec4(
-        float(packed.x.bitAnd(uint(65535))),
-        float(packed.x.shiftRight(uint(16))),
-        float(packed.y.bitAnd(uint(65535))),
-        float(packed.y.shiftRight(uint(16)))
-      ).div(65535)
-    : attribute("tree", "vec4");
+  const id = instanceIndex;
+  const tree = attribute("tree", "vec4");
 
   // Coordinates on the original card, which spans ±1 on each axis.
   const original = attribute("corner", "vec2");
   let tile: any;
   let which: any;
-  let copy: any;
 
   if (pool) {
     // Every tile in one buffer, drawn as one (Trees.tsx): the tile from the
@@ -300,19 +238,13 @@ export function createOctMaterial(
     const slot = pool.table.element(id.shiftRight(pool.slotShift));
     tile = vec4(slot.x, slot.y, pool.size, slot.z);
     which = float(id).sub(slot.w);
-    copy = float(0);
   } else {
     tile = uniform(new Vector4()).onObjectUpdate(
       ({ object }) => object?.userData.tile
     );
-    const card = float(instanceIndex);
-    which = floor(card.div(copies));
-    // The copies stand round the tree itself, each turned its own way.
-    copy = card.sub(which.mul(copies));
+    which = float(instanceIndex);
   }
 
-  // Spatially grouped records keep their original post-exclusion rank.
-  if (patches) which = attribute("treeOrder", "float");
   const rank = which.add(0.5).div(tile.w);
   const viewer = inspection?.eye ?? treeViewer;
 
@@ -322,7 +254,7 @@ export function createOctMaterial(
     tree,
     rank,
     false,
-    !!shadow,
+    false,
     inspection
   );
 
@@ -334,20 +266,8 @@ export function createOctMaterial(
     ? treeShape(slim, decoded.kind, true, null)
     : treeShape(slim, decoded.kind, bakedKinds(manifest.encoding));
 
-  const moved = (k: number) => hash(decoded.seed.mul(1e5).add(copy.mul(7 + k)));
-
-  const scatter =
-    copies === 1
-      ? vec2(0)
-      : vec2(moved(1), moved(2))
-          .sub(0.5)
-          .mul(2 * SCATTER)
-          .mul(min(copy, 1));
-
-  const spin = copies === 1 ? turn : turn.add(copy.mul(2.4));
-  const c = cos(spin);
-  const s = sin(spin);
-
+  const c = cos(turn);
+  const s = sin(turn);
   const aspect = shape.x;
 
   const variant = min(floor(random(9).mul(VARIANTS)), VARIANTS - 1);
@@ -360,7 +280,7 @@ export function createOctMaterial(
   const across: any = max(radius.div(aspect), 1e-3);
   const tall: any = max(height, 1e-3);
 
-  const centre = decoded.base.add(vec3(scatter.x, tall.mul(0.5), scatter.y));
+  const centre = decoded.base.add(vec3(0, tall.mul(0.5), 0));
 
   const { material, offset, corner, shadowOffset, shadowPixel } = octCard({
     atlas,
@@ -374,20 +294,13 @@ export function createOctMaterial(
     tall,
     girth,
     grey: mix(TONE[0], TONE[1], random(6)),
-    single,
-    fit,
     layer,
   });
 
   // Out into the world: stretched, turned, leaning in the wind at the top.
   const gust = sin(time.mul(mix(1.1, 1.7, random(4))).add(random(5).mul(6.28)));
 
-  // The quad interpolates 0 to 1 across its height. Continue that line
-  // through intermediate vertices and down to the triangle's tip.
-  const sway =
-    fit || (pool && (hex || triangle))
-      ? corner.y.add(1).mul(0.5)
-      : max(corner.y, 0);
+  const sway = max(corner.y, 0);
 
   const lean = treeWind
     .mul(float(0.012).add(gust.mul(0.006)))
@@ -402,38 +315,14 @@ export function createOctMaterial(
 
   // Both representations use the same screen-space threshold. Each
   // pixel belongs to one of them, preserving opaque depth and leaf cuts.
-  // World shadow pages keep one full silhouette regardless of the eye.
   const cardPixel = treeLOD.cardPixel(decoded.cardShare);
 
-  if (!shadow) material.maskNode = cardPixel;
-
-  // The far triangle extends past the edges. Clip to the
-  // original domain before sampling clamped UVs at the coarse mips.
-  if (!shadow && pool && triangle) {
-    const at = varying(original);
-    material.maskNode = cardPixel.and(
-      max(abs(at.x), abs(at.y)).lessThanEqual(1)
-    );
-  }
+  material.maskNode = cardPixel;
 
   const shadowWorld = centre.add(shadowOffset);
 
-  if (shadow) {
-    const motion = float(1).sub(
-      smoothstep(treeNearDistance.mul(0.75), treeNearDistance, decoded.distance)
-    );
-
-    const offset = treeWind
-      .mul(gust.mul(0.006).mul(motion))
-      .mul(original.y.add(1).mul(0.075))
-      .mul(tall);
-
-    material.castShadowPositionNode = shadowWorld.add(
-      vec3(offset.x, 0, offset.y)
-    );
-  } else material.castShadowPositionNode = shadowWorld;
-
-  material.maskShadowNode = shadow ? shadowPixel : shadowPixel.and(cardPixel);
+  material.castShadowPositionNode = shadowWorld;
+  material.maskShadowNode = shadowPixel.and(cardPixel);
   // The card faces the sun, and three draws shadows from back faces.
   material.shadowSide = DoubleSide;
 
@@ -455,9 +344,7 @@ export function octCard({
   grey,
   sun = sunDirection,
   partialCoverage = false,
-  single = false,
   lean = null,
-  fit = null,
   layer = float(0),
   layout = TREE_ATLAS,
 }: {
@@ -474,11 +361,9 @@ export function octCard({
   sun?: Node<"vec3">;
   partialCoverage?: boolean;
   layer?: Node<"float">;
-  single?: boolean;
   /** How far it's sheared up the ground, east and south, for its light. The
    * caller shears the card itself. */
   lean?: Node<"vec2"> | null;
-  fit?: ReturnType<typeof octOption>["fit"];
   layout?: AtlasLayout;
 }) {
   const { frameSize, columns, rows, levels, albedoScale, cut, depths } = layout;
@@ -506,9 +391,8 @@ export function octCard({
     const level = max(length(toward.xz), 1e-4);
     const horizontal = vec3(toward.z, 0, toward.x.negate()).div(level);
 
-    const right = depths
-      ? select(level.greaterThan(1e-4), horizontal, vec3(1, 0, 0))
-      : horizontal;
+    // Directly overhead there is no azimuth. Keep the card full width.
+    const right = select(level.greaterThan(1e-4), horizontal, vec3(1, 0, 0));
 
     return {
       right,
@@ -521,7 +405,8 @@ export function octCard({
   // any common scale, so the direction needn't be normalised.
   const gridFor = (direction: any) => {
     const above = vec3(direction.x, max(direction.y, 0), direction.z);
-    const folded = above.xz.div(abs(above.x).add(above.y).add(abs(above.z)));
+    const magnitude = abs(above.x).add(above.y).add(abs(above.z));
+    const folded = above.xz.div(max(magnitude, 1e-6));
 
     return vec2(folded.x.add(folded.y), folded.x.sub(folded.y))
       .mul(0.5)
@@ -552,27 +437,25 @@ export function octCard({
   // keep the smaller of their distances to the two opposite edges.
   const diagonal = within.x.add(within.y);
 
-  const frames: { frame: Node<"vec2">; weight: Node<"float"> }[] = single
-    ? [{ frame: floor(grid.add(0.5)), weight: float(1) }]
-    : [
-        {
-          frame: cell.add(vec2(step(1, diagonal))),
-          weight: abs(diagonal.sub(1)),
-        },
-        {
-          frame: cell.add(vec2(1, 0)),
-          weight: min(within.x, float(1).sub(within.y)),
-        },
-        {
-          frame: cell.add(vec2(0, 1)),
-          weight: min(within.y, float(1).sub(within.x)),
-        },
-      ];
+  const frames: { frame: Node<"vec2">; weight: Node<"float"> }[] = [
+    {
+      frame: cell.add(vec2(step(1, diagonal))),
+      weight: abs(diagonal.sub(1)),
+    },
+    {
+      frame: cell.add(vec2(1, 0)),
+      weight: min(within.x, float(1).sub(within.y)),
+    },
+    {
+      frame: cell.add(vec2(0, 1)),
+      weight: min(within.y, float(1).sub(within.x)),
+    },
+  ];
 
   // Put the strongest view first at every vertex of the clump. This
   // order is constant across the card, so whole groups of pixels can
   // skip the other texture reads outside a transition.
-  if (depths && !single) {
+  if (depths) {
     const rank = (a: number, b: number) => {
       const left = frames[a],
         right = frames[b];
@@ -607,27 +490,7 @@ export function octCard({
     levels - 1
   );
 
-  // The fit changes only the camera footprint. UVs still refer to the
-  // original card and the sun sees its own full frame.
-  let corner: any = original;
-
-  if (fit && !single) {
-    const table = uniformArray(
-      fits[fit].flatMap((row) =>
-        [0, 2, 4, 6].map((i) => new Vector2(row[i] / 1000, row[i + 1] / 1000))
-      ),
-      "vec2"
-    );
-
-    const band = clamp(floor(view.y.mul(fits.bands)), 0, fits.bands - 1);
-
-    const index = int(layer.mul(fits.bands).add(band).mul(4)).add(
-      int(vertexIndex)
-    );
-
-    const valid = view.y.greaterThanEqual(0).and(lod.lessThanEqual(fits.last));
-    corner = select(valid, table.element(index), original);
-  }
+  const corner = original;
 
   // Where the corner is, from the tree's middle, in the model's space.
   const card = (
@@ -760,7 +623,7 @@ export function octCard({
 
   let mixed: any = picture(origins.xy, places.xy).mul(shares.x);
 
-  if (depths && !single) {
+  if (depths) {
     const primary = mixed;
     mixed = Fn(() => {
       const colour = primary.toVar();
@@ -773,7 +636,7 @@ export function octCard({
 
       return colour;
     })();
-  } else if (!single) {
+  } else {
     mixed = mixed
       .add(picture(origins.zw, places.zw).mul(shares.y))
       .add(picture(last.xy, last.zw).mul(shares.z));
@@ -983,23 +846,16 @@ export function createLeafyMaterial(
   );
 
   // Only nearby crowns need a changing shadow in the cached cascades.
-  const reachShadow = CSM
-    ? min(treeNearDistance, SWAY_RANGE)
-    : treeNearDistance;
+  const reachShadow = min(treeNearDistance, SWAY_RANGE);
 
   const motion = float(1).sub(
     smoothstep(reachShadow.mul(0.75), reachShadow, decoded.distance)
   );
 
-  const cast =
-    SPLIT || CSM
-      ? leaned(
-          treeWind
-            .mul(float(0.012).add(gust.mul(0.006).mul(motion)))
-            .mul(reach),
-          tremble.mul(motion)
-        )
-      : leaned(treeWind.mul(0.012).mul(reach), float(0));
+  const cast = leaned(
+    treeWind.mul(float(0.012).add(gust.mul(0.006).mul(motion))).mul(reach),
+    tremble.mul(motion)
+  );
 
   // Cast leaves slightly further down the sun's rays. A crown of cards
   // is full of holes, and the shadow map's texels are a spray's size, so

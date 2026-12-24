@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import React, {
   useEffect,
   useRef,
@@ -373,7 +374,7 @@ function SceneInfo() {
 }
 
 const replayed = new Intl.DateTimeFormat("en-NZ", {
-  timeZone: "Pacific/Auckland",
+  timeZone: city.timeZone,
   weekday: "short",
   day: "numeric",
   month: "short",

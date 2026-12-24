@@ -1,3 +1,4 @@
+import { SHORTER } from "../../../city/transit";
 import { GLYPHS } from "../traffic/signs/dots";
 
 // What a bus's signs show, as their lamps: on the front, where it's going
@@ -36,11 +37,6 @@ const NUMBER = 3;
 /** Under two lines of a destination, and between them. */
 const LINE_TOP = 1;
 const LEADING = 2;
-
-/** Said shorter on a sign than in the timetable. */
-const SHORTER: [RegExp, string][] = [
-  [/Victoria University of Wellington/i, "Victoria Uni"],
-];
 
 /** How wide `text` is set `wide` times its size, in lamps. */
 const widthOf = (text: string, wide: number) =>

@@ -21,7 +21,7 @@ import {
   vec4,
 } from "three/tsl";
 import { RangePool } from "../multiDraw";
-import type { BuildingData } from "./decode";
+import type { BuildingData, PackedBuildingData } from "./decode";
 import {
   CELL_HEIGHT,
   faceLookup,
@@ -60,10 +60,15 @@ export class WindowAtlas {
   }
 
   add(
-    data: BuildingData,
+    data: BuildingData | PackedBuildingData,
     layout: Layout,
-    packed = packWindows(layout, data.position)
+    packed?: ReturnType<typeof packWindows>
   ) {
+    if (!packed) {
+      if ("frame" in data) throw Error("Missing prepared window atlas");
+      packed = packWindows(layout, data.position);
+    }
+
     const { walls, boxes, starts } = layout;
     const size = packed.texels.length / 4;
     const base = this.free.allocate(size);
@@ -72,11 +77,17 @@ export class WindowAtlas {
 
     this.words.set(packed.texels, base * 4);
     const { position: p, extra: e, index } = data;
-    const find = faceLookup(index, p.length / 3);
+    const stride = "frame" in data ? 4 : 3;
+    const find = faceLookup(index, p.length / stride);
     // Adjacent walls share corners with each other and the roof. Give
     // each wall its own coordinates without changing its two triangles.
-    const vertices = p.length / 3 + 4 * starts.length;
-    const position = new Float32Array(vertices * 3);
+    const vertices = p.length / stride + 4 * starts.length;
+
+    const position =
+      stride === 4
+        ? new Uint16Array(vertices * 4)
+        : new Float32Array(vertices * 3);
+
     const extra = new Uint16Array(vertices * 4);
     const indices = vertices > 65535 ? new Uint32Array(index) : index;
     const mapped = new Uint32Array(walls);
@@ -103,7 +114,7 @@ export class WindowAtlas {
       }
 
       const address = base + packed.offsets[i];
-      const first = p.length / 3 + 4 * i;
+      const first = p.length / stride + 4 * i;
       mapped[j + 5] = e[c * 4 + 2];
 
       // ends.x is the horizontal fraction, ends.yw weight the sloping
@@ -117,9 +128,9 @@ export class WindowAtlas {
         const v = walls[j + k];
         const dst = first + k;
         mapped[j + k] = dst;
-        position[3 * dst] = p[3 * v];
-        position[3 * dst + 1] = p[3 * v + 1];
-        position[3 * dst + 2] = p[3 * v + 2];
+
+        for (let j = 0; j < stride; j++)
+          position[stride * dst + j] = p[stride * v + j];
         extra[4 * dst] = e[4 * v];
         extra[4 * dst + 1] = e[4 * v + 1];
         const corner = k === 0 ? 2 : k === 1 ? 5 : k - 2;

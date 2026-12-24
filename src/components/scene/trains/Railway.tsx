@@ -1,20 +1,24 @@
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { Group, Mesh, Vector3 } from "three/webgpu";
 import { switchedOff } from "../stats";
+import { holdStill } from "../still";
 import { TileIndex } from "../terrain/manifest";
-import { keepShrubsOffTracks } from "../trees/Shrubs";
-import { railBores } from "../tunnels/bores";
+
 import { Bores } from "../tunnels/Tunnels";
-import { type Crossing, loadCrossings, Watch } from "./crossingWatch";
+import { Watch } from "./crossingWatch";
 import { Crossings } from "./Crossings";
 import { precompileHidden } from "../pipelines";
-import { createTrackChunks, trackSample } from "./geometry";
-import { loadRailNetwork, loadStations, RailNetwork } from "./network";
+import { trackSample } from "./geometry";
+import { RAIL_URL, RailNetwork } from "./network";
 import { createTrackMaterial } from "./trackMaterial";
 import { Wires } from "../power/Wires";
-import { overhead } from "./overhead";
+import { boxOf, fetchPack, type Models } from "../assets/modelPack";
+import { PreparedModels, useModels } from "../assets/PreparedModels";
+import type { WireCell } from "../power/wireInstances";
+import { track } from "../loading";
+import type { RailData, TrackPage } from "./prepared";
 import { Trains } from "./Trains";
 
 /**
@@ -25,78 +29,148 @@ const TRACK_RANGE = 6000;
 
 const cameraPosition = new Vector3();
 
-/**
- * The track along every line on the map, out of the tunnels, and
- * Wellington station's platforms (or the cable car's line). Each chunk is
- * built when the camera first comes near it, the nearest first, one a
- * frame.
- */
-export function Tracks({ network }: { network: RailNetwork }) {
+/** Keep the cable line's few chunks with its cars. Main line track streams
+ * in spatial pages, nearest first, with the same per-mesh visibility range. */
+export function Tracks({
+  pages,
+  local,
+}: {
+  pages?: TrackPage[];
+  local?: Models<{ tracks: number }>;
+}) {
   const camera = useThree((state) => state.camera);
 
-  const { group, material, chunks, sample } = useMemo(() => {
+  const { group, material, sample, tiles, fixed } = useMemo(() => {
     const group = new Group();
     const material = createTrackMaterial();
-    // All track may be out of range when the first view loads.
     const sample = new Mesh(trackSample(), material);
     sample.receiveShadow = true;
     sample.visible = false;
-    group.add(sample);
     precompileHidden(sample);
+    group.add(sample);
 
-    return {
-      group,
-      material,
-      sample,
-      chunks: createTrackChunks(network).map(
-        (chunk): typeof chunk & { mesh: Mesh | null } => ({
-          ...chunk,
-          mesh: null,
-        })
-      ),
-    };
-  }, [network]);
+    const fixed = local
+      ? trackMeshes(local, local.metadata.tracks, material)
+      : [];
+
+    for (const mesh of fixed) group.add(mesh);
+    holdStill(group);
+
+    interface Tile {
+      page: TrackPage;
+      box: ReturnType<typeof boxOf>;
+      meshes: Mesh[];
+      pending: AbortController | null;
+      retry: number;
+    }
+
+    const tiles = (pages ?? []).map((page): Tile => ({
+      page,
+      box: boxOf(page.bounds),
+      meshes: [],
+      pending: null,
+      retry: 0,
+    }));
+
+    return { group, material, sample, tiles, fixed };
+  }, [pages, local]);
 
   useEffect(
     () => () => {
-      for (const chunk of chunks) chunk.mesh?.geometry.dispose();
+      for (const tile of tiles) {
+        tile.pending?.abort();
+        tile.pending = null;
+
+        for (const mesh of tile.meshes) mesh.geometry.dispose();
+        tile.meshes = [];
+      }
+
+      for (const mesh of fixed) mesh.geometry.dispose();
       sample.geometry.dispose();
-      group.clear();
       material.dispose();
     },
-    [group, material, chunks, sample]
+    [fixed, tiles, material, sample]
   );
 
   useFrame(() => {
     cameraPosition.setFromMatrixPosition(camera.matrixWorld);
-    let next: (typeof chunks)[number] | null = null;
+
+    const show = (mesh: Mesh) => {
+      mesh.visible =
+        mesh.geometry.boundingBox!.distanceToPoint(cameraPosition) <
+        TRACK_RANGE;
+    };
+
+    fixed.forEach(show);
     let nearest = TRACK_RANGE;
+    let next: (typeof tiles)[number] | undefined;
+    let active = 0;
 
-    for (const chunk of chunks) {
-      const distance = chunk.box.distanceToPoint(cameraPosition);
+    for (const tile of tiles) {
+      const distance = tile.box.distanceToPoint(cameraPosition);
 
-      if (chunk.mesh) {
-        chunk.mesh.visible = distance < TRACK_RANGE;
+      if (distance > TRACK_RANGE * 2) {
+        tile.pending?.abort();
+        tile.pending = null;
 
-        if (distance > TRACK_RANGE * 2) {
-          group.remove(chunk.mesh);
-          chunk.mesh.geometry.dispose();
-          chunk.mesh = null;
+        for (const mesh of tile.meshes) {
+          group.remove(mesh);
+          mesh.geometry.dispose();
         }
-      } else if (distance < nearest) {
+
+        tile.meshes.length = 0;
+      } else if (tile.pending) active++;
+      else if (tile.meshes.length) tile.meshes.forEach(show);
+      else if (distance < nearest && performance.now() >= tile.retry) {
         nearest = distance;
-        next = chunk;
+        next = tile;
       }
     }
 
-    if (next) {
-      next.mesh = new Mesh(next.build(), material);
-      next.mesh.receiveShadow = true;
-      group.add(next.mesh);
-    }
+    if (!next || active >= 4) return;
+    const tile = next;
+    const { key, revision, chunks } = tile.page;
+    const request = new AbortController();
+    tile.pending = request;
+    track(
+      fetchPack(
+        RAIL_URL + "/track/" + key + ".bin?v=" + revision,
+        request.signal
+      )
+    )
+      .then((pack) => {
+        if (request.signal.aborted) return;
+        tile.meshes = trackMeshes(pack, chunks, material);
+
+        for (const mesh of tile.meshes) {
+          mesh.visible = false;
+          group.add(mesh);
+        }
+      })
+      .catch((error) => {
+        if (request.signal.aborted) return;
+        tile.retry = performance.now() + 30000;
+        console.error("[rail track]", error);
+      })
+      .finally(() => {
+        if (tile.pending === request) tile.pending = null;
+      });
   }, VISIBILITY_PRIORITY);
 
   return <primitive object={group} name="railway track" />;
+}
+
+function trackMeshes(
+  models: Models<unknown>,
+  count: number,
+  material: ReturnType<typeof createTrackMaterial>
+) {
+  return Array.from({ length: count }, (_, i) => {
+    const mesh = new Mesh(models.geometry("track" + i), material);
+    mesh.receiveShadow = true;
+
+    return holdStill(mesh);
+  });
 }
 
 /** `?crossings=down` holds every level crossing down, for looking at them. */
@@ -116,47 +190,33 @@ export function Railway({
   index: TileIndex;
   lights?: number;
 }) {
-  const [network, setNetwork] = useState<RailNetwork | null>(null);
-  const [crossings, setCrossings] = useState<Crossing[] | null>(null);
-  const [stations, setStations] = useState<[number, number][]>([]);
+  const models = useModels<RailData>(RAIL_URL + "/railway.bin");
 
-  useEffect(() => {
-    loadRailNetwork(index).then(setNetwork, (e) => console.error(e));
-
-    // Without them trains stand only where their track runs out, or when
-    // they're held.
-    loadStations(index).then(setStations, (e) => console.error(e));
-
-    // Without them the trains still run.
-    if (!switchedOff("crossings")) {
-      loadCrossings(index).then(setCrossings, (e) => console.error(e));
-    }
-  }, [index]);
-
-  useEffect(
-    () => (network ? keepShrubsOffTracks(network) : undefined),
-    [network]
+  const network = useMemo(
+    () => models && new RailNetwork(models.metadata.network),
+    [models]
   );
-
-  const wires = useMemo(
-    () => network && !switchedOff("overhead") && overhead(network),
-    [network]
-  );
-
-  const bores = useMemo(() => network && railBores(network), [network]);
 
   const watch = useMemo(
-    () => crossings && new Watch(crossings, crossingsDown()),
-    [crossings]
+    () =>
+      models && !switchedOff("crossings")
+        ? new Watch(models.metadata.crossings, crossingsDown())
+        : null,
+    [models]
   );
 
-  if (!network || !bores) return null;
+  if (!models || !network) return null;
+  const { pages, stations } = models.metadata;
 
   return (
     <>
-      <Tracks network={network} />
-      {wires && <Wires wires={wires} railway />}
-      {!switchedOff("tunnels") && <Bores bores={bores} name="rail tunnels" />}
+      <Tracks pages={pages} />
+      {!switchedOff("overhead") && (
+        <PreparedModels<WireCell[]> url={RAIL_URL + "/overhead.bin"}>
+          {(pack) => <Wires models={pack} />}
+        </PreparedModels>
+      )}
+      {!switchedOff("tunnels") && <Bores models={models} name="rail tunnels" />}
       <Trains
         index={index}
         network={network}
@@ -164,7 +224,7 @@ export function Railway({
         lights={lights}
         watch={watch}
       />
-      {watch && <Crossings watch={watch} />}
+      {watch && <Crossings models={models} watch={watch} />}
     </>
   );
 }

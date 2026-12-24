@@ -8,7 +8,7 @@ full of ferns, coprosma, kawakawa and young māhoe.
 
 For each 4 m cell of build_shrubs.py's grid this stores how open the canopy is
 over it and the kind of bush it's in. The plants themselves are made up in the
-scene (understorey.ts), so a page is a few kinds of patch and packs small.
+preparation step (scripts/trees/plant.ts), so a page is a few kinds of patch and packs small.
 They stand in for any surveyed shrub in the cell, which would be too small to
 close the gap.
 
@@ -38,7 +38,7 @@ from shapely import LineString, Polygon, polygons, transform
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_trees as trees
 
-# Keep in sync with understorey.ts: bush << 2 | level.
+# Input to scripts/cities/wellington/understorey.ts: bush << 2 | level.
 NATIVE, SCRUB, PINE, MIXED = 0, 1, 2, 3
 SHADED, LOW, TALL = 1, 2, 3
 

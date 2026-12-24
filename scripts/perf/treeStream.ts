@@ -8,7 +8,6 @@ import {
   Layer,
 } from "../../src/components/scene/world/residency";
 import {
-  bandEnd,
   TREE_BYTES,
   type TreeIndex,
 } from "../../src/components/scene/trees/manifest";
@@ -17,7 +16,7 @@ import {
   createPredictor,
   type ViewSample,
 } from "../../src/components/scene/world/prediction";
-import { projectedTrees } from "../../src/components/scene/trees/ahead";
+import { projectedTrees } from "./projectedTrees";
 
 interface Room {
   cut?: boolean;
@@ -85,21 +84,16 @@ interface Band {
 }
 
 function layout(index: TreeIndex) {
-  const { ranges, bands } = treePages(index);
+  const { range } = treePages(index);
   const manifest = index.manifest;
 
   return index.tiles.map((tile) => {
-    const removed = manifest.roadExclusions?.[tile.key] ?? [];
-    const ends = [0, ...manifest.bands.map((r) => bandEnd(tile.count, r))];
-
-    const counts = ends.map(
-      (end) => end - removed.filter((i) => i < end).length
-    );
+    const counts = [0, ...manifest.bands.map((_, i) => index.end(tile, i))];
 
     return manifest.bands.map((_, i): Band => {
-      const page = i === 0 ? ranges.get(tile)?.page : undefined;
-      const next = page ? bands : i + 1;
-      const raw = (ends[next] - ends[i]) * TREE_BYTES;
+      const page = range(tile, i)?.page;
+      const next = page?.next ?? i + 1;
+      const raw = (counts[next] - counts[i]) * TREE_BYTES;
 
       return {
         path: page?.path ?? index.url(tile, i),
@@ -503,13 +497,12 @@ export function replayStream(index: TreeIndex, trace: Recording) {
             // their decoded arrivals. A different tree policy must still
             // have the shared page in memory to use this opportunity.
             if (!room.borrowed) break;
-            const first = tiles[id][0];
+            const part = tiles[id][resident.get(id)?.band ?? 0];
 
             if (
               !room.borrowed.includes(id) ||
-              resident.has(id) ||
-              !first.packed ||
-              (packed.get(first.path) ?? Infinity) > samples[i].time * 1000
+              !part?.packed ||
+              (packed.get(part.path) ?? Infinity) > samples[i].time * 1000
             )
               continue;
           }

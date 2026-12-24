@@ -145,7 +145,7 @@ def run():
     g.prepare(seal)
     buildings, fronts, q, stop, widths = candidates(kerb, seal)
     print(len(fronts), "candidate frontages", len(q), "entrances", flush=True)
-    ground = Ground(ORIGIN, overlay=PUBLIC / "terrain-baked/wellington")
+    ground = Ground(ORIGIN)
     access = np.array([g.LineString(g.get_coordinates(d) - ORIGIN) for d in drives()])
     # Keep connected WCC driveways, regardless of digitising direction.
     start = g.get_coordinates(g.get_point(access, 0))

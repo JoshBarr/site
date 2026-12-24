@@ -8,11 +8,7 @@ import {
   type Node,
 } from "three/webgpu";
 import { positionLocal, referenceAttribute, select, vec3 } from "three/tsl";
-import {
-  LIVE_SHADOW_LAYER,
-  LIVE_SHADOWS,
-  NEAR_SHADOW_LAYER,
-} from "../environment";
+import { LIVE_SHADOW_LAYER, NEAR_SHADOW_LAYER } from "../environment";
 import { send } from "../upload";
 import { NearModels } from "./lod";
 
@@ -46,7 +42,7 @@ export class MovingModels extends NearModels {
     capacity: number,
     {
       cast = positionLocal,
-      enabled = LIVE_SHADOWS,
+      enabled = true,
     }: { cast?: Node<"vec3">; enabled?: boolean } = {}
   ) {
     super(geometry, material, capacity);

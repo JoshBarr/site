@@ -1,3 +1,4 @@
+import { decodeSurvey as decodeTile } from "../../scripts/buildings/prepare";
 import { readFile } from "node:fs/promises";
 import { Ray, Vector3 } from "three";
 import {
@@ -7,7 +8,6 @@ import {
 } from "../../scripts/buildings/awnings.mjs";
 import { describe, expect, it } from "vitest";
 import {
-  decodeTile,
   EXTRA_SIZE,
   type BuildingData,
 } from "../../src/components/scene/buildings/decode";

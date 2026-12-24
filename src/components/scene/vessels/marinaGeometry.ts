@@ -5,7 +5,6 @@ import {
   Vector2,
   Vector3,
 } from "three/webgpu";
-import type { Outline } from "./marinaOutlines";
 
 /** A floating pontoon's deck above the tide, in metres. */
 export const PONTOON_FREEBOARD = 0.5;
@@ -13,7 +12,7 @@ export const PONTOON_FREEBOARD = 0.5;
 /** A solid stood up from an outline: a pontoon, a wall or a mound. */
 export interface Solid {
   /** Its rings, as marinaOutlines.ts has them: NZTM, outside anticlockwise. */
-  outline: Outline;
+  outline: number[][];
   /** Its top and its foot, m. */
   top: number;
   bottom: number;

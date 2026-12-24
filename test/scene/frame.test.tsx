@@ -44,6 +44,7 @@ import { bindingsFor } from "../../src/components/scene/lighting/bindings";
 import * as depth from "../../src/components/scene/lastDepth";
 import { overlaysFor } from "../../src/components/scene/overClouds";
 import { precompile } from "../../src/components/scene/pipelines";
+import { BuiltShaders } from "../../src/components/scene/shaders";
 import { getSceneDepth } from "../../src/components/scene/sceneDepth";
 import { scheduleFor } from "../../src/components/scene/stagger";
 import { createRenderer } from "./render";
@@ -142,12 +143,13 @@ it("sizes and submits once, then retains the producing camera's depth before AO"
     const compiling = precompile(
       renderer,
       {
+        camera,
         async compileAsync() {
           renderer.setRenderTarget(scenePass.renderTarget);
         },
       },
       scene,
-      new WeakMap()
+      new BuiltShaders()
     );
 
     submit.mockImplementationOnce(() => {
@@ -705,9 +707,9 @@ it("resolves depth once between the MSAA scene and its postprocessing", async ()
 
     const compiling = precompile(
       renderer,
-      { async compileAsync() {} },
+      { camera, async compileAsync() {} },
       new Scene().add(new Mesh()),
-      new WeakMap()
+      new BuiltShaders()
     );
 
     Object.assign(renderer, { _precompilationState: {} });

@@ -18,7 +18,12 @@ import {
   lifeboats,
   fender,
 } from "./shipyard";
-import { harbourShip, harbourCat, straitFerry, hikitia } from "./harbourShips";
+import {
+  harbourShip,
+  harbourCat,
+  straitFerry,
+  craneShip,
+} from "../../../city/maritime";
 
 // Detailed ships, for the few close enough to see: each built to its own
 // length and beam, bow toward -z, x to starboard, waterline at y = 0. A ship's
@@ -275,10 +280,10 @@ function tug(b: ShipBuilder, s: ShipSpec): Lights {
     0.53
   );
 
-  const tiaki = harbourShip(s.name)?.name === "Tiaki";
-  const paint = tiaki ? 0x666666 : 0x787878;
+  const highExhaust = harbourShip(s.name)?.style === "highExhaust";
+  const paint = highExhaust ? 0x666666 : 0x787878;
   const house1 = 2.58;
-  const front = -L * (tiaki ? 0.19 : 0.165);
+  const front = -L * (highExhaust ? 0.19 : 0.165);
   house(b, {
     z0: front,
     z1: L * 0.195,
@@ -320,7 +325,7 @@ function tug(b: ShipBuilder, s: ShipSpec): Lights {
 
   for (const sign of [-1, 1]) {
     const x = sign * 0.229 * B;
-    const pipe: Vec = [x, roof + (tiaki ? 0.46 : 0.19), L * 0.092];
+    const pipe: Vec = [x, roof + (highExhaust ? 0.46 : 0.19), L * 0.092];
     b.use(STEEL).cylinder([x, fb + house1, L * 0.16], pipe, 0.38);
     b.use(DARK).cylinder(pipe, [x, pipe[1] + 0.67, pipe[2]], 0.37);
     b.use(OFF_WHITE).box(
@@ -502,8 +507,8 @@ function merchant(b: ShipBuilder, s: ShipSpec): Lights {
   const front = -L / 2 + antenna * L - 5;
   const back = Math.min(front + Math.max(L * 0.08, 10), L / 2 - 3);
   const height = clamp(L * 0.12, 8, 34);
-  const kokako = harbourShip(s.name)?.name === "Kōkako";
-  const decks = kokako ? 4 : Math.max(Math.floor(height / DECK) - 1, 1);
+  const coastalTanker = harbourShip(s.name)?.style === "coastalTanker";
+  const decks = coastalTanker ? 4 : Math.max(Math.floor(height / DECK) - 1, 1);
 
   for (let k = 0; k < decks; k++) {
     house(b, {
@@ -532,11 +537,11 @@ function merchant(b: ShipBuilder, s: ShipSpec): Lights {
   const masthead = mast(
     b,
     [0, top, front + 3],
-    kokako ? 5.6 : Math.max(height * 0.25, 3),
+    coastalTanker ? 5.6 : Math.max(height * 0.25, 3),
     2
   );
 
-  if (kokako) {
+  if (coastalTanker) {
     b.use(STEEL).box(
       [-B * 0.52, top, front - 0.4],
       [B * 0.52, top + 0.32, back + 0.4]
@@ -915,7 +920,7 @@ function designFor({ name, kind, length }: ShipSpec): Design {
     return (b, s) => ferry(b, s, named.name);
   }
 
-  if (named?.name === "Hikitia") return hikitia;
+  if (named?.style === "crane") return craneShip;
 
   if (named?.kind === "tanker")
     return (b, s) => merchant(b, { ...s, kind: "tanker", antenna: 0.72 });
@@ -958,7 +963,7 @@ export function createShipModel(spec: ShipSpec, low = false) {
     (spec.kind === "passenger" && spec.length >= 80);
 
   const skin =
-    harbourShip(spec.name)?.name === "Hikitia"
+    harbourShip(spec.name)?.style === "crane"
       ? "riveted"
       : plated
         ? "welded"

@@ -7,7 +7,7 @@ import {
 import {
   BREAKWATERS,
   PONTOONS,
-} from "../../src/components/scene/vessels/marinaOutlines";
+} from "../../scripts/cities/wellington/marinaOutlines";
 
 // The marinas' pontoons and breakwaters: outlines stood up into solids, a
 // flat top with sides down to a foot.

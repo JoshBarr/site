@@ -1,3 +1,4 @@
+import { city } from "../city";
 import { fresh as busesShown } from "./buses";
 import type { Poll } from "./fold";
 import type {
@@ -236,7 +237,7 @@ export function addSample(
   return next;
 }
 
-const ZONE = "Pacific/Auckland";
+const ZONE = city.timeZone;
 
 const dateParts = new Intl.DateTimeFormat("en-CA", {
   timeZone: ZONE,

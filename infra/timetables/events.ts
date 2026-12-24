@@ -1,6 +1,6 @@
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import { fetchEvents } from "../../src/lib/events";
+import { fetchEvents } from "../../src/city/providers";
 import { events } from "../../src/lib/liveRecords";
 import { put } from "../poller/table";
 

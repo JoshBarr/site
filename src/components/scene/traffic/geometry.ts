@@ -50,6 +50,7 @@ type Point = [number, number, number];
  * null where the square has none.
  */
 export interface RoadChunk {
+  key: string;
   box: Box3;
   build(): { ground: BufferGeometry | null; decks: BufferGeometry | null };
 }
@@ -383,7 +384,7 @@ export function createRoadChunks(
   const cells = new Map<string, { box: Box3; segments: Segment[] }>();
 
   const cellAt = (x: number, z: number) => {
-    const key = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`;
+    const key = `${Math.floor(x / CHUNK)}_${Math.floor(z / CHUNK)}`;
     let cell = cells.get(key);
 
     if (!cell) {
@@ -425,7 +426,8 @@ export function createRoadChunks(
     }
   }
 
-  return [...cells.values()].map(({ box, segments }) => ({
+  return [...cells].map(([key, { box, segments }]) => ({
+    key,
     box,
     build: () => {
       const ground = new Builder();

@@ -99,7 +99,7 @@ it.each([false, true])(
       expect(first).toHaveBeenLastCalledWith(
         expect.objectContaining(
           valid
-            ? { state: "ready", layers: ["Low", "Far"], frame: 128 }
+            ? { state: "ready", layers: ["Low", "Far"], frame: 64 }
             : { state: "error", layers: ["Low"] }
         )
       );

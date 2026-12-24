@@ -4,7 +4,7 @@ import {
   type BufferGeometry,
   Color,
   DoubleSide,
-  InstancedBufferAttribute,
+  Vector3,
   InstancedBufferGeometry,
   Mesh,
   MeshStandardNodeMaterial,
@@ -25,14 +25,12 @@ import { bindingsFor } from "../lighting/bindings";
 import { useRenderer } from "../renderer";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
-import { cellSeen, intoCells, lookFrom } from "./cells";
+import { cellSeen, lookFrom } from "./cells";
 import { gridGlowing, gridDims, gridGlow, gridLight } from "./energise";
-import { WIRE_STRIDE } from "./network";
+import type { Models } from "../assets/modelPack";
+import { wireInstances, type WireCell } from "./wireInstances";
 import { darkWire, litWire, wireReach } from "./lod";
-import { createRibbonGeometry, hangRibbon } from "./ribbon";
-
-/** Quads along each wire: enough that its sag reads as a curve. */
-const SEGMENTS = 12;
+import { hangRibbon } from "./ribbon";
 
 /**
  * A wire narrower than its pixel fills only so much of it, and should be
@@ -59,7 +57,7 @@ const COLOUR = "#474c4f";
 const SQUARE_MARGIN = 50;
 const REACH_SPARE = 1.25;
 
-function createWireMaterial(railway: boolean) {
+export function createWireMaterial(railway: boolean) {
   const material = new MeshStandardNodeMaterial({
     roughness: 0.5,
     metalness: 0,
@@ -139,81 +137,25 @@ function instanced(strip: BufferGeometry) {
   return geometry;
 }
 
-/**
- * The conductors and earth wires, every one in a single object: `wires` is
- * WIRE_STRIDE floats to a wire (see network.ts). Where the renderer can
- * (../multiDraw.ts) they're kept in the order of the squares of the map
- * they hang in, and a frame draws the squares the view takes in, no
- * farther off than their wires show (./cells.ts); otherwise (the WebGL
- * fallback, or ?off=wirecull) every wire's drawn. `carrying` is for when
- * the grid's lit (see energise.ts): how hard each wire's line is working at
- * either end (`levels`, a pair to a wire, 0..1) and whether it's the HVDC
- * link's (`link`). Without it, they're any line's at its most.
- */
-export function Wires({
-  wires,
-  carrying,
-  railway = false,
-}: {
-  railway?: boolean;
-  wires: Float32Array;
-  carrying?: { levels: Float32Array; link: Uint8Array };
-}) {
-  const link = carrying?.link;
-  const levels = carrying?.levels;
+/** The scene streams pre-sorted runs. Only the standalone preview supplies raw wires. */
+export function Wires(
+  props: { wires: Float32Array } | { models: Models<WireCell[]> }
+) {
+  const railway = "models" in props;
+  const models = railway ? props.models : null;
+  const wires = railway ? null : props.wires;
   const renderer = useRenderer();
   const { sunIntensity } = bindingsFor(renderer);
   const camera = useThree((state) => state.camera);
 
-  const { mesh, order, squares } = useMemo(() => {
-    const count = wires.length / WIRE_STRIDE;
+  const { mesh, squares } = useMemo(() => {
+    const { geometry: strip, cells } = models
+      ? { geometry: models.geometry("wires"), cells: models.metadata }
+      : wireInstances(wires!, false);
 
-    const wire = (i: number) =>
-      wires.subarray(i * WIRE_STRIDE, (i + 1) * WIRE_STRIDE);
-
-    const sorted =
-      canMultiDraw(renderer) && !switchedOff("wirecull")
-        ? intoCells(
-            Array.from({ length: count }, (_, i) => {
-              const [x0, y0, z0, x1, y1, z1, sag] = wire(i);
-
-              // Round its chord, and its sag below that.
-              return {
-                x: (x0 + x1) / 2,
-                y: (y0 + y1) / 2,
-                z: (z0 + z1) / 2,
-                radius: Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + sag,
-              };
-            }),
-            railway ? 512 : undefined
-          )
-        : null;
-
-    // Which wire's at each place among the instances.
-    const order = sorted?.order ?? Array.from({ length: count }, (_, i) => i);
-    const from = new Float32Array(count * 3);
-    const to = new Float32Array(count * 3);
-    const hang = new Float32Array(count * 2);
-    const carries = new Float32Array(count * 3);
-
-    order.forEach((which, i) => {
-      const one = wire(which);
-
-      from.set(one.subarray(0, 3), i * 3);
-      to.set(one.subarray(3, 6), i * 3);
-      hang.set(one.subarray(6, 8), i * 2);
-      // Its levels are filled in below, and again whenever they change.
-      carries.set([1, 1, link?.[which] ?? 0], i * 3);
-    });
-
-    const strip = createRibbonGeometry(railway ? 1 : SEGMENTS);
+    const count = strip.getAttribute("start").count;
+    const sorted = canMultiDraw(renderer) && !switchedOff("wirecull");
     const geometry = sorted ? instanced(strip) : strip;
-
-    geometry.setAttribute("start", new InstancedBufferAttribute(from, 3));
-    geometry.setAttribute("end", new InstancedBufferAttribute(to, 3));
-    geometry.setAttribute("hang", new InstancedBufferAttribute(hang, 2));
-    geometry.setAttribute("carries", new InstancedBufferAttribute(carries, 3));
-
     const object = new Mesh(geometry, createWireMaterial(railway));
 
     // Wires are placed in the shader; the geometry's bounds mean nothing.
@@ -224,43 +166,27 @@ export function Wires({
     if (!sorted) {
       object.count = count;
 
-      return { mesh: object, order, squares: null };
+      return { mesh: object, squares: null };
     }
 
-    const list = new InstanceRuns(sorted.cells.length);
+    const list = new InstanceRuns(cells.length);
 
     list.attach(geometry);
     precompileHidden(object);
 
     return {
       mesh: object,
-      order,
+
       squares: {
         list,
         indices: strip.index!.count,
-        // Each with its thickest wire's gauge: what shows from farthest.
-        cells: sorted.cells.map((cell) => {
-          const members = order.slice(cell.first, cell.first + cell.count);
-
-          return {
-            cell,
-            gauge: Math.max(...members.map((which) => wire(which)[7])),
-            hasLink: members.some((which) => link?.[which]),
-          };
-        }),
+        cells: cells.map(({ centre, gauge, ...cell }) => ({
+          cell: { ...cell, centre: new Vector3(...centre) },
+          gauge,
+        })),
       },
     };
-  }, [wires, link, renderer, railway]);
-
-  useEffect(() => {
-    const carries = mesh.geometry.getAttribute("carries");
-
-    order.forEach((which, i) => {
-      carries.setXY(i, levels?.[which * 2] ?? 1, levels?.[which * 2 + 1] ?? 1);
-    });
-
-    carries.needsUpdate = true;
-  }, [mesh, order, levels]);
+  }, [renderer, railway, models, wires]);
 
   useEffect(
     () => () => {
@@ -282,12 +208,12 @@ export function Wires({
 
     squares.list.begin();
 
-    for (const { cell, gauge, hasLink } of squares.cells) {
+    for (const { cell, gauge } of squares.cells) {
       const reach = wireReach(
         gauge,
         focal,
         railway,
-        !railway && gridGlowing(hasLink, sunIntensity.value)
+        !railway && gridGlowing(false, sunIntensity.value)
       );
 
       if (cellSeen(cell, SQUARE_MARGIN, eye, reach)) {

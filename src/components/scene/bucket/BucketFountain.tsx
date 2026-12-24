@@ -1,3 +1,4 @@
+import type { Models } from "../assets/modelPack";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
@@ -20,7 +21,6 @@ import {
   uniformArray,
 } from "three/tsl";
 import {
-  CSM,
   LIVE_SHADOW_LAYER,
   NEAR_SHADOW_LAYER,
   POOL_LAYER,
@@ -32,22 +32,17 @@ import { castsNearShadow } from "../landmarks/nearShadow";
 import type { Wind } from "../landmarks/WindTurbines";
 import { addFocusSubjects } from "../lens";
 import { createModelMaterial } from "../models/lod";
-import { keepShrubsOff } from "../trees/Shrubs";
-import { nztmToWorld, type TileIndex } from "../terrain/manifest";
+
+import type { BucketData } from "../landmarks/prepared";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
-import { VERTICAL_SCALE } from "../terrain/scale";
+
 import { velocity } from "../wind/estimate";
 import { BUCKETS, FEEDS } from "./layout";
-import {
-  createBucketsGeometry,
-  createFrameGeometry,
-  createSimpleGeometry,
-  HEIGHT,
-} from "./model";
+
 import { REST } from "./shape";
-import { createPoolGeometry, createPoolMaterial } from "./pool";
-import { GROUND, POOL, SITE, YAW } from "./site";
+import { createPoolMaterial } from "./pool";
+
 import { createSpray } from "./spray";
 import { createTipping } from "./tipping";
 
@@ -81,9 +76,6 @@ type Detail = "none" | "simple" | "full";
  * wind down it's this share of the wind over the city. A guess.
  */
 const SHELTER = 0.5;
-
-/** Shrubs are kept this far from the pool's middle, m: past its ends. */
-const POOL_REACH = 5;
 
 /** Its mirror's resolution, of the screen's: fewer pixels on phones. */
 const MIRROR_SCALE = globalThis.matchMedia?.("(pointer: coarse)").matches
@@ -132,22 +124,19 @@ function createBucketsMaterial(count: number) {
  * city; `lights` 0..1 how far into night, its pool's lights coming on.
  */
 export function BucketFountain({
-  index,
+  models,
   wind,
   lights,
 }: {
-  index: TileIndex;
+  models: Models<BucketData>;
   wind: Wind;
   lights: number;
 }) {
-  const { manifest } = index;
+  const { height: HEIGHT, yaw: YAW } = models.metadata;
   const camera = useThree((state) => state.camera);
 
   const built = useMemo(() => {
-    const scale = VERTICAL_SCALE;
-    const [x, z] = nztmToWorld(manifest, ...SITE);
-    const base = new Vector3(x, GROUND * scale, z);
-
+    const base = new Vector3(...models.metadata.position);
     const group = new Group();
     group.position.copy(base);
     group.rotation.y = YAW;
@@ -156,19 +145,19 @@ export function BucketFountain({
     const frameLook = createModelMaterial({ roughness: 0.5 });
     // The stand-in's buckets are single sheets.
     frameLook.material.side = DoubleSide;
-    const frame = new Mesh(createFrameGeometry(), frameLook.material);
+    const frame = new Mesh(models.geometry("frame"), frameLook.material);
     castsNearShadow(frame);
 
-    const simple = new Mesh(createSimpleGeometry(), frameLook.material);
+    const simple = new Mesh(models.geometry("simple"), frameLook.material);
     castsNearShadow(simple);
 
     const buckets = createBucketsMaterial(BUCKETS.length);
-    const bucketMesh = new Mesh(createBucketsGeometry(), buckets.material);
+    const bucketMesh = new Mesh(models.geometry("buckets"), buckets.material);
     // They swing in the shader: bounds for wherever they swing to.
     bucketMesh.geometry.boundingSphere = BUCKETS_BOUND.clone();
     castsNearShadow(bucketMesh);
 
-    const spray = createSpray();
+    const spray = createSpray(models.metadata.edge);
     spray.mesh.geometry.boundingSphere = SPRAY_BOUND.clone();
     spray.mesh.frustumCulled = true;
 
@@ -178,11 +167,11 @@ export function BucketFountain({
     }
 
     // The pool: mirrored up close, and only the sky's in it from afar.
-    const poolGeometry = createPoolGeometry();
+    const poolGeometry = models.geometry("pool");
     const mirrors = !switchedOff("reflection") && !switchedOff("poolmirror");
 
     const looks = [true, false].map((mirrored) =>
-      createPoolMaterial({ mirrored, resolutionScale: MIRROR_SCALE })
+      createPoolMaterial({ mirrored, yaw: YAW, resolutionScale: MIRROR_SCALE })
     );
 
     const pools = looks.map(({ material }) => {
@@ -230,7 +219,7 @@ export function BucketFountain({
       spray,
       tipping,
     };
-  }, [manifest]);
+  }, [YAW, models]);
 
   useEffect(
     () => () => {
@@ -274,16 +263,7 @@ export function BucketFountain({
     const s = Math.sin(-YAW);
 
     return [(wx * c + wz * s) * SHELTER, (-wx * s + wz * c) * SHELTER];
-  }, [wind]);
-
-  // The scrub cover has a shrub or two in the pool: its planters, maybe.
-  useEffect(() => {
-    const east = POOL.reduce((sum, [e]) => sum + e, 0) / POOL.length;
-    const north = POOL.reduce((sum, [, n]) => sum + n, 0) / POOL.length;
-    const [x, z] = nztmToWorld(manifest, SITE[0] + east, SITE[1] + north);
-
-    return keepShrubsOff(x, z, POOL_REACH);
-  }, [manifest]);
+  }, [wind, YAW]);
 
   useEffect(() => {
     const { x, y, z } = built.base;
@@ -291,7 +271,7 @@ export function BucketFountain({
     return addFocusSubjects([
       { kind: "post", base: [x, y, z], height: HEIGHT, radius: () => 1.1 },
     ]);
-  }, [built]);
+  }, [built, HEIGHT]);
 
   const eye = useRef(new Vector3());
   const shown = useRef<Detail>("none");
@@ -349,15 +329,13 @@ export function BucketFountain({
       return;
     }
 
-    if (CSM) {
-      const live = castsLive("buckets", view.bound.center, BOUND_RADIUS, true);
-      built.bucketMesh.layers.disable(
-        live ? NEAR_SHADOW_LAYER : LIVE_SHADOW_LAYER
-      );
-      built.bucketMesh.layers.enable(
-        live ? LIVE_SHADOW_LAYER : NEAR_SHADOW_LAYER
-      );
-    }
+    const live = castsLive("buckets", view.bound.center, BOUND_RADIUS, true);
+    built.bucketMesh.layers.disable(
+      live ? NEAR_SHADOW_LAYER : LIVE_SHADOW_LAYER
+    );
+    built.bucketMesh.layers.enable(
+      live ? LIVE_SHADOW_LAYER : NEAR_SHADOW_LAYER
+    );
 
     looks.forEach(({ clock }) => (clock.value += Math.min(delta, 0.1)));
     tipping.step(delta);

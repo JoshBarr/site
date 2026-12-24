@@ -34,7 +34,7 @@ for (const level of levels) hash.update(level);
 
 const source = hash.digest("hex");
 
-console.log("encoding (UASTC 4x4, about 15 s)");
+console.log("encoding ETC1S");
 
 const file = await encodeKtx2(
   levels,

@@ -109,6 +109,21 @@ class Heap {
   }
 }
 
+/** All metre conversion, edge measurements, adjacency and spatial bins are
+ * computed once. The client only restores the numeric views used by routing. */
+export interface PreparedNetwork {
+  flags: NetworkFile["flags"];
+  points: number[];
+  ways: RailNetwork["ways"];
+  platforms: RailNetwork["platforms"];
+  start: number[];
+  end: number[];
+  wayOf: number[];
+  length: number[];
+  edgesAt: number[][];
+  grid: [string, number[]][];
+}
+
 export class RailNetwork {
   readonly flags: NetworkFile["flags"];
   /** World x, y (track bed, after the terrain's vertical scale), z. */
@@ -125,7 +140,39 @@ export class RailNetwork {
   private edgesAt: number[][];
   private grid = new Map<string, number[]>();
 
-  constructor(file: NetworkFile, index: TileIndex) {
+  snapshot(): PreparedNetwork {
+    return {
+      flags: this.flags,
+      points: Array.from(this.points),
+      ways: this.ways,
+      platforms: this.platforms,
+      start: Array.from(this.start),
+      end: Array.from(this.end),
+      wayOf: Array.from(this.wayOf),
+      length: Array.from(this.length),
+      edgesAt: this.edgesAt,
+      grid: [...this.grid],
+    };
+  }
+  constructor(file: PreparedNetwork);
+  constructor(file: NetworkFile, index: TileIndex);
+  constructor(file: NetworkFile | PreparedNetwork, index?: TileIndex) {
+    if ("edgesAt" in file) {
+      this.flags = file.flags;
+      this.points = new Float32Array(file.points);
+      this.ways = file.ways;
+      this.platforms = file.platforms;
+      this.start = new Int32Array(file.start);
+      this.end = new Int32Array(file.end);
+      this.wayOf = new Int32Array(file.wayOf);
+      this.length = new Float32Array(file.length);
+      this.edgesAt = file.edgesAt;
+      this.grid = new Map(file.grid);
+
+      return;
+    }
+
+    if (!index) throw Error("Rail source requires a terrain index");
     const { manifest } = index;
     const scale = VERTICAL_SCALE;
     this.flags = file.flags;
@@ -413,29 +460,4 @@ export class RailNetwork {
       left = this.length[e];
     }
   }
-}
-
-export async function loadRailNetwork(index: TileIndex) {
-  const response = await fetch(`${RAIL_URL}/network.json`);
-
-  if (!response.ok) throw new Error(`rail network: HTTP ${response.status}`);
-
-  return new RailNetwork(await response.json(), index);
-}
-
-/**
- * Where Metlink's trains call, world x/z, from public/rail/stations.json
- * (built by scripts/trains/build_stations.mjs).
- */
-export async function loadStations(
-  index: TileIndex
-): Promise<[number, number][]> {
-  const response = await fetch(`${RAIL_URL}/stations.json`);
-
-  if (!response.ok) throw new Error(`stations: HTTP ${response.status}`);
-
-  const { stations }: { stations: [string, number, number][] } =
-    await response.json();
-
-  return stations.map(([, e, n]) => nztmToWorld(index.manifest, e, n));
 }

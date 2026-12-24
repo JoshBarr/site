@@ -1,38 +1,17 @@
-// Apply sparse Wellington roadbed and shading changes to the finished
-// terrain, leaving the original available for comparisons and fallbacks.
-import { mkdir, readFile, stat, writeFile, readdir } from "node:fs/promises";
+// Apply council corrections after the regional roadbeds, before encoding.
+import { readFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
-import sharp from "sharp";
 
-const root = "public/terrain-baked";
-const cuts = "public/roads/wellington/cuts";
-const files = (await readdir(cuts)).filter((file) => file.endsWith(".bin"));
+const root = "public/roads/wellington/";
+const cuts = new Set(JSON.parse(await readFile(root + "cuts.json", "utf8")));
 
-const changed = (path) =>
-  stat(path).then(
-    (s) => s.mtimeMs,
-    () => 0
-  );
+export function hasCut(level, x, y) {
+  return cuts.has([level, x, y].join("_"));
+}
 
-const script = await changed(import.meta.filename);
-
-async function apply(file) {
-  const [level, x, y] = file.slice(0, -4).split("_");
-  const base = level + "/" + x + "/" + y + ".webp";
-  const input = root + "/" + base;
-  const output = root + "/wellington/" + base;
-  const patch = cuts + "/" + file;
-
-  if (
-    (await changed(output)) >
-    Math.max(script, await changed(input), await changed(patch))
-  )
-    return;
-
-  const { data, info } = await sharp(input)
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-
+export async function applyCut(level, x, y, data, info) {
+  const base = [level, x, y].join("_");
+  const patch = root + "cuts/" + base + ".bin";
   const records = gunzipSync(await readFile(patch));
 
   if (
@@ -59,22 +38,4 @@ async function apply(file) {
       data.fill(255, paint, paint + 3);
     }
   }
-
-  await mkdir(root + "/wellington/" + level + "/" + x, { recursive: true });
-  await writeFile(
-    output,
-    await sharp(data, { raw: info })
-      .webp({ lossless: true, effort: 1 })
-      .toBuffer()
-  );
 }
-
-let next = 0;
-
-await Promise.all(
-  Array.from({ length: 5 }, async () => {
-    while (next < files.length) await apply(files[next++]);
-  })
-);
-
-console.log(files.length, "Wellington terrain tiles ready");

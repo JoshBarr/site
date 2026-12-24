@@ -4,19 +4,6 @@
 // quick and shallow down a riffle, slow and deep through a pool, and all
 // but still across an estuary.
 
-/**
- * Each river's flow, m³/s: the Hutt's mean at Taita Gorge. The other two's
- * are guesses, from the size of their catchments beside the Hutt's.
- */
-const DISCHARGE = new Map([
-  ["Te Awa Kairangi / Hutt River", 25],
-  ["Wainuiomata River", 2.5],
-  ["Ōrongorongo River", 3],
-]);
-
-/** And any other's. */
-const SMALL = 2;
-
 /** Manning's roughness for a gravel and cobble bed. */
 const ROUGHNESS = 0.035;
 
@@ -97,12 +84,11 @@ export interface Flow {
  * downstream) and `levels` its water's, as in rivers.json.
  */
 export function flowAlong(
-  name: string,
+  discharge: number,
   points: number[],
   levels: number[]
 ): Flow {
   const stations = levels.length;
-  const discharge = DISCHARGE.get(name) ?? SMALL;
   const along: number[] = [];
   const widths: number[] = [];
 

@@ -83,12 +83,12 @@ export const light = {
 
 /**
  * What the HVDC link's carrying: whether it's `known` (0 or 1), which way
- * (`heading`: 1 toward `haywards`, north; -1 away), how much of what it can
+ * (`heading`: 1 toward `terminal`, north; -1 away), how much of what it can
  * (`transfer`, 0..1), and how far its pulses have `travel`led, in their own
  * lengths. `night` is how bright they show unlit at night: 0 turns that off.
  */
 export const link = {
-  haywards: uniform(new Vector3()),
+  terminal: uniform(new Vector3()),
   known: uniform(0),
   heading: uniform(1),
   transfer: uniform(0),
@@ -98,7 +98,7 @@ export const link = {
 
 /** Where the link's northern end is: its pulses run to or from it. */
 export function placeLink(x: number, y: number, z: number) {
-  link.haywards.value.set(x, y, z);
+  link.terminal.value.set(x, y, z);
 }
 
 /** What the link's sending, and which way; null when it's not known. */
@@ -137,11 +137,13 @@ export function toggleGrid(tower: PlacedTower) {
   light.origin.value.set(x, y + tower.height / 2, z);
   light.front.value = 0;
 
-  const furthest = Math.max(
-    ...standing.map(({ position }) =>
-      Math.hypot(position[0] - x, position[2] - z)
-    )
-  );
+  const furthest =
+    tower.spread ??
+    Math.max(
+      ...standing.map(({ position }) =>
+        Math.hypot(position[0] - x, position[2] - z)
+      )
+    );
 
   speed = (furthest + FRONT) / SPREAD;
 }
@@ -179,7 +181,7 @@ export function stepGrid(delta: number) {
 /** How far through a pulse of the link's a world point is, as bright: 0..1. */
 function linkPulse(world) {
   const through = world
-    .distance(link.haywards)
+    .distance(link.terminal)
     .div(LINK_LENGTH)
     .mul(link.heading)
     .add(link.travel)

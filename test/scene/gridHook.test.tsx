@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSceneTime } from "../../src/components/scene/clock";
-import { SUBSTATIONS } from "../../src/components/scene/power/feed";
+import { SUBSTATIONS } from "../../src/city/wellington/power";
 import { useGridFlow } from "../../src/components/scene/power/flow";
 import type { GridFlow } from "../../src/lib/gridFlow";
 import { NOW } from "../clock";

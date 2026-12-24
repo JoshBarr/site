@@ -15,83 +15,125 @@ const mod = (a: number, n: number) => ((a % n) + n) % n;
 const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-/** Gradient noise with period `p` in every axis, roughly -1..1. */
-export function perlin(
-  x: number,
-  y: number,
-  z: number,
-  p: number,
-  seed: number
-) {
-  const xi = Math.floor(x);
-  const yi = Math.floor(y);
-  const zi = Math.floor(z);
-  const xf = x - xi;
-  const yf = y - yi;
-  const zf = z - zi;
+// The workers visit a period in z order. Keep just the two gradient
+// planes or three feature planes around the current slice. Padding wraps
+// the lattice once per plane, outside the sample loops. Double precision
+// keeps every hash and every displaced feature point exact.
+function lattice(period: number, seed: number, cellular: boolean) {
+  const pad = cellular ? 1 : 0;
+  const width = period + 1 + pad;
+  const row = width * 3;
+  const plane = width * row;
+  const layers = 2 + pad;
+  const points = new Float64Array(plane * layers);
+  let first = -Infinity;
 
-  const corner = (dx: number, dy: number, dz: number) => {
-    const cx = mod(xi + dx, p);
-    const cy = mod(yi + dy, p);
-    const cz = mod(zi + dz, p);
-    // Random unit-ish gradient from three hashes.
-    const gx = hash(cx, cy, cz, seed) * 2 - 1;
-    const gy = hash(cx, cy, cz, seed + 1) * 2 - 1;
-    const gz = hash(cx, cy, cz, seed + 2) * 2 - 1;
+  function move(z: number) {
+    const start = z - pad;
+    const keep = start > first ? Math.max(0, layers - (start - first)) : 0;
 
-    return gx * (xf - dx) + gy * (yf - dy) + gz * (zf - dz);
-  };
+    if (keep) points.copyWithin(0, plane * (layers - keep));
+    first = start;
 
-  const u = fade(xf);
-  const v = fade(yf);
-  const w = fade(zf);
+    for (let k = keep; k < layers; k++) {
+      const cz = start + k;
+      const hz = mod(cz, period);
+      let i = k * plane;
 
-  return lerp(
-    lerp(
-      lerp(corner(0, 0, 0), corner(1, 0, 0), u),
-      lerp(corner(0, 1, 0), corner(1, 1, 0), u),
-      v
-    ),
-    lerp(
-      lerp(corner(0, 0, 1), corner(1, 0, 1), u),
-      lerp(corner(0, 1, 1), corner(1, 1, 1), u),
-      v
-    ),
-    w
-  );
-}
+      for (let y = -pad; y <= period; y++) {
+        const hy = mod(y, period);
 
-/** Inverted cellular noise with `cells` cells per period: 1 at feature points. */
-export function worley(
-  x: number,
-  y: number,
-  z: number,
-  cells: number,
-  seed: number
-) {
-  const xi = Math.floor(x);
-  const yi = Math.floor(y);
-  const zi = Math.floor(z);
-  let nearest = Infinity;
+        for (let x = -pad; x <= period; x++) {
+          const hx = mod(x, period);
 
-  for (let dz = -1; dz <= 1; dz++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const cx = xi + dx;
-        const cy = yi + dy;
-        const cz = zi + dz;
-        const hx = mod(cx, cells);
-        const hy = mod(cy, cells);
-        const hz = mod(cz, cells);
-        const px = cx + hash(hx, hy, hz, seed) - x;
-        const py = cy + hash(hx, hy, hz, seed + 7) - y;
-        const pz = cz + hash(hx, hy, hz, seed + 13) - z;
-        nearest = Math.min(nearest, px * px + py * py + pz * pz);
+          if (cellular) {
+            points[i++] = x + hash(hx, hy, hz, seed);
+            points[i++] = y + hash(hx, hy, hz, seed + 7);
+            points[i++] = cz + hash(hx, hy, hz, seed + 13);
+          } else {
+            points[i++] = hash(hx, hy, hz, seed) * 2 - 1;
+            points[i++] = hash(hx, hy, hz, seed + 1) * 2 - 1;
+            points[i++] = hash(hx, hy, hz, seed + 2) * 2 - 1;
+          }
+        }
       }
     }
   }
 
-  return 1 - Math.min(Math.sqrt(nearest), 1);
+  return {
+    points,
+    row,
+    plane,
+    slice(z: number) {
+      if (z - pad !== first) move(z);
+    },
+  };
+}
+
+/** Gradient noise on [0, period) in each axis, roughly -1..1. */
+export function perlin(period: number, seed: number) {
+  const { points, row, plane, slice } = lattice(period, seed, false);
+
+  const dot = (i: number, x: number, y: number, z: number) =>
+    points[i] * x + points[i + 1] * y + points[i + 2] * z;
+
+  function at(
+    i: number,
+    x: number,
+    y: number,
+    z: number,
+    u: number,
+    v: number
+  ) {
+    return lerp(
+      lerp(dot(i, x, y, z), dot(i + 3, x - 1, y, z), u),
+      lerp(dot(i + row, x, y - 1, z), dot(i + row + 3, x - 1, y - 1, z), u),
+      v
+    );
+  }
+
+  return (x: number, y: number, z: number) => {
+    const xi = Math.floor(x);
+    const yi = Math.floor(y);
+    const zi = Math.floor(z);
+    slice(zi);
+    const i = yi * row + xi * 3;
+    const dx = x - xi;
+    const dy = y - yi;
+    const dz = z - zi;
+    const u = fade(dx);
+    const v = fade(dy);
+
+    return lerp(
+      at(i, dx, dy, dz, u, v),
+      at(i + plane, dx, dy, dz - 1, u, v),
+      fade(dz)
+    );
+  };
+}
+
+/** Inverted cellular noise on [0, period) in each axis, 1 at feature points. */
+export function worley(period: number, seed: number) {
+  const { points, row, plane, slice } = lattice(period, seed, true);
+
+  return (x: number, y: number, z: number) => {
+    slice(Math.floor(z));
+    const base = Math.floor(y) * row + Math.floor(x) * 3;
+    let nearest = 1;
+
+    for (let k = base; k < base + 3 * plane; k += plane) {
+      for (let j = k; j < k + 3 * row; j += row) {
+        for (let i = j; i < j + 9; i += 3) {
+          const px = points[i] - x;
+          const py = points[i + 1] - y;
+          const pz = points[i + 2] - z;
+          nearest = Math.min(nearest, px * px + py * py + pz * pz);
+        }
+      }
+    }
+
+    return 1 - Math.sqrt(nearest);
+  };
 }
 
 export const clamp01 = (v: number) => Math.min(1, Math.max(0, v));

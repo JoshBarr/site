@@ -1,3 +1,4 @@
+import { city } from "../../city";
 import { perRenderer, rendererNode } from "./rendererResources";
 import {
   DataTexture,
@@ -48,7 +49,7 @@ const HAZE_GLOW = 0.24;
 const CLOUD_GLOW = 0.4;
 
 /** Wellington's street lights are LED now: a near-white, slightly cool glow. */
-const COLOUR = vec3(0.92, 0.95, 1);
+const COLOUR = vec3(...city.skyglow);
 
 /** Samples along a ray, and the furthest they go, m. */
 const STEPS = 5;

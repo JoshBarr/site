@@ -13,7 +13,6 @@ import {
   SpriteNodeMaterial,
   Vector3,
 } from "three/webgpu";
-import { clearStreetObstructions } from "./roadClearance";
 import { arrivals } from "../arrivals";
 import { countLoaded } from "../loading";
 import { type ReadAdmission, STREAM_SLOTS, unpaced } from "../world/admission";
@@ -48,6 +47,9 @@ const PRELOAD_PRIORITY = 1e9;
 class TileDecoder {
   private workers: Worker[] = [];
   private next = 0;
+  private readonly pages = new Map<string, Promise<ArrayBuffer>>();
+  private readonly requested = new Set<number>();
+  pageBytes = 0;
   private nextId = 0;
   private waiting = new Map<
     number,
@@ -80,7 +82,14 @@ class TileDecoder {
   }
 
   decode(url: string, tile: TileFrame, trace: boolean): Promise<Decoded> {
-    if (!this.workers.length) return fetchTile(url, tile, trace);
+    const slice = tile.page;
+
+    if (slice && !this.requested.has(slice.page)) {
+      this.requested.add(slice.page);
+      this.pageBytes += slice.bytes;
+    }
+
+    if (!this.workers.length) return fetchTile(url, tile, trace, this.pages);
 
     const href = new URL(url, location.href).href;
 
@@ -93,8 +102,11 @@ class TileDecoder {
       };
 
       this.waiting.set(request.id, { resolve, reject });
-      this.workers[this.next].postMessage(request);
-      this.next = (this.next + 1) % this.workers.length;
+      // Keep every slice of a shared file on the same worker.
+      const worker = slice ? slice.page % this.workers.length : this.next;
+      this.workers[worker].postMessage(request);
+
+      if (!slice) this.next = (this.next + 1) % this.workers.length;
     });
   }
 
@@ -102,6 +114,9 @@ class TileDecoder {
     for (const worker of this.workers) worker.terminate();
     this.workers.length = 0;
     this.waiting.clear();
+    this.pages.clear();
+    this.requested.clear();
+    this.pageBytes = 0;
   }
 }
 
@@ -182,6 +197,7 @@ export class BuildingCache {
   /** For the view, asked for last frame but not started. */
   private waiting = 0;
   private failed = new Set<string>();
+  private readonly failedLights = new Set<string>();
   private frame = 0;
   private disposed = false;
   /** ?off=tiledetach: hidden tiles stay in the group (see show). */
@@ -300,7 +316,18 @@ export class BuildingCache {
     if (entry) {
       entry.lastUsed = this.frame;
 
-      return;
+      // A change of clock can add lights to a resident skyline mesh.
+      // Keep it drawable throughout, including after a failed light read.
+      if (
+        !this.loadLights ||
+        !tile.night ||
+        entry.lights ||
+        entry.lightRange ||
+        this.failedLights.has(tile.key)
+      )
+        return;
+
+      if (demand === Demand.Coverage) demand = Demand.Detail;
     }
 
     if (this.failed.has(tile.key)) return;
@@ -468,18 +495,22 @@ export class BuildingCache {
   ) {
     const sample = trace?.start(Layer.Buildings, tile.key, claim);
     this.inFlight.set(tile.key, claim);
+    const existing = this.resident.get(tile.key);
+    const page = existing ? tile.night : tile.page;
 
     try {
       const { minX, minZ, maxX, maxZ } = tile;
 
       const decoded = await this.decoder.decode(
-        this.index.url(tile),
+        this.index.url(tile, page),
         {
+          page,
           minX,
           minZ,
           maxX,
           maxZ,
           encoding: this.index.manifest.encoding,
+          pooled: !!this.pool,
           windows:
             this.atlas && tile.windows
               ? {
@@ -491,7 +522,6 @@ export class BuildingCache {
         !!sample || !!memory?.diagnostics
       );
 
-      if (decoded.data) clearStreetObstructions(tile.key, decoded.data);
       sample?.ready(decoded.times);
 
       // Decoded, and put in the scene on a frame with room for it: on its
@@ -509,33 +539,36 @@ export class BuildingCache {
 
       const lights = decoded.lights;
 
+      const upload =
+        bytes +
+        layoutBytes +
+        (lights ? lights.position.byteLength + lights.info.byteLength : 0);
+
       const release = memory?.hold(
         Layer.Buildings,
-        bytes +
-          layoutBytes +
-          (lights ? lights.position.byteLength + lights.info.byteLength : 0),
+        upload + (decoded.data?.blocks?.byteLength ?? 0),
         decoded.times?.scratch
       );
 
       arrivals.arrived({
         rank: Layer.Buildings,
         claim,
-        bytes: bytes + layoutBytes,
+        bytes: upload,
         apply: () => {
           release?.();
-          this.place(tile, decoded);
+          this.place(tile, decoded, existing);
           sample?.installed();
         },
       });
     } catch (e) {
-      this.fail(tile, String(e));
+      this.fail(tile, String(e), existing);
       this.landed(tile);
     }
   }
 
-  private fail(tile: BuildingTile, why: string) {
+  private fail(tile: BuildingTile, why: string, existing?: Resident) {
     console.warn(`buildings ${tile.key}: ${why}`);
-    this.failed.add(tile.key);
+    (existing ? this.failedLights : this.failed).add(tile.key);
     this.version++;
   }
 
@@ -549,12 +582,19 @@ export class BuildingCache {
   /** A decoded tile into the scene: its buildings and its lights. */
   private place(
     tile: BuildingTile,
-    { buildingCount, data: buildings, lights: data, windows: layout }: Decoded
+    { buildingCount, data: buildings, lights: data, windows: layout }: Decoded,
+    existing?: Resident
   ) {
     let windows: TileObjects["windows"];
 
     try {
       if (this.disposed) return;
+
+      // A camera cut may have evicted the geometry while the points were in flight.
+      if (existing && this.resident.get(tile.key) !== existing) return;
+
+      if (existing && (buildings || !data))
+        throw Error("Invalid skyline lights");
 
       let mesh: Mesh | undefined;
       let range: PoolRange | undefined;
@@ -565,8 +605,11 @@ export class BuildingCache {
           : undefined;
 
       if (buildings && this.pool) {
+        if (!("frame" in buildings)) throw Error("Missing building tile frame");
         range = this.pool.add(buildings);
       } else if (buildings) {
+        if ("frame" in buildings)
+          throw Error("Unexpected packed building positions");
         mesh = createTileMesh(buildings, this.material);
       }
 
@@ -577,10 +620,10 @@ export class BuildingCache {
           ? createLights(data, this.lightsMaterial)
           : undefined;
 
-      let object: Group | undefined;
+      let object = existing?.object;
 
       if (mesh || lights) {
-        object = new Group();
+        object ??= new Group();
         object.matrixAutoUpdate = false;
 
         if (mesh) object.add(mesh);
@@ -595,11 +638,24 @@ export class BuildingCache {
       }
 
       const standalone =
+        (range?.blocks?.byteLength ?? 0) +
         (windows?.bytes ?? 0) +
         (mesh && buildings ? PooledBuildings.bytes(buildings) : 0) +
         (lights && data ? data.position.byteLength + data.info.byteLength : 0);
 
       this.standalone += standalone;
+
+      if (existing) {
+        existing.lights = lights;
+        existing.lightRange = lightRange;
+        existing.object = object;
+        existing.standalone += standalone;
+        existing.installed = this.frame;
+        this.version++;
+
+        return;
+      }
+
       this.resident.set(tile.key, {
         standalone,
         installed: this.frame,
@@ -618,7 +674,7 @@ export class BuildingCache {
       this.version++;
     } catch (e) {
       windows?.release();
-      this.fail(tile, String(e));
+      this.fail(tile, String(e), existing);
     } finally {
       this.landed(tile);
     }
@@ -627,6 +683,7 @@ export class BuildingCache {
   get retainedBytes() {
     return (
       this.standalone +
+      this.decoder.pageBytes +
       (this.atlas?.map.image.data?.byteLength ?? 0) +
       (this.pool?.retainedBytes ?? 0) +
       (this.lightPool?.retainedBytes ?? 0)
@@ -679,12 +736,15 @@ export class BuildingCache {
 
   measureStorage(storage: TileStorage) {
     storage.tiles = this.resident.size;
+    storage.auxiliary += this.decoder.pageBytes;
     this.pool?.measureStorage(storage);
     this.lightPool?.measureStorage(storage);
 
     if (this.atlas) storage.retain(this.atlas.map.image.data!);
 
-    for (const { mesh, lights, windows } of this.resident.values()) {
+    for (const { mesh, lights, windows, range } of this.resident.values()) {
+      if (range?.blocks) storage.retain(range.blocks, false);
+
       if (windows) {
         storage.retain(windows.layout.walls, false);
         storage.retain(windows.layout.boxes, false);

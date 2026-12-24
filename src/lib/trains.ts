@@ -1,8 +1,9 @@
-// Live trains around Wellington: shared by /api/trains and the scene.
+import { city } from "../city";
 import { current } from "./fold";
 
-/** Metlink's rail lines, by their short names. */
-export type Line = "KPL" | "HVL" | "MEL" | "WRL" | "JVL";
+import type { Line } from "../city/transit";
+
+export type { Line };
 
 /** A train's latest fix. Units: metres, degrees from true north. */
 export interface Train {
@@ -44,9 +45,15 @@ const STALE = 5 * 60_000;
  * The terrain root the scene covers, NZTM [west, south, east, north]:
  * trains beyond it aren't sent.
  */
-const MAP_BOUNDS = [1715232, 5395232, 1780768, 5460768];
+const [east, north] = city.origin;
+const half = city.rootSize / 2;
 
-const [WEST, SOUTH, EAST, NORTH] = MAP_BOUNDS;
+const [WEST, SOUTH, EAST, NORTH] = [
+  east - half,
+  north - half,
+  east + half,
+  north + half,
+];
 
 /** Whether a vehicle is within MAP_BOUNDS. */
 export const onMap = ({ position: [e, n] }: { position: [number, number] }) =>

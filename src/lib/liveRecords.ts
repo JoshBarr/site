@@ -1,4 +1,5 @@
 import { gunzipSync, gzipSync } from "node:zlib";
+import { lineCodes } from "../city/transit";
 import { z } from "zod";
 import { birdSightings } from "./birds";
 import type { Bus } from "./buses";
@@ -143,7 +144,7 @@ export const toRecord = <
 
 export const trainFix = z.object({
   id: z.string(),
-  line: z.enum(["KPL", "HVL", "MEL", "WRL", "JVL"]),
+  line: z.enum(lineCodes),
   direction: z.number(),
   position: point,
   bearing: z.number().nullable(),

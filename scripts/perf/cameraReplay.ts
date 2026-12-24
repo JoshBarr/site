@@ -7,12 +7,11 @@ import {
   type ViewSample,
 } from "../../src/components/scene/world/prediction";
 import {
-  bandEnd,
   TREE_BYTES,
   type TreeIndex,
 } from "../../src/components/scene/trees/manifest";
 import { treePages } from "../../src/components/scene/trees/pages";
-import { projectedTrees } from "../../src/components/scene/trees/ahead";
+import { projectedTrees } from "./projectedTrees";
 
 const position = (p: Pose) => new Vector3().fromArray(p.eye);
 const rotation = (p: Pose) => new Quaternion().fromArray(p.rotation);
@@ -89,19 +88,23 @@ type Pages = Map<string, number>;
 
 export function treeDemand(index: TreeIndex) {
   const project = projectedTrees(index);
-  const { ranges, bands } = treePages(index);
+  const { range } = treePages(index);
 
   return (pose: Pose, lens: Projection) => {
     const pages: Pages = new Map();
 
     for (const { tile, target } of project(pose, lens)) {
-      const packed = ranges.get(tile)?.page;
+      for (let b = 0; b < target; b++) {
+        const page = range(tile, b)?.page;
 
-      if (packed && target) pages.set(packed.path, packed.bytes);
+        if (page) {
+          pages.set(page.path, page.bytes);
+          b = page.next - 1;
+          continue;
+        }
 
-      for (let b = packed ? bands : 0; b < target; b++) {
-        const end = bandEnd(tile.count, index.manifest.bands[b]);
-        const start = b ? bandEnd(tile.count, index.manifest.bands[b - 1]) : 0;
+        const end = index.end(tile, b);
+        const start = index.end(tile, b - 1);
         pages.set(index.url(tile, b), (end - start) * TREE_BYTES);
       }
     }

@@ -1,7 +1,7 @@
 import type { Vessel } from "./useVessels";
 import type { Kind, Lights, Point } from "./models";
 import { CHARCOAL } from "./shipyard";
-import { harbourShip } from "./harbourShips";
+import { harbourShip } from "../../../city/maritime";
 import { random } from "../landmarks/common";
 
 function kindOf(type: number): Kind {
@@ -190,15 +190,15 @@ export function hullFor({
   let paint = typical.hull;
 
   if (named?.kind === "passenger" && length > 80) {
-    const blue = named.name === "Livia" || named.name === "Connemara";
-    const kaitaki = named.name === "Kaitaki";
+    const blue = named.style === "blue";
+    const highBow = named.style === "highBow";
 
     if (blue) paint = CHARCOAL;
     parts[0] = {
       from: 0.12,
-      to: kaitaki ? 0.49 : 0.4,
+      to: highBow ? 0.49 : 0.4,
       width: 0.96,
-      height: kaitaki ? 19 : 16,
+      height: highBow ? 19 : 16,
       color: WHITE,
     };
     parts.push({
@@ -210,7 +210,7 @@ export function hullFor({
     });
   }
 
-  if (named?.name === "Hikitia") {
+  if (named?.style === "crane") {
     parts.push({
       from: 0.47,
       to: 0.54,

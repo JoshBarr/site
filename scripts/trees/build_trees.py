@@ -77,8 +77,8 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT_DIR / "public" / "trees"
 CACHE_DIR = ROOT_DIR / ".cache" / "trees"
 CHM_DIR = CACHE_DIR / "chm"
-SITES_TS = ROOT_DIR / "src" / "components" / "scene" / "landmarks" / "sites.ts"
-GRID_TS = ROOT_DIR / "src" / "components" / "scene" / "power" / "grid.ts"
+SITES_TS = ROOT_DIR / "scripts" / "cities" / "wellington" / "sites.ts"
+GRID_TS = ROOT_DIR / "scripts" / "cities" / "wellington" / "grid.ts"
 ROADS_JSON = ROOT_DIR / "public" / "roads" / "roads.json"
 RAIL_JSON = ROOT_DIR / "public" / "rail" / "network.json"
 

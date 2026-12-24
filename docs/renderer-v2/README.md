@@ -30,6 +30,7 @@ clock + observations ──► lighting      │       simulation + controls
 
 - [Asset representations](assets.md) covers authoring, LOD selection, baking, instancing, the model browser and [automatic LOD evaluation](assets.md#automatic-lod-evaluation).
 - [Frame graph](frame.md) defines ordering, resource ownership, invalidation and the boundary with Three.
+- [Raster measurements](raster.md) explains how to measure terrain overlap, texture calls and GPU visibility costs.
 - [Lighting](lighting.md) describes scene units, the sky, cloud transfer and directionality.
 - [Atmosphere and camera](composition.md) traces the image from forward haze through weather, optics and output.
 - [World data](world.md) covers compilation, visibility, shadows and reflections.
@@ -96,15 +97,13 @@ The [South Island ranges](lighting.md#distant-terrain) use the same directional 
 
 The [signed lens](composition.md#signed-depth-of-field) keeps foreground and background blur separate. A defocused foreground can spread over the subject while the subject keeps its own sharp outline against distant highlights. Use `?off=signeddof` for the original lens or `?off=dof` to bypass it.
 
-## Tree residency trial
+## Tree residency
 
-[Tree selection and residency](world.md#tree-selection-and-residency) now compares the default camera demand against potential offscreen casters. Use `?worldQuery` to inspect the difference or `?treeviews&worldQuery` to try the independent near shadow selection. Low sun can add substantial shadow work, so the trial is opt-in.
-
-[Spatial tree patches](world.md#spatial-tree-patches) split the draw ranges of fully loaded dense tiles. Compare `?treepatches` (512 m) with `?treepatches=256` and the usual 1,024 m tiles. Add `&treeviews` to include offscreen shadow demand independently.
+[Tree selection and residency](world.md#tree-selection-and-residency) follows the camera. Use `?worldQuery` to inspect potential offscreen shadow casters.
 
 ## Camera prediction trial
 
-[Record and replay camera movement](world.md#camera-prediction) with `?predict`. The recorder observes the final camera pose and any known set-view flight. The offline review compares forecasts with the subsequent view and estimates how many newly needed tree bytes each forecast would have anticipated. The [tree streaming replay](world.md#tree-streaming-replay) adds measured cache state, read times and frame budgets. It compares fetching early with installing early. Use [live tree preparation](world.md#live-tree-preparation) with `?treeahead` to try the same forecasts in the scene. Both features are off by default.
+[Record and replay camera movement](world.md#camera-prediction) with `?predict`. The recorder observes the final camera pose and any known set-view flight. The offline review compares forecasts with the subsequent view and estimates how many newly needed tree bytes each forecast would have anticipated. The [tree streaming replay](world.md#tree-streaming-replay) adds measured cache state, read times and frame budgets. It compares fetching early with installing early.
 
 ## What would justify more machinery?
 

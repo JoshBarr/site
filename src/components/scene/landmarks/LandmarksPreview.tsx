@@ -1,3 +1,4 @@
+import { PreparedModels } from "../assets/PreparedModels";
 import { PreviewResources } from "../renderer";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
@@ -254,13 +255,30 @@ function Assets({ settings }: { settings: Settings }) {
 
   return (
     <>
-      <LatticeTower spec={KAUKAU_TOWER} position={KAUKAU} />
-      <LatticeTower spec={MT_VICTORIA_TOWER} position={MT_VICTORIA} />
-      <WindTurbines
-        farms={turbines}
-        wind={wind}
-        timeScale={settings.timeScale}
-      />
+      <PreparedModels url="/scenery/towers.bin">
+        {(models) => (
+          <>
+            <LatticeTower
+              models={models}
+              id="kaukau"
+              spec={KAUKAU_TOWER}
+              position={KAUKAU}
+            />
+            <LatticeTower
+              models={models}
+              id="victoria"
+              spec={MT_VICTORIA_TOWER}
+              position={MT_VICTORIA}
+            />
+            <WindTurbines
+              models={models}
+              farms={turbines}
+              wind={wind}
+              timeScale={settings.timeScale}
+            />
+          </>
+        )}
+      </PreparedModels>
       <ObstructionLights lights={lights} />
       <Pylons towers={grid.towers} />
       <Wires wires={grid.wires} />

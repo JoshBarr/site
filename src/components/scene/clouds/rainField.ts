@@ -1,12 +1,15 @@
+import { city } from "../../../city";
 import { perRenderer, rendererNode } from "../rendererResources";
 import {
   ClampToEdgeWrapping,
   DataTexture,
   LinearFilter,
+  type Node,
   RedFormat,
 } from "three/webgpu";
 import { float, pow, smoothstep, texture, uniform } from "three/tsl";
 import { RADAR_SIZE, RADAR_SPAN } from "../../../lib/radarGrid";
+import { bindingsFor } from "../lighting/bindings";
 
 // Where it's raining, from the rain radar and the rain gauges, stored as a
 // share of the hardest rate anywhere. Rain falls in proportion to it, and
@@ -30,7 +33,7 @@ import { RADAR_SIZE, RADAR_SPAN } from "../../../lib/radarGrid";
 const SIZE = 128;
 
 /** World metres the field spans, centred on the origin: the terrain's root. */
-const SPAN = 65536;
+const SPAN = city.rootSize;
 
 /**
  * Gauges are blended by a Gaussian this wide, m: about the spacing of the
@@ -625,6 +628,10 @@ const fraction = (xz) =>
   rendererNode(
     (renderer) => texture(rainFieldFor(renderer).texture, uvOf(xz)).r
   );
+
+/** The rain falling at xz (world), mm/h: measured, or the forecast's. */
+export const rainRate = (xz: Node<"vec2">) =>
+  fraction(xz).mul(rendererNode((renderer) => bindingsFor(renderer).rainfall));
 
 /**
  * 0..1 at xz (world): how much of the hardest rain's extinction and drops

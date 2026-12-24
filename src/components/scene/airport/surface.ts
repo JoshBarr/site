@@ -1,8 +1,7 @@
+import { city } from "../../../city";
 import {
   Box3,
   Camera,
-  CanvasTexture,
-  DataTexture,
   Frustum,
   Matrix4,
   LinearFilter,
@@ -29,14 +28,13 @@ import {
 } from "three/tsl";
 import type { DrawNode } from "../terrain/quadtree";
 import type { TerrainManifest } from "../terrain/manifest";
-import { AIRFIELD_TEXTURES, RUNWAY } from "./airfield";
 
 // Wellington Airport's runway, taxiways and aprons, painted into the terrain.
 // The runway's markings are drawn from its geometry, so they stay sharp up
 // close; taxiways and aprons come from textures baked by
 // scripts/airport/build_airfield.mjs.
 
-const AIRFIELD_URL = "/airport";
+const AIRFIELD_URL = city.airfield?.path;
 
 /** Albedos, in the scene's greys. */
 const ASPHALT = 0.075;
@@ -52,22 +50,13 @@ const MOWING = 18;
 const MOWING_CONTRAST = 0.07;
 
 // Runway markings, ICAO Annex 14, in metres from the threshold (t) and from
-// the centreline (s), for a 45 m precision runway landing under 2400 m.
-const THRESHOLD_STRIPES = { from: 6, length: 30, count: 6 };
+// the centreline (s), across the runway.
+const THRESHOLD_STRIPES = { from: 6, length: 30 };
 
 /** Stripes stop this far short of the runway's edge. */
 const THRESHOLD_EDGE_CLEAR = 3;
 const THRESHOLD_BAR = 1.8;
 const DESIGNATOR = { from: 48, height: 9, width: 7.5 };
-const AIMING_POINT = { from: 300, length: 45, inner: 9, width: 6 };
-
-/** Touchdown zone: [from, stripes per side]. */
-const TOUCHDOWN: [number, number][] = [
-  [150, 3],
-  [450, 2],
-  [600, 2],
-];
-
 const TOUCHDOWN_STRIPE = { length: 22.5, width: 1.8, gap: 1.5 };
 const CENTRELINE = { from: 69, dash: 30, gap: 20, width: 0.45 };
 const SIDE_STRIPE = 0.9;
@@ -84,7 +73,7 @@ export interface AirfieldMaps {
   lines: Texture;
   /** Paving, grass and concrete. */
   ground: Texture;
-  /** Runway numbers: "34" in the left half, "16" in the right. */
+  /** Runway numbers in threshold order, left then right. */
   designators: Texture;
   /** World x/z of the textures' north-west corner, and their extent. */
   bounds: [number, number, number, number];
@@ -104,66 +93,23 @@ function loadTexture(name: string, mipmaps = true) {
   return map;
 }
 
-/** The two runway numbers, white on black, each filling half the canvas. */
-function createDesignators() {
-  const cell = [320, 384];
-  const canvas = document.createElement("canvas");
-  canvas.width = cell[0] * 2;
-  canvas.height = cell[1];
-  const context = canvas.getContext("2d");
+function airport() {
+  if (!city.airfield) throw new Error("Missing airfield metadata");
 
-  if (!context) {
-    const empty = new DataTexture(new Uint8Array(4), 1, 1);
-    empty.needsUpdate = true;
-
-    return empty;
-  }
-
-  context.fillStyle = "#000";
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = "#fff";
-  context.font = "bold 400px Helvetica, Arial, sans-serif";
-  context.textBaseline = "alphabetic";
-  ["34", "16"].forEach((text, k) => {
-    const m = context.measureText(text);
-    const glyphWidth = m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
-    const glyphHeight = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
-    // Stretched tall and narrow to fill the cell, as painted.
-    const pad = 6;
-    const sx = (cell[0] - pad * 2) / glyphWidth;
-    const sy = (cell[1] - pad * 2) / glyphHeight;
-    context.setTransform(
-      sx,
-      0,
-      0,
-      sy,
-      k * cell[0] + pad + m.actualBoundingBoxLeft * sx,
-      pad + m.actualBoundingBoxAscent * sy
-    );
-    context.fillText(text, 0, 0);
-  });
-  context.setTransform(1, 0, 0, 1, 0, 0);
-
-  const map = new CanvasTexture(canvas);
-  map.colorSpace = NoColorSpace;
-  map.flipY = false;
-  map.minFilter = LinearMipmapLinearFilter;
-  map.magFilter = LinearFilter;
-  map.anisotropy = 8;
-
-  return map;
+  return city.airfield;
 }
 
 export function createAirfieldMaps(manifest: TerrainManifest): AirfieldMaps {
-  const [west, south, east, north] = AIRFIELD_TEXTURES.bounds;
+  const { runway: RUNWAY, textures } = airport();
+  const [west, south, east, north] = textures.bounds;
   const [originE, originN] = manifest.origin;
 
   return {
     lines: loadTexture("lines.png"),
     ground: loadTexture("ground.png"),
-    designators: createDesignators(),
+    designators: loadTexture("designators.png"),
     bounds: [west - originE, -(north - originN), east - west, north - south],
-    runwayStart: [RUNWAY.south[0] - originE, -(RUNWAY.south[1] - originN)],
+    runwayStart: [RUNWAY.start[0] - originE, -(RUNWAY.start[1] - originN)],
   };
 }
 
@@ -271,18 +217,22 @@ function line(distance, halfWidth: number) {
  * the right of a pilot landing there; `wt`, `ws` are their footprints.
  */
 function endMarkings({ t, s, wt, ws, cell }, designators: Texture) {
+  const {
+    runway: RUNWAY,
+    markings: { thresholdPairs, aiming: AIMING_POINT, touchdown: TOUCHDOWN },
+  } = airport();
+
   const side = abs(s);
   const halfWidth = RUNWAY.width / 2;
 
-  const unit =
-    (halfWidth - THRESHOLD_EDGE_CLEAR) / (THRESHOLD_STRIPES.count * 2);
+  const unit = (halfWidth - THRESHOLD_EDGE_CLEAR) / (thresholdPairs * 2);
 
   const threshold = box(
     t,
     THRESHOLD_STRIPES.from,
     THRESHOLD_STRIPES.from + THRESHOLD_STRIPES.length,
     wt
-  ).mul(stripes(side, unit * 2, unit, unit * 2, THRESHOLD_STRIPES.count, ws));
+  ).mul(stripes(side, unit * 2, unit, unit * 2, thresholdPairs, ws));
 
   const bar = box(t, -THRESHOLD_BAR, 0, wt).mul(
     box(side, 0, halfWidth - SIDE_STRIPE, ws)
@@ -319,13 +269,13 @@ function endMarkings({ t, s, wt, ws, cell }, designators: Texture) {
   );
 
   // Arrows down the displaced length, each a shaft and a head.
-  const south = RUNWAY.threshold34;
-  const north = RUNWAY.length - RUNWAY.threshold16;
+  const first = RUNWAY.thresholds[0];
+  const second = RUNWAY.length - RUNWAY.thresholds[1];
   let arrows: any = float(0);
 
   for (
     let tip = -ARROW.tip;
-    tip - ARROW.head - ARROW.shaft > -Math.max(south, north);
+    tip - ARROW.head - ARROW.shaft > -Math.max(first, second);
     tip -= ARROW.spacing
   ) {
     const back = tip - ARROW.head;
@@ -345,10 +295,10 @@ function endMarkings({ t, s, wt, ws, cell }, designators: Texture) {
 
     const start = back - ARROW.shaft;
 
-    if (start > -Math.min(south, north)) {
+    if (start > -Math.min(first, second)) {
       arrows = arrows.add(head).add(shaft);
     } else {
-      const longer = north > south ? cell : float(1).sub(cell);
+      const longer = second > first ? cell : float(1).sub(cell);
 
       arrows = arrows.add(head.add(shaft).mul(longer));
     }
@@ -373,9 +323,10 @@ export function shadeAirfield(
   const uv = world.sub(vec2(x0, z0)).div(vec2(width, height));
   const ground = texture(maps.ground, uv);
   const lines = texture(maps.lines, uv);
-  const { lineRange, paveRange, holdingDepth } = AIRFIELD_TEXTURES;
+  const { runway: RUNWAY, textures } = airport();
+  const { lineRange, paveRange, holdingDepth } = textures;
 
-  // Runway frame: along from the south end, across positive to the east.
+  // Runway frame: along from the reference end, across positive to the right.
   const [ax, an] = RUNWAY.axis;
   const offset = world.sub(vec2(...maps.runwayStart));
   const a = offset.x.mul(ax).sub(offset.y.mul(an));
@@ -407,8 +358,8 @@ export function shadeAirfield(
 
   const tracks = smoothstep(9, 2, abs(c)).mul(
     max(
-      touchdownZone(a.sub(RUNWAY.threshold34)),
-      touchdownZone(float(RUNWAY.threshold16).sub(a))
+      touchdownZone(a.sub(RUNWAY.thresholds[0])),
+      touchdownZone(float(RUNWAY.thresholds[1]).sub(a))
     )
   );
 
@@ -429,12 +380,13 @@ export function shadeAirfield(
   // Whole dashes, centred between the numbers.
   const period = CENTRELINE.dash + CENTRELINE.gap;
 
-  const span = RUNWAY.threshold16 - RUNWAY.threshold34 - 2 * CENTRELINE.from;
+  const span =
+    RUNWAY.thresholds[1] - RUNWAY.thresholds[0] - 2 * CENTRELINE.from;
 
   const dashes = Math.floor((span + CENTRELINE.gap) / period);
 
   const firstDash =
-    RUNWAY.threshold34 +
+    RUNWAY.thresholds[0] +
     CENTRELINE.from +
     (span - (dashes * period - CENTRELINE.gap)) / 2;
 
@@ -445,16 +397,19 @@ export function shadeAirfield(
     wc
   ).mul(stripes(a.sub(firstDash), period, 0, CENTRELINE.dash, dashes, wa));
 
-  // The last touchdown stripe ends 623 m from each threshold, well
-  // short of halfway (906 m). Even a wide pixel covers at least as much
-  // of the nearer set as the farther one. Fold the runway at its centre
-  // and turn the number round for an approach from the north.
-  const south = a.sub(RUNWAY.threshold34);
-  const north = float(RUNWAY.threshold16).sub(a);
-  const cell = step(north, south);
+  // Fold at the midpoint and face the markings towards each approach.
+  const first = a.sub(RUNWAY.thresholds[0]);
+  const second = float(RUNWAY.thresholds[1]).sub(a);
+  const cell = step(second, first);
 
   const ends = endMarkings(
-    { t: min(south, north), s: mix(c, c.negate(), cell), wt: wa, ws: wc, cell },
+    {
+      t: min(first, second),
+      s: mix(c, c.negate(), cell),
+      wt: wa,
+      ws: wc,
+      cell,
+    },
     maps.designators
   );
 

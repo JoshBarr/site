@@ -1,5 +1,5 @@
 import { Matrix4, Sphere, Vector3 } from "three/webgpu";
-import { CSM, type lightsFor, SPLIT_CASTERS } from "../environment";
+import { type lightsFor } from "../environment";
 
 /** Beyond this distance the 3D trees cast their steady wind lean only. */
 export const SWAY_RANGE = 60;
@@ -132,8 +132,6 @@ export function createCascades({
 
   /** A distant train or rotor shouldn't keep an unrelated map awake. */
   function movingCaster(position: Vector3, radius: number, live?: boolean) {
-    if (!CSM) return;
-
     if (
       !nearActivity.intersects(
         position,
@@ -145,8 +143,7 @@ export function createCascades({
       return;
 
     // A coarse vehicle without a separate shadow draw can only wake the cache.
-    if (SPLIT_CASTERS && live !== undefined)
-      movingBounds.include(position, radius);
+    if (live !== undefined) movingBounds.include(position, radius);
 
     if (!live) nearActivity.request();
   }

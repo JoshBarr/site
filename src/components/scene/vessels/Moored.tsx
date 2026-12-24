@@ -9,11 +9,11 @@ import {
   Vector3,
 } from "three/webgpu";
 import { attribute, mix, vec3 } from "three/tsl";
-import { nztmToWorld, TileIndex } from "../terrain/manifest";
+
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { viewFrustum } from "../geometryPool";
 import { precompileHidden } from "../pipelines";
-import { focalPixels, random } from "../landmarks/common";
+import { focalPixels } from "../landmarks/common";
 import { seaLevel } from "../environment";
 import {
   createModelMaterial,
@@ -21,8 +21,7 @@ import {
   NearModels,
   StaticInstances,
 } from "../models/lod";
-import { BERTHS, KINDS, PLACES } from "./berths";
-import { OCCUPANCY, SAILING } from "./moorings";
+
 import { createBlockGeometry, createHullGeometry } from "./geometry";
 import { createShipModel } from "./models";
 import type { Shore } from "./shore";
@@ -40,17 +39,8 @@ const TAKEN = 6;
 /** A berth whose middle is further inland than this, m, isn't drawn. */
 const ASHORE = -2;
 
-/** Of its berth's length, a boat's. */
-const FILLS = [0.72, 0.92] as const;
-
-/** Lengths on a swing mooring, m. */
-const SWING_LENGTH = [7, 12] as const;
-
 /** Of a boat's length, its beam. */
 const BEAM = 0.34;
-
-/** Clear of a pen's sides, m: fenders. */
-const FENDERS = 0.6;
 
 /** A boat on a buoy lies this far downwind of it past half its length, m. */
 const SCOPE = 4;
@@ -69,46 +59,15 @@ const HULL = 0xf0f0f0;
 const DECK = 0xd2d2d2;
 const HOUSE = 0xe4e4e4;
 
-interface Boat {
-  e: number;
-  n: number;
+export interface Boat {
+  x: number;
+  z: number;
   sailing: boolean;
   length: number;
   beam: number;
   /** Compass bearing of its bow, radians; null on a buoy, where it swings. */
   bearing: number | null;
 }
-
-/** Every berth with a boat in it, and the boat. */
-const BOATS: Boat[] = BERTHS.flatMap(
-  ([e, n, bearing, length, width, kind, place], i): Boat[] => {
-    if (random(i * 4) >= OCCUPANCY[PLACES[place]]) return [];
-    const swings = KINDS[kind] === "swing";
-    const size = random(i * 4 + 2);
-
-    const boatLength = swings
-      ? SWING_LENGTH[0] + size * (SWING_LENGTH[1] - SWING_LENGTH[0])
-      : length * (FILLS[0] + size * (FILLS[1] - FILLS[0]));
-
-    const beam = swings
-      ? boatLength * BEAM
-      : Math.min(boatLength * BEAM, Math.max(width - FENDERS, 1.5));
-
-    // Bow in or stern in, either way along the pen.
-    const flip = random(i * 4 + 3) < 0.5 ? 180 : 0;
-
-    return [
-      {
-        e,
-        n,
-        sailing: random(i * 4 + 1) < SAILING,
-        length: boatLength,
-        beam,
-        bearing: swings ? null : ((bearing + flip) * Math.PI) / 180,
-      },
-    ];
-  }
-);
 
 /**
  * The simple shape's blocks, as the AIS boats': a cabin, and a yacht's mast.
@@ -205,7 +164,7 @@ interface Placed {
 }
 
 function place(
-  index: TileIndex,
+  boats: Boat[],
   shore: Shore,
   taken: [number, number][],
   windDirection: number
@@ -213,8 +172,8 @@ function place(
   const wind = (windDirection * Math.PI) / 180;
   const placed: Placed[] = [];
 
-  for (const boat of BOATS) {
-    let [x, z] = nztmToWorld(index.manifest, boat.e, boat.n);
+  for (const boat of boats) {
+    let { x, z } = boat;
 
     if (shore.distance(x, z) < ASHORE) continue;
 
@@ -272,27 +231,27 @@ function place(
 }
 
 /**
- * Moored yachts and launches in the berths `BOATS` fills, less those on land
+ * Moored yachts and launches in the prepared berths, less those on land
  * by `shore` and those `taken` by moored ships the AIS has (their world x,
  * z). A boat on a buoy heads into `windDirection` (degrees, where it's from).
  */
 export function Moored({
-  index,
+  boats,
   shore,
   taken,
   windDirection,
 }: {
-  index: TileIndex;
+  boats: Boat[];
   shore: Shore;
   taken: [number, number][];
   windDirection: number;
 }) {
-  const simple = useMemo(() => createSimple(BOATS.length), []);
+  const simple = useMemo(() => createSimple(boats.length), [boats]);
   const detailed = useMemo(createDetailed, []);
 
   const placed = useMemo(
-    () => place(index, shore, taken, windDirection),
-    [index, shore, taken, windDirection]
+    () => place(boats, shore, taken, windDirection),
+    [boats, shore, taken, windDirection]
   );
 
   useEffect(

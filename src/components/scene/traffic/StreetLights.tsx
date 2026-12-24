@@ -1,7 +1,7 @@
 import { localLightsFor, POLE, type LightGrid } from "../air/localLights";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
-import { pilotAsset } from "../streetPilot";
+import { SURVEY } from "../../../city/streets";
 import { useEffect, useMemo, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -37,7 +37,6 @@ import { ModelBuilder } from "../models/builder";
 import { createModelMaterial, StaticInstances } from "../models/lod";
 import { VERTICAL_SCALE } from "../terrain/scale";
 
-const ROOT = process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads";
 const CELL = 640;
 
 // Keep the shaft until it covers less than half a device pixel. The glow
@@ -293,7 +292,7 @@ export function StreetLights({ lights }: { lights: number }) {
   const [data, setData] = useState<ArrayBuffer | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    fetch(pilotAsset(ROOT + "/lamps.bin"), { signal: controller.signal })
+    fetch(SURVEY + "/lamps.bin", { signal: controller.signal })
       .then((response) => {
         if (!response.ok) throw new Error("Street lamps " + response.status);
 

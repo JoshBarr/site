@@ -5,15 +5,58 @@ import json
 import struct
 
 import numpy as np
-from model import CACHE, ORIGIN, OUT, PUBLIC, SCALE, STREETS, Ground
+import overbridges
+from markings import Surface
+from model import CACHE, ORIGIN, OUT, SCALE, STREETS, Ground
+
+
+def bridges(mesh, roads):
+    """Report possible duplicate decks and verify the reviewed survey spans."""
+    surface = Surface(mesh)
+    reviewed = set()
+    crossings = set()
+    candidates = []
+    for key, road in roads:
+        rows = np.array(road["rows"]).reshape(-1, 9)
+        xy = rows[:, :2] * [0.1, -0.1]
+        station = np.r_[0, np.linalg.norm(np.diff(xy, axis=0), axis=1).cumsum()]
+        if station[-1] < 12 and not road.get("surveyDeck"):
+            continue
+        # Stay clear of normal overlaps at the landings. Sample along
+        # the curve so bends and short split carriageways are covered.
+        inset = min(4, station[-1] / 4)
+        at = np.linspace(inset, station[-1] - inset, 31)
+        points = np.stack([np.interp(at, station, p) for p in xy.T], axis=1)
+        seal = surface.height(points) / SCALE
+        deck = np.interp(at, station, rows[:, 5]) / 100 + 0.19 / SCALE
+        covered = np.isfinite(seal)
+        error = abs(seal[covered] - deck[covered]).max(initial=0)
+        if road.get("surveyDeck"):
+            reviewed.add(road["id"])
+            assert covered.mean() > 0.65 and error < 0.5, (key, road["id"], error)
+        elif road["id"] in overbridges.CROSSING_WAYS:
+            # The survey should still cross below the deck and have
+            # clear space beyond the kerbs of the lower street.
+            crossings.add(road["id"])
+            assert covered.any() and not covered.all(), (key, road["id"])
+            assert (deck[covered] - seal[covered]).min() > 2, (key, road["id"])
+        elif covered.mean() > 0.65 and error > 1:
+            # A genuine lower road can also overlap the deck in plan.
+            candidates.append((key, road["id"], round(float(error), 2)))
+    assert reviewed == overbridges.SURVEYED, reviewed ^ overbridges.SURVEYED
+    assert crossings == overbridges.CROSSING_WAYS, crossings ^ overbridges.CROSSING_WAYS
+    print(len(reviewed), "surveyed ways and", len(crossings), "crossing ways verified")
+    if candidates:
+        print("Possible duplicate decks (tile, way, m):", candidates)
 
 
 def packets():
     """Check the compressed release against the exact triangles used for clearance."""
-    index = json.loads((OUT / "manifest.json").read_bytes())["wellington"]
+    index = json.loads((OUT / "manifest.json").read_bytes())["survey"]
     mesh = np.load(CACHE / "surface.npz")
     xyz, faces = mesh["xyz"], mesh["faces"]
     expected = np.rint(xyz * [50, -50, 100]).astype(np.int32)
+    decks = []
     offset = 0
     for key in index["streets"]:
         raw = gzip.decompress((OUT / "streets" / (key + ".bin")).read_bytes())
@@ -30,6 +73,7 @@ def packets():
         )
         offset = stop
         data = json.loads(raw[-size:])
+        decks.extend((key, r) for r in data["roads"] if r.get("deck") and r.get("bridge"))
         native = STREETS / (key + ".json")
         assert data["tracks"] == (
             json.loads(native.read_bytes())["tracks"] if native.exists() else []
@@ -44,6 +88,7 @@ def packets():
                     0 <= i < length // 6 for i in indices
                 ), key
     assert offset == len(faces)
+    bridges(mesh, decks)
     for x, z, low, high in index["edges"]:
         raw = gzip.decompress((OUT / "edges" / f"{x}_{z}.bin").read_bytes())
         n, count, shared, total = struct.unpack_from("<IIII", raw)
@@ -69,7 +114,7 @@ def packets():
 
 
 def run():
-    probe = Ground(ORIGIN, overlay=PUBLIC / "terrain-baked/wellington")
+    probe = Ground(ORIGIN)
     mesh = np.load(CACHE / "surface.npz")
     xyz, faces = mesh["xyz"], mesh["faces"]
     tri = xyz[faces]
@@ -97,7 +142,7 @@ def repair():
     points = np.load(CACHE / "buried.npy")
     if not len(points):
         return
-    probe = Ground(ORIGIN, overlay=PUBLIC / "terrain-baked/wellington")
+    probe = Ground(ORIGIN)
     correction = np.ceil(
         (probe(points[:, :2]) / SCALE - points[:, 2] + 0.055) * 32
     ).astype(int)

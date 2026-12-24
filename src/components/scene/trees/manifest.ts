@@ -1,4 +1,5 @@
-import { pilotAsset } from "../streetPilot";
+import type { TileIndex } from "../terrain/manifest";
+
 // Mirrors the manifest written by scripts/trees/build_trees.py.
 
 // Tiles can be served from elsewhere (e.g. Vercel Blob) without code changes.
@@ -28,8 +29,8 @@ export interface TreesManifest {
   kinds?: string[];
   /** Changes whenever the tiles are written, for their URLs. */
   version?: string;
-  /** Indices in the original band order, from traffic/clearance.mjs. */
-  roadExclusions?: Record<string, number[]>;
+  /** Cumulative record counts for tiles that lost records during preparation. */
+  counts?: Record<string, number[]>;
   /** [x, y, count, minGround, maxGround, maxHeight] */
   tiles: [number, number, number, number, number, number][];
 }
@@ -101,50 +102,43 @@ export class TreeIndex {
     );
   }
 
-  /**
-   * Versioned by the tile's tree count and the build's version: tiles are
-   * cached for an hour and served stale for a day after (next.config.ts),
-   * so a rebuilt one needs a new URL to be seen.
-   */
-  url({ x, y, count }: TreeTile, band: number) {
+  end(tile: TreeTile, band: number) {
+    if (band < 0) return 0;
+
+    return (
+      this.manifest.counts?.[tile.key]?.[band] ??
+      bandEnd(tile.count, this.manifest.bands[band])
+    );
+  }
+
+  url({ key }: TreeTile, band: number) {
     const { version } = this.manifest;
 
-    return `${TREES_URL}/${band}/${x}/${y}.bin?v=${count}${version ? `.${version}` : ""}`;
+    return `${TREES_URL}/pages/${version}/${band}/${key}.bin`;
   }
 }
 
-export async function loadTreeIndex(): Promise<TreeIndex> {
-  const response = await fetch(pilotAsset(`${TREES_URL}/manifest.json`));
+// Birds can mount after the first tree pages have already arrived.
+const surveys = new WeakMap<TileIndex, Promise<TreeIndex>>();
+
+export function loadTreeIndex(terrain: TileIndex) {
+  let survey = surveys.get(terrain);
+
+  if (!survey) {
+    survey = fetchIndex().catch((error) => {
+      surveys.delete(terrain);
+      throw error;
+    });
+    surveys.set(terrain, survey);
+  }
+
+  return survey;
+}
+
+async function fetchIndex(): Promise<TreeIndex> {
+  const response = await fetch(`${TREES_URL}/pages/manifest.json`);
 
   if (!response.ok) throw new Error(`trees manifest: ${response.status}`);
 
   return new TreeIndex(await response.json());
-}
-
-/** Filter after validating the original band length, before either
- * the close models or impostors see these records. */
-export function clearRoads(
-  data: Uint16Array<ArrayBuffer>,
-  start: number,
-  indices?: number[]
-) {
-  if (!indices?.length) return data;
-
-  let write = 0,
-    read = 0;
-
-  for (const n of indices) {
-    const offset = (n - start) * 4;
-
-    if (offset < 0) continue;
-
-    if (offset >= data.length) break;
-    data.copyWithin(write, read, offset);
-    write += offset - read;
-    read = offset + 4;
-  }
-
-  data.copyWithin(write, read);
-
-  return data.subarray(0, write + data.length - read);
 }

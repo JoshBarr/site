@@ -1,10 +1,31 @@
+import {
+  fetchAirspace,
+  type LatLon,
+  lookupRoutes,
+  fetchGridFlow,
+  fetchQuakes,
+  pollHarbour,
+  reportedHeading,
+  fetchCloudMap,
+  fetchMetar,
+  fetchBuses,
+  fetchTrains,
+  fetchSigns,
+  fetchTraffic,
+  fetchRadar,
+  fetchGaugeSites,
+  fetchRainfall,
+  fetchMeanLevel,
+  fetchTide,
+  fetchWaves,
+  forecastHour,
+  getConditions,
+  fetchWind,
+} from "../../src/city/providers";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
-import { fetchCloudMap } from "../../src/lib/cloudMap";
 import { HISTORY, type RouteEnd } from "../../src/lib/flights";
-import { fetchAirspace, LatLon, lookupRoutes } from "../../src/lib/flightStore";
-import { fetchGridFlow } from "../../src/lib/gridFlow";
 import {
   buses,
   clouds,
@@ -29,24 +50,13 @@ import {
   weather,
   windStations,
 } from "../../src/lib/liveRecords";
-import { fetchMetar } from "../../src/lib/metar";
-import { fetchBuses, fetchTrains } from "../../src/lib/metlink";
-import { fetchSigns, fetchTraffic } from "../../src/lib/nzta";
-import { fetchQuakes } from "../../src/lib/quakes";
-import { fetchRadar } from "../../src/lib/radar";
 import { RADAR_FRAME, RADAR_KEPT } from "../../src/lib/radarGrid";
-import { fetchGaugeSites, fetchRainfall } from "../../src/lib/rainGauges";
-import { fetchMeanLevel, fetchTide } from "../../src/lib/tide";
 import { onMap, TRAIL } from "../../src/lib/trains";
-import { pollHarbour, reportedHeading } from "../../src/lib/vesselStore";
 import {
   TRAIL as VESSEL_TRAIL,
   UNDER_WAY,
   type Vessel,
 } from "../../src/lib/vessels";
-import { fetchWaves } from "../../src/lib/waves";
-import { forecastHour, getConditions } from "../../src/lib/weather";
-import { fetchWind } from "../../src/lib/windStations";
 import type { LiveBucket } from "./positions";
 import { all, LiveTable, newest, put } from "./table";
 

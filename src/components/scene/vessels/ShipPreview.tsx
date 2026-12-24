@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Matrix4, Vector3, type Mesh, type UniformNode } from "three/webgpu";
 import { designForCard } from "./shipDesigns";
-import { frameSize, views, FRAME_SIZES } from "./shipBake";
+import { frameSize, views } from "./shipBake";
 import { FERRY_PAINT } from "./ferryPaint";
 import { shipMaterial } from "./shipMaterial";
-import { fleet } from "./harbourShips";
+import { fleet } from "../../../city/maritime";
 import { createShipCards } from "./shipCards";
 import {
   createShipModel,
@@ -111,6 +111,7 @@ function shipPreview(
 ): PreviewModel {
   const { name, length, beam } = ship;
   const spec = { ...ship, mmsi: 512000001, antenna: null };
+  const { id, frames } = designForCard(spec);
 
   return {
     name,
@@ -129,10 +130,10 @@ function shipPreview(
     thresholds: shipThresholds,
     select: shipLevel,
     atlas: {
-      recipe: designForCard(spec).id,
-      frames: FRAME_SIZES,
+      recipe: id,
+      frames,
       withFrame(size) {
-        const frame = FRAME_SIZES.find((n) => n === size);
+        const frame = frames.find((n) => n === size);
 
         if (!frame) throw Error("Invalid ship frame");
 
@@ -140,7 +141,7 @@ function shipPreview(
       },
     },
     bakeInfo(pixels) {
-      const size = chooseFrame(pixels);
+      const size = chooseFrame(pixels, frames);
 
       return { size, views: views[size].directions.length };
     },

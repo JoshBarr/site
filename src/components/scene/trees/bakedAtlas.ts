@@ -24,21 +24,35 @@ const TREES: BakedAtlas = {
   url: `${TREES_URL}/impostors.ktx2?v=${bake.file.slice(0, 12)}`,
 };
 
+// Overlapping tree and bush bakes can use the same transcoder and workers.
+// Support is device-specific. Release the pool after the last load settles.
+const active = new WeakMap<
+  WebGPURenderer,
+  { loader: KTX2Loader; pending: number }
+>();
+
 /**
- * An impostor atlas baked ahead (scripts/assets/ktx2.ts): UASTC, transcoded
- * here to BC7 or ASTC (ETC2 or plain RGBA without either), using a quarter of
- * the uncompressed bytes on BC7 and ASTC devices.
+ * ETC1S with an alpha slice. The renderer chooses a supported GPU format.
  */
 export async function loadBakedAtlas(
   renderer: WebGPURenderer,
   { url, width, height, levels } = TREES
 ) {
-  const loader = new KTX2Loader()
-    .setTranscoderPath(TRANSCODER)
-    .detectSupport(renderer);
+  let group = active.get(renderer);
+
+  if (!group) {
+    const loader = new KTX2Loader()
+      .setTranscoderPath(TRANSCODER)
+      .detectSupport(renderer);
+
+    group = { loader, pending: 0 };
+    active.set(renderer, group);
+  }
+
+  group.pending++;
 
   try {
-    const map: CompressedTexture = await loader.loadAsync(url);
+    const map: CompressedTexture = await group.loader.loadAsync(url);
 
     if (
       map.image.width !== width ||
@@ -51,6 +65,9 @@ export async function loadBakedAtlas(
 
     return atlasFromBake(map);
   } finally {
-    loader.dispose();
+    if (--group.pending === 0) {
+      active.delete(renderer);
+      group.loader.dispose();
+    }
   }
 }

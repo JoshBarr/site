@@ -1,3 +1,4 @@
+import type { Span, Structure } from "../../src/components/scene/power/grid";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   operatingPoint,
@@ -5,18 +6,10 @@ import {
   SWT_2_3_82,
   windForOutput,
 } from "../../src/components/scene/landmarks/turbineModels";
-import {
-  feeding,
-  levelsOf,
-  SUBSTATIONS,
-} from "../../src/components/scene/power/feed";
-import { carried, tried } from "../../src/components/scene/power/flow";
-import {
-  type Span,
-  SPANS,
-  type Structure,
-  STRUCTURES,
-} from "../../src/components/scene/power/grid";
+import { feeding, SUBSTATIONS } from "../../scripts/cities/wellington/feeding";
+import { levelsOf } from "../../src/components/scene/power/feed";
+import { carried, tried } from "../../src/city/wellington/power";
+import { SPANS, STRUCTURES } from "../../scripts/cities/wellington/grid";
 import type { GridFlow } from "../../src/lib/gridFlow";
 import { ago, NOW } from "../clock";
 

@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import React, {
   memo,
   useEffect,
@@ -45,7 +46,7 @@ import { useTimelineDays } from "./useTimeline";
 // daylight and quakes behind and above. Hover for the time and what was
 // out then; click to take the scene there. Drag or scroll to go back.
 
-const ZONE = "Pacific/Auckland";
+const ZONE = city.timeZone;
 const DAY = 86_400_000;
 
 type Kind = "count" | "line" | "rain";

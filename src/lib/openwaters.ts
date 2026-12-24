@@ -1,5 +1,6 @@
+import { stations } from "../city/stations";
+import { city } from "../city";
 import { z } from "zod";
-import { toNztm } from "./nztm";
 import { readJson } from "./schemas";
 import type { Vessel } from "./vessels";
 
@@ -13,7 +14,7 @@ import type { Vessel } from "./vessels";
 const API = "https://ais.openwaters.io/v1";
 
 /** Te Whanganui-a-Tara and its entrance: min lat, min lon, max lat, max lon. */
-const HARBOUR = "-41.4,174.74,-41.19,174.96";
+const HARBOUR = stations.harbourBounds.join(",");
 
 const TIMEOUT = 5_000;
 const KNOTS = 1852 / 3600;
@@ -96,7 +97,7 @@ async function get<T>(
 
 /** NZTM2000, to the decimetre: finer than AIS places a ship. */
 function nztm([lon, lat]: [number, number]): [number, number] {
-  const [easting, northing] = toNztm(lat, lon);
+  const [easting, northing] = city.projection.project(lat, lon);
 
   return [Math.round(easting * 10) / 10, Math.round(northing * 10) / 10];
 }

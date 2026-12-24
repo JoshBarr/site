@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,14 +32,14 @@ describe("planning an isolated draft", () => {
     const sample = { ...options, pair: "Low-Far", sizes: [23, 9, 22.5, 9] };
     const plan = planTrial(ship, sample);
     expect(plan.recipe).toBe("ikarere");
-    expect(plan.frames).toEqual([64, 128, 256]);
+    expect(plan.frames).toEqual([64, 128]);
     expect(plan.cuts[0].steps).toEqual([9, 22.5, 23]);
 
     const trial = planTrial(ship, { ...sample, frame: 128 });
     expect(trial.frames).toEqual([128]);
     expect(trial.cuts).toEqual(plan.cuts);
-    expect(ship.atlas!.withFrame(128).bakeInfo!(46).size).toBe(128);
-    expect(ship.bakeInfo!(46).size).toBe(256);
+    expect(ship.atlas!.withFrame(64).bakeInfo!(46).size).toBe(64);
+    expect(ship.bakeInfo!(46).size).toBe(128);
     expect(planTrial(ship, { ...options, pair: "Medium-Low" }).frames).toEqual(
       []
     );
@@ -89,9 +90,9 @@ describe("planning an isolated draft", () => {
         );
         expect(p.atlas!.withFrame(64).bakeInfo!(80).size).toBe(64);
         const routes = await stage.prepare(plan);
-        expect(routes.get("/trees/shrubs/atlas.bin")?.byteLength).toBe(
-          3 * plantBytes(64)
-        );
+        expect(
+          gunzipSync(routes.get("/trees/shrubs/atlas.bin")!).byteLength
+        ).toBe(3 * plantBytes(64));
       }
 
       const manifest = stage.manifest();

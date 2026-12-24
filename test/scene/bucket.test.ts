@@ -14,7 +14,7 @@ import {
   place,
   shell,
 } from "../../src/components/scene/bucket/shape";
-import { POOL, toLocal, toWorld } from "../../src/components/scene/bucket/site";
+import { POOL, toLocal, toWorld } from "../../scripts/cities/wellington/bucket";
 import {
   createTipping,
   FULL_TIP,

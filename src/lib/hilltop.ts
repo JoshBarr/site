@@ -1,8 +1,9 @@
+import { stations } from "../city/stations";
 // Greater Wellington Regional Council's Hilltop server
 // (https://hilltop.gw.govt.nz), no key needed: its rain gauges and weather
 // stations. Its times are NZST all year, without saying so.
 
-const SERVER = "https://hilltop.gw.govt.nz/data.hts";
+const SERVER = stations.hilltop;
 
 const TIMEOUT = 15_000;
 

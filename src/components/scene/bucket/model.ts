@@ -21,7 +21,7 @@ import {
   RAILS,
 } from "./layout";
 import { axle, FOOT, place, shell } from "./shape";
-import { POOL, toLocal } from "./site";
+import { POOL, toLocal } from "../../../../scripts/cities/wellington/bucket";
 
 // The fountain's fixed parts and its buckets, in its own frame (x across the
 // mall, y up from the paving, z down it), m. Every vertex carries its grey

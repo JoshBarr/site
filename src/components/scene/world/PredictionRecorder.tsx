@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, type RefObject } from "react";
+import { useEffect, useMemo, type RefObject } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   Matrix4,
@@ -10,23 +10,16 @@ import {
 import { flightAt, type ViewFlight } from "../frame/flight";
 import { watchView } from "../frame/viewHistory";
 import { FORECAST_PRIORITY } from "../frameOrder";
-import { getMapView } from "../mapView";
-import { ForecastConsumers, type PrepareView } from "./forecast";
 import {
   createPredictor,
   HORIZONS,
-  preparationHint,
   type Forecast,
   type ViewSample,
 } from "./prediction";
 
 const LIMIT = 5400;
 
-function recorder(
-  camera: PerspectiveCamera,
-  record: boolean,
-  consumers: Set<PrepareView> | null
-) {
+function recorder(camera: PerspectiveCamera) {
   const view = watchView(camera);
   const pivot = new Vector3();
   const radius = new Spherical();
@@ -37,7 +30,6 @@ function recorder(
   let next = 0;
   let predict = createPredictor();
   let latest: Forecast[] = [];
-  let previous: ViewSample | undefined;
 
   const handle = {
     get latest() {
@@ -46,7 +38,6 @@ function recorder(
     reset() {
       samples.length = next = 0;
       latest = [];
-      previous = undefined;
       predict = createPredictor();
       view.accept();
     },
@@ -113,17 +104,8 @@ function recorder(
 
       latest = predict(sample);
 
-      if (consumers) {
-        const hint = preparationHint(previous, sample, latest, getMapView());
-        previous = sample;
-
-        for (const prepare of consumers) prepare(hint, sample);
-      }
-
-      if (record) {
-        samples[next] = sample;
-        next = (next + 1) % LIMIT;
-      }
+      samples[next] = sample;
+      next = (next + 1) % LIMIT;
     },
   };
 }
@@ -137,39 +119,32 @@ declare global {
   var __prediction: ReturnType<typeof recorder>["handle"] | undefined;
 }
 
-// Only ?predict retains a trace. ?treeahead also uses the final pose.
 // Read its final transform without updating matrices or advancing controls.
 export default function PredictionRecorder({
-  record,
   controls,
   flight,
   ceiling,
 }: {
-  record: boolean;
   controls: RefObject<Target | null>;
   flight: RefObject<ViewFlight | null>;
   ceiling: RefObject<number>;
 }) {
   const camera = useThree((state) => state.camera);
-  const consumers = useContext(ForecastConsumers);
 
   const observer = useMemo(
-    () =>
-      camera instanceof PerspectiveCamera
-        ? recorder(camera, record, consumers)
-        : null,
-    [camera, record, consumers]
+    () => (camera instanceof PerspectiveCamera ? recorder(camera) : null),
+    [camera]
   );
 
   useEffect(() => {
-    if (!observer || !record) return;
+    if (!observer) return;
     globalThis.__prediction = observer.handle;
 
     return () => {
       if (globalThis.__prediction === observer.handle)
         globalThis.__prediction = undefined;
     };
-  }, [observer, record]);
+  }, [observer]);
 
   useFrame(({ clock }) => {
     observer?.observe(

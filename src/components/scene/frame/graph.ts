@@ -55,6 +55,7 @@ import { stopDown } from "../sky/skyModel";
 import { LAST_DEPTH, LAST_DEPTH_DRAWN, lastDepthFor } from "../lastDepth";
 import { exposeForCost } from "../cost";
 import { ownedTargets } from "../owned";
+import { disposeSwept } from "../pipelines";
 
 /**
  * The finished frame as the canvas shows it: stopped down where the sky
@@ -108,7 +109,8 @@ export function createFrameGraph({
       ? 0
       : 4;
 
-  const scenePass = keep(pass(scene, camera, { samples }));
+  const scenePass = pass(scene, camera, { samples });
+  keep({ dispose: () => disposeSwept(scenePass) });
 
   // The pass's four samples of colour aren't kept once they're resolved
   // to the one the rest of the frame reads: three then asks for a

@@ -3,16 +3,10 @@ import { readFileSync } from "node:fs";
 import { DataTexture, RGFormat } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import { coverageMapAt } from "../../src/components/scene/clouds/coverage";
-import {
-  cloudNoiseBytes,
-  packCloudNoise,
-  unpackCloudNoise,
-} from "../../src/components/scene/clouds/noiseGen";
+import { gunzipSync } from "node:zlib";
+import { cloudNoiseBytes, packCloudNoise } from "../../scripts/clouds/noiseGen";
+import { unpackCloudNoise } from "../../src/components/scene/clouds/noiseGen";
 import bake from "../../src/components/scene/clouds/noiseBake.json";
-
-// The clouds' noise is baked ahead (scripts/clouds/bake_noise.ts) and loaded
-// instead of worked out, so the generator and the bake mustn't drift apart,
-// and what loads must be exactly what the worker would have made.
 
 const sha = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
@@ -23,9 +17,9 @@ describe("the baked cloud noise", () => {
 
   it("is of the noise as it's generated now", () => {
     expect(
-      sha(packCloudNoise(made)),
+      sha(gunzipSync(file)),
       "the noise changed: run npx jiti scripts/clouds/bake_noise.ts"
-    ).toBe(bake.file);
+    ).toBe(sha(packCloudNoise(made)));
   });
 
   it("is the file the bake wrote", () => {
@@ -33,15 +27,18 @@ describe("the baked cloud noise", () => {
     expect(sha(file)).toBe(bake.file);
   });
 
-  it("loads into the very bytes the worker makes", () => {
-    const noise = unpackCloudNoise(file, bake.size, bake.weatherSize);
+  it("exposes each texture directly from the decoded buffer", () => {
+    const raw = gunzipSync(file);
+    const noise = unpackCloudNoise(raw, bake.size, bake.weatherSize);
 
-    expect(noise?.weather.length).toBe(bake.weatherSize ** 2 * 2);
-    expect(noise?.shape.buffer).toBe(file.buffer);
-    expect(noise?.weather.buffer).toBe(file.buffer);
-    expect(Buffer.from(noise!.shape).equals(Buffer.from(made.shape))).toBe(
+    expect(noise?.detail.buffer).toBe(raw.buffer);
+    expect(Buffer.from(noise!.detail).equals(Buffer.from(made.detail))).toBe(
       true
     );
+    expect(noise?.weather.length).toBe(bake.weatherSize ** 2 * 2);
+    expect(noise?.body.buffer).toBe(raw.buffer);
+    expect(noise?.weather.buffer).toBe(raw.buffer);
+    expect(Buffer.from(noise!.body).equals(Buffer.from(made.body))).toBe(true);
     expect(Buffer.from(noise!.weather).equals(Buffer.from(made.weather))).toBe(
       true
     );
@@ -49,7 +46,11 @@ describe("the baked cloud noise", () => {
 
   it("refuses a file of the wrong size", () => {
     expect(
-      unpackCloudNoise(file.subarray(1), bake.size, bake.weatherSize)
+      unpackCloudNoise(
+        gunzipSync(file).subarray(1),
+        bake.size,
+        bake.weatherSize
+      )
     ).toBeNull();
   });
 });

@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import { useEffect, useState } from "react";
 import { layerUrl, sceneNow, type Seek, skewFrom, useSeek } from "../clock";
 import { sceneShown } from "../visibility";
@@ -9,17 +10,15 @@ export type { Aircraft };
 
 const POLL = 10_000;
 
-/**
- * Wellington Airport's curfew, NZ time: [hour, minute] from and to. Nothing
- * scheduled flies, so polls slow down, but they don't stop: medevac and
- * freight flights still come and go.
- */
-const CURFEW = { from: [1, 0], to: [5, 30] };
+// Freight and emergency flights can still arrive during a curfew.
 const CURFEW_POLL = 120_000;
 
 function inCurfew(date: Date) {
+  if (!city.airfield?.curfew) return false;
+  const [start, end] = city.airfield.curfew;
+
   const [hour, minute] = new Intl.DateTimeFormat("en-NZ", {
-    timeZone: "Pacific/Auckland",
+    timeZone: city.timeZone,
     hour: "numeric",
     minute: "numeric",
     hourCycle: "h23",
@@ -29,9 +28,8 @@ function inCurfew(date: Date) {
     .map(Number);
 
   const now = hour * 60 + minute;
-  const minutes = ([h, m]: number[]) => h * 60 + m;
 
-  return now >= minutes(CURFEW.from) && now < minutes(CURFEW.to);
+  return start <= end ? now >= start && now < end : now >= start || now < end;
 }
 
 export interface Flights {

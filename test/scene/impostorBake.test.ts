@@ -1,6 +1,10 @@
+// @vitest-environment happy-dom
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { CompressedTexture, WebGPURenderer } from "three/webgpu";
+import { KTX2Loader } from "three/addons/loaders/KTX2Loader.js";
+import { loadBakedAtlas } from "../../src/components/scene/trees/bakedAtlas";
 import {
   bakeAtlas,
   FRAME,
@@ -72,8 +76,66 @@ describe("the baked impostor atlas", () => {
     const file = readFileSync("public/trees/impostors.ktx2");
 
     expect(createHash("sha256").update(file).digest("hex")).toBe(bake.file);
+    // KTX2 header dimensions and mip count must match the shader layout
+    // and the loader's version stamp after a frame size change.
+    expect([
+      file.readUInt32LE(20),
+      file.readUInt32LE(24),
+      file.readUInt32LE(40),
+    ]).toEqual([ATLAS_WIDTH, ATLAS_HEIGHT, LEVELS]);
+    expect(bake).toMatchObject({
+      width: ATLAS_WIDTH,
+      height: ATLAS_HEIGHT,
+      levels: LEVELS,
+      bytes: file.length,
+    });
+    expect(FRAME >> (LEVELS - 1)).toBe(4);
   });
 
+  it("shares a transcoder until both sheets settle, even when one fails", async () => {
+    const renderer = new WebGPURenderer();
+
+    const support = vi
+      .spyOn(KTX2Loader.prototype, "detectSupport")
+      .mockReturnThis();
+
+    const sheet = { url: "tree", width: 4, height: 4, levels: 1 };
+    const pending = Promise.withResolvers<CompressedTexture>();
+
+    const map = new CompressedTexture(
+      [{ width: 4, height: 4, data: new Uint8Array(16) }],
+      4,
+      4
+    );
+
+    const load = vi
+      .spyOn(KTX2Loader.prototype, "loadAsync")
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(Error("missing"))
+      .mockResolvedValueOnce(map);
+
+    const dispose = vi.spyOn(KTX2Loader.prototype, "dispose").mockReturnThis();
+
+    try {
+      const trees = loadBakedAtlas(renderer, sheet);
+      await expect(
+        loadBakedAtlas(renderer, { ...sheet, url: "bush" })
+      ).rejects.toThrow("missing");
+      expect(load.mock.contexts[0]).toBe(load.mock.contexts[1]);
+      expect(dispose).not.toHaveBeenCalled();
+      pending.resolve(map);
+      expect(await trees).toBe(map);
+      expect(dispose).toHaveBeenCalledTimes(1);
+      await loadBakedAtlas(renderer, sheet);
+      expect(load.mock.contexts[2]).not.toBe(load.mock.contexts[0]);
+      expect(dispose).toHaveBeenCalledTimes(2);
+    } finally {
+      support.mockRestore();
+      load.mockRestore();
+      dispose.mockRestore();
+      map.dispose();
+    }
+  });
   it("is transcoded by three's own transcoder", () => {
     for (const file of ["basis_transcoder.js", "basis_transcoder.wasm"]) {
       expect(

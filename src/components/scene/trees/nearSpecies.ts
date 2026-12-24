@@ -10,10 +10,11 @@ import {
   Vector3,
 } from "three/webgpu";
 import type { Casters } from "../landmarks/liveShadow";
-import { CSM } from "../environment";
+
 import { SWAY_RANGE } from "../landmarks/cascades";
+import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
-import { precompileHidden } from "../pipelines";
+import { drawOnce, precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import {
@@ -22,6 +23,7 @@ import {
   type TreesManifest,
   type TreeTile,
 } from "./manifest";
+import { sendRange } from "../upload";
 import { shaderHash } from "../shaderHash";
 import { leafyModels } from "./leafy";
 import { treeLOD } from "./lod";
@@ -107,6 +109,8 @@ class Bucket {
   private random = new Float32Array(0);
   private drawn = new Uint32Array(0);
   private shown = 0;
+  /** A shorter draw leaves the rest of the uploaded records intact. */
+  private retained = 0;
   private stale = true;
   private attributes: InstancedBufferAttribute[] = [];
   private model: TreeModel;
@@ -232,8 +236,7 @@ class Bucket {
         if (!view.intersectsSphere(sphere)) continue;
       }
 
-      if (CSM && dx * dx + dy * dy + dz * dz < SWAY_RANGE * SWAY_RANGE)
-        this.sways = true;
+      if (distance2 < SWAY_RANGE * SWAY_RANGE) this.sways = true;
 
       if (same && (shown >= this.shown || drawn[shown] !== i)) same = false;
 
@@ -242,35 +245,62 @@ class Bucket {
 
     if (same && shown === this.shown) return;
 
+    // Keep the visible IDs in draw order. A turn can drop just the tail,
+    // and a new gather can renumber the same trees without moving them.
+    let first = shown;
+    let end = 0;
+
     for (let n = 0; n < shown; n++) {
       const from = seen[n];
 
       if (!this.stale && n < this.shown && drawn[n] === from) continue;
 
       drawn[n] = from;
-      const key = this.tiles[from * 4 + 3];
+      const source = from * 4;
       const start = n * 4;
 
+      // The packed x/z determine the random key, including rotation.
+      // The fourth uploaded tile component holds the derived sine.
+      if (
+        n < this.retained &&
+        this.drawnTrees[start] === this.trees[source] &&
+        this.drawnTrees[start + 1] === this.trees[source + 1] &&
+        this.drawnTrees[start + 2] === this.trees[source + 2] &&
+        this.drawnTrees[start + 3] === this.trees[source + 3] &&
+        this.drawnTiles[start] === this.tiles[source] &&
+        this.drawnTiles[start + 1] === this.tiles[source + 1] &&
+        this.drawnTiles[start + 2] === this.tiles[source + 2]
+      )
+        continue;
+
+      first = Math.min(first, n);
+      end = n + 1;
+
       for (let j = 0; j < 4; j++) {
-        this.drawnTrees[start + j] = this.trees[from * 4 + j];
+        this.drawnTrees[start + j] = this.trees[source + j];
       }
 
-      this.drawnTiles[start] = this.tiles[from * 4];
-      this.drawnTiles[start + 1] = this.tiles[from * 4 + 1];
-      this.drawnTiles[start + 2] = this.tiles[from * 4 + 2];
-      setTreeRandom(key, this.drawnTiles, this.random, start);
+      this.drawnTiles[start] = this.tiles[source];
+      this.drawnTiles[start + 1] = this.tiles[source + 1];
+      this.drawnTiles[start + 2] = this.tiles[source + 2];
+      setTreeRandom(
+        this.tiles[source + 3],
+        this.drawnTiles,
+        this.random,
+        start
+      );
     }
 
     this.shown = shown;
+    this.retained = Math.max(this.retained, shown);
     this.stale = false;
     this.mesh.geometry.instanceCount = shown;
     this.mesh.visible = shown > 0;
 
-    for (const attribute of this.attributes) {
-      attribute.clearUpdateRanges();
-      attribute.addUpdateRange(0, shown * 4);
-      attribute.needsUpdate = true;
-    }
+    if (end === 0) return;
+
+    for (const attribute of this.attributes)
+      sendRange(attribute, first * 4, (end - first) * 4);
   }
 
   /** A geometry for `capacity` trees, keeping the first `keep` gathered. */
@@ -297,6 +327,7 @@ class Bucket {
     this.random = new Float32Array(capacity * 4);
     this.drawn = new Uint32Array(capacity);
     this.shown = 0;
+    this.retained = 0;
     this.stale = true;
     this.capacity = capacity;
 
@@ -406,6 +437,7 @@ export class NearSpecies {
   private stale = true;
   private encoding: TreesManifest["encoding"];
   private castsShadows = false;
+  private warm: Mesh | null = null;
   /** Which way a shadow lies along the ground, and how long a metre casts. */
   private shade = new Vector3();
   private lastShade = new Vector3();
@@ -443,6 +475,22 @@ export class NearSpecies {
     this.castsShadows = on;
 
     for (const bucket of this.buckets) bucket.shadows(on);
+
+    if (!on || this.warm) return;
+
+    // Nothing, drawn into the near map once, for its shader to be there
+    // before the first tree's near: the slowest to build of the shadows',
+    // 3.5 ms of a frame on an M1.
+    const [model] = leafyModels(0, 0, DRAWN).slice(-1);
+    const bucket = new Bucket(model, this.material, 1, DRAWN.length - 1);
+    const { mesh } = bucket;
+    bucket.shadows(true);
+    mesh.name = "near trees' shadow stand-in";
+    mesh.layers.set(NEAR_SHADOW_LAYER);
+    mesh.geometry.setDrawRange(0, 0);
+    mesh.geometry.instanceCount = 1;
+    this.warm = drawOnce(mesh);
+    this.group.add(mesh);
   }
 
   invalidate(key?: string) {
@@ -461,7 +509,7 @@ export class NearSpecies {
     nearDistance: number,
     view: Frustum
   ) {
-    if (CSM && this.castsShadows && this.buckets.some((bucket) => bucket.sways))
+    if (this.castsShadows && this.buckets.some((bucket) => bucket.sways))
       this.casters.nearActivity.request();
 
     const regather =
@@ -560,6 +608,12 @@ export class NearSpecies {
         const { aspect, girth } = SPECIES[kind];
         const distance = Math.sqrt(far);
 
+        // Cover the trunk and crown, including sway and one frame's turn.
+        const bound =
+          Math.hypot(height / 2 + SINK, (radius * girth) / aspect) +
+          SWAY +
+          distance * TURN;
+
         // Until the next gather the eye can move half the slack. Keep
         // every model it could need on the CPU. show() narrows this to
         // the current overlap before uploading instances.
@@ -579,11 +633,7 @@ export class NearSpecies {
             dx + camera.x,
             dy + camera.y + height / 2,
             dz + camera.z,
-            // Its trunk's foot to its furthest leaf, from its middle, and
-            // what a frame's turn moves it by.
-            Math.hypot(height / 2 + SINK, (radius * girth) / aspect) +
-              SWAY +
-              distance * TURN,
+            bound,
             height
           );
         }
@@ -595,6 +645,7 @@ export class NearSpecies {
 
   dispose() {
     for (const bucket of this.buckets) bucket.mesh.geometry.dispose();
+    this.warm?.geometry.dispose();
     this.material.dispose();
   }
 }

@@ -4,8 +4,8 @@ import { auditRoof } from "./roof_projection.mjs";
 import { recoveryFor } from "./roof_recovery.mjs";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale.ts";
 
-const { decodeTile } = createJiti(import.meta.url)(
-  "../../src/components/scene/buildings/decode.ts"
+const { decodeSurvey: decodeTile } = createJiti(import.meta.url)(
+  "./prepare.ts"
 );
 
 function meshes(data) {

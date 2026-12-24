@@ -1,9 +1,10 @@
+import { city } from "../../src/city";
+import type { Airfield } from "../../src/city/config";
+import { approaches } from "../../src/components/scene/flights/runway";
+import { runwayNumbers } from "../../scripts/models/designators";
 import { PerspectiveCamera, WebGPUCoordinateSystem } from "three/webgpu";
 import { expect, it } from "vitest";
-import {
-  AIRFIELD_TEXTURES,
-  RUNWAY,
-} from "../../src/components/scene/airport/airfield";
+import { AIRFIELD_TEXTURES, RUNWAY } from "../../src/city/wellington/airport";
 import { splitAirfield } from "../../src/components/scene/airport/surface";
 import type { DrawNode } from "../../src/components/scene/terrain/quadtree";
 
@@ -57,11 +58,40 @@ it("contains both stopways and the full runway width inside the baked bounds", (
 
   for (const along of [-RUNWAY.stopway[0], RUNWAY.length + RUNWAY.stopway[1]]) {
     for (const across of [-half, half]) {
-      const x = RUNWAY.south[0] + along * ax + across * an;
-      const y = RUNWAY.south[1] + along * an - across * ax;
+      const x = RUNWAY.start[0] + along * ax + across * an;
+      const y = RUNWAY.start[1] + along * an - across * ax;
       expect(
         Math.min(x - west, east - x, y - south, north - y)
       ).toBeGreaterThan(16);
     }
   }
+});
+
+it("uses the selected airport's axis and displaced thresholds in both directions", async () => {
+  const airport: Airfield = {
+    ...city.airfield!,
+    code: "TEST",
+    designators: ["09L", "27R"],
+    runway: {
+      ...RUNWAY,
+      start: [20, 200],
+      axis: [1, 0],
+      length: 1500,
+      thresholds: [80, 1400],
+    },
+  };
+
+  const project = (x: number, y: number): [number, number] => [x - 20, -y];
+  expect(approaches(null, [], 90, project)).toEqual({});
+  const east = approaches(airport, [], 90, project);
+  expect(east.code).toBe("TEST");
+  expect(east.arriving).toEqual({ at: [80, -200], course: Math.PI / 2 });
+  expect(east.departing?.at).toEqual([1400, -200]);
+  expect(approaches(airport, [], 270, project).arriving).toEqual(
+    east.departing
+  );
+  expect((await runwayNumbers(airport.designators)).length).toBeGreaterThan(
+    1000
+  );
+  expect(() => runwayNumbers(["37", "00"])).toThrow(/Invalid runway/);
 });

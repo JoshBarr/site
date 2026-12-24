@@ -1,13 +1,9 @@
 // Compresses an impostor atlas for the browser. It needs basisu (brew install
 // basis_universal).
 //
-// The atlas goes in as it's drawn, its own mip levels and all, through an
-// uncompressed DDS, and comes out as UASTC 4x4: a quarter of the bytes once
-// the browser's transcoded it to BC7 or ASTC. Its channels are data (albedo,
-// normal, cover), so the encoder's told they're linear. What it loses is
-// printed: the error in each channel, and in the normals as the material
-// reads them, divided by cover.
-
+// Compress the authored mip chain as ETC1S at maximum quality. The channels
+// encode linear albedo, normals and coverage. Check transcoded texels against
+// the source, including the effect of dividing normals by coverage.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -103,11 +99,10 @@ export async function encodeKtx2(
     [
       "-file",
       source,
-      "-uastc",
-      "-uastc_level",
-      // 4 took 8 times as long for nothing (2026-12-01): the smallest levels'
-      // error is a block a frame, the format's own.
-      "3",
+      "-q",
+      "255",
+      "-comp_level",
+      "2",
       "-linear",
       "-ktx2",
       "-output_file",

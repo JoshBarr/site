@@ -1,3 +1,4 @@
+import { stations } from "../city/stations";
 import { z } from "zod";
 import { readJson } from "./schemas";
 import type { Conditions } from "./weather";
@@ -8,13 +9,12 @@ import type { Conditions } from "./weather";
 // Center, no key. The forecast's cloud and temperature can be hours behind
 // the sky; while there's an observation lately, it goes by that instead.
 
-const LATEST =
-  "https://aviationweather.gov/api/data/metar?ids=NZWN&format=json&hours=2";
+const LATEST = `https://aviationweather.gov/api/data/metar?ids=${stations.airport.code}&format=json&hours=2`;
 
 const TIMEOUT = 15_000;
 
 /** The aerodrome's height, m: METAR cloud bases are above it. */
-const ELEVATION = 12;
+const ELEVATION = stations.airport.height;
 
 const FEET = 0.3048;
 

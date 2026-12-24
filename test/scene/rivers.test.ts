@@ -241,7 +241,7 @@ describe("a river's flow", () => {
       level -= falls[station] ?? 0;
     }
 
-    return flowAlong("Test", points, levels);
+    return flowAlong(2, points, levels);
   };
 
   const steady = (stations: number, width: number, fall: number) =>
@@ -339,11 +339,7 @@ describe("a river's flow", () => {
       ({ name }) => name === "Te Awa Kairangi / Hutt River"
     )!;
 
-    const { speeds, roughs, foams } = flowAlong(
-      hutt.name,
-      hutt.points,
-      hutt.levels
-    );
+    const { speeds, roughs, foams } = flowAlong(25, hutt.points, hutt.levels);
 
     const sorted = speeds.toSorted((a, b) => a - b);
 

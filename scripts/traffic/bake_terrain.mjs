@@ -8,13 +8,15 @@ import {
   readdir,
   stat,
 } from "node:fs/promises";
+
+import { createHash } from "node:crypto";
 import { createJiti } from "jiti";
 import sharp from "sharp";
 import { probeTerrain, readBeds } from "./probes.mjs";
 
 const load = createJiti(import.meta.url);
 
-const { TileIndex, clearUnderpasses } = load(
+const { TileIndex, clearUnderpasses, CASTER_LEVEL } = load(
   "../../src/components/scene/terrain/manifest.ts"
 );
 
@@ -22,8 +24,22 @@ const { cutRoadbed, overlaps, preserveSurvey } = load(
   "../../src/components/scene/terrain/roadbed.ts"
 );
 
+const { prepareGround, touchesBackdrop } = load(
+  "../cities/wellington/terrain.ts"
+);
+
 const src = "public/terrain";
-const out = "public/terrain-baked";
+
+// Survey grading and parked cars sample the regional surface before council cuts.
+const regional = process.argv.includes("--regional");
+
+const out = regional
+  ? ".cache/traffic/wellington/base/terrain-baked"
+  : ".cache/terrain/surface/terrain-baked";
+
+const published = "public/terrain-baked";
+
+const council = regional ? null : await import("./wellington/terrain.mjs");
 const manifest = JSON.parse(await readFile(src + "/manifest.json", "utf8"));
 const index = new TileIndex(manifest);
 const { encoding } = manifest;
@@ -36,14 +52,28 @@ const { beds } = await readBeds(streets);
 
 // Keep normal dev starts quick. Production always rebuilds and probes.
 async function current() {
-  const done = await stat(out + "/manifest.json").catch(() => null);
+  const done = await stat(
+    (regional ? out : published) + "/manifest.json"
+  ).catch(() => null);
+
+  if (!regional && !(await stat(out + "/manifest.json").catch(() => null)))
+    return false;
 
   if (!done) return false;
 
   for (const path of [
     src,
     streets,
+    ...(regional
+      ? []
+      : ["public/roads/wellington/cuts", "public/roads/wellington/cuts.json"]),
+    "scripts/traffic/wellington/terrain.mjs",
+    "scripts/terrain/planes.ts",
+    "src/components/scene/terrain/planes.ts",
     import.meta.filename,
+    "scripts/cities/wellington/terrain.ts",
+    "src/city/wellington/world.json",
+    "src/components/scene/port/wharfPlan.ts",
     "scripts/traffic/probes.mjs",
     "scripts/traffic/merges.mjs",
     "public/roads/roads.json",
@@ -54,11 +84,15 @@ async function current() {
     "src/components/scene/terrain/roadbed.ts",
   ]) {
     const files =
-      path === src || path === streets
+      path === src || path.endsWith("/cuts")
         ? (await readdir(path, { recursive: true })).map(
             (file) => path + "/" + file
           )
-        : [path];
+        : path === streets
+          ? (await readdir(path))
+              .filter((file) => file.endsWith(".json"))
+              .map((file) => path + "/" + file)
+          : [path];
 
     const times = await Promise.all(files.map((file) => stat(file)));
 
@@ -78,7 +112,15 @@ async function bake(level, resolution, entry) {
   const file = `/${level}/${x}/${y}.webp`;
   await mkdir(`${out}/${level}/${x}`, { recursive: true });
 
-  if (!nearby.length && resolution > 4) return copyFile(src + file, out + file);
+  const patched = council?.hasCut(level, x, y);
+
+  if (
+    !patched &&
+    !nearby.length &&
+    resolution > 4 &&
+    !touchesBackdrop(index, tile)
+  )
+    return copyFile(src + file, out + file);
 
   const input = await readFile(src + file);
 
@@ -99,13 +141,27 @@ async function bake(level, resolution, entry) {
 
   for (const bed of nearby) cutRoadbed(index, tile, heights, bed);
 
+  // Restrict only the road cuts to their resolution bands. Backdrop
+  // boundaries must agree even on a parent that covers finer terrain.
+  if (resolution > 4 && nearby.length) {
+    for (let i = 0, j = 0; i < heights.length; i += 2, j += info.channels) {
+      if (
+        (heights[i] !== data[j] || heights[i + 1] !== data[j + 1]) &&
+        preserveSurvey(index, tile, i / 2)
+      ) {
+        heights[i] = data[j];
+        heights[i + 1] = data[j + 1];
+      }
+    }
+  }
+
+  prepareGround(index, tile, heights);
+
   // Preserve the relief, building mask and kerb field byte for byte.
   let edited = false;
 
   for (let i = 0, j = 0; i < heights.length; i += 2, j += info.channels) {
     if (heights[i] === data[j] && heights[i + 1] === data[j + 1]) continue;
-
-    if (preserveSurvey(index, tile, i / 2)) continue;
 
     const h =
       (heights[i] * 256 + heights[i + 1]) / encoding.scale - encoding.offset;
@@ -116,7 +172,17 @@ async function bake(level, resolution, entry) {
     edited = true;
   }
 
-  if (!edited) return copyFile(src + file, out + file);
+  if (patched) {
+    await council.applyCut(level, x, y, data, info);
+
+    for (let i = 0; i < heights.length / 2; i++)
+      entry[2] = Math.min(
+        entry[2],
+        data.readUInt16BE(i * 3) / encoding.scale - encoding.offset
+      );
+  }
+
+  if (!patched && !edited) return copyFile(src + file, out + file);
 
   const encoded = await sharp(data, { raw: info })
     .webp({ lossless: true, quality: 100, effort: 2 })
@@ -157,3 +223,81 @@ if (issues.length)
   throw Error("Road covered by baked terrain: " + JSON.stringify(issues[0]));
 
 await writeFile(out + "/manifest.json", JSON.stringify(manifest));
+
+// Keep the full working raster private. Authoring tools need its RGB layout.
+if (!regional) {
+  const { publishTerrain } = load("../terrain/planes.ts");
+  const versions = {};
+
+  const files = manifest.levels.flatMap(({ level, tiles }) =>
+    tiles.map(([x, y]) => [level, x, y].join("/"))
+  );
+
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: 6 }, async () => {
+      while (cursor < files.length) {
+        const key = files[cursor++];
+        const name = "/" + key + ".webp";
+        await mkdir(published + name.slice(0, name.lastIndexOf("/")), {
+          recursive: true,
+        });
+        versions[key] = await publishTerrain(
+          out + name,
+          published + name,
+          samples,
+          index.tileSize(Number(key.split("/")[0])) / manifest.tileCells
+        );
+      }
+    })
+  );
+
+  for (const file of ["water.png", "landcover.png", "shore.png"])
+    await copyFile(out + "/" + file, published + "/" + file);
+  manifest.versions = Object.fromEntries(
+    files.map((key) => [key, versions[key]])
+  );
+  const verified = await probeTerrain(manifest, beds, issues, published);
+
+  if (issues.length)
+    throw Error("Road covered after packing: " + JSON.stringify(issues[0]));
+  console.log("Published terrain", verified);
+
+  // All shadow casters are streamed on every visit. Bundle consecutive
+  // tiles in small groups while keeping the worker's WebP decode unchanged.
+  manifest.casterPages = [];
+  const casters = files.filter((key) => key.startsWith(CASTER_LEVEL + "/"));
+
+  for (let i = 0; i < casters.length; i += 10) {
+    const keys = casters.slice(i, i + 10);
+
+    const parts = await Promise.all(
+      keys.map((key) => readFile(published + "/" + key + ".webp"))
+    );
+
+    const ranges = {};
+    let cursor = 0;
+
+    for (const [j, key] of keys.entries()) {
+      const end = cursor + parts[j].length;
+      ranges[key] = [cursor, end];
+      cursor = end;
+    }
+
+    const bytes = Buffer.concat(parts);
+
+    const version = createHash("sha256")
+      .update(bytes)
+      .digest("hex")
+      .slice(0, 12);
+
+    await writeFile(
+      published + "/caster-" + manifest.casterPages.length + ".bin",
+      bytes
+    );
+    manifest.casterPages.push({ version, ranges });
+  }
+
+  await writeFile(published + "/manifest.json", JSON.stringify(manifest));
+  console.log(files.length, "terrain tiles verified");
+}

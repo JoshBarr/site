@@ -50,12 +50,14 @@ export function speciesOf(
   const seed = shaderHash(f32(xq + f32(shaderHash(zq) * 1e6)));
   const key = f32(seed * 1e6);
   const random = (n: number) => shaderHash(f32(key + n));
-  const slim = (height / Math.max(radius * 2, 0.5)) * mix(0.8, 1.25, random(1));
+  let kind = FORCED_KIND ?? baked;
 
-  const kind =
-    FORCED_KIND ??
-    baked ??
-    (slim > PINE_FROM ? PINE : slim < BROAD_UNDER ? POHUTUKAWA : MAHOE);
+  if (kind === null) {
+    const slim =
+      (height / Math.max(radius * 2, 0.5)) * mix(0.8, 1.25, random(1));
+
+    kind = slim > PINE_FROM ? PINE : slim < BROAD_UNDER ? POHUTUKAWA : MAHOE;
+  }
 
   const variant = Math.min(Math.floor(random(9) * VARIANTS), VARIANTS - 1);
 

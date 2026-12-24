@@ -14,7 +14,7 @@ The starting point is the shipped optimisation pass at `f4c61d12`. The public as
 | [Composition](composition.md) | Weather accounts for haze at each contributing sample. WebGPU shares the volume with the forward image. The signed lens resolves foreground edges. Compare with `?off=airtransport` and `?off=signeddof` separately. | A new air and geometry boundary.                                          |
 | [World](world.md)             | Terrain, buildings and trees share [read admission](world.md#read-and-decode-admission), [upload priorities](world.md#shared-upload-priorities) and a [residency budget](world.md#shared-residency-budget).          | Validate the soft limit on a physical phone.                              |
 
-Use `?predict` to [record movement](world.md#camera-prediction) without changing residency. The [offline replay](world.md#tree-streaming-replay) led to an [opt-in live trial](world.md#live-tree-preparation) with `?treeahead`. Check the impact on current requests, cache pressure and motion before enabling it by default.
+Use `?predict` to [record movement](world.md#camera-prediction) without changing residency. Compare policies in the [offline replay](world.md#tree-streaming-replay).
 
 ## Before changing production behaviour
 

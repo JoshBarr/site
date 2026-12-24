@@ -20,7 +20,7 @@ import { SPECIES, type TreeModel, VARIANTS } from "./species";
 export const FRAMES = 8;
 
 /** A frame's side, texels. */
-export const FRAME = 128;
+export const FRAME = 64;
 
 /** Kinds across the atlas; the rest go below. */
 const COLUMNS = 4;
@@ -31,16 +31,18 @@ export const TREE_LAYERS = SPECIES.length * VARIANTS;
 const ROWS = Math.ceil(TREE_LAYERS / COLUMNS);
 
 /** Mip levels kept: the last has frames 4 texels across. */
-export const LEVELS = 6;
+export const LEVELS = Math.log2(FRAME) - 1;
 
 /** Albedo is stored as a share of this. */
 const ALBEDO_SCALE = 0.12;
 
 /** Cover a texel needs to be drawn at a level, as octMaterial.ts cuts it. */
-export const CUT = [0.5, 0.3];
+const CUT = [0.5, 0.3];
 
 export interface AtlasLayout {
   frameSize: number;
+  /** Offline samples along each edge of a texel. */
+  samples?: number;
   columns: number;
   rows: number;
   levels: number;
@@ -61,15 +63,13 @@ export const depthReach = (girth: number) => Math.hypot(girth, 0.5);
 
 export const TREE_ATLAS: AtlasLayout = {
   frameSize: FRAME,
+  samples: 4,
   columns: COLUMNS,
   rows: ROWS,
   levels: LEVELS,
   albedoScale: ALBEDO_SCALE,
   cut: CUT,
 };
-
-/** Samples along each side of a texel, for its edge. */
-const SAMPLES = 2;
 
 /** A leaf's drawn where its picture's cover is over this. */
 const LEAF_CUT = 0.4;
@@ -157,10 +157,19 @@ export function mipLevels(base: Uint8Array, width: number, count: number) {
  * `drawn` is handed each frame's depths, a square of samples to a side. */
 export function frameBaker(
   base: Uint8Array,
-  { frameSize: frame, columns, albedoScale, depths = false, cut }: AtlasLayout,
+  {
+    frameSize: frame,
+    columns,
+    albedoScale,
+    depths = false,
+    cut,
+    samples = 2,
+  }: AtlasLayout,
   drawn?: (depth: Float32Array, side: number, i: number, j: number) => void
 ) {
-  const side = frame * SAMPLES;
+  // Sample crowns and undergrowth on the original 256-square grid.
+  // Filter down offline, keeping thin leaves and branches in the coverage.
+  const side = frame * samples;
   const depth = new Float32Array(side * side);
   // Albedo, normal x and z a sample.
   const seen = new Float32Array(side * side * 3);
@@ -190,8 +199,7 @@ export function frameBaker(
 
         depth.fill(-Infinity);
         // Clumps show whole sprays at the mesh cut. Filter the leaf picture
-        // for that footprint (two samples per texel and a little minification)
-        // and cut it as the close mesh does.
+        // for that footprint and cut it as the close mesh does.
         draw(
           model,
           placed,
@@ -210,6 +218,7 @@ export function frameBaker(
           (top + j) * frame,
           columns * FRAMES * frame,
           albedoScale,
+          samples,
           depths
         );
         drawn?.(depth, side, i, j);
@@ -319,10 +328,11 @@ function resolve(
   top: number,
   width: number,
   albedoScale: number,
+  samples: number,
   crisp: boolean
 ) {
-  const frame = side / SAMPLES;
-  const each = 1 / (SAMPLES * SAMPLES);
+  const frame = side / samples;
+  const each = 1 / (samples * samples);
 
   for (let y = 0; y < frame; y++) {
     for (let x = 0; x < frame; x++) {
@@ -332,15 +342,15 @@ function resolve(
       let nx = 0;
       let nz = 0;
 
-      for (let sy = 0; sy < SAMPLES; sy++) {
-        for (let sx = 0; sx < SAMPLES; sx++) {
-          const at = (y * SAMPLES + sy) * side + x * SAMPLES + sx;
+      for (let sy = 0; sy < samples; sy++) {
+        for (let sx = 0; sx < samples; sx++) {
+          const at = (y * samples + sy) * side + x * samples + sx;
 
           if (depth[at] === -Infinity) continue;
           cover += each;
 
-          // Keep all four samples for coverage. In a dense clump even a
-          // single texel can see four different leaves. Take the first
+          // Keep all samples for coverage. In a dense clump even a
+          // single texel can see several leaves. Take the first
           // covered sample's colour and normal together, so each spray
           // keeps its own light through compression and view blending.
           const sample = crisp ? (leaf ??= at) : at;

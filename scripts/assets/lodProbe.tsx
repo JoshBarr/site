@@ -89,7 +89,7 @@ export function list(height: number) {
   }));
 }
 
-const views = [
+const standardViews = [
   { name: "Broadside", azimuth: 90, elevation: 5 },
   { name: "Quarter", azimuth: 220, elevation: 19 },
   { name: "End", azimuth: 4, elevation: 11 },
@@ -185,6 +185,7 @@ interface Sample {
 interface Options extends Trial {
   id: string;
   webgl: boolean;
+  overhead?: boolean;
 }
 
 export function plan(options: Options) {
@@ -197,6 +198,16 @@ export function plan(options: Options) {
 
 export async function evaluate(options: Options) {
   const { id, height, dpr, webgl, frame } = options;
+
+  // Keep the standard set compatible with saved reference captures.
+  const views = options.overhead
+    ? [
+        ...standardViews,
+        { name: "Near-vertical", azimuth: 220, elevation: 89.999 },
+        { name: "Overhead", azimuth: 0, elevation: 90 },
+      ]
+    : standardViews;
+
   const { cuts } = plan(options);
   const original = catalogue.get(id)!;
 

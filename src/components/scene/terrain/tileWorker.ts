@@ -3,16 +3,12 @@
 // Response: { id, heights: Uint8Array, ground: Uint8Array, roads: Uint8Array }
 //   | { id, error: string }
 //
-// heights is each sample's encoded height as it came, high byte then low:
-// the GPU keeps them so, two bytes a sample (see TileCache's `texture`).
-// ground interleaves relief (0..254, 127 level) and building cover (0 or 255).
-// roads is each sample's distance from the nearest kerb, from the grey rows
-// stacked under the heights on finer tiles (see ROAD_ZERO in build_tiles.py);
-// 255, far from any, where a tile has none.
+import { decodeTerrain } from "./planes";
 
 interface DecodeRequest {
   id: number;
   url: string;
+  range?: { start: number; end: number };
   buffer?: ArrayBuffer;
   trace?: boolean;
 }
@@ -20,17 +16,45 @@ interface DecodeRequest {
 let canvas: OffscreenCanvas | null = null;
 let ctx: OffscreenCanvasRenderingContext2D | null = null;
 
-async function decode({ url, buffer, trace }: DecodeRequest) {
-  const start = trace ? performance.now() : 0;
+// Only the fixed caster level uses pages. Keep its compressed blobs for
+// re-reads until this cache's workers terminate.
+const pages = new Map<string, Promise<Blob>>();
+
+async function read(url: string) {
   const response = await fetch(url);
 
   if (!response.ok) {
     throw new Error(`${url}: ${response.status}`);
   }
 
+  return response.blob();
+}
+
+async function raster(url: string, range: DecodeRequest["range"]) {
+  if (!range) return read(url);
+  let pending = pages.get(url);
+
+  if (!pending) {
+    pending = read(url).catch((error) => {
+      pages.delete(url);
+      throw error;
+    });
+    pages.set(url, pending);
+  }
+
+  const blob = await pending;
+
+  if (range.start < 0 || range.end > blob.size || range.end <= range.start)
+    throw Error("Invalid terrain page: " + url);
+
+  return blob.slice(range.start, range.end, "image/webp");
+}
+
+async function decode({ url, range, buffer, trace }: DecodeRequest) {
+  const start = trace ? performance.now() : 0;
   // Heights are split across bytes, so the image must arrive untouched:
   // no colour management, no premultiplication.
-  const blob = await response.blob();
+  const blob = await raster(url, range);
   const fetched = trace ? performance.now() : 0;
 
   const bitmap = await createImageBitmap(blob, {
@@ -51,30 +75,7 @@ async function decode({ url, buffer, trace }: DecodeRequest) {
   bitmap.close();
 
   const rgba = ctx.getImageData(0, 0, width, height).data;
-  // Square without streets, twice as tall with them.
-  const samples = width * width;
-  // All three views travel together. Overwrite every byte, including
-  // the road distances when the previous tile had streets and this one doesn't.
-  const bytes = samples * 5;
-  const data = buffer?.byteLength === bytes ? buffer : new ArrayBuffer(bytes);
-  const heights = new Uint8Array(data, 0, samples * 2);
-  const ground = new Uint8Array(data, samples * 2, samples * 2);
-  const roads = new Uint8Array(data, samples * 4, samples);
-
-  for (let i = 0; i < samples; i++) {
-    heights[i * 2] = rgba[i * 4];
-    heights[i * 2 + 1] = rgba[i * 4 + 1];
-    // B packs 7 bits of relief over a building bit.
-    const b = rgba[i * 4 + 2];
-    ground[i * 2] = (b >> 1) * 2;
-    ground[i * 2 + 1] = (b & 1) * 255;
-  }
-
-  if (height >= width * 2) {
-    for (let i = 0; i < samples; i++) roads[i] = rgba[(samples + i) * 4];
-  } else {
-    roads.fill(255);
-  }
+  const { heights, ground, roads } = decodeTerrain(rgba, width, 4, buffer);
 
   const times = trace
     ? {

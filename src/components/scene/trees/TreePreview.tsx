@@ -21,7 +21,6 @@ import {
   createAtlas,
   createLeafyMaterial,
   createOctMaterial,
-  octOption,
   setAtlas,
 } from "./octMaterial";
 import { KANUKA, SPECIES } from "./species";
@@ -145,14 +144,7 @@ function specimen(atlas: ReturnType<typeof createAtlas>, forced: boolean) {
 
   const card = new Mesh(
     geometry,
-    createOctMaterial(
-      manifest,
-      atlas,
-      { ...octOption(), copies: 1 },
-      undefined,
-      undefined,
-      inspection
-    )
+    createOctMaterial(manifest, atlas, undefined, inspection)
   );
 
   card.frustumCulled = false;

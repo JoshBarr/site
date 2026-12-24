@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 // Initial ocean spectrum for the FFT simulation (Tessendorf 2001), using a
 // JONSWAP energy spectrum with Mitsuyasu directional spreading. Computed on
 // the CPU whenever conditions change; the GPU only animates it.
@@ -38,10 +39,10 @@ export interface OceanConditions {
 
 /**
  * The longest stretch of water the wind has to itself inside the harbour,
- * m: Petone to the entrance. Its sea is what's left where the open sea's
+ * m. Its sea is what's left where the open sea's
  * shut out.
  */
-const HARBOUR_FETCH = 12_000;
+const HARBOUR_FETCH = city.ocean.harbourFetch;
 
 /**
  * The periods a measured sea's drawn with, s. Shorter, and its waves are
@@ -65,12 +66,11 @@ const SWELL_PEAKED = 7;
 /** `swell` for swell itself: its crests long and all one way. */
 const SWELL_NARROW = 1.4;
 
-/** Wellington's prevailing northerly, moderate. */
+/** Initial spectrum before observations arrive. */
 export const DEFAULT_CONDITIONS: OceanConditions = {
-  windSpeed: 7,
-  windDirection: 340,
-  fetch: 60000,
-  swell: 0.3,
+  windSpeed: city.fallbackWeather.wind.speed,
+  windDirection: city.fallbackWeather.wind.direction,
+  ...city.ocean.initial,
 };
 
 export interface Cascade {

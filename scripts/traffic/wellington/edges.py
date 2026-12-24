@@ -4,8 +4,10 @@ import gzip
 import json
 
 import frontage
+import kelburn
 import markings
 import numpy as np
+import overbridges
 import shapely as g
 from model import CACHE, ORIGIN, OUT, PUBLIC, SCALE, Ground, islands, read, unit
 from scipy.spatial import cKDTree
@@ -107,6 +109,15 @@ def furniture(xyz, a, b, normal, rise, seal, mouths):
     lamps["f3"][use] = (
         np.rint(np.arctan2(outward[use, 1], -outward[use, 0]) * 128 / np.pi) % 256
     )
+    viaduct = kelburn.fit(read(f"roads/streets/{kelburn.TILE}.json"), SCALE)
+    overbridges.place_lamps(lamps, xy, *viaduct, SCALE, walk=True)
+    for road in read("roads/streets/6_-15.json")["roads"]:
+        if road["id"] == 887387300 and road.get("deck"):
+            rows = np.array(road["rows"]).reshape(-1, 9)
+            overbridges.place_lamps(
+                lamps, xy, rows[:, :2] * [0.1, -0.1], rows[:, 2:4] * [0.1, -0.1],
+                rows[:, 4:7] * (SCALE / 100) + 0.19, SCALE, walk=False,
+            )
     lamps.tofile(OUT / "lamps.bin")
     cars = np.fromfile(PUBLIC / "roads/parking.bin", dtype="i4,i4,u2,u1,i1,i1")
     parking = np.c_[cars["f0"], cars["f1"]] * [0.1, -0.1]
@@ -168,6 +179,9 @@ def run():
     nxt = unit(xy[outgoing] - xy)
     normal = unit(prev + nxt)[:, ::-1] * [1, -1]
     normal /= (normal * (nxt[:, ::-1] * [1, -1])).sum(axis=1)[:, None].clip(0.78)
+    # Turn the pavement around the parapet instead of projecting the
+    # short return at the east landing back into the bridge lane.
+    normal[kelburn.side_corner(xy)] = -unit(kelburn.ALONG + kelburn.ACROSS)
     kerbs = np.load(CACHE / "kerb.npy")
     kd = cKDTree(kerbs[:, :2])
     distance, idx = kd.query(xy)
@@ -208,7 +222,7 @@ def run():
     reach = reach.clip(0.25)
     end = np.minimum(end, reach * 0.86)
     start = np.minimum(start, end * 0.8)
-    ground = Ground(ORIGIN, overlay=PUBLIC / "terrain-baked/wellington")
+    ground = Ground(ORIGIN)
     y = xyz[:, 2] * SCALE
     outside = ground(xy + normal * reach[:, None])
     top = y + rise
@@ -219,18 +233,6 @@ def run():
     inner = np.maximum(top, ground(xy + normal * start[:, None]) + 0.04)
     toe = np.maximum(foot - 0.8, np.minimum(outside - 0.065, foot + 0.18))
     wall = np.minimum(toe, outside) - 0.45
-    sections = np.c_[
-        normal * 10000,
-        rise * 1000,
-        start * 100,
-        end * 100,
-        reach * 100,
-        (inner - y) * 100,
-        (foot - y) * 100,
-        (toe - y) * 100,
-        (wall - y) * 100,
-        path.astype(int) + 2 * (drop < 0.7),
-    ]
     # Leave openings where the boundary runs across an existing approach.
     mid = (xy[a] + xy[b]) / 2
     traffic = np.load(CACHE / "traffic.npy")
@@ -243,12 +245,35 @@ def run():
         crossing = (abs(delta @ [u, v]) < 6) & (abs(delta @ [v, -u]) < half + 1.2)
         crossing &= (abs(tangent[ids] @ [u, v]) < 0.8) & (abs(xyz[a[ids], 2] - h) < 3)
         keep[ids[crossing]] = False
+    elevated = mesh["deck"] < overbridges.DECK_REACH
+    cells = np.floor(xy[elevated] * [1, -1] / 1024).astype(int)
+    for x, z in np.unique(cells, axis=0):
+        roads = read(f"roads/streets/{x}_{z}.json")["roads"]
+        for ids in overbridges.ramp_openings(roads, seal, mid, lookup):
+            keep[ids] = False
+    turn = kelburn.side_corner(mid)
+    keep[turn] = np.linalg.norm(xy[a[turn]] - xy[b[turn]], axis=1) > 0.5
     keep &= np.linalg.norm(xy[a] - xy[b], axis=1) > 0.04
     # Narrow islands cannot accommodate opposing six-band strips.
     # Their caps and vertical sides are part of the parent street tile.
     caps = g.union_all([p.buffer(0.04) for p in islands(seal)])
     g.prepare(caps)
     keep &= ~g.contains_xy(caps, *mid.T)
+    rails = overbridges.parapets(
+        xy, y, normal, end, reach, foot, toe, wall, elevated, a[keep], b[keep]
+    )
+    sections = np.c_[
+        normal * 10000,
+        rise * 1000,
+        start * 100,
+        end * 100,
+        reach * 100,
+        (inner - y) * 100,
+        (foot - y) * 100,
+        (toe - y) * 100,
+        (wall - y) * 100,
+        path.astype(int) + 2 * (drop < 0.7),
+    ]
     furniture(xyz, a[keep], b[keep], normal, rise, seal, mouths)
     road = markings.Surface(mesh)
     lines, poses = markings.bays(seal)
@@ -256,6 +281,7 @@ def run():
     details = [
         road.lines(crossing_paint, 620),
         road.lines(lines, 457),
+        *rails,
         markings.poles(posts, ground),
         *frontage.surfaces({"xyz": xyz, "a": a, "b": b}, sections, ground),
     ]

@@ -12,6 +12,11 @@ const TILE_CACHE = "public, max-age=3600, stale-while-revalidate=86400";
 /** satellite.js's WASM builds, which hang Turbopack; see noWasm.ts. */
 const NO_WASM = "./src/components/scene/sky/noWasm.ts";
 
+// Match only precompressed runtime assets. Survey inputs, ship byte ranges
+// and raw parking data must never receive this header.
+export const brotliPath =
+  /(?:buildings-baked\/.+\.(?:bin|win)|(?:trees\/(?:pages|understorey\/placed)|roads\/(?:streets\/(?:prepared|highways)|wellington\/prepared)|rail|tunnels|lakes|rivers|scenery\/(?:power|details\/\d+))\/.+\.bin|roads\/streets\/highways\.bin|scenery\/[^/]+\.bin)/;
+
 const config: NextConfig = {
   // The dev badge adds a compositing layer over the animated scene.
   // Keep compile and runtime errors visible without it during profiling.
@@ -37,11 +42,19 @@ const config: NextConfig = {
   async headers() {
     return [
       {
+        source: `/:asset(${brotliPath.source})`,
+        headers: [
+          { key: "Content-Encoding", value: "br" },
+          { key: "Content-Type", value: "application/octet-stream" },
+        ],
+      },
+      {
         source: "/resume-josh-barr-2023.pdf",
         headers: [{ key: "X-Robots-Tag", value: "noindex" }],
       },
       {
-        source: "/:layer(terrain|terrain-baked|trees|buildings)/:z/:x/:tile",
+        source:
+          "/:layer(terrain|terrain-baked|trees|buildings|buildings-baked)/:z/:x/:tile",
         headers: [{ key: "Cache-Control", value: TILE_CACHE }],
       },
     ];

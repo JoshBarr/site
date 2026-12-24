@@ -1,3 +1,4 @@
+import type { Models } from "../assets/modelPack";
 import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -27,7 +28,6 @@ import type { Node } from "three/webgpu";
 import { hazeTransmittance } from "../haze";
 import { obstructionLights, pixelAngle, random } from "./common";
 import {
-  createLighthouseGeometry,
   lampHeight,
   LightCharacter,
   LighthouseSpec,
@@ -35,6 +35,7 @@ import {
 import { castsNearShadow } from "./nearShadow";
 
 export interface PlacedLighthouse {
+  id: string;
   spec: LighthouseSpec;
   /** World position of the base. */
   position: [number, number, number];
@@ -179,17 +180,19 @@ function createLighthouseMaterial(shown?: Node<"vec3">) {
 
 /** Lighthouses on the terrain, their lights lit through the night. */
 export function Lighthouses({
+  models,
   lighthouses,
 }: {
+  models: Models<unknown>;
   lighthouses: PlacedLighthouse[];
 }) {
   const objects = useMemo(() => {
-    const placed = lighthouses.map(({ spec, position: [x, y, z] }, i) => {
+    const placed = lighthouses.map(({ id, spec, position: [x, y, z] }, i) => {
       const lamp = vec3(x, y + lampHeight(spec), z);
       const shown = spec.light && lightShown(spec.light, lamp, i * 2);
 
       const mesh = new Mesh(
-        createLighthouseGeometry(spec),
+        models.geometry(id),
         createLighthouseMaterial(shown)
       );
 
@@ -199,19 +202,26 @@ export function Lighthouses({
       const sprite =
         shown && createLightSprite(shown, lamp, spec.lanternRadius + 0.5);
 
-      return { mesh, sprite };
+      return {
+        mesh,
+        sprite,
+        near: mesh.geometry,
+        far: models.geometry(id + "-far"),
+      };
     });
 
     return {
+      placed,
       meshes: placed.map(({ mesh }) => mesh),
       sprites: placed.flatMap(({ sprite }) => (sprite ? [sprite] : [])),
     };
-  }, [lighthouses]);
+  }, [lighthouses, models]);
 
   useEffect(
     () => () => {
-      objects.meshes.forEach((mesh) => {
-        mesh.geometry.dispose();
+      objects.placed.forEach(({ mesh, near, far }) => {
+        near.dispose();
+        far.dispose();
         mesh.material.dispose();
       });
       // Sprites share one quad geometry; only the materials are ours.
@@ -220,7 +230,16 @@ export function Lighthouses({
     [objects]
   );
 
-  useFrame(() => {
+  useFrame(({ camera }) => {
+    for (const { mesh, near, far } of objects.placed) {
+      const metres =
+        camera.position.distanceTo(mesh.position) * pixelAngle.value;
+
+      mesh.geometry = metres < 0.4 ? near : far;
+      mesh.visible = metres < 10;
+    }
+
+    // A sector light remains visible far beyond its housing.
     const night = obstructionLights.value > 0;
     objects.sprites.forEach((sprite) => (sprite.visible = night));
   });

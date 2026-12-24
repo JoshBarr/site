@@ -8,7 +8,7 @@ import type { Point, RailNetwork } from "../trains/network";
 // public/tunnels/tunnels.json (built by scripts/tunnels/build_tunnels.mjs);
 // the railway's from the rail network trains run on, a bore for each track.
 
-const TUNNELS_URL = process.env.NEXT_PUBLIC_TUNNELS_URL ?? "/tunnels";
+export const TUNNELS_URL = process.env.NEXT_PUBLIC_TUNNELS_URL ?? "/tunnels";
 
 export interface Bore {
   kind: "road" | "rail";
@@ -102,16 +102,6 @@ export function roadBores(file: TunnelsFile, index: TileIndex): Bore[] {
       lane,
     });
   });
-}
-
-export async function loadRoadBores(index: TileIndex) {
-  const response = await fetch(`${TUNNELS_URL}/tunnels.json`);
-
-  if (!response.ok) throw new Error(`tunnels: HTTP ${response.status}`);
-
-  // SAFETY: tunnels.json is built by scripts/tunnels/build_tunnels.mjs as a
-  // TunnelsFile, and deployed with the app.
-  return roadBores((await response.json()) as TunnelsFile, index);
 }
 
 // --- The railway. ---

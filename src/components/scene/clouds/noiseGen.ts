@@ -1,121 +1,22 @@
-// The clouds' tiling noise, as bytes: worked out by noiseWorker.ts where
-// the baked copy can't be had, and baked by scripts/clouds/bake_noise.ts
-// into public/clouds/noise.bin, which the scene loads instead.
-//
-// shape.r  Perlin-Worley: billowy cloud bodies
-// shape.g/b/a  Worley at rising frequencies: erosion detail
-// weather.r/g  Perlin FBM at two scales: where clouds are, and variety
-
-import { clamp01, normalise, perlin, remap, worley } from "../noise";
-
-function generateShape(size: number) {
-  const data = new Uint8Array(size * size * size * 4);
-
-  for (let z = 0; z < size; z++) {
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-        const v = y / size;
-        const w = z / size;
-
-        let p = 0;
-        let amplitude = 0.5;
-
-        for (let o = 0, f = 4; o < 3; o++, f *= 2, amplitude *= 0.5) {
-          p += amplitude * perlin(u * f, v * f, w * f, f, 11 + o);
-        }
-
-        p = clamp01(p * 0.9 + 0.5);
-
-        const worleyFbm = (base: number, seed: number) =>
-          worley(u * base, v * base, w * base, base, seed) * 0.625 +
-          worley(u * base * 2, v * base * 2, w * base * 2, base * 2, seed + 1) *
-            0.25 +
-          worley(u * base * 4, v * base * 4, w * base * 4, base * 4, seed + 2) *
-            0.125;
-
-        const billows = worleyFbm(4, 100);
-        const perlinWorley = clamp01(remap(p, 0, 1, billows - 1, 1));
-
-        const i = ((z * size + y) * size + x) * 4;
-        data[i] = perlinWorley * 255;
-        data[i + 1] = worleyFbm(4, 200) * 255;
-        data[i + 2] = worleyFbm(8, 300) * 255;
-        data[i + 3] = worleyFbm(16, 400) * 255;
-      }
-    }
-  }
-
-  return data;
-}
-
-function generateWeather(size: number) {
-  const data = new Uint8Array(size * size * 2);
-
-  const fbm = (
-    u: number,
-    v: number,
-    base: number,
-    octaves: number,
-    seed: number
-  ) => {
-    let total = 0;
-    let amplitude = 0.5;
-
-    for (let o = 0, f = base; o < octaves; o++, f *= 2, amplitude *= 0.5) {
-      total += amplitude * perlin(u * f, v * f, 0.5, f, seed + o);
-    }
-
-    return clamp01(total * 1.1 + 0.5);
-  };
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const v = y / size;
-      const i = (y * size + x) * 2;
-      data[i] = fbm(u, v, 4, 5, 500) * 255;
-      data[i + 1] = fbm(u, v, 2, 4, 600) * 255;
-    }
-  }
-
-  return data;
-}
-
-/** The shape noise (size³ RGBA) and the weather map (weatherSize² RG). */
+/** Two R8 volumes followed by the RG8 weather map. */
 export interface CloudNoiseBytes {
-  shape: Uint8Array;
+  body: Uint8Array;
+  detail: Uint8Array;
   weather: Uint8Array;
 }
 
-export function cloudNoiseBytes(
-  size: number,
-  weatherSize: number
-): CloudNoiseBytes {
-  return {
-    shape: normalise(generateShape(size), [0, 1, 2, 3]),
-    weather: normalise(generateWeather(weatherSize), [0, 1], 2),
-  };
-}
-
-/** The file stores the shape (RGBA) followed by the weather (RG). */
-export function packCloudNoise({ shape, weather }: CloudNoiseBytes) {
-  const file = new Uint8Array(shape.length + weather.length);
-  file.set(shape);
-  file.set(weather, shape.length);
-
-  return file;
-}
-
-/** Views into the bake, in the same layout as the worker's output. */
 export function unpackCloudNoise(
   file: Uint8Array,
   size: number,
   weatherSize: number
 ): CloudNoiseBytes | null {
-  const split = size ** 3 * 4;
+  const count = size ** 3;
 
-  if (file.length !== split + weatherSize ** 2 * 2) return null;
+  if (file.length !== count * 2 + weatherSize ** 2 * 2) return null;
 
-  return { shape: file.subarray(0, split), weather: file.subarray(split) };
+  return {
+    body: file.subarray(0, count),
+    detail: file.subarray(count, 2 * count),
+    weather: file.subarray(2 * count),
+  };
 }

@@ -1,5 +1,5 @@
+import { city } from "../city";
 import { z } from "zod";
-import { fromNztm } from "./cloudMap";
 import { decodePng } from "./png";
 import { RADAR_SIZE, RADAR_SPAN, type RadarScan, rateByte } from "./radarGrid";
 import { readJson } from "./schemas";
@@ -17,7 +17,7 @@ const FRAMES = "https://api.rainviewer.com/public/weather-maps.json";
 const TIMEOUT = 20_000;
 
 /** NZTM of the map's centre: the terrain's root (as ./cloudMap.ts has it). */
-const ORIGIN = [1748000, 5428000] as const;
+const ORIGIN = city.origin;
 
 /**
  * The picture asked for: as far in as the API goes, and its larger size,
@@ -119,9 +119,9 @@ function mercator(lat: number, lon: number): [number, number] {
 }
 
 /** The map's centre, as the picture's asked for. */
-const [CENTRE_LAT, CENTRE_LON] = fromNztm(ORIGIN[0], ORIGIN[1]).map((degrees) =>
-  Number(degrees.toFixed(4))
-);
+const [CENTRE_LAT, CENTRE_LON] = city.projection
+  .unproject(ORIGIN[0], ORIGIN[1])
+  .map((degrees) => Number(degrees.toFixed(4)));
 
 /** Intervals a side of the lattice the grid's placed on the picture by. */
 const LATTICE = 16;
@@ -144,7 +144,10 @@ function onPicture() {
     for (let i = 0; i <= LATTICE; i++) {
       const x = -RADAR_SPAN / 2 + (i / LATTICE) * RADAR_SPAN;
       const z = -RADAR_SPAN / 2 + (j / LATTICE) * RADAR_SPAN;
-      const [px, py] = mercator(...fromNztm(ORIGIN[0] + x, ORIGIN[1] - z));
+
+      const [px, py] = mercator(
+        ...city.projection.unproject(ORIGIN[0] + x, ORIGIN[1] - z)
+      );
 
       // The picture's middle is the point asked for (measured against the
       // API's own tiles: within half a pixel).

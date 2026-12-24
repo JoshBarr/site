@@ -1,8 +1,7 @@
+import { city } from "../../city";
 // Solar position for Wellington, from UTC so it's right for any visitor's
 // timezone and across daylight saving. NOAA general solar position equations:
 // https://gml.noaa.gov/grad/solcalc/solareqns.PDF (accurate to ~0.1°).
-
-export const WELLINGTON = { latitude: -41.2865, longitude: 174.7762 };
 
 const RAD = Math.PI / 180;
 
@@ -15,7 +14,7 @@ export interface SunPosition {
 
 export function sunPosition(
   date: Date = new Date(),
-  { latitude, longitude } = WELLINGTON
+  { latitude, longitude } = city.observer
 ): SunPosition {
   const start = Date.UTC(date.getUTCFullYear(), 0, 1);
   const dayOfYear = Math.floor((date.getTime() - start) / 86400000);

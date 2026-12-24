@@ -70,7 +70,7 @@ const hills = {
 
 it("strokes the South Island before the local terrain", () => {
   const { ctx, camera, stroke, triangle } = drawing();
-  const rows = drawWireframe(ctx, camera, () => 100, hills);
+  const rows = drawWireframe(ctx, camera, () => 100, [hills]);
   rows.next();
   expect(triangle).toHaveBeenCalledOnce();
   expect(stroke).toHaveBeenLastCalledWith(triangle.mock.calls[0][0]);
@@ -81,7 +81,7 @@ it("joins the centre water column from the far shore to the foreground", () => {
   const { ctx, camera, stroke } = drawing();
   const drop = earthDropAt(0, -60000, camera.position, hills.rootSize);
   const shore = new Vector3(0, -drop, -60000).project(camera);
-  const rows = drawWireframe(ctx, camera, () => 0, hills);
+  const rows = drawWireframe(ctx, camera, () => 0, [hills]);
   rows.next();
   const [[sea]] = stroke.mock.calls;
   expect(sea.verticals[0][0]).toBeLessThan(
@@ -105,7 +105,7 @@ it("starts directly on the terrain when the South Island is behind us", () => {
   const { ctx, camera, triangle } = drawing();
   camera.lookAt(0, 150, 5000);
   camera.updateMatrixWorld();
-  const rows = [...drawWireframe(ctx, camera, () => 100, hills)];
+  const rows = [...drawWireframe(ctx, camera, () => 100, [hills])];
   expect(triangle).not.toHaveBeenCalled();
   expect(rows).toEqual([...drawWireframe(ctx, camera, () => 100)]);
 });

@@ -1,10 +1,7 @@
 import { OrthographicCamera, Vector3 } from "three/webgpu";
 import { expect, it } from "vitest";
 import { TreeIndex } from "../../src/components/scene/trees/manifest";
-import {
-  createTreeViews,
-  treeCasters,
-} from "../../src/components/scene/trees/views";
+import { createTreeViews } from "../../src/components/scene/trees/views";
 import { viewFrustum } from "../../src/components/scene/world/coverage";
 import { Demand } from "../../src/components/scene/world/residency";
 
@@ -37,7 +34,6 @@ function trial(version = "survey") {
     resident: new Map<string, { data: Uint16Array; bands: number }>(),
     inFlight: new Set<string>(),
     failed: new Set<string>(),
-    failedBackground: new Set<string>(),
   };
 
   const view = {
@@ -86,14 +82,12 @@ it("keeps camera demand unchanged and rejects a tile casting away from the eye",
   expect(plan(cache, view).offscreen[0].tile).toBe(index.tiles[2]);
 });
 
-it("renews the same pending band for camera, shadow and withdrawn views", () => {
+it("renews the same pending band for camera and withdrawn views", () => {
   const { index, cache, view } = trial();
   const plan = createTreeViews(index);
   cache.inFlight.add("1/2");
   const [claim] = plan(cache, view).offscreen;
   expect(claim.demand).toBe(Demand.Preload);
-  plan(cache, { ...view, independent: true });
-  expect(claim.demand).toBe(Demand.Secondary);
   const camera = frustum(-900, -100);
   plan(cache, { ...view, camera });
   expect(claim.demand).toBe(Demand.Coverage);
@@ -125,7 +119,7 @@ it("reserves camera bands first, treating a packed prefix as one allocation", ()
 
 it("accounts for skipped road records and separately addressable bands", () => {
   const { index, cache, view } = trial("");
-  index.manifest.roadExclusions = { "2/2": [1, 2] };
+  index.manifest.counts = { "2/2": [1, 2, 14, 62] };
   const plan = createTreeViews(index);
   const result = plan(cache, { ...view, cap: 63 });
   expect(result.cameraRecords).toBe(62);
@@ -158,47 +152,4 @@ it("uses existing prefixes through pending or failed loads and replans on a cut"
   });
   expect(after.offscreen).toEqual([]);
   expect(after.reserved).toBe(64);
-});
-
-it("keeps a failed background refinement from blocking the camera", () => {
-  const { index, cache, view } = trial();
-  const plan = createTreeViews(index);
-  cache.resident.set("1/2", { data: new Uint16Array(16), bands: 2 });
-  cache.failedBackground.add("1/2");
-  const held = plan(cache, view);
-  expect(held.offscreen[0]).toMatchObject({ target: 2, request: false });
-  expect(held.reserved).toBe(68);
-  expect(held.limited).toBe(0);
-  view.camera = frustum(-900, -100);
-  expect(plan(cache, view).camera[0]).toMatchObject({
-    target: 4,
-    request: true,
-  });
-
-  const mobile = plan(cache, {
-    ...view,
-    near: null,
-    compare: false,
-    inspect: true,
-  });
-
-  expect(mobile.cameraRecords).toBe(64);
-  expect(mobile.offscreen).toEqual([]);
-});
-
-it("refreshes the map for changed caster identities and prefixes only", () => {
-  const { index } = trial();
-  const [first, other] = index.tiles;
-  const casters = treeCasters();
-  expect(casters.changed()).toBe(false);
-  casters.add(first, 2);
-  expect(casters.changed()).toBe(true);
-  casters.add(first, 2);
-  expect(casters.changed()).toBe(false);
-  casters.add(first, 3);
-  expect(casters.changed()).toBe(true);
-  casters.add(other, 3);
-  expect(casters.changed()).toBe(true);
-  expect(casters.changed()).toBe(true);
-  expect(casters.changed()).toBe(false);
 });

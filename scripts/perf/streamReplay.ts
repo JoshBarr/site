@@ -10,7 +10,7 @@ const folders = process.argv.slice(2);
 if (!folders.length) folders.push(".cache/perf/streams");
 
 const index = new TreeIndex(
-  JSON.parse(readFileSync("public/trees/manifest.json", "utf8"))
+  JSON.parse(readFileSync("public/trees/pages/manifest.json", "utf8"))
 );
 
 function replay(folder: string, route: string) {

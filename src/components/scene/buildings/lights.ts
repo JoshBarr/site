@@ -1,9 +1,9 @@
 import {
   AdditiveBlending,
   BufferAttribute,
-  BufferGeometry,
   Group,
   InstancedBufferAttribute,
+  InstancedBufferGeometry,
   Sprite,
   SpriteNodeMaterial,
 } from "three/webgpu";
@@ -97,8 +97,11 @@ function lightSprite(
   buffer: ReturnType<typeof attributes>,
   material: SpriteNodeMaterial
 ) {
-  // Each sprite owns its quad so it can be disposed independently.
-  const geometry = new BufferGeometry();
+  // Each sprite owns its quad so it can be disposed independently. The
+  // geometry has the instances, not the sprite: three builds a shader for
+  // each object with a count of its own, and shares this one.
+  const geometry = new InstancedBufferGeometry();
+  geometry.instanceCount = buffer.position.count;
   geometry.setIndex([0, 1, 2, 0, 2, 3]);
 
   const corners = new Float32Array([
@@ -117,7 +120,6 @@ function lightSprite(
   const sprite = new Sprite(material);
   sprite.name = "window lights";
   sprite.geometry = geometry;
-  sprite.count = buffer.position.count;
   sprite.matrixAutoUpdate = false;
   sprite.frustumCulled = false;
   sprite.renderOrder = 5;

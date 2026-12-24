@@ -1,14 +1,17 @@
 import { Matrix4, Quaternion, Vector3 } from "three/webgpu";
 import type { Lights, Point } from "./models";
 
-export const FRAME = 256;
-export const FRAME_SIZES = [64, 128, FRAME] as const;
+export const FRAME = 128;
+export const FRAME_SIZES = [64, FRAME] as const;
 
 export type FrameSize = (typeof FRAME_SIZES)[number];
 
 /** Geometry changes at CSS-pixel thresholds. Textures follow the drawing buffer. */
-export function frameSize(renderedPixels: number): FrameSize {
-  return renderedPixels > 45 ? FRAME : renderedPixels > 18 ? 128 : 64;
+export function frameSize(
+  renderedPixels: number,
+  frames: readonly FrameSize[] = FRAME_SIZES
+): FrameSize {
+  return renderedPixels > 18 ? frames[frames.length - 1] : frames[0];
 }
 
 /** Surface and depth/glow, each RGBA. */
@@ -101,7 +104,6 @@ function layout(steps: number, elevations: number[]) {
 export const views = {
   64: layout(16, [0, 15, 32, 50, 70, 90]),
   128: layout(24, [0, 10, 22, 35, 50, 68, 90]),
-  256: layout(32, [0, 6, 13, 21, 31, 43, 57, 73, 90]),
 };
 
 export interface ShipFrame {
@@ -154,15 +156,41 @@ export async function readPack(read: ReadRange, size: FrameSize) {
       .stream()
       .pipeThrough(new DecompressionStream("gzip"));
 
-    const pixels = new Uint8Array(await new Response(stream).arrayBuffer());
-
-    if (pixels.length !== layerBytes(size))
-      throw new Error("Invalid ship frame");
-
-    return pixels;
+    return expandFrame(await new Response(stream).arrayBuffer(), size);
   }
 
   return { frame, image };
+}
+
+// First one pair of x bounds per row, then the two planes in scan order.
+function expandFrame(buffer: ArrayBuffer, size: FrameSize) {
+  if (buffer.byteLength < 4 * size || buffer.byteLength % 4)
+    throw Error("Invalid ship frame");
+  const bounds = new Uint16Array(buffer, 0, size * 2);
+  const packed = new Uint32Array(buffer);
+  const pixels = new Uint32Array(size * size * 2);
+  let offset: number = size;
+
+  for (let layer = 0; layer < 2; layer++) {
+    for (let y = 0; y < size; y++) {
+      const left = bounds[y * 2],
+        right = bounds[y * 2 + 1];
+
+      if (right < left || right > size) throw Error("Invalid ship row");
+
+      if (left === right) continue;
+      const end = offset + right - left;
+      pixels.set(
+        packed.subarray(offset, end),
+        (layer * size + y) * size + left
+      );
+      offset = end;
+    }
+  }
+
+  if (offset !== packed.length) throw Error("Invalid ship frame size");
+
+  return new Uint8Array(pixels.buffer);
 }
 
 export function loadPack(url: string, size: FrameSize) {

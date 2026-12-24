@@ -1,8 +1,7 @@
-import { useCallback, useMemo } from "react";
-import { useWaterFile, useWaterMesh, type WaterLook } from "../lakes/water";
+import { useMemo } from "react";
+import { useModels } from "../assets/PreparedModels";
+import { useWaterMesh, type WaterLook } from "../lakes/water";
 import { useCalmSea } from "../ocean/calm";
-import type { TileIndex } from "../terrain/manifest";
-import { createRiversGeometry, type RiversFile } from "./geometry";
 
 const RIVERS_URL = process.env.NEXT_PUBLIC_RIVERS_URL ?? "/rivers";
 
@@ -18,23 +17,7 @@ const LOOK: WaterLook = {
   flows: true,
 };
 
-/**
- * Te Awa Kairangi / the Hutt, the Wainuiomata and the Ōrongorongo
- * (scripts/rivers): ribbons on their water's surface as the lidar has it,
- * falling to the sea. Down at its level they're shaded as it is (see
- * `sea` in ../lakes/water.ts), so what fades out into it past the coast is
- * the same water. And they run: rippled and broken by how fast the lidar's
- * levels have them falling (./flow.ts). `sea` is whether there's one drawn for them to run into:
- * they wait for it.
- */
-export function Rivers({ index, sea }: { index: TileIndex; sea: boolean }) {
-  const build = useCallback(
-    // rivers.json is built by scripts/rivers/build_rivers.py as a
-    // RiversFile, and deployed with the app.
-    (file: RiversFile) => createRiversGeometry(file, index.manifest.origin),
-    [index]
-  );
-
+export function Rivers({ sea }: { sea: boolean }) {
   const calm = useCalmSea();
 
   const look = useMemo(
@@ -42,8 +25,8 @@ export function Rivers({ index, sea }: { index: TileIndex; sea: boolean }) {
     [sea, calm]
   );
 
-  const file = useWaterFile<RiversFile>(`${RIVERS_URL}/rivers.json`);
-  const mesh = useWaterMesh(file, build, look);
+  const file = useModels(RIVERS_URL + "/surfaces.bin");
+  const mesh = useWaterMesh(file, "rivers", look);
 
   return mesh && <primitive object={mesh} name="rivers" />;
 }

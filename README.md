@@ -14,19 +14,29 @@ For a [draft comparison](docs/renderer-v2/assets.md#trying-a-draft), run `npm ru
 
 ## Rebuilding the scene's assets
 
+Run `npm run predev` to prepare local data from the tracked surveys, then `npm run assets:scene` to measure the browser assets. Use `npm run assets:scene -- --max-mb 250 --out .cache/scene-release` with a new destination to stage those files for hosting. The command checks the 250,000,000 byte budget before copying. Keep their relative paths. Publish the manifests with their matching files.
+
+The bake precompresses scene packs with Brotli. Next.js sets `Content-Encoding: br` and `Content-Type: application/octet-stream` for the paths matched by [`brotliPath`](next.config.ts). Set the same headers on an external host, matching the entire path relative to the staged root. Upload the files unchanged. Leave other files alone, including ship byte ranges, terrain caster pages, cloud noise and shrub atlases. Purge old cached tiles when switching encodings.
+
 `npm run build:assets` rebuilds everything the Wellington scene is generated from (terrain tiles, trees, land cover, buildings, airport, bus routes, landmarks, port, roads, rail), in dependency order. Pass step names to rebuild only those, e.g. `npm run build:assets -- buses trains`; [scripts/build_assets.sh](scripts/build_assets.sh) lists them. The Python steps set up `.venv-terrain` on first run, and downloads are cached in `.cache/`.
+
+The [city configuration and tile preparation guide](docs/renderer-v2/world.md#city-configuration-and-tile-preparation) explains where to change weather and transit providers, terrain corrections, distant ranges, scenery and landmark lighting.
+
+Development startup and production builds prepare the scene locally. For a manual rebuild, run `npm run bake:models` first to prepare terrain, scenery, landmarks, airport markings, water meshes, highways, railway and tunnels. Then run `npm run bake:survey` for roads and bus shelters and `npm run bake:plants` for vegetation placement and clearance. These steps cache generated output. See the [publishing and verification notes](docs/renderer-v2/world.md#city-configuration-and-tile-preparation) before updating an external asset host.
+
+Development startup and production builds prepare the tracked building surveys for rendering. Run `npm run bake:buildings` to refresh them during development. If you use `NEXT_PUBLIC_BUILDINGS_URL`, publish the BLD4 manifest together with its matching detail tiles and `skyline/` pages from `public/buildings-baked`. Serve both skyline shells and light files with `Content-Encoding: br`, just like the detail tiles. Refresh `public/terrain-baked` on any external terrain host at the same time so the waterfront corrections are present.
 
 ## Trees and gardens
 
-Run `npm run build:assets -- trees landcover` after building the terrain. The tree build prepares building footprints and 1 m heights and reuses the LINZ aerial photos cached for roof tones. It also refreshes the road exclusions in the tree manifest.
+Run `npm run build:assets -- trees landcover wellington` after building the terrain. The tree build prepares building footprints and 1 m heights and reuses the LINZ aerial photos cached for roof tones. The Wellington step refreshes road exclusions against the new tree order before packing the pages.
 
-The tree build, `npm run dev` and `npm run build` group the first two bands of neighbouring tiles into files under `public/trees/pages`. If you serve trees from `NEXT_PUBLIC_TREES_URL`, include that directory to reduce requests. The scene can also read the individual band files.
+The tree build, `npm run dev` and `npm run build` clear road conflicts, group the first two bands in 4 × 4 neighbourhoods and the third band in 2 × 2 neighbourhoods. The final band loads per tile. Publish `public/trees/pages`, including the manifest and versioned refinement bands, along with the plant atlases and placed vegetation. Birds read the same tree pages as the renderer.
 
 Across the region the builder measures gaps between crowns against the 2 m LiDAR canopy. Mapped woodland admits patchier stands along its edges. Near house-sized buildings, 1 m heights and green pixels in the aerial photos pick up smaller trees and hedges. These are estimates. Shadows, changes between surveys and gaps in the imagery can hide planting. The photos are only used offline.
 
 ## Local streets
 
-Wellington City uses [WCC road surfaces, kerbs, footpaths and bus shelters](scripts/traffic/wellington/README.md) by default with local assets. Use `/scene?oldstreets` to compare the original geometry. The Hutt Valley and Porirua retain the regional streets described below.
+The [street bake](scripts/traffic/wellington/README.md) uses WCC road surfaces, kerbs, footpaths and shelters within council coverage. The Hutt Valley and Porirua retain the regional streets described below.
 
 The scene streams detailed street surfaces and simulated cars for nearby suburbs. Beyond about 2 km the terrain supplies the streets. Use `/scene?off=streets` to compare with the baked streets alone. Highway traffic is independent.
 

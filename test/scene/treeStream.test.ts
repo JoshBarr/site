@@ -2,10 +2,6 @@ import { describe, expect, it } from "vitest";
 import { replayStream, type Recording } from "../../scripts/perf/treeStream";
 import { TreeIndex } from "../../src/components/scene/trees/manifest";
 import { Demand, Layer } from "../../src/components/scene/world/residency";
-import {
-  createTreeAhead,
-  projectedTrees,
-} from "../../src/components/scene/trees/ahead";
 
 const index = new TreeIndex({
   attribution: "",
@@ -19,101 +15,11 @@ const index = new TreeIndex({
     radiusStep: 1,
   },
   bands: [0.1, 0.25, 0.5, 1],
-  roadExclusions: { "4/3": [0, 26] },
+  counts: { "4/3": [9, 24, 48, 98] },
   tiles: [
     [4, 3, 100, 0, 0, 10],
     [5, 3, 100, 0, 0, 10],
   ],
-});
-
-function live(cap = 200, slots = 6) {
-  const state = {
-    resident: new Map<string, { bands: number; data: Uint16Array }>(),
-    failed: new Set<string>(),
-    failedBackground: new Set<string>(),
-    inFlight: new Set<string>(),
-    background: new Set<string>(),
-    queued: 0,
-    loadedTrees: 0,
-  };
-
-  const stream = createTreeAhead(
-    index,
-    state,
-    { full: 2500, most: 20000, cap },
-    slots
-  );
-
-  const [pose] = trace([]).samples;
-  const start = () => stream.prepare(pose, pose);
-
-  return { state, stream, start, pose };
-}
-
-describe("preparing the next tree view", () => {
-  it("serves the current view first and leaves space for a cut", () => {
-    const { state, start } = live(200, 2);
-    state.queued = 1;
-    expect(start()).toBeNull();
-    state.queued = 0;
-    state.inFlight.add("4/3");
-    expect(start()).toBeNull();
-    state.inFlight.clear();
-    state.failedBackground.add("4/3");
-    const first = start()!;
-    expect(first.tile.key).toBe("5/3");
-    expect(first.bands).toBe(0);
-    expect(start()).toBeNull();
-    expect(state.failed.size).toBe(0);
-  });
-
-  it("counts both packed bands and pending foreground reads against the reserve", () => {
-    const { state, stream, start } = live(62);
-    // Reserve leaves room for 49 records. Each packed tile can bring 25.
-    state.inFlight.add("5/3");
-    expect(start()).toBeNull();
-    state.inFlight.clear();
-    const first = start()!;
-    state.inFlight.add(first.tile.key);
-    expect(stream.accept(first, false)).toBe(true);
-    state.inFlight.add("5/3");
-    expect(stream.accept(first, false)).toBe(false);
-    stream.finish(first);
-    state.inFlight.clear();
-    expect(start()).not.toBeNull();
-  });
-
-  it("promotes the same waiting arrival only when the extra density is needed", () => {
-    const { state, stream, start, pose } = live();
-    state.resident.set("4/3", { bands: 2, data: new Uint16Array(24 * 4) });
-    state.loadedTrees = 24;
-    state.failed.add("5/3");
-    const queued = start()!;
-    state.inFlight.add(queued.tile.key);
-    const [current] = projectedTrees(index)(pose, pose, state);
-    expect(current.request).toBe(false);
-    expect(queued.bands).toBe(2);
-    expect(stream.foreground({ ...current, camera: 24 })).toBe(false);
-    expect(queued.claim.demand).toBe(Demand.Preload);
-    expect(queued.claim.priority).toBeGreaterThan(current.priority);
-    expect(stream.foreground(current)).toBe(true);
-    expect(queued.claim).toBe(current);
-    expect(queued.claim.demand).toBe(Demand.Detail);
-    // The cut and pressure guards only apply to unpromoted work.
-    state.loadedTrees = 200;
-    expect(stream.accept(queued, true)).toBe(true);
-  });
-
-  it("discards a stale result on a cut, map switch or withdrawn forecast", () => {
-    const { stream, start, pose } = live();
-    const first = start()!;
-    expect(stream.accept(first, true)).toBe(false);
-    stream.prepare(null, pose);
-    expect(stream.accept(first, false)).toBe(false);
-    stream.finish(first);
-    const second = start()!;
-    expect(stream.accept(second, false)).toBe(true);
-  });
 });
 
 function trace(...views: number[][]): Recording {
@@ -243,16 +149,16 @@ describe("replaying the tree stream", () => {
       install: 3 + id,
       ms: 150,
       cost: 0.2,
-      bytes: 200,
+      bytes: id ? 200 : 192,
     }));
     const { run } = replayStream(index, t);
     const result = run("current");
     expect(result).toMatchObject({
       lateRecords: 49,
       requests: 1,
-      bytes: 400,
+      bytes: 392,
       reads: 2,
-      uploads: 400,
+      uploads: 392,
       final: 49,
       pending: 0,
       timeline: [49, 49, 49, 25, 0, 0],
@@ -275,7 +181,7 @@ describe("replaying the tree stream", () => {
       installed: false,
       ms: 100,
       cost: 0,
-      bytes: 200,
+      bytes: 192,
     });
     const { run } = replayStream(index, t);
     expect(run("observed")).toMatchObject({
@@ -289,18 +195,20 @@ describe("replaying the tree stream", () => {
     expect(() => run("current")).toThrow("camera-only");
   });
 
-  it("respects remaining bytes and time after other layers and charges relocation before road clearing", () => {
+  it("respects remaining bytes and time after other layers and charges relocation only for retained records", () => {
     const full = [0, 100, 1];
     const t = trace(full, full, full, full, full, full, full);
     const s = t.stream;
     s.initial.push(["4/3", 2, -1, 24]);
     Object.assign(s.frames[2], { otherCount: 1, otherMs: 2 });
-    Object.assign(s.frames[3], { otherCount: 1, otherBytes: 633 });
+    Object.assign(s.frames[3], { otherCount: 1, otherBytes: 641 });
     const result = replayStream(index, t).run("current");
     expect(result).toMatchObject({
       reads: 2,
-      bytes: 600,
-      uploads: 392 + 784,
+      // Middle page includes both neighbours (24 + 25 records), then
+      // only this tile needs its final 50 records.
+      bytes: (24 + 25 + 50) * 8,
+      uploads: 384 + 784,
       final: 98,
       timeline: [74, 74, 74, 74, 50, 50, 0],
     });
@@ -334,9 +242,9 @@ describe("replaying the tree stream", () => {
     expect(run("install")).toMatchObject({
       lateRecords: 0,
       requests: 1,
-      prepared: 400,
+      prepared: 392,
       reads: 1,
-      uploads: 200,
+      uploads: 192,
       timeline: [0, 0, 0, 0, 0],
     });
     expect(run("warm").timeline).toEqual(run("current").timeline);
@@ -354,7 +262,7 @@ describe("replaying the tree stream", () => {
     const { run } = replayStream(index, t);
     expect(run("guarded").prepared).toBe(0);
     expect(run("install")).toMatchObject({
-      prepared: 400,
+      prepared: 392,
       reads: 1,
       timeline: [0, 24, 0, 0],
     });

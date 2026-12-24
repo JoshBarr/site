@@ -23,7 +23,7 @@ const BUILDINGS = 1.15;
 const PAINT = 2.05;
 
 interface Drawing {
-  farLand?: FarLandMesh | null;
+  farLand?: FarLandMesh[] | null;
   rows?: ReturnType<typeof drawWireframe>;
   row: number;
   terrain: number;
@@ -41,7 +41,7 @@ export function SceneReveal({
 }: {
   reveal: Reveal;
   cache: Pick<TileCache, "version"> | null;
-  farLand: FarLandMesh | null;
+  farLand: FarLandMesh[] | null;
   heightAt: RefObject<HeightQuery | null>;
 }) {
   const renderer = useRenderer();

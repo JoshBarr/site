@@ -1,6 +1,6 @@
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import { fetchTimetable } from "../../src/lib/cablecar";
+import { fetchTimetable } from "../../src/city/providers";
 import { cableCar } from "../../src/lib/liveRecords";
 import { newest, put } from "../poller/table";
 

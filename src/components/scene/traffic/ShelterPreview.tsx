@@ -1,7 +1,7 @@
 import { Mesh } from "three/webgpu";
 import type { PreviewModel } from "../models/preview";
 import { shelterMaterials, shelterPage, type Shelter } from "./busShelters";
-import { streetEdgeLOD } from "./pilotMesh";
+import { streetEdgeLOD } from "./streetFinish";
 import { studioSky } from "./VehiclePreview";
 
 function preview(

@@ -12,6 +12,8 @@ export const bindingsFor = perRenderer(() => ({
   overcast: uniform(0),
   skylight: uniform(0.25),
   hazeDensity: uniform(1e-4),
+  /** The hardest rain anywhere, mm/h (../clouds/rainField.ts has where). */
+  rainfall: uniform(0),
   sunUnderCloud: uniform(1),
   sunOnDeck: uniform(0),
   windowLights: uniform(0),

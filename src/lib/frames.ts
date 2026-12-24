@@ -1,3 +1,4 @@
+import { city } from "../city";
 import { z } from "zod";
 
 // How fast the scene draws for those who see it: one report a visit, from
@@ -71,7 +72,7 @@ export function countersFor(report: FrameReport) {
 export function dayOf(time: number) {
   // en-CA writes dates as YYYY-MM-DD.
   return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Pacific/Auckland",
+    timeZone: city.timeZone,
   }).format(time);
 }
 

@@ -10,7 +10,9 @@ from collections import Counter
 from pathlib import Path
 
 import approaches
+import kelburn
 import numpy as np
+import overbridges
 import shapely as g
 from fetch import CACHE, features
 from scipy.spatial import cKDTree
@@ -28,6 +30,7 @@ from bake import (
 from network import smooth
 
 # Reuse the same local frame, clipping and deck solver in every build stage.
+BASE = CACHE / "base"
 read = bake.read
 Mesh = bake.Mesh
 SITES = bake.SITES
@@ -69,6 +72,7 @@ def resample(p, step):
 def source():
     axes = {a["carr_way_no"]: (a, p) for a, p in lines("axis") if a["carr_way_no"]}
     polygons, waypoints, ends = [], [], []
+    lower = {}
     reject = Counter()
     km = 0
     records = []
@@ -90,6 +94,10 @@ def source():
             meta, axis = axes[key]
             assert meta["ramm_road_id"] == a["road_id"]
             suburb = meta["suburb"]
+            if key == kelburn.SECTION:
+                # The bridge supplies its own paint. Do not project its
+                # lane coordinates onto Glenmore Street underneath.
+                axis = np.vstack([kelburn.WEST, axis[-2:]])
             p = g.get_coordinates(g.LineString(axis).segmentize(1.5))
             tangent = unit(np.gradient(p, axis=0))
             paint = kind in {
@@ -104,6 +112,8 @@ def source():
             ends.extend(axis[[0, -1]])
         rings = [np.array(r) - ORIGIN for r in f["geometry"]["rings"]]
         polygon = g.Polygon(rings[0], rings[1:]).buffer(0)
+        if key in overbridges.CROSSINGS:
+            lower[key] = polygon
         if polygon.is_empty:
             reject["empty"] += 1
             continue
@@ -120,6 +130,7 @@ def source():
     network = network.buffer(0.09, quad_segs=1).buffer(-0.09, quad_segs=1)
     network = g.orient_polygons(g.simplify(network, 0.14))
     network, mouths = approaches.extend(network, STREETS)
+    network = overbridges.separate(network, lower)
     np.save(CACHE / "mouths.npy", np.asarray(mouths).reshape(-1, 2))
     print("simplified", g.get_num_coordinates(network), network.area, flush=True)
     (CACHE / "seal.wkb").write_bytes(g.to_wkb(network))
@@ -168,7 +179,7 @@ def samples():
 
 class Heights:
     def __init__(self):
-        self.ground = Ground(ORIGIN)
+        self.ground = Ground(ORIGIN, BASE)
         self.traffic = np.load(CACHE / "traffic.npy")
         self.routes = cKDTree(self.traffic[:, :2])
         pts = np.load(CACHE / "kerb.npy")

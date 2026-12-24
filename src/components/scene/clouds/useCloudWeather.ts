@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { bindingsFor } from "../lighting/bindings";
 import type { Renderer } from "three/webgpu";
-import { switchedOff } from "../stats";
+import { inflate } from "../assets/gzip";
 import { type Conditions, windVector } from "../weather";
 import { sceneNow } from "../clock";
 import { cloudFieldFor, pullFor, type SeenClouds } from "./cloudField";
@@ -16,7 +16,7 @@ import {
 import { shapesFor } from "./layers";
 import { applyRain, createRainUniforms } from "./rain";
 import { type PlacedGauge, type RadarRates, rainFieldFor } from "./rainField";
-import { type CloudNoiseBytes, unpackCloudNoise } from "./noiseGen";
+import { unpackCloudNoise } from "./noiseGen";
 import noiseBake from "./noiseBake.json";
 
 /**
@@ -36,68 +36,32 @@ const RAIN_STEP = 1000;
 /** The baked noise (scripts/clouds/bake_noise.ts), in public/. */
 const CLOUD_NOISE_URL = "/clouds/noise.bin";
 
-/**
- * Fills the shared noise textures: from the baked copy
- * (scripts/clouds/bake_noise.ts), or where that can't be had, or with
- * ?off=noisebake, worked out in a worker as before. True once they hold
- * the noise.
- */
+/** Upload the precomputed volumes once the complete file arrives. */
 function useCloudNoise() {
   const [ready, setReady] = useState(false);
-
   useEffect(() => {
-    let worker: Worker | null = null;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    fetch(`${CLOUD_NOISE_URL}?v=${noiseBake.file.slice(0, 12)}`, { signal })
+      .then(inflate)
+      .then((buffer) => {
+        if (signal.aborted) return;
 
-    const filled = ({ shape, weather }: CloudNoiseBytes) => {
-      cloudNoise.filled(shape, weather);
-      setReady(true);
-    };
+        const data = unpackCloudNoise(
+          new Uint8Array(buffer),
+          NOISE_SIZE,
+          WEATHER_SIZE
+        );
 
-    const work = () => {
-      if (cancelled) return;
-      worker = new Worker(new URL("./noiseWorker.ts", import.meta.url));
-      worker.onmessage = ({ data }: MessageEvent<CloudNoiseBytes>) => {
-        filled(data);
-        worker?.terminate();
-      };
+        if (!data) throw Error("Invalid cloud noise volume");
+        cloudNoise.filled(data);
+        setReady(true);
+      })
+      .catch((error) => {
+        if (!signal.aborted) console.warn("Cloud noise unavailable", error);
+      });
 
-      worker.postMessage({ size: NOISE_SIZE, weatherSize: WEATHER_SIZE });
-    };
-
-    if (switchedOff("noisebake")) work();
-    else {
-      fetch(`${CLOUD_NOISE_URL}?v=${noiseBake.file.slice(0, 12)}`)
-        .then((response) => {
-          if (!response.ok) throw new Error(`${response.status}`);
-
-          return response.arrayBuffer();
-        })
-        .then((buffer) => {
-          if (cancelled) return;
-
-          const noise = unpackCloudNoise(
-            new Uint8Array(buffer),
-            NOISE_SIZE,
-            WEATHER_SIZE
-          );
-
-          if (!noise) {
-            throw new Error("the baked noise isn't the size it was baked at");
-          }
-
-          filled(noise);
-        })
-        .catch((error) => {
-          console.warn("clouds: baked noise not loaded, working it out", error);
-          work();
-        });
-    }
-
-    return () => {
-      cancelled = true;
-      worker?.terminate();
-    };
+    return () => controller.abort();
   }, []);
 
   return ready;
@@ -161,7 +125,7 @@ export function useCloudWeather(
     hidden = false,
   }: CloudWeather
 ) {
-  const { overcast } = bindingsFor(renderer);
+  const { overcast, rainfall } = bindingsFor(renderer);
   const layers = layersFor(renderer);
   const cloudField = cloudFieldFor(renderer);
   const rainField = rainFieldFor(renderer);
@@ -221,8 +185,18 @@ export function useCloudWeather(
   useLayoutEffect(() => {
     overcast.value = applyConditions(conditions, !hidden, layers);
     applyRain(hidden ? { ...conditions, precipitation: 0 } : conditions, rain);
+    rainfall.value = hidden ? 0 : conditions.precipitation;
     rainField.deck.value = !hidden && measured ? 1 : 0;
-  }, [conditions, rain, hidden, measured, overcast, layers, rainField]);
+  }, [
+    conditions,
+    rain,
+    hidden,
+    measured,
+    overcast,
+    rainfall,
+    layers,
+    rainField,
+  ]);
 
   return {
     hidden,

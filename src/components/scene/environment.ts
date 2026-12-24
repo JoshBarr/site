@@ -3,6 +3,7 @@ import { bindingsFor } from "./lighting/bindings";
 import {
   type Camera,
   Color,
+  type DepthTexture,
   DirectionalLight,
   DirectionalLightNode,
   HemisphereLight,
@@ -27,15 +28,14 @@ import {
   positionWorld,
   shadow,
   smoothstep,
+  texture,
   uniform,
+  vec2,
   vec4,
 } from "three/tsl";
 import { SkyProbe } from "./lighting/skyProbe";
 import { GROUND_BOUNCE, REFERENCE_SUN } from "./lighting/daylight";
-import { canMultiDraw } from "./multiDraw";
 import { switchedOff } from "./stats";
-import { FULL } from "./vsm/pages";
-import { atlasFor, VIRTUAL } from "./vsm/receiver";
 import { layersFor } from "./clouds/density";
 import { createCloudShadowMap } from "./clouds/shadow";
 
@@ -183,24 +183,6 @@ export const KEPT_MIRROR_LAYER = 5;
  */
 export const MID_SHADOW_LAYER = 6;
 
-// Keep the earlier renderers available for side-by-side measurements.
-export function shadowMode(options: URLSearchParams, virtual: boolean) {
-  if (virtual) return "virtual";
-  const mode = options.get("csm");
-
-  if (mode === "off") return "classic";
-
-  if (mode !== null) return mode === "split" ? "split" : "cached";
-
-  return options.has("liveshadows") ? "live" : "split";
-}
-
-const shadowOptions = new URLSearchParams(globalThis.location?.search);
-const mode = shadowMode(shadowOptions, VIRTUAL);
-export const SPLIT_CASTERS = mode === "split";
-export const CSM = SPLIT_CASTERS || mode === "cached";
-export const LIVE_SHADOWS = CSM || mode === "live";
-
 export const LIVE_SHADOW_LAYER = 7;
 
 /**
@@ -250,6 +232,56 @@ function filterOnce(light: DirectionalLight) {
   // Assigned, not set: it takes its inputs as the one object three gives a
   // filterNode (ShadowFilterNode.js), and its types have them apart.
   Object.assign(light.shadow, { filterNode: BasicShadowFilter });
+}
+
+/**
+ * Filters a light's shadow with a tent (a texel's neighbours count half as
+ * much as it does), so an edge ramps evenly across about three of them. One
+ * hardware tap ramps within a texel, and close up the near map's are 30 cm:
+ * a wall's straight shadow came out as steps. The 16 texels it takes in are
+ * read as four taps, each put between texels where the hardware's own blend
+ * gives them their weights.
+ *
+ * 0 to 0.5 ms at street level at 2880x1408 on an M1 (2026-12-23), too near
+ * the noise to say closer. ?off=softedges for the one tap.
+ */
+function softenEdges(light: DirectionalLight) {
+  const { x: size } = light.shadow.mapSize;
+
+  const tent = Fn(
+    ({
+      depthTexture,
+      shadowCoord,
+    }: {
+      depthTexture: DepthTexture;
+      shadowCoord: Node<"vec3">;
+    }) => {
+      const at = shadowCoord.xy.mul(size).add(0.5).toVar();
+      const corner = at.floor().toVar();
+      const across = at.sub(corner).toVar();
+      // The weight of the tap before the surface and the one after, and how
+      // far each is from the corner, in texels, on both axes at once.
+      const before = float(3).sub(across.mul(2)).toVar();
+      const after = across.mul(2).add(1).toVar();
+      const back = float(2).sub(across).div(before).sub(1.5).toVar();
+      const on = across.div(after).add(0.5).toVar();
+
+      const tap = (x: Node<"float">, y: Node<"float">) =>
+        texture(depthTexture, corner.add(vec2(x, y)).div(size)).compare(
+          shadowCoord.z
+        );
+
+      return tap(back.x, back.y)
+        .mul(before.x.mul(before.y))
+        .add(tap(on.x, back.y).mul(after.x.mul(before.y)))
+        .add(tap(back.x, on.y).mul(before.x.mul(after.y)))
+        .add(tap(on.x, on.y).mul(after.x.mul(after.y)))
+        .div(16);
+    }
+  );
+
+  // Assigned, not set, as in filterOnce.
+  Object.assign(light.shadow, { filterNode: tent });
 }
 
 /**
@@ -339,10 +371,12 @@ export const lightsFor = perRenderer(
     );
 
     filterOnce(sunLight);
-    const atlas = VIRTUAL ? atlasFor(renderer) : null;
 
     /** Casts the near shadow map: fine, following the view, everything in it. */
     const nearShadowLight = standIn(NEAR_SHADOW_LAYER);
+
+    if (typeof location === "undefined" || !switchedOff("softedges"))
+      softenEdges(nearShadowLight);
 
     /** The near map's shadow factor (1 lit, 0 shadowed). */
     const nearShadow = slimMap(
@@ -402,11 +436,9 @@ export const lightsFor = perRenderer(
      * the mid map's coarse edges; branched, a surface looks up only the one
      * (both in the band).
      */
-    const localShadow = Fn((builder) => {
-      if (FULL && atlas && canMultiDraw(builder.renderer)) return atlas.sample;
-
+    const localShadow = Fn(() => {
       const projected = nearShadowClip.mul(vec4(positionWorld, 1)).xy;
-      const across = CSM ? projected.toVar() : projected;
+      const across = projected.toVar();
       const edge = max(abs(across.x), abs(across.y));
       const near = float(1).sub(smoothstep(1 - HANDOVER, 1, edge));
       const lit = float(1).toVar();
@@ -415,29 +447,20 @@ export const lightsFor = perRenderer(
         lit.assign(nearFactor);
       });
 
-      // In the prototype only non-building casters remain in the near map.
-      // Fall back to the usual handover if the renderer cannot pool buildings.
-      if (atlas && canMultiDraw(builder.renderer)) return lit.mul(atlas.sample);
-
       If(near.lessThan(1), () => {
         lit.assign(mix(midFactor, lit, near));
       });
 
-      if (LIVE_SHADOWS) {
-        // Skip the per-pixel bounds test entirely when the live map is empty.
-        If(liveBounds.z.greaterThan(0), () => {
-          const d = abs(across.sub(liveBounds.xy));
-          const inside = max(d.x, d.y).lessThan(liveBounds.z);
-          // For a small group, test its bounds independently of the static
-          // texture result. Waiting on that lookup stalls even pixels outside.
-          If(
-            CSM && !SPLIT_CASTERS ? inside.and(lit.greaterThan(0)) : inside,
-            () => {
-              lit.mulAssign(liveFactor);
-            }
-          );
+      // Skip the per-pixel bounds test entirely when the live map is empty.
+      If(liveBounds.z.greaterThan(0), () => {
+        const d = abs(across.sub(liveBounds.xy));
+        const inside = max(d.x, d.y).lessThan(liveBounds.z);
+        // For a small group, test its bounds independently of the static
+        // texture result. Waiting on that lookup stalls even pixels outside.
+        If(inside, () => {
+          lit.mulAssign(liveFactor);
         });
-      }
+      });
 
       return lit;
     })();
@@ -488,8 +511,9 @@ export const lightsFor = perRenderer(
         : clouded;
     })();
 
-    // When both lights are below the horizon, the direct light is zero.
-    sunLight.shadow.shadowNode = sunIntensity.greaterThan(0).select(sunlit, 1);
+    // SunNode already guards the whole contribution, including this lookup.
+    // Self-shaded water still needs the separate intensity test below.
+    sunLight.shadow.shadowNode = sunlit;
 
     return {
       sunLight,

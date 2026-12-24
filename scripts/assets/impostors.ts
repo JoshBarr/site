@@ -18,7 +18,6 @@ import { plantFrames } from "../../src/components/scene/vegetation/plantSheets";
 import type { Species } from "../../src/components/scene/vegetation/planting";
 import type { Lights } from "../../src/components/scene/vessels/models";
 import {
-  FRAME_SIZES,
   HEADER_BYTES,
   views,
   type FrameSize,
@@ -38,6 +37,7 @@ type Sheet = {
 
 type Rings = {
   kind: "rings";
+  frames: readonly FrameSize[];
   id: string;
   lod: LOD<string>;
   build(): { geometry: BufferGeometry; lights: Lights };
@@ -177,8 +177,57 @@ function sheet(recipe: Sheet, frame = recipe.frame ?? PLANT_FRAME_SIZE) {
 
 // One header and independently compressed, range-readable views. Preserve
 // the original reader's source hash and byte layout, including the lights.
+// Preserve the exact two RGBA planes. Store only each row's occupied span.
+// The bow, hull and mast leave most of a square view empty.
+function packShipFrame(pixels: Uint8Array, size: number) {
+  const plane = size * size;
+  const bounds = new Uint16Array(2 * size);
+  const words = new Uint32Array(pixels.buffer, pixels.byteOffset, 2 * plane);
+  let count = 0;
+
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+
+    let left = 0,
+      right = size;
+
+    while (left < right && !(words[row + left] || words[plane + row + left]))
+      left++;
+
+    while (
+      right > left &&
+      !(words[row + right - 1] || words[plane + row + right - 1])
+    )
+      right--;
+
+    if (left === right) continue;
+    bounds[2 * y] = left;
+    bounds[2 * y + 1] = right;
+    count += right - left;
+  }
+
+  const packed = new Uint32Array(size + 2 * count);
+  packed.set(new Uint32Array(bounds.buffer));
+  let at = size;
+
+  for (let layer = 0; layer < 2; layer++) {
+    for (let y = 0; y < size; y++) {
+      const row = layer * plane + y * size;
+
+      const left = bounds[y * 2],
+        right = bounds[y * 2 + 1];
+
+      if (left === right) continue;
+      packed.set(words.subarray(row + left, row + right), at);
+      at += right - left;
+    }
+  }
+
+  return gzipSync(new Uint8Array(packed.buffer), { level: 9 });
+}
+
 function* rings(recipe: Rings, paint: Uint8Array, frame?: number) {
-  const sizes = FRAME_SIZES.filter(
+  const sizes = recipe.frames.filter(
     (size) => frame === undefined || frame === size
   );
 
@@ -212,7 +261,7 @@ function* rings(recipe: Rings, paint: Uint8Array, frame?: number) {
         }
 
         covered += coverage(pixels, size * size * 4 + 2);
-        blocks.push(gzipSync(pixels));
+        blocks.push(packShipFrame(pixels, size));
       }
 
       const ends = new Uint32Array(blocks.length);
@@ -251,7 +300,7 @@ export function indexRecipes(recipes: readonly AtlasRecipe[]) {
     const outputs =
       recipe.kind === "octahedral"
         ? [recipe.path]
-        : FRAME_SIZES.map((size) => recipe.path(size));
+        : recipe.frames.map((size) => recipe.path(size));
 
     for (const path of outputs) {
       if (paths.has(path)) throw new Error("Duplicate atlas " + path);
@@ -262,9 +311,11 @@ export function indexRecipes(recipes: readonly AtlasRecipe[]) {
   return byId;
 }
 
-/** The file to publish: the bytes as baked, or a sheet of them as KTX2. */
+/** Keep ring blocks independently readable. Small RGBA sheets compress losslessly. */
 export function compress(data: Buffer, { id, ...report }: AtlasReport) {
-  if (!report.compressed) return data;
+  if (report.kind === "rings") return data;
+
+  if (!report.compressed) return gzipSync(data, { level: 9 });
   const width = report.frameSize * FRAMES;
   const levels = mipLevels(data, width, plantLevels(report.frameSize));
 

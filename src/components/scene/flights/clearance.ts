@@ -1,4 +1,4 @@
-import { BUILDINGS } from "../airport/airfield";
+import { city } from "../../../city";
 import type { ToWorld } from "./path";
 
 // Aircraft on the ground are kept out of the airport's buildings. Fixes at
@@ -120,7 +120,7 @@ function overlaps(a: Ring, b: Ring) {
 }
 
 export function createClearance(toWorld: ToWorld): Clearance {
-  const footprints = BUILDINGS.map((flat): Footprint => {
+  const footprints = (city.airfield?.buildings ?? []).map((flat): Footprint => {
     const ring = new Float64Array(flat.length);
 
     for (let i = 0; i < flat.length; i += 2) {

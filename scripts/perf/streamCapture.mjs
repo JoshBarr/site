@@ -42,7 +42,6 @@ function start(delay) {
     rank,
     arrivals,
     lastPlan,
-    ahead,
   } = window.__cost.treeStream;
 
   if (
@@ -63,7 +62,6 @@ function start(delay) {
   const packed = state.read.packed();
 
   const { read, plan } = state;
-  const prepare = ahead?.prepare;
   const { settle, arrived } = arrivals;
   const remove = state.inFlight.delete;
 
@@ -108,16 +106,6 @@ function start(delay) {
 
   let current = view(lastPlan.current.camera);
 
-  if (ahead) {
-    ahead.prepare = (...args) => {
-      const start = performance.now();
-      const result = prepare(...args);
-      frame.prepare = performance.now() - start;
-
-      return result;
-    };
-  }
-
   state.plan = (...args) => {
     const result = plan(...args);
     current = view(result.camera);
@@ -131,17 +119,8 @@ function start(delay) {
       id: ids.get(tile),
       band,
       start: frames.length - 1,
-      early: state.background.has(tile.key),
     };
 
-    if (
-      task.early &&
-      (!reads.canPreload ||
-        state.inFlight.size >= slots ||
-        state.background.size > 1 ||
-        state.queued)
-    )
-      throw Error("Lookahead used a reserved slot or passed the current view");
     jobs.push(task);
 
     if (state.inFlight.size > slots) (frame.borrowed ??= []).push(task.id);
@@ -160,7 +139,6 @@ function start(delay) {
   state.inFlight.delete = function (key) {
     job = tasks.get(key);
     job.installed = (state.resident.get(key)?.bands ?? 0) > job.band;
-    job.promoted = job.early && !state.background.has(key);
     tasks.delete(key);
 
     return remove.call(this, key);
@@ -250,7 +228,6 @@ function start(delay) {
     state.read = read;
     store.trim = trim;
 
-    if (ahead) ahead.prepare = prepare;
     state.plan = plan;
     state.inFlight.delete = remove;
     arrivals.arrived = arrived;
@@ -280,7 +257,6 @@ function start(delay) {
           .get("off")
           ?.split(",")
           .includes("residency") ?? false,
-      ahead: !!ahead,
       delay,
       initial,
       packed,

@@ -58,7 +58,7 @@ try {
       const url = new URL(request.url());
 
       const layer = url.pathname.match(
-        /^\/(?:details\/)?(terrain|trees|buildings|fences)\/(?:\d+\/|-?\d+_-?\d+\.bin$)/
+        /^\/(?:details\/)?(terrain|trees|buildings|fences)(?:-baked)?\/(?:wellington\/)?(?:\d+\/|-?\d+_-?\d+\.bin$)/
       )?.[1];
 
       if (!layer) return;

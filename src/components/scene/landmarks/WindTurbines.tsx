@@ -1,3 +1,4 @@
+import type { Models } from "../assets/modelPack";
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
@@ -34,18 +35,14 @@ import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { viewFrustum } from "../geometryPool";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
-import { pixelAngle, random, rotateX, rotateY, rotateZ } from "./common";
-import {
-  CSM,
-  LIVE_SHADOW_LAYER,
-  LIVE_SHADOWS,
-  NEAR_SHADOW_LAYER,
-} from "../environment";
+import { turbineSite } from "./turbineSite";
+import { pixelAngle, rotateX, rotateY, rotateZ } from "./common";
+import { LIVE_SHADOW_LAYER, NEAR_SHADOW_LAYER } from "../environment";
 import { castersFor } from "./liveShadow";
 import { castsNearShadow, casterFrustum } from "./nearShadow";
 import {
   BLADE,
-  createTurbineGeometry,
+  type createTurbineGeometry,
   NACELLE,
   TOWER,
 } from "./turbineGeometry";
@@ -112,6 +109,7 @@ type Point = [number, number, number];
 export interface TurbineFarm {
   model: TurbineModel;
   positions: Point[];
+  sites?: ReturnType<typeof turbineSite>[];
 }
 
 /**
@@ -125,11 +123,13 @@ export interface TurbineFarm {
  * taken to be, and face as it says.
  */
 export function WindTurbines({
+  models,
   farms,
   outputs,
   wind,
   timeScale = 1,
 }: {
+  models: Models<unknown>;
   farms: TurbineFarm[];
   outputs?: ((number | null)[] | undefined)[];
   wind: Wind;
@@ -149,22 +149,23 @@ export function WindTurbines({
     () =>
       createTurbineObject(
         farms,
-        canMultiDraw(renderer) && !switchedOff("turbinedraw")
+        canMultiDraw(renderer) && !switchedOff("turbinedraw"),
+        (model, blades, coarse) =>
+          models.geometry(
+            model.name + (blades ? "-blades" : coarse ? "-far" : "")
+          )
       ),
-    [farms, renderer]
+    [farms, renderer, models]
   );
 
   useEffect(() => () => turbines.dispose(), [turbines]);
 
-  // Per-turbine variety: exposure on its ridge, how it sits to the wind.
+  // Only the model preview supplies unprepared sites.
   const variety = useMemo(
     () =>
-      farms.map(({ positions }) =>
-        positions.map((_, i) => ({
-          exposure: 0.9 + 0.25 * random(i * 3 + 1),
-          yawOffset: ((random(i * 3 + 2) - 0.5) * 8 * Math.PI) / 180,
-          phase: random(i * 3 + 3) * TAU,
-        }))
+      farms.map(
+        ({ positions, sites }) =>
+          sites ?? positions.map((_, i) => turbineSite(i))
       ),
     [farms]
   );
@@ -203,14 +204,14 @@ export function WindTurbines({
           yaw:
             from +
             variety[f][i].yawOffset +
-            (random(i * 7) - 0.5) * YAW_DEADBAND,
+            variety[f][i].misalignment * YAW_DEADBAND,
           yawing: false,
           misalignment: 0,
           running,
           averageWind: wind,
           rpm,
           pitch,
-          angle: random(i * 5) * TAU,
+          angle: variety[f][i].angle,
         };
       });
     });
@@ -353,7 +354,6 @@ function turbineViews(
     let first = 0;
 
     for (const [i, { model, positions }] of farms.entries()) {
-      const { start, count } = groups[i];
       const half = model.hubHeight * 0.5;
       const radius = half + model.rotorRadius + model.overhang + 2;
 
@@ -370,8 +370,17 @@ function turbineViews(
 
         bound.radius = radius + margin;
 
-        if (frustum.intersectsSphere(bound))
+        if (frustum.intersectsSphere(bound)) {
+          const distant =
+            camera &&
+            (camera.position.distanceTo(bound.center) - radius) *
+              pixelAngle.value >
+              0.45;
+
+          const { start, count } = groups[distant ? i + farms.length : i];
           list.append(start, count, first, 1);
+        }
+
         first++;
       }
     }
@@ -417,12 +426,14 @@ function steadyWind(
 export function createTurbineObject(
   farms: TurbineFarm[],
   multiDraw: boolean,
-  csm = CSM
+  geometryFor: typeof createTurbineGeometry
 ) {
   const material = createTurbineMaterial();
   const object = new Group();
   object.name = "wind turbines";
-  const geometries = farms.map(({ model }) => createTurbineGeometry(model));
+  const geometries = farms.map(({ model }) => geometryFor(model));
+  const distant = farms.map(({ model }) => geometryFor(model, false, true));
+  const fallback: ((camera: Camera) => void)[] = [];
   let views: ReturnType<typeof turbineViews> | undefined;
   const poses: { pose: InstancedBufferAttribute; first: number }[] = [];
 
@@ -436,8 +447,9 @@ export function createTurbineObject(
     return mesh;
   };
 
+  // Indirect view culling needs a separate caster list.
   if (multiDraw) {
-    const geometry = joinGeometries(geometries);
+    const geometry = joinGeometries([...geometries, ...distant]);
     const all = farms.flatMap(({ positions }) => positions);
     const pose = instance(geometry, all);
     const list = new InstanceRuns(all.length);
@@ -455,56 +467,69 @@ export function createTurbineObject(
     const drawn = list.end();
     const pooled = mesh(geometry);
 
-    if (csm) views = turbineViews(object, pooled, farms, list);
+    views = turbineViews(object, pooled, farms, list);
     geometry.clearGroups();
     pooled.visible = drawn > 0;
     pooled.renderOrder = POOLED_ORDER;
   } else {
     farms.forEach(({ positions }, f) => {
-      // Its model's attributes, which the model's geometry isn't drawn with.
-      const geometry = new InstancedBufferGeometry();
-      const model = geometries[f];
+      // A fallback draw shares one level across the farm. Keep it detailed
+      // whenever any of the turbines is close, even at high camera zoom.
+      const geometry = joinGeometries([geometries[f], distant[f]]);
+      const [near, far] = geometry.groups;
+      geometry.clearGroups();
+      const hub = new Vector3();
+      const model = farms[f].model;
+      fallback.push((camera) => {
+        const detailed = positions.some(([x, y, z]) => {
+          hub.set(x, y + model.hubHeight, z);
 
-      for (const [name, values] of Object.entries(model.attributes)) {
-        geometry.setAttribute(name, values);
-      }
+          return (
+            (camera.position.distanceTo(hub) - model.hubHeight) *
+              pixelAngle.value <=
+            0.45
+          );
+        });
 
-      geometry.setIndex(model.index);
+        const group = detailed ? near : far;
+        geometry.setDrawRange(group.start, group.count);
+      });
+      geometry.setDrawRange(near.start, near.count);
       geometry.instanceCount = positions.length;
       poses.push({ pose: instance(geometry, positions), first: 0 });
       mesh(geometry).visible = positions.length > 0;
     });
   }
 
-  const blades =
-    LIVE_SHADOWS || csm
-      ? farms.map(({ model, positions }, f) => {
-          const geometry = joinGeometries([createTurbineGeometry(model, true)]);
-          geometry.clearGroups();
-          const pose = instance(geometry, positions);
-          const site = geometry.getAttribute("site");
-          const mesh = new Mesh(geometry, material);
-          mesh.layers.set(LIVE_SHADOW_LAYER);
-          mesh.name = "live turbine blades";
-          mesh.frustumCulled = false;
-          mesh.castShadow = true;
-          mesh.visible = false;
-          object.add(mesh);
+  const blades = farms.map(({ model, positions }, f) => {
+    const geometry = joinGeometries([geometryFor(model, true)]);
+    geometry.clearGroups();
+    const pose = instance(geometry, positions);
+    const site = geometry.getAttribute("site");
+    const mesh = new Mesh(geometry, material);
+    mesh.layers.set(LIVE_SHADOW_LAYER);
+    mesh.name = "live turbine blades";
+    mesh.frustumCulled = false;
+    mesh.castShadow = true;
+    mesh.visible = false;
+    object.add(mesh);
 
-          return {
-            mesh,
-            site,
-            pose,
-            ids: positions.map((_, i) => `rotor:${f}:${i}`),
-          };
-        })
-      : null;
+    return {
+      mesh,
+      site,
+      pose,
+      ids: positions.map((_, i) => `rotor:${f}:${i}`),
+    };
+  });
 
   return {
     object,
     poses,
     blades,
     ...views,
+    selectView:
+      views?.selectView ??
+      ((camera: Camera) => fallback.forEach((select) => select(camera))),
     dispose() {
       object.traverse((child) => {
         if (child instanceof Mesh) child.geometry.dispose();
@@ -586,11 +611,7 @@ function createTurbineMaterial() {
   material.castShadowPositionNode = select(
     tower,
     positionGeometry.add(site),
-    select(
-      nacelle,
-      turned,
-      LIVE_SHADOWS ? select(pose.w.greaterThan(0.5), site, blade) : blade
-    )
+    select(nacelle, turned, select(pose.w.greaterThan(0.5), site, blade))
   );
   material.normalNode = transformNormalToView(
     select(

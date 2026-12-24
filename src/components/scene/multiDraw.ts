@@ -179,9 +179,11 @@ export class DrawList {
   }
 
   /** For visibility diagnostics. Ignore stale commands past the list end. */
-  hasFirst(first: number) {
+  hasFirst(first: number, length = 1) {
     for (let i = 0; i < this.count; i++) {
-      if (this.args[i * this.size + 2] === first) return true;
+      const start = this.args[i * this.size + 2];
+
+      if (start >= first && start < first + length) return true;
     }
 
     return false;

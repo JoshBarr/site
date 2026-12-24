@@ -43,19 +43,20 @@ const band = (y0: number, y1: number, inset = 0): [number, number][] => [
   [-HALF + inset, y1],
 ];
 
-export function createCableCarGeometry() {
+export function createCableCarGeometry(coarse = false) {
   const b = new ModelBuilder();
   b.sides = 10;
 
   // Running gear: an axle box and wheels at each end, under the frame.
-  for (const z of [-END + 1.6, END - 1.6]) {
-    b.use(UNDERFRAME).box([-0.6, 0.25, z - 0.7], [0.6, 0.7, z + 0.7]);
-    b.use(WHEEL);
+  if (!coarse)
+    for (const z of [-END + 1.6, END - 1.6]) {
+      b.use(UNDERFRAME).box([-0.6, 0.25, z - 0.7], [0.6, 0.7, z + 0.7]);
+      b.use(WHEEL);
 
-    for (const side of [-1, 1]) {
-      b.cylinder([side * 0.45, 0.35, z], [side * 0.58, 0.35, z], 0.35);
+      for (const side of [-1, 1]) {
+        b.cylinder([side * 0.45, 0.35, z], [side * 0.58, 0.35, z], 0.35);
+      }
     }
-  }
 
   b.use(UNDERFRAME);
   body(b, band(0.6, 0.9, 0.12), END - 0.2);
@@ -68,23 +69,24 @@ export function createCableCarGeometry() {
   body(b, band(1.75, 2.7, 0.02));
   b.use(BODY);
 
-  for (let z = -END; z <= END + 0.01; z += CAR.length / 7) {
-    const w = 0.09;
+  if (!coarse)
+    for (let z = -END; z <= END + 0.01; z += CAR.length / 7) {
+      const w = 0.09;
 
-    for (const side of [-1, 1]) {
-      const x = side * HALF;
+      for (const side of [-1, 1]) {
+        const x = side * HALF;
 
-      b.slab(
-        [
-          upright([x, 1.75], z - w),
-          upright([x, 1.75], z + w),
-          upright([x, 2.7], z + w),
-          upright([x, 2.7], z - w),
-        ],
-        [-side * 0.06, 0, 0]
-      );
+        b.slab(
+          [
+            upright([x, 1.75], z - w),
+            upright([x, 1.75], z + w),
+            upright([x, 2.7], z + w),
+            upright([x, 2.7], z - w),
+          ],
+          [-side * 0.06, 0, 0]
+        );
+      }
     }
-  }
 
   body(b, band(2.7, 3.0));
 

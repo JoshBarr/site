@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import { useEffect, useMemo, useState } from "react";
 import type { StationReading, WindReadings } from "../../../lib/windStations";
 import { layerUrl, sceneNow, useSeek } from "../clock";
@@ -12,7 +13,7 @@ const POLL = 5 * 60_000;
 const STALE = 90 * 60_000;
 
 /** How each station's read against the wind at sea (build_stations.py). */
-const CALIBRATION_URL = "/wind/stations.json";
+const CALIBRATION_URL = city.windCalibration;
 
 /** ?wind=12,320 tries a wind out everywhere, so the stations are left out. */
 const overridden = () => new URLSearchParams(location.search).has("wind");

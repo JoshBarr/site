@@ -55,9 +55,9 @@ export function interior(
   const hit = origin.add(ray.mul(min(exit.x, min(exit.y, exit.z))));
   // Explicit mip inside the glass branch. A channel holds the whole room.
   const level = log2(pixel.mul(48).max(1));
-  const rooms = cubeTexture(map, hit, level);
+  const rooms = cubeTexture(map, hit, level).toVar();
   const pair = select(office, rooms.ba, rooms.rg);
-  const room = mix(pair.x, pair.y, step(0.5, variant));
+  const room = mix(pair.x, pair.y, step(0.5, variant)).toVar();
 
   // The covering stays on the pane as the view through it moves.
   const choice = hash(id.mul(1e6).add(41)).toVar();

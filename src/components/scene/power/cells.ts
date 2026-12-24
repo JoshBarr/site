@@ -99,7 +99,7 @@ export function lookFrom(camera: Camera) {
  * of), and, with `reach`, no farther than that from `eye`, m.
  */
 export function cellSeen(
-  cell: Cell,
+  cell: Pick<Cell, "centre" | "radius">,
   margin: number,
   eye?: Vector3,
   reach = Infinity

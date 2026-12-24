@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import {
   WebGPURenderer,
   Box3,
@@ -17,7 +18,7 @@ import { pixelAngle } from "../landmarks/common";
 import { precompiling } from "../pipelines";
 import { nztmToWorld, type TileIndex } from "../terrain/manifest";
 import { STREET_RANGE } from "../traffic/streets";
-import { bandEnd, TREE_BYTES } from "../trees/manifest";
+import { TREE_BYTES } from "../trees/manifest";
 import { treePages } from "../trees/pages";
 import { wetlandGrass } from "../vegetation/wetlandGrass";
 import type { VegetationLayer } from "../vegetation/layer";
@@ -36,7 +37,7 @@ const atlas = wetlandGrass.name + "/atlas";
 
 /** Waitangi Park, Te Papa's eastern edge and the water to the north. */
 function waterfront(index: TileIndex) {
-  const [x, z] = nztmToWorld(index.manifest, 1749280, 5427744);
+  const [x, z] = nztmToWorld(index.manifest, ...(city.probe ?? city.origin));
   const size = index.tileSize(7);
 
   return new Box3(
@@ -327,12 +328,12 @@ function buildingReport(source: Sources["buildings"]) {
   };
 }
 
-// Estimate the extra transfer from cold, once per shared page. Installed
+// Estimate decoded bytes from cold, once per shared page. Installed
 // records below count individual tile prefixes after road exclusions.
 function treeReport(source: Sources["trees"]) {
   if (!source) return null;
-  const { index, plan, state, independent, count } = source;
-  const { ranges, bands } = treePages(index);
+  const { index, plan, state, count } = source;
+  const { range, loose } = treePages(index);
   const pages = new Set<string>();
   const camera: string[] = [];
   const near: string[] = [];
@@ -353,30 +354,33 @@ function treeReport(source: Sources["trees"]) {
     return cast;
   }
 
+  function cost({ tile, target }: (typeof plan.camera)[number]) {
+    let total = 0;
+
+    for (let band = 0; band < target; band++) {
+      const page = range(tile, band)?.page;
+
+      if (page) {
+        if (!pages.has(page.path)) total += page.bytes;
+        pages.add(page.path);
+        band = page.next - 1;
+      } else if (band >= loose) {
+        total +=
+          (index.end(tile, band) - index.end(tile, band - 1)) * TREE_BYTES;
+      }
+    }
+
+    return total;
+  }
+
   for (const p of plan.camera) {
-    const page = ranges.get(p.tile)?.page;
-
-    if (page) pages.add(page.path);
-
+    cost(p);
     inspect(p.tile.key);
   }
 
   const offscreen = plan.offscreen.map((p) => {
     const { tile, target } = p;
-    const page = ranges.get(tile)?.page;
-
-    if (target) {
-      const end = bandEnd(tile.count, index.manifest.bands[target - 1]);
-      extraBytes += end * TREE_BYTES;
-
-      if (page && target >= bands) {
-        extraBytes -=
-          bandEnd(tile.count, index.manifest.bands[bands - 1]) * TREE_BYTES;
-
-        if (!pages.has(page.path)) extraBytes += page.bytes;
-        pages.add(page.path);
-      }
-    }
+    extraBytes += cost(p);
 
     return {
       key: tile.key,
@@ -389,9 +393,6 @@ function treeReport(source: Sources["trees"]) {
   });
 
   return {
-    independent,
-    patchSize:
-      index.manifest.rootSize / 2 ** index.manifest.level / source.patchSide,
     cameraDraws: source.draws.cameraDraws,
     shadowDraws: source.draws.shadowDraws,
     camera,
@@ -406,7 +407,7 @@ function treeReport(source: Sources["trees"]) {
     rejected: plan.rejected,
     resident: state.loadedTrees,
     pending: [...state.inFlight],
-    failed: [...state.failed, ...state.failedBackground],
+    failed: [...state.failed],
   };
 }
 

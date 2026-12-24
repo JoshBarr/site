@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import type { Models } from "../assets/modelPack";
+import { useEffect, useMemo } from "react";
 import { BufferGeometry, Mesh, MeshBasicNodeMaterial } from "three/webgpu";
 import {
   attribute,
@@ -274,45 +275,19 @@ function asTheSea(
   ).add(sparkle(sunAmount).add(sheen(sunAmount)).mul(sunIntensity).mul(lit));
 }
 
-export function useWaterFile<T>(url: string) {
-  const [file, setFile] = useState<T | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    fetch(url)
-      .then((response) => {
-        if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
-
-        return response.json();
-      })
-      .then((loaded) => {
-        if (cancelled) return;
-
-        // SAFETY: the caller names the file's type, and the build scripts
-        // that write it are deployed with the app.
-        setFile(loaded as T);
-      })
-      .catch((e) => console.error("[water]", e));
-
-    return () => {
-      cancelled = true;
-    };
-  }, [url]);
-
-  return file;
-}
-
 /** Share one download across water surfaces with different looks. */
-export function useWaterMesh<T>(
-  file: T | null,
-  build: (file: T) => BufferGeometry,
+export function useWaterMesh(
+  file: Models<unknown> | null,
+  id: string,
   look: WaterLook | null
 ) {
   const mesh = useMemo(() => {
     if (!file || !look) return null;
 
-    const built: WaterMesh = new Mesh(build(file), createWaterMaterial(look));
+    const built: WaterMesh = new Mesh(
+      file.geometry(id),
+      createWaterMaterial(look)
+    );
 
     // Its y is scaled in the shader; the sphere's isn't.
     built.frustumCulled = !!look.pond;
@@ -326,7 +301,7 @@ export function useWaterMesh<T>(
     built.renderOrder = look.fades ? 2 : 1;
 
     return built;
-  }, [file, build, look]);
+  }, [file, id, look]);
 
   useEffect(
     () => () => {

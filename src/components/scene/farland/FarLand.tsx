@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Mesh, MeshBasicNodeMaterial, type Node } from "three/webgpu";
 import {
@@ -29,15 +30,14 @@ import { skyAlong } from "../sky/backdrop";
 import type { TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { clearTo, earthDrop } from "./air";
-import { farLandGeometry, type FarLandMesh, loadFarLand } from "./mesh";
+import {
+  farLandGeometry,
+  type Backdrop,
+  type FarLandMesh,
+  loadFarLand,
+} from "./mesh";
 
-// The South Island on the horizon: the Marlborough Sounds across Cook
-// Strait, 30 to 60 km off, and behind them the Richmond and Kaikōura ranges,
-// out to 190 km. One coarse mesh (see ./mesh.ts), far past the terrain's
-// edge, where it's always seen through a lot of air (./air.ts): a grey shape
-// a little darker than the sky, its tops clearer than its feet, gone in bad
-// weather. The sea (../ocean) runs on out around it.
-
+// Each prepared mesh shares the atmospheric model with the distant sea.
 /** However clear the air or high the camera, it shows no more than this. */
 const MOST = 0.6;
 
@@ -52,14 +52,11 @@ const SNOW = 0.8;
 /** Where the bush gives out to rock and scree, m. */
 const BUSHLINE = [900, 1500];
 
-/**
- * The snowline through the year, m: down to SNOW_LOW in late August, up to
- * SNOW_HIGH (only Tapuae-o-Uenuku's top) in late February. A guess at an
- * average year.
- */
-const SNOW_LOW = 1200;
-const SNOW_HIGH = 2600;
-const SNOW_HIGHEST_DAY = 55;
+const {
+  low: SNOW_LOW,
+  high: SNOW_HIGH,
+  highestDay: SNOW_HIGHEST_DAY,
+} = city.snow;
 
 /** The snow thins out over this much height either side of its line, m. */
 const SNOW_EDGE = 150;
@@ -146,30 +143,43 @@ function createMesh(land: FarLandMesh) {
   return { mesh, snowline };
 }
 
-/** Start the one fetch with the terrain so the opening drawing can share it. */
-export function useFarLand(index: TileIndex, enabled: boolean) {
-  const [land, setLand] = useState<FarLandMesh | null>(null);
+/** One missing horizon should not hide the other ranges. */
+export function useBackdrops(
+  index: TileIndex,
+  sources: readonly Backdrop[],
+  enabled: boolean
+) {
+  const [land, setLand] = useState<(FarLandMesh & Backdrop)[] | null>(null);
 
   useEffect(() => {
     if (!enabled) return;
     let stopped = false;
+    setLand(null);
 
-    track(loadFarLand(index.manifest)).then(
-      (loaded) => {
-        if (!stopped) setLand(loaded);
-      },
-      (e) => console.error("[far land]", e)
-    );
+    for (const source of sources) {
+      track(loadFarLand(index.manifest, source)).then(
+        (loaded) => {
+          if (!stopped) setLand((previous) => [...(previous ?? []), loaded]);
+        },
+        (e) => console.error("[backdrop]", e)
+      );
+    }
 
     return () => {
       stopped = true;
     };
-  }, [index, enabled]);
+  }, [index, sources, enabled]);
 
   return enabled ? land : null;
 }
 
-export function FarLand({ land, time }: { land: FarLandMesh; time: Date }) {
+export function DistantBackdrop({
+  land,
+  time,
+}: {
+  land: FarLandMesh & Backdrop;
+  time: Date;
+}) {
   const { mesh, snowline } = useMemo(() => createMesh(land), [land]);
 
   useEffect(
@@ -186,5 +196,5 @@ export function FarLand({ land, time }: { land: FarLandMesh; time: Date }) {
     snowline.value = snow;
   }, [snow, snowline]);
 
-  return <primitive object={mesh} name="South Island" />;
+  return <primitive object={mesh} name={land.name} />;
 }

@@ -1,10 +1,7 @@
 import { useEffect, useMemo } from "react";
-import { useFrame } from "@react-three/fiber";
-import { addFocusSubjects, FocusSubject } from "../lens";
+import { useFrame, useThree } from "@react-three/fiber";
+import { addFocusSubjects, type FocusSubject } from "../lens";
 import { switchedOff } from "../stats";
-import { nztmToWorld, TileIndex } from "../terrain/manifest";
-import { VERTICAL_SCALE } from "../terrain/scale";
-import { Cables } from "./Cables";
 import {
   gridLit,
   link,
@@ -14,117 +11,229 @@ import {
   stepGrid,
   toggleGrid,
 } from "./energise";
-import { feeding, HAYWARDS, levelsOf, SUBSTATIONS } from "./feed";
+import { levelsOf } from "./feed";
 import { useGridFlow } from "./flow";
-import { SPANS, STRUCTURES } from "./grid";
-import { layOut } from "./network";
-import { Pylons } from "./Pylons";
-import { Wires } from "./Wires";
-import { culling } from "./cells";
+import { stationCodes } from "../../../city/power";
+import { culling, lookFrom } from "./cells";
 import { exposeForCost } from "../cost";
+import { VISIBILITY_PRIORITY } from "../frameOrder";
+import { devicePixelAngle, focalPixels } from "../landmarks/common";
+import { bindingsFor } from "../lighting/bindings";
+import { useRenderer } from "../renderer";
+import { track } from "../loading";
+import { fetchPack, type Models } from "../assets/modelPack";
+import { PreparedModels } from "../assets/PreparedModels";
+import { bound, createPowerPool, readPage, visible } from "./pool";
+import type { PowerIndex, PowerRun } from "./tiles";
 
-/** What autofocus takes a tower for: a post about this wide, m. */
-const FOCUS_RADIUS = 3;
+/** Retain pages behind the camera during quick pans and orbit reversals. */
+const KEEP_MS = 8000;
+const PREFETCH = 600;
 
-/** Each structure's substations, by how far along the lines they are. */
-const FED = feeding(STRUCTURES, SPANS, SUBSTATIONS);
-
-/** ?grid=lit starts with the grid lit, from Haywards. */
-const startsLit = () =>
-  new URLSearchParams(location.search).get("grid") === "lit";
-
-/**
- * The national grid around Wellington: Transpower's towers and poles
- * standing on the terrain, the lines strung between them, and the HVDC
- * link's cables coming ashore from Cook Strait. Lit (click a tower), it
- * shows what it's carrying (./flow.ts).
- */
-export function Power({ index }: { index: TileIndex }) {
-  // The landmarks keep this too, but either layer may be off.
-
-  const network = useMemo(
-    () =>
-      layOut(
-        STRUCTURES,
-        SPANS,
-        // Ground heights are from the DEM; the terrain is drawn exaggerated.
-        (easting, northing, ground) => {
-          const [x, z] = nztmToWorld(index.manifest, easting, northing);
-
-          return [x, ground * VERTICAL_SCALE, z];
-        },
-        VERTICAL_SCALE
-      ),
-    [index]
+export function Power({ root }: { root: string }) {
+  return (
+    <PreparedModels<PowerIndex> url={root + "/index.bin"}>
+      {(models) => <Grid models={models} root={root} />}
+    </PreparedModels>
   );
+}
 
-  useEffect(
-    () =>
-      addFocusSubjects(
-        network.towers.map(({ position, height }): FocusSubject => ({
-          kind: "post",
-          base: position,
-          height,
-          radius: () => FOCUS_RADIUS,
-        }))
-      ),
-    [network]
-  );
-
-  useEffect(() => exposeForCost({ power: culling }), []);
-
-  // Clicked, a tower lights the grid.
-  useEffect(() => standTowers(network.towers), [network]);
-  useFrame((_, delta) => stepGrid(delta));
-
+function Grid({ models, root }: { models: Models<PowerIndex>; root: string }) {
+  const renderer = useRenderer();
+  const camera = useThree((state) => state.camera);
+  const { sunIntensity } = bindingsFor(renderer);
   const carried = useGridFlow();
+  const catalog = models.metadata;
 
-  // How hard each tower's line is working, and each wire's at either end.
-  const carrying = useMemo(() => {
-    const levels = levelsOf(FED, carried.levels);
-    const ends = [...network.strung].map((span) => SPANS[span]);
+  const pool = useMemo(
+    () => createPowerPool(models, renderer),
+    [models, renderer]
+  );
 
-    return {
-      towers: { levels, link: FED.link },
-      wires: {
-        levels: Float32Array.from(
-          ends.flatMap(([a, b]) => [levels[a], levels[b]])
-        ),
-        link: Uint8Array.from(ends, ([a, b]) => FED.link[a] & FED.link[b]),
-      },
-    };
-  }, [network, carried]);
+  const weights = useMemo(() => {
+    const slots = catalog.stations.map((code) => stationCodes.indexOf(code));
 
+    if (slots.some((i) => i < 0))
+      throw Error("Unknown power station in tile index");
+    const shares = models.geometry("weights").getAttribute("shares").array;
+
+    if (!(shares instanceof Float32Array))
+      throw Error("Invalid power station weights");
+
+    return { sites: slots.length, slots, shares };
+  }, [catalog, models]);
+
+  const levels = useMemo(
+    () =>
+      levelsOf(
+        weights,
+        weights.slots.map((i) => carried.levels[i])
+      ),
+    [weights, carried]
+  );
+
+  const stream = useMemo(() => powerStream(catalog, root), [catalog, root]);
+  useEffect(() => () => stream.dispose(), [stream]);
+  useEffect(() => () => pool.dispose(), [pool]);
+  useEffect(() => exposeForCost({ power: culling }), []);
   useEffect(() => setLink(carried.link), [carried]);
 
-  // ?off=gridnight: the link's pulses don't show unlit.
   useEffect(() => {
+    const night = link.night.value;
+
     if (switchedOff("gridnight")) link.night.value = 0;
-  }, []);
-
-  useEffect(() => {
-    const [x, z] = nztmToWorld(index.manifest, ...HAYWARDS);
-
+    const [x, z] = catalog.terminal;
     placeLink(x, 0, z);
 
-    if (!startsLit() || gridLit()) return;
+    if (
+      new URLSearchParams(location.search).get("grid") === "lit" &&
+      !gridLit()
+    )
+      toggleGrid(catalog.start);
 
-    // From the tower nearest: the light runs out along the lines from it.
-    toggleGrid(
-      network.towers.reduce((best, tower) =>
-        Math.hypot(tower.position[0] - x, tower.position[2] - z) <
-        Math.hypot(best.position[0] - x, best.position[2] - z)
-          ? tower
-          : best
-      )
+    return () => {
+      link.night.value = night;
+    };
+  }, [catalog]);
+
+  useFrame((state, delta) => {
+    stepGrid(delta);
+    const eye = lookFrom(camera);
+    const focal = focalPixels(state);
+    const wireFocal = 1.25 * Math.max(focal, 1 / devicePixelAngle.value);
+    const sun = sunIntensity.value;
+    stream.update(
+      performance.now(),
+      (page) => visible(page, eye, focal, wireFocal, sun, PREFETCH),
+      pool,
+      levels
     );
-  }, [index, network]);
+
+    for (const batch of pool.batches) batch.draw(eye, focal, wireFocal, sun);
+  }, VISIBILITY_PRIORITY);
 
   return (
     <>
-      <Pylons towers={network.towers} carrying={carrying.towers} />
-      <Wires wires={network.wires} carrying={carrying.wires} />
-      <Cables index={index} />
+      {pool.batches.map(({ mesh }) => (
+        <primitive key={mesh.uuid} object={mesh} />
+      ))}
     </>
   );
+}
+
+interface Slot {
+  page: PowerIndex["pages"][number];
+  bounds: ReturnType<typeof bound>;
+  expires: number;
+  retry: number;
+  pending?: AbortController;
+  data?: ReturnType<typeof readPage>;
+}
+
+export function powerStream(catalog: PowerIndex, root: string) {
+  const slots: Slot[] = catalog.pages.map((page) => ({
+    page,
+    bounds: bound(page),
+    expires: 0,
+    retry: 0,
+  }));
+
+  let dirty = false;
+  let previous: Float32Array | undefined;
+  let release: (() => void) | undefined;
+
+  async function load(slot: Slot) {
+    const controller = new AbortController();
+    slot.pending = controller;
+    const { key, revision } = slot.page;
+
+    try {
+      const models = await fetchPack<PowerRun[]>(
+        root + "/" + key + ".bin?v=" + revision,
+        controller.signal
+      );
+
+      if (controller.signal.aborted) return;
+      slot.data = readPage(models);
+      dirty = true;
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        slot.retry = performance.now() + 10000;
+        console.error("[power]", key, error);
+      }
+    } finally {
+      if (slot.pending === controller) slot.pending = undefined;
+    }
+  }
+
+  function drop(slot: Slot) {
+    slot.pending?.abort();
+    slot.pending = undefined;
+
+    if (!slot.data) return;
+
+    for (const { shape } of slot.data.runs) shape.dispose();
+    slot.data = undefined;
+    dirty = true;
+  }
+
+  function update(
+    now: number,
+    wanted: (page: Slot["bounds"]) => boolean,
+    pool: {
+      batches: Pick<
+        ReturnType<typeof createPowerPool>["batches"][number],
+        "load" | "update"
+      >[];
+    },
+    levels: Float32Array
+  ) {
+    for (const slot of slots) {
+      if (wanted(slot.bounds)) {
+        slot.expires = now + KEEP_MS;
+
+        if (!slot.data && !slot.pending && now >= slot.retry) track(load(slot));
+      } else if (now >= slot.expires && (slot.data || slot.pending)) drop(slot);
+    }
+
+    if (dirty) {
+      const loaded = slots.flatMap((s) => (s.data ? [s.data] : []));
+      const runs = loaded.flatMap((data) => data.runs);
+
+      for (const batch of pool.batches) batch.load(runs);
+      release?.();
+      const towers = loaded.flatMap((data) => data.towers);
+      const unstand = standTowers(towers);
+
+      const unfocus = addFocusSubjects(
+        towers.map(({ position, height }): FocusSubject => ({
+          kind: "post",
+          base: position,
+          height,
+          radius: () => 3,
+        }))
+      );
+
+      release = () => {
+        unstand();
+        unfocus();
+      };
+    }
+
+    if (dirty || previous !== levels) {
+      for (const batch of pool.batches) batch.update(levels);
+      previous = levels;
+    }
+
+    dirty = false;
+  }
+
+  return {
+    update,
+    dispose() {
+      for (const slot of slots) drop(slot);
+      release?.();
+      release = undefined;
+    },
+  };
 }

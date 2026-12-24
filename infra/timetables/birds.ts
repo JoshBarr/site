@@ -5,7 +5,7 @@ import {
   fetchBirds,
   listChecklists,
   seenIn,
-} from "../../src/lib/birds";
+} from "../../src/city/providers";
 import { summarise } from "../../src/lib/flocks";
 import { birds, flocks } from "../../src/lib/liveRecords";
 import { all, put } from "../poller/table";

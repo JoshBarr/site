@@ -94,6 +94,26 @@ const lengthOf = (points: number[][]) =>
     );
 
 describe("the railway", () => {
+  it("preserves snapping, direction and junction choices in the prepared graph", () => {
+    const decoded = new RailNetwork(
+      JSON.parse(JSON.stringify(network.snapshot()))
+    );
+
+    expect(decoded.candidates(2, -500, NORTH)).toEqual(
+      network.candidates(2, -500, NORTH)
+    );
+
+    const start = snap(0, 100, NORTH),
+      end = snap(300, 1300);
+
+    expect(decoded.route(start, end, 2000)).toEqual(
+      network.route(start, end, 2000)
+    );
+    expect(decoded.extend(start, NORTH, 1800)).toEqual(
+      network.extend(start, NORTH, 1800)
+    );
+  });
+
   it.each([
     { flags: 0, bed: 2 },
     { flags: file.flags.model, bed: 1 },

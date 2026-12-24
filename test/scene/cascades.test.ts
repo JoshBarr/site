@@ -1,10 +1,8 @@
+import { createTurbineGeometry } from "../../src/components/scene/landmarks/turbineGeometry";
 import { rendererKey } from "./rendererKey";
 import { Matrix4, Mesh, Vector3 } from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
-import {
-  NEAR_SHADOW_LAYER,
-  shadowMode,
-} from "../../src/components/scene/environment";
+import { NEAR_SHADOW_LAYER } from "../../src/components/scene/environment";
 import { BuildingIndex } from "../../src/components/scene/buildings/manifest";
 import { MidCoverage } from "../../src/components/scene/buildings/midCoverage";
 import {
@@ -35,18 +33,6 @@ const {
 } = castersFor(rendererKey());
 
 describe("cached cascades", () => {
-  it("defaults to the adaptive split and preserves the comparison modes", () => {
-    const select = (query: string, virtual = false) =>
-      shadowMode(new URLSearchParams(query), virtual);
-
-    expect(select("")).toBe("split");
-    expect(select("csm=split")).toBe("split");
-    expect(select("csm")).toBe("cached");
-    expect(select("csm=off")).toBe("classic");
-    expect(select("liveshadows")).toBe("live");
-    expect(select("vsm=world&csm=split", true)).toBe("virtual");
-  });
-
   it("keeps the previous grid through small reversals and can jump several steps", () => {
     expect(stableCentre(51, 100, 0)).toBe(0);
     expect(stableCentre(76, 100, 0)).toBe(100);
@@ -136,7 +122,7 @@ describe("cached cascades", () => {
         positions: positions.map((x): [number, number, number] => [x, 0, 0]),
       })),
       true,
-      true
+      createTurbineGeometry
     );
 
     turbines.selectCasters?.(nearShadowLight);

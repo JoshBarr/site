@@ -2,6 +2,7 @@ import {
   DataTexture,
   FloatType,
   NearestFilter,
+  type Node,
   RGBAFormat,
   Vector2,
   Vector3,
@@ -48,6 +49,13 @@ const REACH = 130;
 
 /** How far a head lamp's beam goes, m: the furthest of any of them. */
 const BEAM = 32;
+
+/**
+ * How sharply a wet road mirrors a lamp (a Blinn-Phong power), and how
+ * brightly, as many times what it scatters.
+ */
+const GLOSS = 180;
+const GLINT = 400;
 
 /** No surface further from the eye than this is lit by any of them, m. */
 export const SPILL_REACH = REACH + BEAM;
@@ -279,7 +287,6 @@ export const localLightsFor = perRenderer(
       map,
       corner,
       active,
-      wet: uniform(0),
       get refresh() {
         return moving || grid.moving;
       },
@@ -304,14 +311,20 @@ export const localLightsFor = perRenderer(
 // Local axes are horizontal forward, right and height above the road's
 // tangent. One pair of dipped beams per vehicle, separating at the bumper
 // and overlapping further ahead. Only scattered light uses the view ray.
+// `wet`, 0..1, is how much of a mirror the surface is for the rain on it, and
+// `facing` the normal to turn lamps behind it away by, if not the material's.
 export function localLightAt(
   field: ReturnType<typeof localLightsFor>,
   point,
   ray?,
-  pavement = false
+  wet: Node<"float"> | null = null,
+  facing: Node<"vec3"> | null = null
 ) {
   const { active, corner, map } = field;
   const sum = vec3(0).toVar();
+  // A road's normal takes some working out. Left to be asked for in the
+  // loop, it'd be worked out there and again for the rest of the material.
+  const normal = wet ? normalWorld.toVar() : normalWorld;
   const cell = point.xz.div(CELL).floor().sub(corner);
   If(
     active
@@ -394,31 +407,48 @@ export function localLightAt(
         if (!ray) {
           // A grazing beam still lights asphalt. Reject back faces and the
           // underside of decks above a lamp.
-          const incidence = dot(normalWorld, d)
-            .negate()
-            .div(max(0.1, dist2.sqrt()));
+          const incidence = dot(normal, d).negate().div(max(0.1, dist2.sqrt()));
 
-          if (pavement) {
-            // A wet seal catches narrow reflections along the sight line.
-            // A rough lobe broadens them along the road at grazing angles.
-            If(field.wet.greaterThan(0), () => {
-              const view = cameraPosition.sub(point).normalize();
+          if (wet) {
+            // Wet seal mirrors a street lamp or a window toward the eye,
+            // drawn out along the sight line as the half vector has it.
+            // Vehicles' are laid on the road (../traffic/streaks.ts).
+            If(
+              wet.greaterThan(0).and(a.w.equal(POLE).or(a.w.equal(WINDOW))),
+              () => {
+                const view = cameraPosition.sub(point).normalize().toVar();
 
-              const reflected = d
-                .div(max(0.1, dist2.sqrt()))
-                .reflect(normalWorld);
+                const half = view
+                  .sub(d.div(max(0.1, dist2.sqrt())))
+                  .normalize()
+                  .toVar();
 
-              const alignment = dot(view, reflected).saturate();
-              amount.mulAssign(
-                alignment.pow(44).mul(field.wet).mul(3.5).add(1)
-              );
-            });
+                const mirrored = dot(view, half)
+                  .saturate()
+                  .oneMinus()
+                  .pow(5)
+                  .mul(0.96)
+                  .add(0.04);
+
+                amount.mulAssign(
+                  dot(normal, half)
+                    .saturate()
+                    .pow(GLOSS)
+                    .mul(mirrored)
+                    .mul(GLINT)
+                    .mul(wet)
+                    .add(1)
+                );
+              }
+            );
           }
 
+          const reached = facing
+            ? dot(facing, d).negate().div(max(0.1, dist2.sqrt()))
+            : incidence;
+
           amount.mulAssign(
-            smoothstep(-0.015, 0.05, incidence).mul(
-              incidence.mul(0.65).add(0.35)
-            )
+            smoothstep(-0.015, 0.05, reached).mul(incidence.mul(0.65).add(0.35))
           );
         }
 
@@ -438,7 +468,11 @@ export function localLightAt(
   return sum;
 }
 
-export function spill(albedo = diffuseColor.rgb, pavement = false) {
+export function spill(
+  albedo: Node<"vec3"> = diffuseColor.rgb,
+  wet: Node<"float"> | null = null,
+  facing: Node<"vec3"> | null = null
+) {
   if (
     typeof location === "undefined" ||
     switchedOff("spill") ||
@@ -452,7 +486,8 @@ export function spill(albedo = diffuseColor.rgb, pavement = false) {
         localLightsFor(renderer),
         positionWorld,
         undefined,
-        pavement
+        wet,
+        facing
       );
 
       return light.mul(albedo);

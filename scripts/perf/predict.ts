@@ -20,7 +20,7 @@ if (!files.length) {
 }
 
 const index = new TreeIndex(
-  JSON.parse(readFileSync("public/trees/manifest.json", "utf8"))
+  JSON.parse(readFileSync("public/trees/pages/manifest.json", "utf8"))
 );
 
 const pages = treeDemand(index);

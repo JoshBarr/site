@@ -1,10 +1,15 @@
-import { fleet, harbourShip } from "./harbourShips";
+import { FRAME_SIZES } from "./shipBake";
+import { fleet, harbourShip } from "../../../city/maritime";
 import { CONTAINER_LINES, type Kind, type ShipSpec } from "./models";
 
 // The regulars get their own atlas. Visiting ships share representative
 // silhouettes, scaled at draw time to their reported dimensions.
 function design(id: string, ship: Omit<ShipSpec, "mmsi" | "antenna">) {
-  return { ...ship, id, mmsi: 512000001, antenna: null };
+  // Cards yield to the mesh above 50 CSS pixels. The larger frame
+  // still covers the transition at double pixel density.
+  const frames = FRAME_SIZES;
+
+  return { ...ship, id, mmsi: 512000001, antenna: null, frames };
 }
 
 function visitor(

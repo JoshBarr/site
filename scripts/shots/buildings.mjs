@@ -9,13 +9,14 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
   const pressure = process.argv.includes("--pressure") ? "&residencymb=1" : "";
   await replayScene(page);
   const key = "7/67/65";
+  const tile = "**/buildings-baked/" + key + ".bin*";
   const parent = "6/33/32";
   const siblings = ["7/66/64", "7/66/65"];
   const release = Promise.withResolvers();
   const intercepted = Promise.withResolvers();
   let requests = 0;
 
-  await page.context().route("**/buildings/" + key + ".bin*", async (route) => {
+  await page.context().route(tile, async (route) => {
     requests++;
     intercepted.resolve();
     await release.promise;
@@ -120,7 +121,7 @@ await checkPage({ width: 1024, height: 640 }, async (page, base, webgl) => {
   const show = Promise.withResolvers();
   const waiting = Promise.withResolvers();
 
-  await page.route("**/buildings/" + key + ".bin*", async (route) => {
+  await page.route(tile, async (route) => {
     waiting.resolve();
     await show.promise;
     await route.continue();

@@ -1,12 +1,12 @@
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 
-// WIN1 is optional. The wall indices only apply to the exact BLD3 file
-// they were built with, including meshoptimizer's vertex order.
+// WIN1 is the survey layout, WIN2 the compact published layout. Its hash must match the prepared shell because wall
+// indices depend on meshoptimizer's vertex order.
 export async function decodeWindows(buffer: ArrayBuffer, expected: number) {
   const [magic, hash, count, openings, size] = new Uint32Array(buffer, 0, 5);
 
   if (
-    magic !== 0x314e4957 ||
+    (magic !== 0x314e4957 && magic !== 0x324e4957) ||
     hash !== expected ||
     count > 100000 ||
     openings > 1000000
@@ -23,12 +23,25 @@ export async function decodeWindows(buffer: ArrayBuffer, expected: number) {
     12,
     new Uint8Array(buffer, 20, size)
   );
-  MeshoptDecoder.decodeVertexBuffer(
-    new Uint8Array(boxes.buffer),
-    openings,
-    8,
-    new Uint8Array(buffer, 20 + size)
-  );
+
+  if (magic === 0x324e4957) {
+    const data = new Uint8Array(buffer, 20 + size);
+
+    if (data.length !== 6 * openings) throw Error("Invalid opening planes");
+
+    for (let i = 0; i < openings; i++) {
+      boxes[4 * i] = data[i] * 257;
+      boxes[4 * i + 1] = data[openings + i] * 257;
+      boxes[4 * i + 2] = data[2 * openings + i] | (data[3 * openings + i] << 8);
+      boxes[4 * i + 3] = data[4 * openings + i] | (data[5 * openings + i] << 8);
+    }
+  } else
+    MeshoptDecoder.decodeVertexBuffer(
+      new Uint8Array(boxes.buffer),
+      openings,
+      8,
+      new Uint8Array(buffer, 20 + size)
+    );
   let offset = 0;
   const starts = new Uint32Array(count);
 

@@ -14,6 +14,8 @@ import {
   step,
   vec3,
 } from "three/tsl";
+import type { Node } from "three/webgpu";
+import { LANE_M, wetness, wornSeal } from "./seal";
 
 // A road's seal and the lines painted on it, drawn by the material from
 // where each point of the surface is: shared by the highways and the
@@ -22,9 +24,8 @@ import {
 const ROAD = new Color(0x464646);
 const LINES = new Color(0xc8c8c8);
 
-/** Lane markings, m: half a line's width, lane width, and the dashes. */
+/** Lane markings, m: half a line's width, and the dashes. */
 const LINE_HALF = 0.075;
-const LANE_M = 3.4;
 const DASH = 12;
 const DASH_ON = 0.25;
 
@@ -32,9 +33,23 @@ const DASH_ON = 0.25;
  * The colour of a road at `mark`: across it in lanes from the kerb edge,
  * along it in m, its lanes, and whether traffic comes the other way past
  * the last of them. Lines at whole lanes from the kerb: solid at the
- * edges, dashed between lanes and down the middle of a two-way road.
+ * edges, dashed between lanes and down the middle of a two-way road. Out of
+ * the rain: a tunnel's floor.
  */
-export function roadColor(mark, coverage: typeof mark.x | number = 1) {
+export function roadColor(
+  mark: Node<"vec4">,
+  coverage: Node<"float"> | number = 1
+) {
+  return roadFinish(mark, coverage, float(0)).color;
+}
+
+/** A road's colour, how rough it is, and how wet: 0 dry to 1. */
+export function roadFinish(
+  mark: Node<"vec4">,
+  coverage: Node<"float"> | number = 1,
+  wet: Node<"float"> = wetness()
+) {
+  const worn = wornSeal(mark, wet);
   const across = mark.x;
   const along = mark.y;
   const lanes = mark.z;
@@ -91,11 +106,16 @@ export function roadColor(mark, coverage: typeof mark.x | number = 1) {
     )
   );
 
-  const line = cover.mul(select(dashed, dash, float(1))).mul(coverage);
+  const line = cover
+    .mul(select(dashed, dash, float(1)))
+    .mul(coverage)
+    .mul(worn.y);
 
-  return mix(
-    vec3(ROAD.r, ROAD.g, ROAD.b),
+  const color = mix(
+    vec3(ROAD.r, ROAD.g, ROAD.b).mul(worn.x),
     vec3(LINES.r, LINES.g, LINES.b),
     line
   );
+
+  return { color, roughness: worn.z, wet: worn.w };
 }

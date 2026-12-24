@@ -10,11 +10,10 @@ Keep small tuning ideas here. Add the observation, the smallest useful check and
 
 The asset measurements below use WebGPU at 2× DPR and an 800 CSS pixel reference height. Errors are the worst across sampled views at the indicated size. The [review limits](assets.md#automatic-lod-evaluation) are provisional.
 
-- [ ] **Kaitaki atlas resolution.** At 50 CSS px, moving from 256 to 128 texels per view cut the full pack from 2.14 MB to 0.54 MB. Coverage error rose from 13.8% to 14.8%. Check window glow and heading changes at night, then measure actual range requests and resident texture memory with several ferries visible.
 - [ ] ★ **Shrub brightness.** At 59.2 px, broadleaf colour error barely changed with resolution, from 25.2% to 25.0%. Compare mesh and card shading under low sun with the same pose and tint. Check the difference between lit leaf faces and the upward normals in the bake before adjusting card tone. Use `scrub-close` for broadleaf.
 - [ ] **A320 cabin lights.** The Low → Far daylight comparison passed through 48 px. At the current 32 px cut, two views exceeded the emission limit despite less than 0.13 equivalent white CSS pixels of error in any view. Inspect the windows in motion at night before changing the cut or scoring rule.
 - [ ] **Kānuka fade.** Forced Low and Card draws differed by 48.9% in coverage at the 63.4 px edge of the desktop fade. Compare the actual blended transition on approach and retreat before using isolated foliage scores to set distances.
-- [ ] **Tree preparation under cache pressure.** The [live trial](world.md#live-tree-preparation) improved some flights but regressed the cut after the harbour flight at a 500,000-tree target. Keep it opt-in. Repeat with free flight, a sudden reversal and a cut on a phone, checking delayed foreground trees.
+
 - [ ] **Pylons and wires in the LOD evaluator.** The [landmark preview](../../src/components/scene/landmarks/LandmarksPreview.tsx) already draws them and the [runtime selector](../../src/components/scene/power/lod.ts) handles tower height, wire thickness and lights separately. Revisit when comparing a cheaper pylon or a second asset needs the same independent visibility checks.
 - [ ] **Opening flyover stalls.** The first [residency run](world.md#check-the-order-in-motion) had 126 late frames from the runway through Mt Victoria. Of those, 42 had no tile installations. The slowest installation across the three legs took 0.8 ms on the main thread. A fresh two-lap repeat had zero late frames. If it recurs, compare Chrome and GPU traces of the opening legs with both upload orders before changing the budget.
 - [ ] **Sustained flyover slowdown.** The [admission trial](world.md#admission-measurements-on-18-december-2026) saw roughly 53 FPS with either read order, then 59.98 FPS on a quieter repeat. If this recurs, capture system load and GPU timing alongside frame times with the same camera path and quality.
@@ -25,8 +24,9 @@ The asset measurements below use WebGPU at 2× DPR and an 800 CSS pixel referenc
 ## Decisions
 
 - **18 December 2026 · Match flax lighting across the cut.** Keep the 32-texel atlas and the existing distances. [Blade lighting and coverage](#blade-lighting-and-coverage) improved on WebGPU and WebGL. Keep the existing grass settings.
+- **18 December 2026 · Keep the 256-texel ferry tier.** The [four-ferry turn](#four-ferry-turn) showed lower memory use at 128 and smoother changes in total window light. Three designs had larger lighting errors at low elevation. Revisit after improving the baked window light or when a measured memory limit warrants the trade.
 - **18 December 2026 · Keep the RAV4 Low mesh.** Skipping it at 22 px saved 12 triangles per car but raised coverage error from 12.5% to 25.1%. Revisit if a different shared silhouette becomes available.
-- **18 December 2026 · Keep whole tree tiles.** The [patch trial](world.md#spatial-tree-patches) found little reduction in alpha discards for the extra draws. Revisit if batching or the instance format changes.
+- **18 December 2026 · Keep whole tree tiles.** The patch trial found little reduction in alpha discards for the extra draws. Revisit if batching or the instance format changes.
 
 ### Blade lighting and coverage
 
@@ -42,10 +42,29 @@ The cut still exceeds the provisional review limits. The moving `scrub-close` vi
 
 For grass at 67.4 CSS px, 64 texels reduced coverage error from 30.9% to 27.1%. Narrowing the 32-texel coverage ramp from 0.15–0.75 to 0.25–0.65 at the finest level reduced it to 29.4%, but worsened the 95th percentile edge distance from 7.83 to 11.41 CSS px. Keep the wider ramp in `wetland-close` to preserve long tips.
 
+### Four-ferry turn
+
+The 24 December regional budget pass capped the seven named ferries at 128 texels, saving 12.7 MB. The probe now compares the two published frame sizes of 64 and 128 texels. The earlier measurements below document the trade-off at 256 texels.
+
+At the 50 CSS px mesh cut, Kaitaki's daylight coverage error rose from 13.8% to 14.8% when reducing each view from 256 to 128 texels. Its full pack shrank from 2.14 MB to 0.54 MB. Only part of a pack is normally requested.
+
+[The probe](../../scripts/perf/ferries.mjs) turns Kaitaki, Kaiārahi, Connemara and Livia together in 2° steps at 2× DPR. Each elevation starts cold. Chrome requests byte ranges through the real loader. Local packs answer with HTTP 206 as on the production host. Both WebGPU and WebGL used one draw and eight triangles.
+
+| Elevation | Texels per view | Requests | Response bodies | Bound atlas |
+| --------- | --------------- | -------- | --------------- | ----------- |
+| 5°        | 256             | 68       | 1,984,959 B     | 8 MiB       |
+| 5°        | 128             | 52       | 694,749 B       | 2 MiB       |
+| 19°       | 256             | 64       | 2,498,991 B     | 8 MiB       |
+| 19°       | 128             | 52       | 855,629 B       | 2 MiB       |
+
+After each heading loaded, we compared cabin emission against the Low mesh with no sky, navigation lights or bloom. At 5° on WebGPU, mean absolute error in equivalent white CSS pixels fell from 3.66 to 3.50 for Kaitaki. It rose from 2.37 to 2.81 for Kaiārahi, 1.76 to 2.14 for Connemara and 1.80 to 2.18 for Livia. WebGL agreed on the direction. At 19° the largest step in total light across any ferry fell from 1.45 to 0.33 white pixels. This measures settled views and logical texture bytes. It excludes network timing and driver overhead.
+
 ## Reproduce the asset comparisons
 
 ```sh
 npm run author:lod -- kaitaki --frame 128 --out .cache/lod/author/ferry
+node scripts/perf/ferries.mjs
+node scripts/perf/ferries.mjs --webgl
 npm run author:lod -- wetland broadleaf-shrub fine-scrub flax --frame 64 --out .cache/lod/author/plants
 npm run evaluate:lod -- flax wetland --out .cache/lod/flax-webgpu
 npm run evaluate:lod -- flax --webgl --out .cache/lod/flax-webgl

@@ -1,6 +1,6 @@
 import { localLightsFor } from "../air/localLights";
 import { WindowAtlas } from "./windowAtlas";
-import { StreetWindows, type WindowPage } from "./windowDetail";
+import { StreetWindows, type WindowPage, windowStandIns } from "./windowDetail";
 import { windowSpill } from "./windowSpill";
 import { bindingsFor } from "../lighting/bindings";
 import { useTerrainHorizon } from "../terrain/horizon";
@@ -19,7 +19,6 @@ import { WorldQuery } from "../world/sources";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Box3, type Camera, Frustum, Vector3 } from "three/webgpu";
 import {
-  CSM,
   MID_SHADOW_LAYER,
   lightsFor,
   NEAR_SHADOW_LAYER,
@@ -34,11 +33,7 @@ import { hazeHeight } from "../haze";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
 import { drawnAssets } from "../sceneInfo";
-import { lastDepthFor } from "../lastDepth";
 import { AO, aoFor } from "../ao";
-import { precompiling } from "../pipelines";
-import { VIRTUAL } from "../vsm/receiver";
-import { createCache } from "../vsm/cache";
 import { TileIndex } from "../terrain/manifest";
 import { createLightsMaterial, PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
@@ -50,6 +45,7 @@ import { surroundings } from "../traffic/skyline";
 import { BuildingCache, selectTiles, tileBounds, TileObjects } from "./tiles";
 import { MidCoverage } from "./midCoverage";
 import { createBuildingViews } from "./views";
+import { viewFrustum } from "../world/coverage";
 import { scheduleFor } from "../stagger";
 
 interface BuildingViews {
@@ -74,14 +70,14 @@ export interface BuildingsQuality {
 }
 
 export const BUILDINGS_DESKTOP: BuildingsQuality = {
-  lodFactor: 2.5,
+  lodFactor: 1.65,
   // A whole turn over Newtown or Kilbirnie needed ~1.7M before the eaves
   // and the pitched footprints (scripts/buildings/build_tiles.mjs), which
   // took the finest level from 6.0M triangles to 10.8M: ~3.1M now.
   maxTriangles: 4_500_000,
   reflections: true,
-  // Stream the intermediate house blocks on demand.
-  preloadLevel: 5,
+  // Keep the coarse skyline warm. Load level-five blocks only for active views.
+  preloadLevel: 4,
 };
 
 // Mobile keeps the detailed houses closer in.
@@ -90,7 +86,7 @@ export const BUILDINGS_MOBILE: BuildingsQuality = {
   // As the desktop's, ×1.8 for the eaves.
   maxTriangles: 1_800_000,
   reflections: false,
-  preloadLevel: 5,
+  preloadLevel: 4,
 };
 
 /**
@@ -128,7 +124,7 @@ export function Buildings({
   }, [lights, occupancy, windowLights, windowsLit]);
 
   useEffect(() => {
-    track(loadBuildingIndex()).then(
+    track(loadBuildingIndex(terrain)).then(
       (index) => {
         const { origin, rootSize } = terrain.manifest;
         const [e, n] = index.manifest.origin;
@@ -187,6 +183,27 @@ export function Buildings({
 const MIRRORED_UNTIL = 1;
 
 const bounds = new Box3();
+const cameraFrustum = viewFrustum();
+
+// A tile inside all six planes needs just its original draw.
+function crossesEdge(view: Frustum, { min, max }: Box3) {
+  for (const {
+    normal: { x, y, z },
+    constant,
+  } of view.planes) {
+    if (
+      x * (x < 0 ? max.x : min.x) +
+        y * (y < 0 ? max.y : min.y) +
+        z * (z < 0 ? max.z : min.z) +
+        constant <
+      0
+    )
+      return true;
+  }
+
+  return false;
+}
+
 const nearFrustum = new Frustum();
 const midFrustum = new Frustum();
 const eye = new Vector3();
@@ -210,7 +227,7 @@ function BuildingTiles({
   const renderer = useRenderer();
   const { midShadowLight, nearShadowLight } = lightsFor(renderer);
 
-  const { sunDirection, windowLights, windowsLit, hazeDensity, sunIntensity } =
+  const { windowLights, windowsLit, hazeDensity, sunIntensity } =
     bindingsFor(renderer);
 
   const { grid, active } = localLightsFor(renderer);
@@ -311,12 +328,20 @@ function BuildingTiles({
     [quality, cache]
   );
 
-  useEffect(
-    () => () => {
-      detail?.finish(true);
-    },
-    [detail]
-  );
+  useEffect(() => {
+    if (!detail) return;
+    const blanks = windowStandIns(material, quality.reflections);
+    cache.group.add(...blanks);
+
+    return () => {
+      detail.finish(true);
+
+      for (const blank of blanks) {
+        blank.removeFromParent();
+        blank.geometry.dispose();
+      }
+    };
+  }, [detail, cache, material, quality]);
 
   const alwaysMirrored = useMemo(() => switchedOff("mirrornight"), []);
   const horizon = useTerrainHorizon();
@@ -324,8 +349,13 @@ function BuildingTiles({
   const visible = useRef(new Set<TileObjects>());
 
   useEffect(() => {
-    surroundings.buildings = (probe) => {
-      for (const tile of selected.current) {
+    // Decoded into, a tile at a time: hundreds of KB, four times a second.
+    let world = new Float32Array(0);
+
+    surroundings.buildings = function* (probe) {
+      // A copy, as they're selected now: between tiles the frames go on, and
+      // fill the list again.
+      for (const tile of selected.current.slice()) {
         if (
           tile.minX > probe.x + 260 ||
           tile.maxX < probe.x - 260 ||
@@ -337,21 +367,23 @@ function BuildingTiles({
         const range = entry?.range;
 
         if (range && pool) {
-          const { positions, indexArray } = pool.shadowBuffers(range);
-          probe.buildings(
-            positions.subarray(
-              range.vertex * 3,
-              (range.vertex + range.vertices) * 3
-            ),
+          const { indexArray } = pool.shadowBuffers(range);
+
+          if (world.length < range.vertices * 3)
+            world = new Float32Array(range.vertices * 3);
+          yield* probe.buildings(
+            pool.worldPositions(range, index.manifest.encoding, world),
             indexArray.subarray(range.index, range.index + range.indices)
           );
         } else if (entry?.mesh?.geometry.index) {
           const g = entry.mesh.geometry;
-          probe.buildings(
+          yield* probe.buildings(
             g.attributes.position.array,
             entry.mesh.geometry.index.array
           );
         }
+
+        yield;
       }
     };
 
@@ -367,51 +399,23 @@ function BuildingTiles({
   const beside = useRef(new Set<BuildingTile>());
 
   /** The pooled tiles shown this frame, and how far each is: nearest first. */
-  const pooled = useRef<(TileDraw & { range: PoolRange; far: number })[]>([]);
-
-  const virtual = useRef<ReturnType<typeof createCache> | null>(null);
-  useEffect(() => {
-    if (!VIRTUAL || !pool) return;
-    const release = lastDepthFor(renderer).want();
-    const cache = createCache(renderer, pool);
-    virtual.current = cache;
-
-    return () => {
-      virtual.current = null;
-      cache.dispose();
-      release();
-    };
-  }, [renderer, pool]);
-
-  // The scene pipeline at priority 1 has finished uploading geometry and depth.
-  useFrame(
-    ({ scene }) => {
-      if (virtual.current && !precompiling(renderer))
-        virtual.current.update(
-          pooled.current,
-          sunDirection.value,
-          camera.position,
-          scene
-        );
-    },
-    VIRTUAL ? 2 : 0
-  );
+  const pooled = useRef<
+    (TileDraw & { range: PoolRange; far: number; clipped: boolean })[]
+  >([]);
 
   /** What's cast into the mid shadow map, summed up, last frame. */
   const midSum = useRef(0);
 
   const options = useMemo(() => ({ ...quality, wide }), [quality, wide]);
 
-  // Virtual shadows keep their own receiver-driven selection.
   const planViews = useMemo(
-    () =>
-      views && !(VIRTUAL && pool) ? createBuildingViews(index, quality) : null,
-    [index, quality, views, pool]
+    () => (views ? createBuildingViews(index, quality) : null),
+    [index, quality, views]
   );
 
   // Only the camera-driven selector needs to hold casters after a turn.
   // The independent mid view already selects everything in its footprint.
-  const cached = CSM && !!pool;
+  const cached = !!pool;
 
   const coverage = useMemo(
     () => (cached && !planViews ? new MidCoverage() : null),
@@ -432,8 +436,7 @@ function BuildingTiles({
 
     order.length = 0;
 
-    const shadowsOn =
-      sunIntensity.value > 0 && !virtual.current && (!planViews || shadows);
+    const shadowsOn = sunIntensity.value > 0 && (!planViews || shadows);
 
     const midOn = shadowsOn && !switchedOff("midshadow");
     const nearOn = shadowsOn && (!planViews || !switchedOff("nearshadow"));
@@ -452,6 +455,7 @@ function BuildingTiles({
 
     const plan = planViews?.(cache, {
       camera,
+      // At night the mirror still needs the light sprites from these tiles.
       mirror: quality.reflections ? reflection.current : null,
       near: nearOn ? nearFrustum : null,
       mid: midOn ? midFrustum : null,
@@ -490,6 +494,7 @@ function BuildingTiles({
     let leftOut = plan?.cameraMissing ? 0 : Infinity;
 
     eye.setFromMatrixPosition(camera.matrixWorld);
+    const frustum = pool && cameraFrustum(camera);
 
     for (const tile of plan?.all ?? selected.current) {
       const objects = cache.use(tile);
@@ -546,18 +551,15 @@ function BuildingTiles({
           objects.windows.layout,
           () => {
             if (range && pool) {
-              const { positions, extras, index } = pool.shadowBuffers(range);
+              const { extras, index: attribute } = pool.shadowBuffers(range);
 
               return {
-                p: positions.subarray(
-                  range.vertex * 3,
-                  (range.vertex + range.vertices) * 3
-                ),
+                p: pool.worldPositions(range, index.manifest.encoding),
                 e: extras.subarray(
                   range.vertex * 4,
                   (range.vertex + range.vertices) * 4
                 ),
-                attribute: index,
+                attribute,
                 start: range.index,
                 count: range.indices,
               };
@@ -608,18 +610,14 @@ function BuildingTiles({
             grid,
             range,
             () => {
-              const { positions, extras, indexArray } =
-                pool.shadowBuffers(range);
+              const { extras, indexArray } = pool.shadowBuffers(range);
 
-              const { vertex, vertices, index, indices } = range;
+              const { vertex, vertices, index: first, indices } = range;
 
               return {
-                position: positions.subarray(
-                  vertex * 3,
-                  (vertex + vertices) * 3
-                ),
+                position: pool.worldPositions(range, index.manifest.encoding),
                 extra: extras.subarray(vertex * 4, (vertex + vertices) * 4),
-                index: indexArray.subarray(index, index + indices),
+                index: indexArray.subarray(first, first + indices),
               };
             },
             night,
@@ -711,6 +709,12 @@ function BuildingTiles({
         order.push({
           range: objects.range,
           seen,
+          clipped: !!(
+            seen &&
+            objects.range.blocks &&
+            frustum &&
+            crossesEdge(frustum, bounds)
+          ),
           // Use the closest possible point, including any projecting
           // corners. A tile crossing a fade stays on the fuller shader.
           shade:
@@ -766,7 +770,7 @@ function BuildingTiles({
       pool.begin();
 
       for (const draw of order) {
-        pool.draw(draw.range, draw);
+        pool.draw(draw.range, draw, draw.clipped ? frustum : undefined);
       }
 
       if (coverage && drawMid) {

@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import {
   bakePlant,
@@ -21,7 +22,7 @@ import { wetlandGrass } from "../../src/components/scene/vegetation/wetlandGrass
 import { shrubs } from "../../src/components/scene/vegetation/shrubs";
 import { scatter } from "../../src/components/scene/vegetation/planting";
 
-const atlas = readFileSync("public/trees/shrubs/wetland.bin");
+const atlas = gunzipSync(readFileSync("public/trees/shrubs/wetland.bin"));
 
 it("lights both sides of each grass blade with the same smooth normals the atlas stores", () => {
   const model = createModel(wetlandGrass, atlas);
@@ -64,7 +65,7 @@ it("ships the wetland grass atlas baked from the current geometry", () => {
 it("shades folded flax tips with the upward normals in the shipped card", () => {
   const index = shrubs.findIndex((species) => species.name === "Flax");
   expect(index).toBeGreaterThanOrEqual(0);
-  const sheet = readFileSync("public/trees/shrubs/atlas.bin");
+  const sheet = gunzipSync(readFileSync("public/trees/shrubs/atlas.bin"));
   const bytes = sheet.subarray(index * PLANT_BYTES, (index + 1) * PLANT_BYTES);
   const model = createModel(shrubs[index], bytes);
 

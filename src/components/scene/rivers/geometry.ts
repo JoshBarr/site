@@ -12,6 +12,7 @@ export interface RiversFile {
 
 interface River {
   name: string;
+  discharge?: number;
   /**
    * Flat [dE, dN, h, ...]: the left bank's point then the right's, station
    * by station downstream. h is m above sea level, before it's scaled: the
@@ -48,7 +49,7 @@ export function createRiversGeometry(
   const reaches: number[] = [];
   const indices: number[] = [];
 
-  for (const { name, points, levels: stationLevels } of file.rivers) {
+  for (const { discharge = 2, points, levels: stationLevels } of file.rivers) {
     const base = positions.length / 3;
     const count = points.length / 3;
 
@@ -80,7 +81,7 @@ export function createRiversGeometry(
 
     for (const level of stationLevels) levels.push(level, level);
 
-    const flowing = flowAlong(name, points, stationLevels);
+    const flowing = flowAlong(discharge, points, stationLevels);
 
     for (let station = 0; station < stations; station++) {
       const scale = flowing.scales[station];

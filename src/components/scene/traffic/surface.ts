@@ -10,11 +10,15 @@ interface Patch {
 const cell = (x: number) => Math.floor(x / 12);
 const key = (x: number, z: number) => x + z * 65536;
 
+// Per cell: key delta, face count, then triangle deltas. Adjacent cells
+// tend to share a strip, so predict each first face from the previous first.
+export type SurfaceIndex = number[];
+
 export class Asphalt {
   private cells = new Map<number, Patch[]>();
 
-  add(geometry: BufferGeometry) {
-    const keys: number[] = [];
+  static index(geometry: BufferGeometry): SurfaceIndex {
+    const cells = new Map<number, number[]>();
 
     const p = geometry.getAttribute("position"),
       index = geometry.index!.array;
@@ -48,21 +52,59 @@ export class Asphalt {
       for (let x = x0; x <= x1; x++)
         for (let z = z0; z <= z1; z++) {
           const k = key(x, z);
-          let patches = this.cells.get(k);
+          let faces = cells.get(k);
 
-          if (!patches) this.cells.set(k, (patches = []));
-          // Registration is synchronous. This tile's patch is always
-          // last, so disposal needs only the keys, not another cell map.
-          let patch = patches[patches.length - 1];
-
-          if (patch?.geometry !== geometry) {
-            patch = { geometry, faces: [] };
-            patches.push(patch);
-            keys.push(k);
-          }
-
-          patch.faces.push(i);
+          if (!faces) cells.set(k, (faces = []));
+          faces.push(i);
         }
+    }
+
+    const packed: SurfaceIndex = [];
+
+    let previousKey = 0,
+      previousFirst = 0;
+
+    for (const [k, faces] of cells) {
+      packed.push(k - previousKey, faces.length);
+      let last = previousFirst;
+
+      for (const face of faces) {
+        packed.push((face - last) / 3);
+        last = face;
+      }
+
+      previousFirst = faces[0];
+      previousKey = k;
+    }
+
+    return packed;
+  }
+  add(geometry: BufferGeometry, index = Asphalt.index(geometry)) {
+    const keys: number[] = [];
+
+    let k = 0,
+      first = 0;
+
+    for (let at = 0; at < index.length;) {
+      k += index[at++];
+      const count = index[at++];
+
+      if (!Number.isInteger(count) || count < 1 || count > index.length - at)
+        throw Error("Invalid road surface index");
+      keys.push(k);
+      const faces: number[] = [];
+      let face = first;
+
+      for (let j = 0; j < count; j++) {
+        face += 3 * index[at++];
+        faces.push(face);
+      }
+
+      first = faces[0];
+      let patches = this.cells.get(k);
+
+      if (!patches) this.cells.set(k, (patches = []));
+      patches.push({ geometry, faces });
     }
 
     const release = () => {

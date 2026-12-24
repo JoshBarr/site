@@ -204,17 +204,27 @@ const ozoneAt = (height: number) =>
     0
   );
 
+/** Each shell's outer radius from the Earth's centre, squared, m². */
+const shellSquares = Float64Array.from(
+  { length: SHELLS },
+  (_, k) =>
+    (EARTH + OZONE_FROM + ((OZONE_TO - OZONE_FROM) * (k + 1)) / SHELLS) ** 2
+);
+
+/** How thick the ozone is in each, of its thickest. */
+const shellOzone = Float64Array.from({ length: SHELLS }, (_, k) =>
+  ozoneAt(OZONE_FROM + ((OZONE_TO - OZONE_FROM) * (k + 0.5)) / SHELLS)
+);
+
 /**
- * Of a ray from `r` m from the Earth's centre at slant `cosine`, the length
- * inside the sphere of `radius` round it.
+ * Of a ray that passes the Earth's centre at the root of `nearest`, `middle`
+ * m on from where it starts, the length inside the sphere of the root of
+ * `square` round it.
  */
-function inside(r: number, cosine: number, radius: number) {
-  const nearest = r * r * (1 - cosine * cosine);
+function inside(nearest: number, middle: number, square: number) {
+  if (square <= nearest) return 0;
 
-  if (radius * radius <= nearest) return 0;
-
-  const half = Math.sqrt(radius * radius - nearest);
-  const middle = -r * cosine;
+  const half = Math.sqrt(square - nearest);
 
   return Math.max(middle + half, 0) - Math.max(middle - half, 0);
 }
@@ -226,16 +236,16 @@ function inside(r: number, cosine: number, radius: number) {
  */
 export function ozoneColumn(height: number, cosine: number) {
   const r = EARTH + height;
-  let within = inside(r, cosine, EARTH + OZONE_FROM);
+  const nearest = r * r * (1 - cosine * cosine);
+  const middle = -r * cosine;
+  let within = inside(nearest, middle, (EARTH + OZONE_FROM) ** 2);
   let sum = 0;
 
   for (let k = 0; k < SHELLS; k++) {
-    const base = OZONE_FROM + ((OZONE_TO - OZONE_FROM) * k) / SHELLS;
-    const top = OZONE_FROM + ((OZONE_TO - OZONE_FROM) * (k + 1)) / SHELLS;
     const under = within;
 
-    within = inside(r, cosine, EARTH + top);
-    sum += ozoneAt((base + top) / 2) * (within - under);
+    within = inside(nearest, middle, shellSquares[k]);
+    sum += shellOzone[k] * (within - under);
   }
 
   return sum;
@@ -315,6 +325,24 @@ const DISC = (0.27 * Math.PI) / 180;
 export const elevationOf = (j: number) =>
   (Math.PI / 2) * (j / (ELEVATIONS - 1)) ** 2;
 
+/** Of each of the table's columns, the cosine of its bearing from the sun's. */
+const bearingCosines = Float64Array.from({ length: BEARINGS }, (_, i) =>
+  Math.cos((Math.PI * i) / (BEARINGS - 1))
+);
+
+/** Of each of its rows, the cosine and sine of its elevation. */
+const rowCosines = Float64Array.from({ length: ELEVATIONS }, (_, j) =>
+  Math.cos(elevationOf(j))
+);
+
+const rowSines = Float64Array.from({ length: ELEVATIONS }, (_, j) =>
+  Math.sin(elevationOf(j))
+);
+
+/** A row of the table being added up. */
+const fromAir = new Float64Array(BEARINGS);
+const fromHaze = new Float64Array(BEARINGS);
+
 /**
  * The sky with the sun `altitude` degrees up (or down: the sky's lit for a
  * while after it sets) through `air`.
@@ -355,56 +383,58 @@ export function skyLight(
       -EARTH * rise +
       Math.sqrt(EARTH * EARTH * rise * rise + TOP * TOP + 2 * EARTH * TOP);
 
-    for (let i = 0; i < BEARINGS; i++) {
-      const bearing = (Math.PI * i) / (BEARINGS - 1);
-      const dx = run * Math.cos(bearing);
-      const dz = run * Math.sin(bearing);
-      let through = 1;
-      let fromAir = 0;
-      let fromHaze = 0;
-      let even = 0;
-      let last = 0;
+    let through = 1;
+    let even = 0;
+    let last = 0;
 
-      for (let k = 0; k < STEPS; k++) {
-        // Short steps first, where the haze is.
-        const next = reach * ((k + 1) / STEPS) ** 3;
-        const middle = (last + next) / 2;
-        const length = next - last;
+    fromAir.fill(0);
+    fromHaze.fill(0);
 
-        last = next;
+    // How high a step is, and so what air it's in, is the same whichever
+    // way the ray's facing. Only the sun's angle to it isn't. (A ray at a
+    // time, working it all out for each, was 4 ms every tick of the clock.)
+    for (let k = 0; k < STEPS; k++) {
+      // Short steps first, where the haze is.
+      const next = reach * ((k + 1) / STEPS) ** 3;
+      const middle = (last + next) / 2;
+      const length = next - last;
 
-        // From the Earth's centre, the eye being on its surface.
-        const x = dx * middle;
-        const y = EARTH + rise * middle;
-        const z = dz * middle;
-        const r = Math.sqrt(x * x + y * y + z * z);
-        const height = Math.max(r - EARTH, 0);
+      last = next;
 
-        const byAir = AIR * Math.exp(-height / AIR_HEIGHT);
-        const byHaze = haze * Math.exp(-height / hazeHeight);
-        const taken = byAir + byHaze + OZONE * ozoneAt(height);
+      // From the Earth's centre, the eye being on its surface.
+      const along = run * middle;
+      const y = EARTH + rise * middle;
+      const r = Math.sqrt(along * along + y * y);
+      const height = Math.max(r - EARTH, 0);
 
-        if (taken * length < 1e-9) continue;
+      const byAir = AIR * Math.exp(-height / AIR_HEIGHT);
+      const byHaze = haze * Math.exp(-height / hazeHeight);
+      const taken = byAir + byHaze + OZONE * ozoneAt(height);
 
-        // What the step scatters toward the eye of what reaches it, and
-        // what's left of that by the time it gets here.
-        const kept = Math.exp(-taken * length);
-        const shown = (through * (1 - kept)) / taken;
+      if (taken * length < 1e-9) continue;
 
-        through *= kept;
+      // What the step scatters toward the eye of what reaches it, and
+      // what's left of that by the time it gets here.
+      const kept = Math.exp(-taken * length);
+      const shown = (through * (1 - kept)) / taken;
 
-        const sunCosine = (x * sunX + y * sunY) / r;
+      through *= kept;
+      even += (byAir + byHaze * HAZE_ALBEDO) * shown;
+
+      for (let i = 0; i < BEARINGS; i++) {
+        const sunCosine = (along * bearingCosines[i] * sunX + y * sunY) / r;
         const lit = Math.exp(-depth(height, sunCosine));
 
-        fromAir += byAir * lit * shown;
-        fromHaze += byHaze * HAZE_ALBEDO * lit * shown;
-        even += (byAir + byHaze * HAZE_ALBEDO) * shown;
+        fromAir[i] += byAir * lit * shown;
+        fromHaze[i] += byHaze * HAZE_ALBEDO * lit * shown;
       }
+    }
 
+    for (let i = 0; i < BEARINGS; i++) {
       const at = (j * BEARINGS + i) * CHANNELS;
 
-      table[at] = fromAir;
-      table[at + 1] = fromHaze;
+      table[at] = fromAir[i];
+      table[at + 1] = fromHaze[i];
       table[at + 2] = even;
     }
   }
@@ -471,12 +501,10 @@ export function radianceAt(
   bearing: number
 ) {
   const up = (altitude * Math.PI) / 180;
-  const elevation = elevationOf(row);
-  const round = (Math.PI * bearing) / (BEARINGS - 1);
 
   const cosine =
-    Math.cos(elevation) * Math.cos(round) * Math.cos(up) +
-    Math.sin(elevation) * Math.sin(up);
+    rowCosines[row] * bearingCosines[bearing] * Math.cos(up) +
+    rowSines[row] * Math.sin(up);
 
   const at = (row * BEARINGS + bearing) * CHANNELS;
 

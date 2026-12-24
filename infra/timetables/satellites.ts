@@ -1,7 +1,7 @@
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { satellites } from "../../src/lib/liveRecords";
-import { fetchOrbits } from "../../src/lib/satellites";
+import { fetchOrbits } from "../../src/city/providers";
 import { put } from "../poller/table";
 
 // The visual satellites' orbits, fetched from CelesTrak once a day into the

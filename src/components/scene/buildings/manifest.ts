@@ -1,14 +1,46 @@
-// Mirrors the manifest written by scripts/buildings/build_tiles.mjs.
+import type { TileIndex } from "../terrain/manifest";
+
+// Mirrors the published manifest from scripts/buildings/bake.mjs.
 
 // Tiles can be served from elsewhere (e.g. Vercel Blob) without code changes.
-const BUILDINGS_URL = process.env.NEXT_PUBLIC_BUILDINGS_URL ?? "/buildings";
+const BUILDINGS_URL =
+  process.env.NEXT_PUBLIC_BUILDINGS_URL ?? "/buildings-baked";
 
 interface EncodedRange {
   min: number;
   range: number;
 }
 
+export interface LandmarkMap {
+  x0: number;
+  z0: number;
+  width: number;
+  height: number;
+  texel: number;
+  /** World-aligned, nonempty runs of [first, end, packed RGBA]. */
+  runs: number[];
+  /** Landmark IDs by level/x/y, for the detailed material selection. */
+  tiles: Record<string, string[]>;
+}
+
+interface BuildingPage {
+  file: string;
+  kind: "shell" | "lights";
+  hash: number;
+  bytes: number;
+  ranges: [key: string, offset: number, length: number][];
+}
+
+interface Slice {
+  page: number;
+  offset: number;
+  length: number;
+  bytes: number;
+}
+
 export interface BuildingsManifest {
+  pages?: BuildingPage[];
+  landmarks?: LandmarkMap;
   attribution: string;
   /** Same world frame as the terrain. */
   origin: [number, number];
@@ -46,18 +78,22 @@ export interface BuildingTile {
   /** Tallest building above its ground. */
   maxRel: number;
   triangles: number;
-  /** The tile file's size, so its URL changes when a rebuild changes it. */
+  /** File size for independent tiles, or decoded bytes before skyline grouping. */
   bytes: number;
   /** Buildings drawn as a point of light: the ones this level leaves out. */
   lights: number;
   /** Wall with windows on buildings under the tile, m². */
   windowWall: number;
   /**
-   * The file's hash (its first 32 bits), for its URL too: a rebuild can
-   * change a tile and not its size. 0 in manifests from before.
+   * Content hash for independent tile URLs and matching window layouts.
+   * A shared page has its own hash.
    */
   hash: number;
   windows?: number;
+  /** Shared skyline shell or a light-only tile. */
+  page?: Slice;
+  /** Additional point lights for a skyline tile with geometry. */
+  night?: Slice;
   /** Extent of this tile and everything under it, for culling and LOD. */
   bounds: {
     minX: number;
@@ -92,6 +128,21 @@ export class BuildingIndex {
           })
         )
     );
+
+    // Pages only address the coarsest level. Empty parents can contain
+    // just lights, in which case the ordinary daylight skip still applies.
+    manifest.pages?.forEach(({ kind, ranges, bytes }, page) => {
+      for (const [key, offset, length] of ranges) {
+        const tile = byLevel[0].get(key);
+
+        if (!tile || offset < 0 || length <= 0 || offset + length > bytes)
+          throw Error("Bad skyline range " + key);
+        const slice = { page, offset, length, bytes };
+
+        if (kind === "lights" && tile.triangles) tile.night = slice;
+        else tile.page = slice;
+      }
+    });
 
     // Link each level to the one above, adding placeholders where the
     // coarser level has nothing.
@@ -131,7 +182,15 @@ export class BuildingIndex {
    * an hour and served stale for a day after (next.config.ts), so a
    * rebuilt one needs a new URL to be seen. Unchanged tiles keep theirs.
    */
-  url({ level, x, y, triangles, bytes, lights, hash }: BuildingTile) {
+  url(tile: BuildingTile, slice = tile.page) {
+    if (slice) {
+      const page = this.manifest.pages![slice.page];
+
+      return BUILDINGS_URL + "/" + page.file + "?v=" + page.hash.toString(36);
+    }
+
+    const { level, x, y, triangles, bytes, lights, hash } = tile;
+
     return `${BUILDINGS_URL}/${level}/${x}/${y}.bin?v=${triangles}.${bytes}.${lights}.${hash.toString(36)}`;
   }
 }
@@ -202,12 +261,36 @@ function growBounds(tile: BuildingTile) {
   }
 }
 
-export async function loadBuildingIndex(): Promise<BuildingIndex> {
+// Birds and buildings mount at different stages of the same scene.
+const surveys = new WeakMap<TileIndex, Promise<BuildingIndex>>();
+
+export function loadBuildingIndex(terrain: TileIndex) {
+  let pending = surveys.get(terrain);
+
+  if (!pending) {
+    pending = readIndex().catch((error) => {
+      surveys.delete(terrain);
+      throw error;
+    });
+    surveys.set(terrain, pending);
+  }
+
+  return pending;
+}
+
+async function readIndex(): Promise<BuildingIndex> {
   const response = await fetch(`${BUILDINGS_URL}/manifest.json`);
 
   if (!response.ok) {
     throw new Error(`buildings manifest: ${response.status}`);
   }
 
-  return new BuildingIndex(await response.json());
+  const manifest = await response.json();
+
+  if (manifest.format !== "BLD4" || manifest.compression !== "br")
+    throw Error(
+      "Expected prepared buildings. Publish the output of npm run bake:buildings."
+    );
+
+  return new BuildingIndex(manifest);
 }

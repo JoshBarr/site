@@ -7,7 +7,7 @@ from collections import Counter
 import frontage
 import numpy as np
 import shapely as g
-from model import CACHE, ORIGIN, OUT, PUBLIC, SCALE, Ground, unit
+from model import CACHE, ORIGIN, OUT, SCALE, Ground, unit
 
 
 def sites():
@@ -53,7 +53,7 @@ def placements():
     index = g.STRtree(g.linestrings(lines[:, :, :2]))
     seal = g.from_wkb((CACHE / "seal.wkb").read_bytes())
     g.prepare(seal)
-    ground = Ground(ORIGIN, overlay=PUBLIC / "terrain-baked/wellington")
+    ground = Ground(ORIGIN)
     lamps = np.fromfile(OUT / "lamps.bin", dtype="i4,i4,i2,u1,u1")
     poles = g.STRtree(g.points(np.c_[lamps["f0"], lamps["f1"]] * [0.1, -0.1]))
     for oid, centre, axis, width, depth, style in sites():
@@ -135,5 +135,5 @@ if __name__ == "__main__":
     # Refresh just the street furniture against an existing Wellington bake.
     path = OUT / "manifest.json"
     manifest = json.loads(path.read_bytes())
-    bake(manifest["wellington"])
+    bake(manifest["survey"])
     path.write_text(json.dumps(manifest, separators=(",", ":"), allow_nan=False))

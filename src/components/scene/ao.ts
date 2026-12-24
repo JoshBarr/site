@@ -212,7 +212,7 @@ export const aoFor = perRenderer(
     const aoShown = uniform(0);
 
     const radius = uniform(Number(asked.get("aoradius")) || AO_RADIUS);
-    const strength = uniform(Number(asked.get("ao")) || 1);
+    const strength = Number(asked.get("ao")) || 1;
 
     /** How far off, along the last frame's camera's axis, m. */
     const metres = (depth) =>
@@ -442,7 +442,7 @@ export const aoFor = perRenderer(
           );
         });
 
-        return seen.pow(strength);
+        return strength === 1 ? seen : seen.pow(strength);
       })();
     }
 

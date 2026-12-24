@@ -48,12 +48,7 @@ function lightAt(sun: SunPosition, time: Date, sky: Sky): SceneLight {
   return { direction: sunDirection(sun), intensity: sky.sun, moon: false };
 }
 
-/** Shared by all views until the next clock tick, seek or weather update. */
-export function lightingAt(
-  time: Date,
-  conditions: Conditions,
-  hazeHeight: number
-) {
+function workOut(time: Date, conditions: Conditions, hazeHeight: number) {
   const sun = sunPosition(time);
   const { cloudCover, visibility } = conditions;
   const haze = hazeDensityForVisibility(visibility);
@@ -78,4 +73,35 @@ export function lightingAt(
   };
 }
 
-export type Lighting = ReturnType<typeof lightingAt>;
+export type Lighting = ReturnType<typeof workOut>;
+
+let last: {
+  time: number;
+  conditions: Conditions;
+  hazeHeight: number;
+  lighting: Lighting;
+} | null = null;
+
+/**
+ * Shared by all views until the next clock tick, seek or weather update. The
+ * last is kept, so it can be asked for ahead of the frame that needs it.
+ */
+export function lightingAt(
+  time: Date,
+  conditions: Conditions,
+  hazeHeight: number
+) {
+  if (
+    last?.time !== time.getTime() ||
+    last.conditions !== conditions ||
+    last.hazeHeight !== hazeHeight
+  )
+    last = {
+      time: time.getTime(),
+      conditions,
+      hazeHeight,
+      lighting: workOut(time, conditions, hazeHeight),
+    };
+
+  return last.lighting;
+}

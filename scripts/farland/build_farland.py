@@ -1,16 +1,13 @@
 """
-Builds public/farland/land.bin: the top of the South Island as one coarse
-mesh, for the scene's horizon. From Wellington the Marlborough Sounds are
-30 to 60 km off across Cook Strait and the Kaikōura ranges 120 to 150 km,
-well past the terrain's root: this is what stands there, seen through the
-haze.
+Build the distant backdrop meshes and their shared coastline mask.
+Wellington uses land.bin for the South Island across Cook Strait and
+tararua.bin for the ranges beyond the northern edge of the terrain.
 
-And public/farland/coast.png: how far it is to the land past the terrain's
-root that nothing draws (the North Island north and east of it, the South
-Island past the mesh), for the sea, which runs on out around the South
-Island, to fade into the haze short of. COAST_SIZE pixels a side,
-COAST_CELL each, centred on the scene's origin, row 0 the northernmost: 0
-on such land, 255 at COAST_REACH from it or further.
+public/farland/coast.png measures the distance to land outside both
+the terrain and the backdrops. The sea fades out before reaching it.
+The mask has COAST_SIZE pixels a side, COAST_CELL metres each, centred
+on the scene origin with north at row 0. Values range from 0 on uncovered
+land to 255 at COAST_REACH or farther.
 
 Source: NIWA's NZ 250m bathymetry grid (nzbathy_2016.tif, CC BY 3.0 NZ),
 whose land is at the same 250 m. BATHYMETRY must point at it, as for the
@@ -35,6 +32,7 @@ Usage:
     .venv-terrain/bin/python -I scripts/farland/build_farland.py
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -49,28 +47,21 @@ from rasterio.warp import reproject
 from scipy import ndimage
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-OUT = ROOT_DIR / "public" / "farland" / "land.bin"
+WORLD = json.loads((ROOT_DIR / "src/city/wellington/world.json").read_text())
 COAST = ROOT_DIR / "public" / "farland" / "coast.png"
 
 BATHYMETRY = os.environ.get("BATHYMETRY")
 
-# The scene's origin, and its root's side, m (see
-# scripts/terrain/build_tiles.py).
-ORIGIN = (1748000.0, 5428000.0)
-ROOT = 65536.0
+ORIGIN = WORLD["origin"]
+ROOT = WORLD["rootSize"]
 
-# The grid: SIZE samples a side (2^k + 1, for the triangulation), CELL apart,
-# its north-east corner at (EAST, NORTH). East of EAST is the North Island.
+# Square sampling grids, each with its own north-east anchor.
 SIZE = 1025
 CELL = 250.0
-EAST = 1724000.0
-NORTH = 5514000.0
-WEST = EAST - (SIZE - 1) * CELL
 
 # Land this far from the origin is left out, m, sinking to the sea over the
 # last TAPER of it: past it, the Earth's curve and the nearer ranges hide
 # all but the odd summit.
-RADIUS = 190000.0
 TAPER = 20000.0
 
 # Height given to the sea, m: the coast is where a triangle crosses 0.
@@ -92,7 +83,7 @@ REACH = 20000.0
 NEAREST = 15000.0
 
 
-def read_heights(west=WEST, north=NORTH, size=SIZE, cell=CELL):
+def read_heights(west, north, size=SIZE, cell=CELL):
     """
     NIWA's heights, m, sea and all: `size` samples a side, `cell` apart,
     from (west, north), row 0 the northernmost.
@@ -114,11 +105,21 @@ def read_heights(west=WEST, north=NORTH, size=SIZE, cell=CELL):
     return np.nan_to_num(out, nan=SEA)
 
 
-def distances():
-    """Each sample's distance from the scene's origin, m."""
-    east = WEST + np.arange(SIZE) * CELL - ORIGIN[0]
-    north = NORTH - np.arange(SIZE) * CELL - ORIGIN[1]
-    return np.hypot(east[None, :], north[:, None])
+def coverage(region, east, north):
+    """Shared by the coast mask and the mesh. Feather inland limits to
+    the sea so the edge never exposes a vertical wall above the horizon."""
+    west = region["east"] - (SIZE - 1) * CELL
+    south = region["north"] - (SIZE - 1) * CELL
+    distance = np.hypot(east - ORIGIN[0], north - ORIGIN[1])
+    fade = np.clip((region["radius"] - distance) / TAPER, 0, 1)
+    fade *= ((east >= west) & (east <= region["east"]) &
+             (north >= south) & (north <= region["north"]))
+    if "bounds" in region:
+        left, bottom, right, top = region["bounds"]
+        inward = np.minimum(np.minimum(east - left, right - east),
+                            np.minimum(north - bottom, top - north))
+        fade *= np.clip(inward / 3000, 0, 1)
+    return distance, fade * fade * (3 - 2 * fade)
 
 
 def split(a, b, c):
@@ -206,16 +207,10 @@ def write_coast():
     north = (north - np.arange(size) * cell)[:, None]
     away = (east - ORIGIN[0], north - ORIGIN[1])
 
-    # The root draws its own, and the mesh the South Island's: all of it in
-    # its grid, out to where it's tapered away.
     root = (np.abs(away[0]) < ROOT / 2) & (np.abs(away[1]) < ROOT / 2)
-    mesh = (
-        (east >= WEST)
-        & (east <= EAST)
-        & (north <= NORTH)
-        & (north >= NORTH - (SIZE - 1) * CELL)
-        & (np.hypot(*away) < RADIUS)
-    )
+    mesh = np.zeros_like(land)
+    for region in WORLD["backdrops"]:
+        mesh |= coverage(region, east, north)[1] > 0
     undrawn = land & ~root & ~mesh
 
     away = ndimage.distance_transform_edt(~undrawn) * cell
@@ -232,17 +227,19 @@ def write_coast():
     )
 
 
-def main():
-    heights = read_heights()
-    distance = distances()
-
-    # Out to the radius, and no further.
-    fade = np.clip((RADIUS - distance) / TAPER, 0, 1)
-    fade = fade * fade * (3 - 2 * fade)
+def write_mesh(region):
+    out = ROOT_DIR / "public" / region["url"].lstrip("/")
+    west = region["east"] - (SIZE - 1) * CELL
+    north = region["north"]
+    heights = read_heights(west, north)
+    distance, fade = coverage(
+        region, (west + np.arange(SIZE) * CELL)[None, :],
+        (north - np.arange(SIZE) * CELL)[:, None],
+    )
     heights = np.where(heights > 0, heights * fade, heights)
     heights = np.where(heights > 0, heights, SEA).astype(np.float32)
 
-    tolerance = np.maximum(distance - REACH, NEAREST) * ANGLE
+    tolerance = np.maximum(distance - REACH, NEAREST) * region.get("angularTolerance", ANGLE)
     triangles = triangulate(errors(heights, tolerance))
 
     # Only what has land in it.
@@ -264,21 +261,25 @@ def main():
     metres = np.where(height[used] > 0, np.maximum(metres, 1), metres)
     vertices = np.stack([used % SIZE, used // SIZE, metres], axis=1).astype("<i2")
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    with open(OUT, "wb") as f:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "wb") as f:
         f.write(
             np.array(
-                [len(vertices), len(triangles), WEST, NORTH, CELL], dtype="<u4"
+                [len(vertices), len(triangles), west, north, CELL], dtype="<u4"
             ).tobytes()
         )
         f.write(vertices.tobytes())
         f.write(indices.astype("<u2").tobytes())
 
     print(
-        f"  {len(vertices)} vertices, {len(triangles)} triangles, "
-        f"highest {height[used].max():.0f} m, {OUT.stat().st_size / 1024:.0f} KB"
+        f"  {out.name}: {len(vertices)} vertices, {len(triangles)} triangles, "
+        f"highest {height[used].max():.0f} m, {out.stat().st_size / 1024:.0f} KB"
     )
 
+
+def main():
+    for region in WORLD["backdrops"]:
+        write_mesh(region)
     write_coast()
 
 

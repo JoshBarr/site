@@ -1,3 +1,4 @@
+import { stations } from "../city/stations";
 import { z } from "zod";
 import { readJson } from "./schemas";
 
@@ -9,8 +10,7 @@ import { readJson } from "./schemas";
 // mean sea level near enough, which the terrain's zero is too. What's left
 // is the tide, and the weather's surge on top of it.
 
-const SERIES =
-  "https://tilde.geonet.org.nz/v4/data/coastal/WLGT/water-height/40/15s/nil";
+const SERIES = `https://tilde.geonet.org.nz/v4/data/coastal/${stations.tide}/water-height/40/15s/nil`;
 
 const TIMEOUT = 15_000;
 

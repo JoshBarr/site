@@ -186,7 +186,7 @@ await writeFile(
 // NZTM2000 metres; ground is the bare-earth DEM height, before the terrain's
 // vertical scale.
 
-import type { Site } from "../landmarks/sites";
+import type { Site } from "../../../../scripts/cities/wellington/sites";
 
 /** Compass bearing the face of Thorndon Container Wharf runs along. */
 export const WHARF_BEARING = ${WHARF_BEARING};

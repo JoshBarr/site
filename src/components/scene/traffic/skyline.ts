@@ -8,6 +8,22 @@ export const COLUMNS = 256;
 const toColumn = COLUMNS / (2 * Math.PI);
 const column = (x: number, z: number) => Math.atan2(x, -z) * toColumn;
 
+/** The way each column faces, east and south. */
+const east = Float64Array.from({ length: COLUMNS }, (_, i) =>
+  Math.sin(i / toColumn)
+);
+
+const south = Float64Array.from(
+  { length: COLUMNS },
+  (_, i) => -Math.cos(i / toColumn)
+);
+
+/**
+ * Indices gone through between stops: 32 triangles. One of a wall the
+ * probe's beside can cross half the columns.
+ */
+const TRIANGLES = 3 * 32;
+
 export class Skyline {
   top = new Float32Array(COLUMNS);
   shade = new Float32Array(COLUMNS);
@@ -15,12 +31,18 @@ export class Skyline {
   y = 0;
   z = 0;
 
-  sample(
+  /**
+   * Works out the skyline around x, y, z, stopping at each yield so it can
+   * be spread over frames: the ground a few bearings at a time, then each
+   * tile of buildings, then the trees. All at once it was 3 ms of one frame
+   * in every fifteen, four times that on a phone.
+   */
+  *sample(
     x: number,
     y: number,
     z: number,
     terrain: Pick<TileCache, "heightAt">
-  ) {
+  ): Generator<void> {
     this.x = x;
     this.y = y;
     this.z = z;
@@ -30,8 +52,8 @@ export class Skyline {
     // Distant ridges change slowly with azimuth. Interpolate between
     // bearings, using logarithmic steps out across the harbour.
     for (let i = 0; i < COLUMNS; i += 4) {
-      const dx = Math.sin(i / toColumn),
-        dz = -Math.cos(i / toColumn);
+      const dx = east[i],
+        dz = south[i];
 
       let slope = 0;
 
@@ -43,6 +65,8 @@ export class Skyline {
       }
 
       this.top[i] = slope;
+
+      if (i % 32 === 28) yield;
     }
 
     for (let i = 0; i < COLUMNS; i += 4) {
@@ -51,7 +75,7 @@ export class Skyline {
       for (let j = 1; j < 4; j++) this.top[i + j] = this.top[i] + delta * j;
     }
 
-    surroundings.buildings?.(this);
+    if (surroundings.buildings) yield* surroundings.buildings(this);
     surroundings.trees?.(this);
   }
 
@@ -78,9 +102,15 @@ export class Skyline {
   }
 
   // Project the upper edges of the actual walls. The same local indices
-  // address a standalone mesh or a slice of a pooled vertex buffer.
-  buildings(p: ArrayLike<number>, indices: ArrayLike<number>) {
+  // address a standalone mesh or a slice of a pooled vertex buffer. A city
+  // block's tile is 2.5 ms of them, so it stops every so often.
+  *buildings(
+    p: ArrayLike<number>,
+    indices: ArrayLike<number>
+  ): Generator<void> {
     for (let i = 0; i < indices.length; i += 3) {
+      if (i % TRIANGLES === 0 && i) yield;
+
       const a = indices[i] * 3,
         b = indices[i + 1] * 3,
         c = indices[i + 2] * 3;
@@ -131,8 +161,8 @@ export class Skyline {
       const k = (i + COLUMNS) % COLUMNS;
 
       // Intersect the horizontal viewing ray with this wall segment.
-      const u = Math.sin(i / toColumn),
-        v = -Math.cos(i / toColumn);
+      const u = east[k],
+        v = south[k];
 
       const t = (az * u - ax * v) / (dx * v - dz * u);
       const distance = (ax + t * dx) * u + (az + t * dz) * v;
@@ -151,7 +181,8 @@ export class Skyline {
 // Mounted layers lend their already resident geometry to the probe. No
 // extra tile requests or retained copies, including on the WebGL fallback.
 interface Surroundings {
-  buildings?: (probe: Skyline) => void;
+  /** Yields after each tile, for the frame to stop at. */
+  buildings?: (probe: Skyline) => Iterable<void>;
   trees?: (probe: Skyline) => void;
 }
 

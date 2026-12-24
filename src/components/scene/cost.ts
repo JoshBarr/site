@@ -45,16 +45,14 @@ interface CostParts {
   terrain?: { coverUnderSea: (everywhere: boolean) => void };
   /** The buildings' ambient occlusion (ao.ts), and whether it's on. */
   ao?: { on: boolean };
-  /** Build a camera material for the four-vertex comparison. */
-  fitCard?: (fit: "rect" | "trapezoid" | "fitted") => object;
+  /** Inputs for the offline GPU visibility replay. */
+  treeLayout?: object;
   /** How far every tree's drawn, m: the thinning starts there (material.ts). */
   trees?: { full: { value: number } };
   /** Browser-only instrumentation for the offline tree streaming replay. */
   treeStream?: object;
   reads?: object;
   memory?: WorldMemory;
-  /** Shadow maps outside the scene's lights (see cost.mjs). */
-  vsm?: object;
   liveShadows?: { on: boolean };
   shadows?: { near: object; mid: object; live: object };
 }

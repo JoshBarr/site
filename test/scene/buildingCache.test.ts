@@ -1,8 +1,17 @@
+import { readFile } from "node:fs/promises";
+import {
+  compactShell,
+  prepareBuildingTile,
+  splitSkyline,
+} from "../../scripts/buildings/prepare";
 import { MeshBasicNodeMaterial, SpriteNodeMaterial } from "three/webgpu";
 import { expect, it, vi } from "vitest";
 import { arrivals } from "../../src/components/scene/arrivals";
 import * as decode from "../../src/components/scene/buildings/decode";
-import { BuildingIndex } from "../../src/components/scene/buildings/manifest";
+import {
+  BuildingIndex,
+  type BuildingsManifest,
+} from "../../src/components/scene/buildings/manifest";
 import { BuildingCache } from "../../src/components/scene/buildings/tiles";
 import { Demand, Layer } from "../../src/components/scene/world/residency";
 import { ReadAdmission } from "../../src/components/scene/world/admission";
@@ -345,5 +354,136 @@ it("reserves a camera slot, promotes a stalled page and keeps a failed page from
   } finally {
     warning.mockRestore();
     cache.dispose();
+  }
+});
+
+it("shares skyline downloads and attaches night lights without replacing daytime meshes", async () => {
+  const survey: BuildingsManifest = JSON.parse(
+    await readFile("public/buildings/manifest.json", "utf8")
+  );
+
+  const { level, tiles } = survey.levels.reduce((a, b) =>
+    a.level < b.level ? a : b
+  );
+
+  const rows = tiles.filter((r) => r[9] && r[11] && !r[14]).slice(0, 2);
+
+  const parts = await Promise.all(
+    rows.map(async (row) => {
+      const [x, y, minX, minZ, maxX, maxZ] = row;
+      const key = [level, x, y].join("/");
+
+      const source = new Uint8Array(
+        await readFile("public/buildings/" + key + ".bin")
+      ).buffer;
+
+      const whole = await compactShell(
+        await prepareBuildingTile(source, survey.encoding)
+      );
+
+      const reference = await decode.decodeTile(whole, {
+        minX,
+        minZ,
+        maxX,
+        maxZ,
+        encoding: survey.encoding,
+      });
+
+      return { key, reference, ...splitSkyline(whole) };
+    })
+  );
+
+  const files = new Map<string, Buffer>();
+
+  const pages = (["shell", "lights"] as const).map((kind) => {
+    const file = "skyline/" + kind + ".bin";
+    let bytes = 0;
+
+    const ranges = parts.map((part) => {
+      const data = part[kind]!;
+      const start = bytes;
+      bytes += data.byteLength;
+
+      return [part.key, start, data.byteLength] satisfies [
+        string,
+        number,
+        number,
+      ];
+    });
+
+    files.set(
+      "/buildings-baked/" + file + "?v=1",
+      Buffer.concat(parts.map((p) => Buffer.from(p[kind]!)))
+    );
+
+    return { file, kind, hash: 1, bytes, ranges };
+  });
+
+  const index = new BuildingIndex({
+    ...survey,
+    pages,
+    levels: [{ level, error: 0, tiles: rows }],
+  });
+
+  const get = vi.fn(async (url: string) => {
+    const file = files.get(url);
+
+    if (!file) throw Error(url);
+
+    return new Response(new Uint8Array(file));
+  });
+
+  vi.stubGlobal("fetch", get);
+
+  const cache = new BuildingCache(
+    index,
+    new MeshBasicNodeMaterial(),
+    new SpriteNodeMaterial(),
+    { maxTriangles: 1e6 }
+  );
+
+  const request = () => {
+    for (const tile of index.roots) cache.request(tile, 1);
+    cache.update(false);
+  };
+
+  try {
+    cache.loadLights = false;
+    request();
+    await vi.waitFor(() =>
+      expect(index.roots.every((t) => cache.ready(t, false))).toBe(true)
+    );
+    const meshes = index.roots.map((t) => cache.use(t)!.mesh!);
+    expect(get.mock.calls.map(([url]) => url)).toEqual([
+      "/buildings-baked/skyline/shell.bin?v=1",
+    ]);
+
+    for (const [i, t] of index.roots.entries()) {
+      expect(cache.use(t)?.lights).toBeUndefined();
+      expect(meshes[i].geometry.attributes.position.array).toEqual(
+        parts[i].reference.data!.position
+      );
+    }
+
+    cache.loadLights = true;
+    request();
+    expect(index.roots.every((t) => cache.ready(t, false))).toBe(true);
+    await vi.waitFor(() =>
+      expect(index.roots.every((t) => !!cache.use(t)?.lights)).toBe(true)
+    );
+
+    for (const [i, tile] of index.roots.entries()) {
+      const entry = cache.use(tile)!;
+      expect(entry.mesh).toBe(meshes[i]);
+      const attrs = entry.lights!.geometry.attributes;
+      expect(attrs.light.array).toEqual(parts[i].reference.lights!.position);
+      expect(attrs.lightInfo.array).toEqual(parts[i].reference.lights!.info);
+    }
+
+    request();
+    expect(get).toHaveBeenCalledTimes(2);
+  } finally {
+    cache.dispose();
+    vi.unstubAllGlobals();
   }
 });

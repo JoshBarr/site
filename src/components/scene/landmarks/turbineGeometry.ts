@@ -24,7 +24,7 @@ export function nacelleTop(model: TurbineModel) {
 }
 
 /** Tapered tube from below ground to the yaw bearing. */
-function createTowerGeometry(model: TurbineModel) {
+function createTowerGeometry(model: TurbineModel, coarse: boolean) {
   const height = towerTop(model);
 
   // Keep the taper going below ground.
@@ -36,7 +36,7 @@ function createTowerGeometry(model: TurbineModel) {
     model.towerTopRadius,
     below,
     height + FOOTING,
-    32,
+    coarse ? 8 : 32,
     1,
     true
   );
@@ -61,7 +61,10 @@ function revolve(profile: [number, number][], segments = 32) {
  * Nacelle and spinner in the nacelle frame (origin on the yaw bearing). The
  * spinner is round, so it can sit still here while the blades turn.
  */
-function createNacelleGeometry(model: TurbineModel) {
+function createNacelleGeometry(model: TurbineModel, coarse: boolean) {
+  const lathe = (points: [number, number][]) =>
+    revolve(points, coarse ? 8 : 32);
+
   const { hubAbove, overhang, tilt } = model;
 
   let body: BufferGeometry;
@@ -69,9 +72,9 @@ function createNacelleGeometry(model: TurbineModel) {
 
   if (model.nacelle === "box") {
     // Siemens: long rounded box, rotor out ahead of the tower.
-    body = new RoundedBoxGeometry(3.6, 3.9, 10, 2, 0.5);
+    body = new RoundedBoxGeometry(3.6, 3.9, 10, coarse ? 1 : 2, 0.5);
     body.translate(0, hubAbove, -1.7);
-    spinner = revolve([
+    spinner = lathe([
       [1.75, -1.2],
       [1.85, -0.3],
       [1.75, 0.6],
@@ -82,7 +85,7 @@ function createNacelleGeometry(model: TurbineModel) {
     ]);
   } else {
     // Enercon: the "egg", widest around the ring generator up front.
-    body = revolve([
+    body = lathe([
       [0, -3.6],
       [0.9, -3.3],
       [1.55, -2.6],
@@ -94,7 +97,7 @@ function createNacelleGeometry(model: TurbineModel) {
       [1.6, 2.8],
     ]);
     body.translate(0, hubAbove, 0);
-    spinner = revolve([
+    spinner = lathe([
       [1.65, -0.7],
       [1.7, 0],
       [1.5, 0.8],
@@ -244,19 +247,23 @@ export const BLADE = 2;
  * the model's (cone, tilt, overhang, hub height), and `color` its colour, so
  * that turbines of different models can be drawn as one object.
  */
-export function createTurbineGeometry(model: TurbineModel, bladesOnly = false) {
+export function createTurbineGeometry(
+  model: TurbineModel,
+  bladesOnly = false,
+  coarse = false
+) {
   const parts: [BufferGeometry, number, number][] = [];
 
   if (!bladesOnly) {
-    const nacelle = createNacelleGeometry(model);
+    const nacelle = createNacelleGeometry(model, coarse);
     nacelle.translate(0, towerTop(model), 0);
     parts.push(
-      [createTowerGeometry(model), TOWER, model.towerBaseRadius * 2],
+      [createTowerGeometry(model, coarse), TOWER, model.towerBaseRadius * 2],
       [nacelle, NACELLE, 1]
     );
   }
 
-  const blade = createBladeGeometry(model);
+  const blade = createBladeGeometry(model, coarse ? 6 : 20);
 
   for (let b = 0; b < 3; b++)
     parts.push([blade, BLADE + b, typicalChord(model)]);

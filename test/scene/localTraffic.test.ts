@@ -5,7 +5,7 @@ import {
   Matrix4,
   Vector3,
 } from "three/webgpu";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { network, journeys } from "../../scripts/traffic/street_routes.mjs";
 import { controlsFor, lanesFor } from "../../scripts/traffic/junctions.mjs";
 import { Asphalt } from "../../src/components/scene/traffic/surface";
@@ -20,6 +20,7 @@ import {
 } from "../../src/components/scene/traffic/streets";
 import { vehicleGeometry } from "../../src/components/scene/traffic/vehicleGeometry";
 import {
+  packWheels,
   vehicleLod,
   vehicleMaterial,
   wheelRotation,
@@ -147,7 +148,7 @@ it("moves the vehicle sky highlight with the sun and softens it under cloud", ()
 });
 
 it("reflects terrain, walls and crowns in their world directions and refreshes when moving", () => {
-  const { texture, update, capture } = createVehicleSky();
+  const { texture, update, capture, advance } = createVehicleSky();
   const sky = skyFor(25, 3.912 / 30000, 900);
   update(sky, { azimuth: 180, altitude: 25 }, 0, 1);
 
@@ -162,8 +163,11 @@ it("reflects terrain, walls and crowns in their world directions and refreshes w
   const terrain = { heightAt: (x: number) => (x > 8 ? 10 : 0) };
 
   try {
-    surroundings.buildings = (probe) =>
-      probe.buildings([-5, 10, -10, 5, 10, -10, 5, 0, -10], [0, 1, 2]);
+    surroundings.buildings = function* (probe) {
+      yield* probe.buildings([-5, 10, -10, 5, 10, -10, 5, 0, -10], [0, 1, 2]);
+      yield;
+    };
+
     surroundings.trees = (probe) => probe.tree(0, 9, 10, 3);
     capture(0, 1, 0, 0, terrain);
 
@@ -174,7 +178,25 @@ it("reflects terrain, walls and crowns in their world directions and refreshes w
     const version = texture.version;
     capture(1, 1, 0, 0.5, terrain);
     expect(texture.version).toBe(version);
+
+    // Spread over frames, the old one's shown until the new one's whole.
+    const slow = vi.spyOn(performance, "now");
+    let now = 0;
+    slow.mockImplementation(() => (now += 1));
     capture(40, 1, 0, 1, { heightAt: () => 0 });
+    expect(texture.version).toBe(version);
+    expect(sample(5)).toBeLessThan(open / 2);
+    let frames = 1;
+
+    while (texture.version === version && frames < 100) {
+      // The car it's for goes out of view half way.
+      if (frames++ < 3) capture(40, 1, 0, 1, { heightAt: () => 0 });
+      else advance();
+    }
+
+    slow.mockRestore();
+    expect(frames).toBeGreaterThan(4);
+    expect(frames).toBeLessThan(15);
     expect(sample(5)).toBe(open);
   } finally {
     delete surroundings.buildings;
@@ -189,6 +211,22 @@ it("uses the reflective finish even without wheel animation", () => {
   expect(material.roughnessNode).toBeTruthy();
   expect(material.metalnessNode).toBeTruthy();
   material.dispose();
+});
+
+it("packs a detailed car's paint and wheels into as many attributes as three can share a shader for", () => {
+  for (const i of vehicles.keys()) {
+    const own = vehicleGeometry(i, true).attributes;
+    const { attributes } = packWheels(vehicleGeometry(i, true));
+
+    // And the instances' matrix: WebGPU has eight buffers.
+    expect(Object.keys(attributes).length).toBeLessThanOrEqual(7);
+
+    for (let v = 0; v < own.position.count; v++) {
+      expect(attributes.radial.getX(v)).toBe(own.radial.getX(v));
+      expect(attributes.radial.getY(v)).toBe(own.radial.getY(v));
+      expect(attributes.radial.getZ(v)).toBe(own.glow.getX(v));
+    }
+  }
 });
 
 it("batches distant vehicles without changing paint or pose at the switch", () => {
@@ -681,6 +719,37 @@ it("holds a local car behind another route across grid cells, in either drawing 
   expect(x).toBeCloseTo(31, 0);
   expect(queue.follow(3, 0, 0, 38, 0, 0, 0, 4, 2)).toBe(false);
   expect(queue.follow(4, 0, 0, 38, 6, 0, 0, 4, 2)).toBe(true);
+});
+
+it("gives a held-up car the same time however many tiles ask for it in a frame", () => {
+  // Records are used again two frames on. Given to another car sooner,
+  // they'd still be read by the tile next door.
+  const queue = new StreetQueue(),
+    buses = new BusPositions();
+
+  const held = Array.from({ length: 8 }, () => 0);
+
+  for (let i = 0; i < 60; i++) {
+    const nominal = i * 50;
+    queue.begin(i / 20, buses, 0, 0);
+
+    for (let j = 0; j < held.length; j++) {
+      // A road each, 80 m apart, with a car standing further along each.
+      const z = j * 80;
+      queue.follow(j, nominal, nominal, 34 + j, 0, z, Math.PI / 2, 5, 2);
+      const ms = queue.time(100 + j, nominal);
+      const x = 22 + ms / 100;
+      queue.follow(100 + j, nominal, ms, x, 0, z, Math.PI / 2, 5, 2);
+      held[j] = ms;
+    }
+
+    for (let j = 0; j < held.length; j++)
+      expect(queue.time(100 + j, nominal)).toBe(held[j]);
+  }
+
+  // Stopped behind their own, each a metre past the last.
+  for (let j = 1; j < held.length; j++)
+    expect(held[j] - held[j - 1]).toBeCloseTo(100, -1);
 });
 
 it("shares steep street faces and keeps full collision heights on distant tiles", () => {

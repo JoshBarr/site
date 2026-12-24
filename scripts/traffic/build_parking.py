@@ -201,7 +201,7 @@ def place():
 
 def ground(x, z):
     """The same cubic B-spline as terrain/sampleHeight.ts, in survey metres."""
-    root = PUBLIC / "terrain-baked"
+    root = ROOT / ".cache/traffic/wellington/base/terrain-baked"
     manifest = json.loads((root / "manifest.json").read_bytes())
     enc = manifest["encoding"]
     heights = np.full(x.shape, np.nan)

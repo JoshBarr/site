@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import { useEffect, useState } from "react";
 import type { HolidaysResponse } from "../../../lib/holidays";
 
@@ -5,7 +6,7 @@ import type { HolidaysResponse } from "../../../lib/holidays";
 const nzYear = (date: Date) =>
   Number(
     new Intl.DateTimeFormat("en-NZ", {
-      timeZone: "Pacific/Auckland",
+      timeZone: city.timeZone,
       year: "numeric",
     }).format(date)
   );

@@ -112,3 +112,46 @@ it.each([0, 0.75])(
     }
   }
 );
+
+// A wet road's most of the sky's light thrown back uncoloured. Everything
+// else was toned without it.
+it.each([
+  [undefined, 0],
+  [true, 1],
+])("mirrors the sky only where a material asks: %s", (mirrorsSky, times) => {
+  const { prototype } = MeshStandardNodeMaterial;
+  const own = prototype.setupLightingModel;
+
+  try {
+    lightMattePlainly();
+    const diffuse = vi.fn();
+    const specular = vi.fn();
+
+    // SAFETY: what the model reads of a builder, and no more.
+    const builder = {
+      environmentNode: null,
+      context: {
+        irradiance: vec3(1),
+        ambientOcclusion: float(1),
+        reflectedLight: {
+          indirectDiffuse: { addAssign: diffuse },
+          indirectSpecular: { addAssign: specular },
+        },
+        mirrorsSky,
+      },
+    } as any;
+
+    const material = new MeshStandardNodeMaterial();
+
+    // SAFETY: three passes the builder, which its types leave out; and
+    // `reflected` is private, set up when the shader's body starts.
+    const setUp = material.setupLightingModel as (builder: NodeBuilder) => any;
+    const model = setUp.call(material, builder);
+    model.reflected = float(0.1);
+    model.indirect(builder);
+    expect(diffuse).toHaveBeenCalledOnce();
+    expect(specular).toHaveBeenCalledTimes(times);
+  } finally {
+    prototype.setupLightingModel = own;
+  }
+});

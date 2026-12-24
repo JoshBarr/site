@@ -1,10 +1,11 @@
+import { decodeSurvey as decodeTile } from "../../scripts/buildings/prepare";
 import { readFileSync } from "node:fs";
 import {
   nztmToWorld,
   TileIndex,
 } from "../../src/components/scene/terrain/manifest";
 import { sampleHeight } from "../../src/components/scene/terrain/sampleHeight";
-import { clearWharves } from "../../src/components/scene/terrain/wharves";
+import { prepareGround } from "../../scripts/cities/wellington/terrain";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -17,7 +18,6 @@ import {
   Vector3,
 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
-import { decodeTile } from "../../src/components/scene/buildings/decode";
 import type { BuildingsManifest } from "../../src/components/scene/buildings/manifest";
 import {
   createLakesGeometry,
@@ -31,7 +31,7 @@ import {
 } from "../../src/components/scene/port/waterfrontGeometry";
 import { WATERFRONT_ORIGIN } from "../../src/components/scene/port/wharfPlan";
 import { PONTOON_FREEBOARD } from "../../src/components/scene/vessels/marinaGeometry";
-import { withHikitia } from "../../src/components/scene/vessels/harbourShips";
+import { withHikitia } from "../../src/city/wellington/harbourShips";
 import { hullFor } from "../../src/components/scene/vessels/hulls";
 
 describe("the inner waterfront", () => {
@@ -249,7 +249,7 @@ describe("the inner waterfront", () => {
         heights[i + 1] = dry & 255;
       }
 
-      clearWharves(index, tile, heights);
+      prepareGround(index, tile, heights);
 
       const at = (x: number, z: number) =>
         sampleHeight(

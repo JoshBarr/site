@@ -1,7 +1,4 @@
 import { VIEW_PRIORITY } from "../frameOrder";
-import { canMultiDraw } from "../multiDraw";
-import { VIRTUAL } from "../vsm/receiver";
-import { SIDE, WORLD } from "../vsm/pages";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { type RootState, useFrame, useThree } from "@react-three/fiber";
 import {
@@ -11,15 +8,8 @@ import {
   Matrix4,
   Object3D,
   Vector3,
-  WebGPURenderer,
 } from "three/webgpu";
-import {
-  CSM,
-  LIVE_SHADOWS,
-  NEAR_SHADOW_LAYER,
-  SHADOW_MAP_SIZE,
-  SPLIT_CASTERS,
-} from "../environment";
+import { NEAR_SHADOW_LAYER, SHADOW_MAP_SIZE } from "../environment";
 import type { TurbineFarm } from "./WindTurbines";
 
 import {
@@ -96,9 +86,9 @@ const MID_REFRESH = 0.5;
  */
 const REFRESH = 0.1;
 
-const dynamic = { on: LIVE_SHADOWS };
+const dynamic = { on: true };
 
-if (LIVE_SHADOWS) addSwitch("Live shadows", dynamic);
+addSwitch("Live shadows", dynamic);
 
 /** Puts an object's meshes into the near shadow map, casting and receiving. */
 export function castsNearShadow(object: Object3D) {
@@ -253,10 +243,6 @@ export function snap(centre: Vector3, step: number, depth = 0) {
   if (depth > 0) centre.z = Math.round(centre.z / depth) * depth;
 }
 
-/** Steps `wanted` up to the next of `step`'s powers. */
-const stepped = (wanted: number, step: number) =>
-  step ** Math.ceil(Math.log(wanted) / Math.log(step));
-
 /**
  * Aims a stand-in light along the sun at a light-space centre, its map
  * `extent` across, and asks for it to be re-rendered.
@@ -352,7 +338,7 @@ function rendered(
 function settle(centre: Vector3, last: Fit, extent: number, step: number) {
   const depth = depthStep(extent);
 
-  if (!CSM || last.extent !== extent) {
+  if (last.extent !== extent) {
     snap(centre, step, depth);
 
     return;
@@ -380,7 +366,7 @@ function liveFocus(farms: TurbineFarm[]) {
 
       if (target.y < y - 20 || target.y > y + model.hubHeight + 48) continue;
 
-      if (CSM) hubSpan = rotorSpan(model.rotorRadius, model.overhang);
+      hubSpan = rotorSpan(model.rotorRadius, model.overhang);
 
       return hub.set(x, y + model.hubHeight, z);
     }
@@ -419,20 +405,16 @@ function fitLive(
       : target;
 
   let extent = tracking
-    ? CSM
-      ? trackingSpan(subject.length, subject.speed)
-      : Math.max(128, subject.length * 1.5 + 32)
+    ? trackingSpan(subject.length, subject.speed)
     : focus === hub
       ? hubSpan
       : 128;
 
-  if (SPLIT_CASTERS) {
-    const span = movingBounds.take(groupCentre, nearExtent, eye);
+  const span = movingBounds.take(groupCentre, nearExtent, eye);
 
-    if (refresh && span && focus === target) {
-      focus = groupCentre;
-      extent = span;
-    }
+  if (refresh && span && focus === target) {
+    focus = groupCentre;
+    extent = span;
   }
 
   const close =
@@ -469,7 +451,7 @@ function fitLive(
  * sized to how far away what the camera looks at is (closer, finer), and
  * put over what's in view, keeping the target and the nearest ground in
  * it. Refit immediately, otherwise refresh according to movement and
- * streaming (at REFRESH with ?csm=off). The mid map holds the buildings
+ * streaming. The mid map holds the buildings
  * out past it, as far as what's in view goes or MID_EXTENT. It updates
  * when its fit changes or, at most every MID_REFRESH, as its buildings
  * do. Both follow the sun and wait their turn to render (../stagger.ts):
@@ -504,7 +486,7 @@ export function useNearShadow(farms: TurbineFarm[]) {
         subject,
         liveRegion,
         clearRadius,
-        split: SPLIT_CASTERS,
+        split: true,
       },
       liveShadows: dynamic,
       shadows: {
@@ -529,7 +511,7 @@ export function useNearShadow(farms: TurbineFarm[]) {
   const liveEnabled = useRef(dynamic.on);
 
   // Fit the resolved camera before any live or cached casters are packed.
-  useFrame(({ camera, gl }, delta) => {
+  useFrame(({ camera }, delta) => {
     // A moon below the horizon still moves every tick. Retire the fits so
     // both maps refresh immediately on the first frame with direct light.
     if (sunIntensity.value === 0) {
@@ -537,21 +519,17 @@ export function useNearShadow(farms: TurbineFarm[]) {
       nearShadowLight.shadow.needsUpdate = false;
       midShadowLight.shadow.needsUpdate = false;
 
-      if (LIVE_SHADOWS) {
-        liveRegion.begin(true, target, 0);
-        beginLiveFrame(0);
-      }
+      liveRegion.begin(true, target, 0);
+      beginLiveFrame(0);
 
       return;
     }
 
     const nearOff = switchedOff("nearshadow");
 
-    const midOff =
-      (VIRTUAL && gl instanceof WebGPURenderer && canMultiDraw(gl)) ||
-      switchedOff("midshadow");
+    const midOff = switchedOff("midshadow");
 
-    if (LIVE_SHADOWS && nearOff) {
+    if (nearOff) {
       liveRegion.begin(true, target, 0);
       beginLiveFrame(0);
     }
@@ -579,16 +557,13 @@ export function useNearShadow(farms: TurbineFarm[]) {
 
       const last = near.current;
 
-      const extent = CSM
-        ? stableExtent(wanted, EXTENT_STEP, last.extent)
-        : stepped(wanted, EXTENT_STEP);
+      const extent = stableExtent(wanted, EXTENT_STEP, last.extent);
 
       const texel = extent / SHADOW_MAP_SIZE;
 
       if (switchedOff("nearfit")) {
-        // World tags require whole pages even with footprint fitting off.
         nearCentre.copy(aim);
-        snap(nearCentre, WORLD && VIRTUAL ? extent / SIDE : texel);
+        snap(nearCentre, texel);
       } else {
         const bottom = placeFootprint(camera, target.y, extent);
         fitOver(nearCentre, aim, extent, bottom);
@@ -599,30 +574,28 @@ export function useNearShadow(farms: TurbineFarm[]) {
       // The refresh is asked for a frame ahead, as its turn's a frame coming.
       const ahead = schedule.waits ? delta : 0;
 
-      if (SPLIT_CASTERS)
-        movingBounds.updateView(
-          nearActivity.viewChanged(
-            camera.matrixWorldInverse,
-            camera.projectionMatrix
-          ),
-          delta
-        );
+      movingBounds.updateView(
+        nearActivity.viewChanged(
+          camera.matrixWorldInverse,
+          camera.projectionMatrix
+        ),
+        delta
+      );
 
       const casters = schedule.dirty("near");
 
-      const refresh =
-        CSM && !casters
-          ? nearActivity.interval(
-              camera.matrixWorldInverse,
-              camera.projectionMatrix,
-              completedLoads(),
-              clearRadius.value > 0
-            )
-          : REFRESH;
+      const refresh = !casters
+        ? nearActivity.interval(
+            camera.matrixWorldInverse,
+            camera.projectionMatrix,
+            completedLoads(),
+            clearRadius.value > 0
+          )
+        : REFRESH;
 
       // Acknowledge a follow cut on this fit, independently of the sea
       // and cloud histories.
-      const mode = CSM && liveEnabled.current !== dynamic.on ? "mode" : null;
+      const mode = liveEnabled.current !== dynamic.on ? "mode" : null;
       const timed = last.sinceRender + ahead >= refresh;
 
       const reason =
@@ -634,12 +607,11 @@ export function useNearShadow(farms: TurbineFarm[]) {
       if (reason && schedule.ask("near", reason)) {
         liveEnabled.current = dynamic.on;
 
-        if (CSM)
-          nearActivity.rendered(
-            camera.matrixWorldInverse,
-            camera.projectionMatrix,
-            completedLoads()
-          );
+        nearActivity.rendered(
+          camera.matrixWorldInverse,
+          camera.projectionMatrix,
+          completedLoads()
+        );
         rendered(state, last, extent, nearCentre);
         aimLight(state, nearShadowLight, nearCentre, extent);
         const { shadow } = nearShadowLight;
@@ -651,8 +623,7 @@ export function useNearShadow(farms: TurbineFarm[]) {
         view.accept();
       }
 
-      if (LIVE_SHADOWS)
-        fitLive(state, camera.position, last.extent, farms, delta);
+      fitLive(state, camera.position, last.extent, farms, delta);
     }
 
     if (!midOff) {
@@ -667,12 +638,10 @@ export function useNearShadow(farms: TurbineFarm[]) {
       const last = mid.current;
       const wanted = Math.min(Math.max(width, height, MIN_EXTENT), MID_EXTENT);
 
-      const extent = CSM
-        ? stableExtent(wanted, MID_EXTENT_STEP, last.extent)
-        : stepped(wanted, MID_EXTENT_STEP);
+      const extent = stableExtent(wanted, MID_EXTENT_STEP, last.extent);
 
       const step = extent * MID_CENTRE_STEP;
-      fitOver(midCentre, aim, extent, bottom, CSM ? step : 0);
+      fitOver(midCentre, aim, extent, bottom, step);
       settle(midCentre, last, extent, step);
 
       last.sinceRender += delta;

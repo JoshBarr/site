@@ -1,3 +1,6 @@
+import { decodeSurvey as decodeTile } from "../../scripts/buildings/prepare";
+import { facade } from "../../scripts/cities/wellington/facade";
+import { prepareBuildingTile } from "../../scripts/buildings/prepare";
 import { nearestTo } from "../../src/components/scene/buildings/peaks";
 import { readFile } from "node:fs/promises";
 import {
@@ -6,12 +9,11 @@ import {
   houseCode,
   INFERRED,
   surveyCode,
-} from "../../src/components/scene/buildings/character";
+} from "../../scripts/cities/wellington/character";
 import {
   CLADDING,
   LATER_ROWS,
   TOWER_ROWS,
-  facade,
   SEED_RANDOM,
   STOREY,
 } from "../../src/components/scene/buildings/seed";
@@ -21,7 +23,6 @@ import { describe, expect, it } from "vitest";
 import {
   ABOVE_GROUND,
   answer,
-  decodeTile,
   EXTRA_SIZE,
   type TileFrame,
 } from "../../src/components/scene/buildings/decode";
@@ -347,11 +348,11 @@ describe("a building tile decoded", () => {
 
   it("is the worker's answer, its arrays handed over", async () => {
     const { path, frame, lights } = await largest();
-    const file = await bytes(path);
+    const file = await prepareBuildingTile(await bytes(path), frame.encoding);
 
     server.use(
       http.get("https://tiles.test/7/tile.bin", () =>
-        HttpResponse.arrayBuffer(file)
+        HttpResponse.arrayBuffer(file.slice(0))
       )
     );
 
@@ -377,7 +378,8 @@ describe("a building tile decoded", () => {
     expect(transfer).toContain(message.data!.position.buffer);
     expect(transfer).toContain(message.data!.index.buffer);
     expect(transfer).toContain(message.data!.peaks!.buffer);
-    expect(transfer).toHaveLength(lights > 0 ? 6 : 4);
+    expect(transfer).toContain(message.data!.blocks!.buffer);
+    expect(transfer).toHaveLength(lights > 0 ? 7 : 5);
 
     if (message.lights) {
       expect(transfer).toContain(message.lights.position.buffer);
@@ -401,6 +403,9 @@ describe("a building tile decoded", () => {
         url: "https://tiles.test/7/missing.bin",
         tile: frame,
       })
-    ).toEqual({ message: { id: 3, error: "Error: 404" }, transfer: [] });
+    ).toEqual({
+      message: { id: 3, error: "Error: https://tiles.test/7/missing.bin 404" },
+      transfer: [],
+    });
   });
 });

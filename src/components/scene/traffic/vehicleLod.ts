@@ -1,5 +1,6 @@
 import { spill } from "../air/localLights";
 import {
+  BufferAttribute,
   type BufferGeometry,
   type Frustum,
   Group,
@@ -33,7 +34,7 @@ import { noise } from "../dither";
 import { parkedLOD, vehicleDetails } from "./vehicleDetail";
 import { farVehicleGeometry, tinyVehicleGeometry } from "./farVehicle";
 import { pixelAngle } from "../landmarks/common";
-import { LIVE_SHADOWS } from "../environment";
+
 import type { Casters } from "../landmarks/liveShadow";
 import { liveInstances } from "../models/moving";
 import { send } from "../upload";
@@ -89,9 +90,10 @@ export function vehicleMaterial(
   // gets the three surface properties and final grey in one varying.
   const panel = attribute<"vec4">("finish", "vec4");
 
-  const grey = panel.w.add(
-    attribute<"float">("glow", "float").mul(paint ?? instance.x)
-  );
+  // Close up, the paint mask's packed with the wheels' (see packWheels).
+  const wheel = spin && attribute<"vec3">("radial", "vec3");
+  const mask = wheel ? wheel.z : attribute<"float">("glow", "float");
+  const grey = panel.w.add(mask.mul(paint ?? instance.x));
 
   const finish = varying(vec4(panel.xyz, grey));
   const base = finish.w;
@@ -126,14 +128,35 @@ export function vehicleMaterial(
   const skyLight = vec3(reflected.mul(strength).mul(paint ? 0.34 : 0.55));
   material.emissiveNode = paint ? skyLight : skyLight.add(spill());
 
-  if (spin) {
-    const radial = attribute<"vec2">("radial", "vec2");
+  if (spin && wheel) {
     material.positionNode = positionLocal
-      .add(spin[0].mul(radial.x))
-      .add(spin[1].mul(radial.y));
+      .add(spin[0].mul(wheel.x))
+      .add(spin[1].mul(wheel.y));
   }
 
   return material;
+}
+
+/**
+ * A detailed car's paint mask put in with its wheels' radii. three shares a
+ * shader between instanced meshes of up to seven attributes; one more, and
+ * each of the nine models built its own as it first came close, 5 ms of a
+ * frame.
+ */
+export function packWheels(geometry: BufferGeometry) {
+  const { radial, glow } = geometry.attributes;
+  const packed = new Float32Array(radial.count * 3);
+
+  for (let i = 0; i < radial.count; i++) {
+    packed[i * 3] = radial.getX(i);
+    packed[i * 3 + 1] = radial.getY(i);
+    packed[i * 3 + 2] = glow.getX(i);
+  }
+
+  geometry.setAttribute("radial", new BufferAttribute(packed, 3));
+  geometry.deleteAttribute("glow");
+
+  return geometry;
 }
 
 export function vehicleLod(
@@ -186,11 +209,11 @@ export function vehicleLod(
 
     mesh.frustumCulled = false;
     mesh.count = 0;
-    mesh.receiveShadow = LIVE_SHADOWS;
+    mesh.receiveShadow = true;
     group.add(mesh);
 
     const shadow =
-      LIVE_SHADOWS && (level === "medium" || level === "low")
+      level === "medium" || level === "low"
         ? liveInstances(geometry, 256)
         : null;
 
@@ -217,7 +240,7 @@ export function vehicleLod(
   }
 
   const batches = vehicles.map((_, i) => [
-    batch(vehicleGeometry(i, true), "close", 192),
+    batch(packWheels(vehicleGeometry(i, true)), "close", 192),
     batch(vehicleGeometry(i, false), "medium"),
     batch(
       farVehicleGeometry(i),
@@ -264,18 +287,28 @@ export function vehicleLod(
 
     let nearest = 300 ** 2;
     let probe = -1;
+    // Read straight from the arrays: getX and the rest return a number on
+    // the heap each, seven for every car every frame.
+    const places = place.array;
+    const shapes = shape.array;
+    const grades = grade.array;
 
     for (let i = start; i < n; i++) {
       const model = models[i],
         size = vehicles[model];
 
-      const length = shape.getX(i);
+      const length = shapes[i * 4];
 
       const alpha = opacity?.[i] ?? 1;
 
       if (alpha <= 0 || length < 0.01) continue;
-      const [near, medium, far] = batches[model];
-      centre.fromBufferAttribute(place, i);
+      const levels = batches[model];
+
+      const near = levels[0],
+        medium = levels[1],
+        far = levels[2];
+
+      centre.set(places[i * 4], places[i * 4 + 1], places[i * 4 + 2]);
       const distance = centre.distanceToSquared(eye);
 
       if (distance < nearest && alpha > 0.5) {
@@ -285,7 +318,7 @@ export function vehicleLod(
 
       const metres = Math.sqrt(distance) * pixelAngle.value;
 
-      const heading = place.getW(i),
+      const heading = places[i * 4 + 3],
         s = Math.sin(heading),
         c = Math.cos(heading);
 
@@ -293,8 +326,8 @@ export function vehicleLod(
         (length / size.length) *
         Math.max(1, Math.min(6, (2.5 * metres) / length));
 
-      const tone = Math.pow(shape.getW(i), 2.2);
-      const slope = grade.getX(i);
+      const tone = Math.pow(shapes[i * 4 + 3], 2.2);
+      const slope = grades[i];
 
       if (bank[i] === 0) {
         // On the motorway the lateral axis is already horizontal and
@@ -382,7 +415,10 @@ export function vehicleLod(
         dz.toArray(spin.array, mesh.count * 6 + 3);
       }
 
-      tones.setXYZ(mesh.count, tone, alpha, tunnel?.[i] ? 0 : 1);
+      const t = mesh.count * 3;
+      tones.array[t] = tone;
+      tones.array[t + 1] = alpha;
+      tones.array[t + 2] = tunnel?.[i] ? 0 : 1;
       mesh.setMatrixAt(mesh.count++, matrix);
     }
 

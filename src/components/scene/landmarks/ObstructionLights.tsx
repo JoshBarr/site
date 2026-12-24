@@ -24,29 +24,19 @@ import {
 import { hazeTransmittance } from "../haze";
 import { obstructionLights, pixelAngle } from "./common";
 
-export interface ObstructionLight {
-  position: [number, number, number];
-  /** Medium-intensity lights on turbines flash, each on its own clock. */
-  flashing?: boolean;
-  /** Low-intensity, like the cranes': drawn smaller than towers' lights. */
-  low?: boolean;
-}
+import {
+  prepareLights,
+  type ObstructionLight,
+  type PreparedLights,
+} from "./beacons";
+
+export type { ObstructionLight } from "./beacons";
 
 /** Flashes per minute for flashing lights, as seen at Wellington's farms. */
 const FLASHES_PER_MINUTE = 2;
 
 /** How long each flash stays lit, in seconds. */
 const FLASH_SECONDS = 1;
-
-/** Each light runs this much fast or slow, so they drift in and out of step. */
-const RATE_SPREAD = 0.08;
-
-/** Deterministic 0..1 noise from an integer, so lights keep their timing. */
-function hash(i: number, salt: number) {
-  const s = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453;
-
-  return s - Math.floor(s);
-}
 
 /**
  * Never smaller than this many pixels across. Real ones are a pixel or two
@@ -55,25 +45,18 @@ function hash(i: number, salt: number) {
 const MIN_PIXELS = 14;
 const SIZE = 6;
 
-/** Low-intensity lights' size against the rest. */
-const LOW_SCALE = 0.4;
-
 /** Aviation red lights: steady on towers, flashing on turbines. Off by day. */
-export function ObstructionLights({ lights }: { lights: ObstructionLight[] }) {
+export function ObstructionLights({
+  lights,
+}: {
+  lights: ObstructionLight[] | PreparedLights;
+}) {
   const sprite = useMemo(() => {
-    const data = new Float32Array(lights.length * 4);
-    // Phase (0..1 of a cycle), rate (× FLASHES_PER_MINUTE) and how far
-    // through lighting-up it comes on, per light: each has its own photocell.
-    const timing = new Float32Array(lights.length * 3);
-    const scales = new Float32Array(lights.length);
-    lights.forEach(({ position, flashing, low }, i) => {
-      data.set([...position, flashing ? 1 : 0], i * 4);
-      timing.set(
-        [hash(i, 1), 1 + (hash(i, 2) * 2 - 1) * RATE_SPREAD, hash(i, 3)],
-        i * 3
-      );
-      scales[i] = low ? LOW_SCALE : 1;
-    });
+    const prepared = Array.isArray(lights) ? prepareLights(lights) : lights;
+
+    const data = new Float32Array(prepared.data),
+      timing = new Float32Array(prepared.timing),
+      scales = new Float32Array(prepared.scales);
 
     const light = instancedBufferAttribute<"vec4">(
       new InstancedBufferAttribute(data, 4),
@@ -129,7 +112,7 @@ export function ObstructionLights({ lights }: { lights: ObstructionLight[] }) {
       .mul(sqrt(hazeTransmittance(cameraPosition, position)));
 
     const object = new Sprite(material);
-    object.count = lights.length;
+    object.count = scales.length;
     object.frustumCulled = false;
     object.renderOrder = 10;
 

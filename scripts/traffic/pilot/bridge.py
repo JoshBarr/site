@@ -74,7 +74,7 @@ def clear_structure(data, road, rows, offset, ground, scale):
     approach["rows"] = link.ravel().tolist()
 
 
-def walks(mesh, xy, half, height, paths):
+def walks(mesh, xy, half, height, paths, *, soffit=None):
     # Extend the native fascias out to the WCC walkways. Both LODs keep
     # the outer parapet. Only the near view needs the kerb lip and joints.
     station = np.r_[0, np.linalg.norm(np.diff(xy, axis=0), axis=1).cumsum()]
@@ -101,7 +101,11 @@ def walks(mesh, xy, half, height, paths):
         for dest in (mesh.near, mesh.far):
             band(dest, (width, 0.16), (width, 1.08), 0.142)
             band(dest, (width, 1.08), (width + 0.17, 1.08), 0.22)
-            band(dest, (width + 0.17, 1.08), (width + 0.17, -0.38), 0.115)
+            bottom = -0.38 if soffit is None else soffit - level
+            band(dest, (width + 0.17, 1.08), (width + 0.17, bottom), 0.115)
+            if soffit is not None:
+                centre = -np.linalg.norm(half, axis=1)
+                band(dest, (width + 0.17, bottom), (centre, bottom), 0.084)
 
 
 def fit_bridge(site, name, data, mesh, scale, ground):

@@ -1,3 +1,4 @@
+import type { Models } from "../assets/modelPack";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -18,15 +19,12 @@ import { useRenderer } from "../renderer";
 import { addOverClouds } from "../overClouds";
 import { addFocusSubjects } from "../lens";
 import type { Wind } from "../landmarks/WindTurbines";
-import { nztmToWorld, type TileIndex } from "../terrain/manifest";
+import type { FountainData } from "../landmarks/prepared";
+import type { TileIndex } from "../terrain/manifest";
 import { velocity } from "../wind/estimate";
 import { flowAt, loadWindField, type WindField } from "../wind/field";
-import {
-  createPontoonGeometry,
-  NOZZLE_HEIGHT,
-  PONTOON_RADIUS,
-} from "./pontoon";
-import { forced, FOUNTAIN, ROTUNDA, scheduled, tooWindy } from "./schedule";
+import { NOZZLE_HEIGHT, PONTOON_RADIUS } from "./pontoon";
+import { forced, scheduled, tooWindy } from "./schedule";
 import { createSpray, DRIFTS, SETTLES, SPRAY_HEIGHT } from "./spray";
 
 /** Drops of spray: fewer on phones. */
@@ -57,10 +55,12 @@ const NEVER = 1e9;
  * spray off it, blown about by the wind there and lit from below at night. `wind` is the wind out at sea; `lights` 0..1 how far into night.
  */
 export function Fountain({
+  models,
   index,
   wind,
   lights,
 }: {
+  models: Models<FountainData>;
   index: TileIndex;
   wind: Wind;
   lights: number;
@@ -68,11 +68,11 @@ export function Fountain({
   const { manifest } = index;
 
   const { spray, pontoon, nozzle, sensor } = useMemo(() => {
-    const [x, z] = nztmToWorld(manifest, ...FOUNTAIN);
+    const [x, z] = models.metadata.position;
     const nozzle = new Vector3(x, 0, z);
 
     const pontoon = new Mesh(
-      createPontoonGeometry(),
+      models.geometry("pontoon"),
       new MeshStandardNodeMaterial({
         vertexColors: true,
         roughness: 0.8,
@@ -87,9 +87,9 @@ export function Fountain({
       spray: createSpray(nozzle, DROPS),
       pontoon,
       nozzle,
-      sensor: nztmToWorld(manifest, ...ROTUNDA),
+      sensor: models.metadata.sensor,
     };
-  }, [manifest]);
+  }, [models]);
 
   useEffect(
     () => () => {
@@ -177,10 +177,12 @@ export function Fountain({
 
     if (second !== s.second) {
       s.second = second;
-      s.hours = scheduled(now);
+      s.hours = scheduled(models.metadata.rules, now);
     }
 
-    const on = held ?? (s.hours && !tooWindy(blowing.sensor));
+    const on =
+      held ?? (s.hours && !tooWindy(models.metadata.rules, blowing.sensor));
+
     s.last = clock;
     uniforms.clock.value = clock;
 
@@ -205,6 +207,7 @@ export function Fountain({
     // enough to see; else the drops aren't drawn, nor the pass they're in.
     const inAir = clock - uniforms.stopped.value < SETTLES;
     const distance = camera.position.distanceTo(nozzle);
+    pontoon.visible = distance * pixelAngle.value < PONTOON_RADIUS * 2;
     const pixels = SPRAY_HEIGHT / Math.max(distance * pixelAngle.value, 1e-9);
     uniforms.fade.value = MathUtils.smoothstep(
       pixels,

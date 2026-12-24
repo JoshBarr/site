@@ -2,6 +2,8 @@ import { spill, SPILL_REACH } from "../air/localLights";
 import { type Node, type NodeMaterial } from "three/webgpu";
 import {
   Fn,
+  attribute,
+  positionLocal,
   If,
   abs,
   bool,
@@ -33,18 +35,19 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
+import { VERTICAL_SCALE } from "../terrain/scale";
 import { rendererNode } from "../rendererResources";
 import { switchedOff } from "../stats";
 import { SKY_RANGE, vehicleSkyFor } from "../traffic/vehicleSky";
-import { STYLE, FORM } from "./character";
 import { interior } from "./interior";
 import { roomMap } from "./roomMap";
-import { cladding, ironSlope } from "./finishes";
+import { cladding, ironSlope, weathering } from "./finishes";
 import { createFloodlights } from "./floodlights";
 import type { BuildingsManifest } from "./manifest";
 import type { Shade } from "./pool";
 import { WALL as LAYOUT_WALL, WindowAtlas, wallOpening } from "./windowAtlas";
 import {
+  OPENINGS,
   CLADDING,
   DARK_BUILDINGS,
   LATER_ROWS,
@@ -82,7 +85,7 @@ import {
 
 // Buildings in the scene's greys: one tone per building, roofs from black
 // iron to pale membrane like the terrain's footprints, darker toward the
-// street. Cladding and sheet profiles affect only the lighting normal.
+// street. Close up, weathering varies the grey beneath the profiles.
 
 /** Distance fades in metres, in addition to the projected pixel limits. */
 const ROOM_FADE = [24, 48];
@@ -144,11 +147,11 @@ const UPLIGHT_SPREAD = 0.35;
  * needs the shade that can show one.
  */
 export function createBuildingMaterials(
-  { origin }: BuildingsManifest,
+  { landmarks, encoding }: BuildingsManifest,
   split: boolean,
   atlas?: WindowAtlas
 ) {
-  const floodlights = createFloodlights(origin);
+  const floodlights = landmarks ? createFloodlights(landmarks) : null;
   const material = createBuildingMaterial(null, floodlights, atlas);
   const shades: Partial<Record<Shade, NodeMaterial>> = {};
 
@@ -156,21 +159,43 @@ export function createBuildingMaterials(
     if (!switchedOff("plainfacades")) {
       shades.plain = createBuildingMaterial("plain", null, atlas);
       shades.daylit = createBuildingMaterial("daylit", null, atlas);
-      shades.floodlit = createBuildingMaterial("plain", floodlights, atlas);
+
+      if (floodlights)
+        shades.floodlit = createBuildingMaterial("plain", floodlights, atlas);
     }
 
     if (!switchedOff("distantfacades")) {
       shades.distant = createDistantMaterial(atlas);
       shades.bare = createBareMaterial();
     }
+
+    // Indirect commands select one tile frame through firstInstance. Street
+    // window inserts share this material but already use world coordinates.
+    const world = Fn((builder) => {
+      if (!builder.geometry?.hasAttribute("buildingFrame"))
+        return positionLocal;
+      const q = attribute("position", "vec4");
+      const frame = attribute("buildingFrame", "vec4");
+      const xz = frame.xy.add(q.xz.mul(frame.zw));
+      const ground = q.w.mul(encoding.ground.range).add(encoding.ground.min);
+
+      const y = ground
+        .mul(VERTICAL_SCALE)
+        .add(q.y.mul(encoding.rel.range).add(encoding.rel.min));
+
+      return vec3(xz.x, y, xz.y);
+    })();
+
+    for (const surface of [material, ...Object.values(shades)])
+      surface.positionNode = world;
   }
 
   material.addEventListener("dispose", () => {
     for (const shade of Object.values(shades)) shade.dispose();
-    floodlights.map.dispose();
+    floodlights?.map.dispose();
   });
 
-  return { material, shades, floodlit: floodlights.within };
+  return { material, shades, floodlit: floodlights?.within ?? (() => false) };
 }
 
 /**
@@ -263,16 +288,18 @@ function createBuildingMaterial(
       .add(select(postwar, 4, 0))
   );
 
-  const state = style.equal(FORM.state);
-  const split = style.equal(FORM.split);
-  const stucco = style.equal(FORM.stucco);
-  const terrace = style.equal(FORM.terrace);
-  const sash = style.equal(STYLE.villa).or(style.equal(STYLE.bay));
+  const state = style.equal(OPENINGS.state);
+  const split = style.equal(OPENINGS.split);
+  const stucco = style.equal(OPENINGS.stucco);
+  const terrace = style.equal(OPENINGS.terrace);
+  const sash = style.equal(OPENINGS.sash).or(style.equal(OPENINGS.bay));
   const dy = settle("float", fwidth(up).max(0.001));
 
   const upright = settle("float", uprightness(normal));
 
   const finishes = !finish && !switchedOff("finishes");
+  const weathered = finishes && !switchedOff("weathering");
+  const pitched = normal.y.greaterThan(0.6).and(normal.y.lessThan(0.995));
 
   // A miss on a layout wall is solid cladding, never a second procedural
   // grid.
@@ -364,12 +391,6 @@ function createBuildingMaterial(
     const w = dx.div(BAY).toVar();
     const h = dy.div(STOREY).toVar();
 
-    const { entry, small, half, centre, left, right, sill, head } = windowShape(
-      { seed, style, postwar, bay: floor(bay), level }
-    );
-
-    const pane = band(x, [left, right], w).mul(band(y, [sill, head], h));
-
     const resolved = float(1).sub(
       smoothstep(UNRESOLVED[0], UNRESOLVED[1], max(w, h))
     );
@@ -380,7 +401,7 @@ function createBuildingMaterial(
 
     // At a rectangle edge the next pixel can be on the blank wall.
     // Limit that UV jump so filtering cannot light the outer frame.
-    const footprint = fwidth(panel.xy).max(0.001);
+    const footprint = fwidth(panel.xy).max(0.001).toVar();
 
     const uvWidth = select(layoutWall, footprint.min(0.03), footprint).toVar();
 
@@ -497,6 +518,11 @@ function createBuildingMaterial(
           .and(upright.greaterThan(0))
           .and(night ? near.or(windowLights.greaterThan(0)) : near),
         () => {
+          const { entry, small, half, centre, left, right, sill, head } =
+            windowShape({ seed, style, postwar, bay: floor(bay), level });
+
+          const pane = band(x, [left, right], w).mul(band(y, [sill, head], h));
+
           const fits = step(level.add(1), rows).mul(
             smoothstep(0.2, 0.85, aboveGround)
           );
@@ -512,7 +538,7 @@ function createBuildingMaterial(
               // State-house casements have three lights. Wide aluminium
               // sliders have a fixed side pane. Plaster-era frames are dark.
               const thirds = state
-                .or(style.equal(STYLE.bungalow))
+                .or(style.equal(OPENINGS.bungalow))
                 .and(small.not());
 
               const offset = select(
@@ -535,7 +561,7 @@ function createBuildingMaterial(
                 select(
                   postwar,
                   select(state, 1, 0),
-                  select(style.equal(STYLE.unknown), step(sill, 0.29), 1)
+                  select(style.equal(OPENINGS.plain), step(sill, 0.29), 1)
                 )
               );
 
@@ -548,7 +574,8 @@ function createBuildingMaterial(
                 hash(floor(bay).add(1e5).add(seed.mul(37)).add(level))
               )
                 .mul(smoothstep(0.55, 0.57, y))
-                .mul(rooms ? roomFade : 1);
+                .mul(rooms ? roomFade : 1)
+                .toVar();
 
               const clear = inner.mul(mix(1, 0.12, blind));
 
@@ -566,6 +593,35 @@ function createBuildingMaterial(
           }
         }
       );
+
+    if (weathered) {
+      const wall = upright.greaterThan(0);
+
+      // Reuse the home/office estimate and the window mask. Leave glass,
+      // paint on the frames, and all emitted light alone.
+      If(
+        distance
+          .lessThan(FINISH_FADE[1])
+          .and(office.not())
+          .and(wall.or(normal.y.greaterThan(0.6)))
+          .and(result.w.lessThan(1)),
+        () => {
+          const wear = weathering(
+            seed,
+            alongWall,
+            aboveGround,
+            dx,
+            dy,
+            wall,
+            pitched,
+            iron.greaterThan(0)
+          );
+
+          const amount = finishWeight.mul(float(1).sub(result.w));
+          result.x.mulAssign(float(1).add(wear.mul(amount)));
+        }
+      );
+    }
 
     return result;
   })();
@@ -596,15 +652,9 @@ function createBuildingMaterial(
           const profile = cladding(seed, kind, alongWall, up, width, height);
 
           tilt.assign(profile.mul(upright).mul(float(1).sub(surface.w)));
-        }).ElseIf(
-          normal.y
-            .greaterThan(0.6)
-            .and(normal.y.lessThan(0.995))
-            .and(iron.greaterThan(0)),
-          () => {
-            tilt.x.assign(ironSlope(alongWall, width));
-          }
-        );
+        }).ElseIf(pitched.and(iron.greaterThan(0)), () => {
+          tilt.x.assign(ironSlope(alongWall, width));
+        });
 
         // The snapped profile direction can be slightly off the ridge.
         // Project the tilt onto the actual face before lighting it.
@@ -630,15 +680,9 @@ function createBuildingMaterial(
 
   // Busier at street level: shops, lobbies, front rooms.
   const street = mix(STREET_BUSIER, 1, step(0.5, abs(level)));
-  // Landmarks keep theirs on late.
-  const hero = floodlights?.lookup(p);
   const usual = windowShare(seed, street);
 
-  const share = hero ? max(usual, min(hero.windows.mul(street), 1)) : usual;
-
   const id = windowChance(seed, floor(bay), level);
-  const lit = step(id, share.mul(windowLights));
-  const windows = windowLight(id).mul(lit).mul(surface.y);
 
   const lampBay = dot(p.xz, across)
     .div(max(across.length(), 1e-4))
@@ -740,6 +784,8 @@ function createBuildingMaterial(
       const lampStep = fwidth(lampBay).toVar();
       const high = fwidth(aboveGround).toVar();
       const flood = float(0).toVar();
+      // The crown, wall and window all read the same landmark texel.
+      const hero = floodlights?.lookup(p);
 
       // Only on walls, and each only where there's some to work out: roofs
       // and blank wall are most of the city, and dark.
@@ -751,6 +797,12 @@ function createBuildingMaterial(
               .mul(WINDOW_BRIGHTNESS)
           );
         }).ElseIf(surface.y.greaterThan(0), () => {
+          const share = hero
+            ? max(usual, min(hero.windows.mul(street), 1))
+            : usual;
+
+          const lit = step(id, share.mul(windowLights));
+          const windows = windowLight(id).mul(lit).mul(surface.y);
           emitted.addAssign(
             (rooms ? windows.mul(transmission) : windows).mul(WINDOW_BRIGHTNESS)
           );

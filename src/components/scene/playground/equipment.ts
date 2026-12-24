@@ -581,7 +581,7 @@ function nearest(curve: Curve<Vector3>, point: Vector3) {
   return best;
 }
 
-function slides(kit: Kit, place: Place) {
+function slides(kit: Kit, place: Place, simple = false) {
   const [e, n] = EQUIPMENT.lighthouse;
   // Both leave the lighthouse, so measure their heights from its foot.
   const foot = place(e, n, 0).y;
@@ -628,6 +628,19 @@ function slides(kit: Kit, place: Place) {
     "centripetal"
   );
 
+  const steel = new CatmullRomCurve3(
+    EQUIPMENT.steelSlide.map((spot) => at(...spot)),
+    false,
+    "centripetal"
+  );
+
+  if (simple) {
+    kit.along(yellow, [0, 1], () => ring(0.45, 4), "yellow", 12);
+    kit.along(steel, [0, 1], () => ring(0.4, 4), "steel", 3);
+
+    return;
+  }
+
   tubeSlide(kit, yellow, 0.45, "yellow", 1.4, 0.7);
 
   // Big flanges where it leaves the tower and where it leaves the coil.
@@ -642,13 +655,6 @@ function slides(kit: Kit, place: Place) {
   }
 
   for (const point of [coil[3], leaves, run[0], run[1]]) leg(point, 0.45);
-
-  // The steel tube off the deck.
-  const steel = new CatmullRomCurve3(
-    EQUIPMENT.steelSlide.map((spot) => at(...spot)),
-    false,
-    "centripetal"
-  );
 
   tubeSlide(kit, steel, 0.4, "steel", 1.2, 0.9);
   leg(steel.getPointAt(0.5), 0.4);
@@ -758,18 +764,19 @@ function nestSwing(kit: Kit, place: Place) {
   }
 }
 
-function sail(kit: Kit, place: Place) {
+function sail(kit: Kit, place: Place, steps = 12) {
   const corners = EQUIPMENT.sail.map(([e, n, h]) => place(e, n, h));
 
   // Masts, a little taller than the corners they hold.
-  EQUIPMENT.sail.forEach(([e, n, h]) => {
-    kit.post(place(e, n, -0.3), h + 0.6, 0.08, "post");
-  });
+  if (steps > 1)
+    EQUIPMENT.sail.forEach(([e, n, h]) => {
+      kit.post(place(e, n, -0.3), h + 0.6, 0.08, "post");
+    });
 
   // The sail: a bilinear patch between its corners, its edges drawn in.
   const [a, b, c, d] = corners;
   const centre = new Vector3().add(a).add(b).add(c).add(d).multiplyScalar(0.25);
-  const steps = 12;
+
   const position: number[] = [];
   const index: number[] = [];
 
@@ -1051,11 +1058,69 @@ function furniture(kit: Kit, place: Place) {
  * Every piece of the playground in one geometry. `scale` is the terrain's
  * vertical scale, which the ground under each piece is drawn at.
  */
-export function createEquipmentGeometry(scale: number) {
+export function createEquipmentGeometry(
+  scale: number,
+  level: "fine" | "base" | "far" = "fine"
+) {
   const kit = new Kit();
 
   const place: Place = (east, north, height) =>
     new Vector3(east, groundAt(east, north) * scale + height, -north);
+
+  if (level !== "fine") {
+    // Below ~18 px tall only the tower, lantern, slide and sail read.
+    // Build the silhouette directly so subpixel rails, rings and spines
+    // never impose a lower bound on mesh simplification.
+    const far = level === "far";
+    const base = place(...EQUIPMENT.lighthouse, 0);
+
+    const band = (
+      y: number,
+      h: number,
+      bottom: number,
+      top: number,
+      colour: Colour
+    ) =>
+      kit.add(
+        new CylinderGeometry(top, bottom, h, far ? 5 : 8, 1, true).translate(
+          base.x,
+          base.y + y + h / 2,
+          base.z
+        ),
+        colour
+      );
+
+    band(-0.2, TOWER + 0.2, 1.8, 1.25, "white");
+    band(TOWER, 1.2, 1.4, 1.4, "lantern");
+    band(TOWER + 1.2, 1.15, 1.75, 0, "teal");
+    sail(kit, place, far ? 1 : 3);
+
+    if (far) {
+      const { start, end } = EQUIPMENT.tubeSlide;
+      kit.member(place(...start), place(...end), 0.9, "yellow");
+    } else {
+      kit.add(
+        new CylinderGeometry(2.4, 2.4, 0.25, 8).translate(
+          base.x,
+          base.y + DECK,
+          base.z
+        ),
+        "white"
+      );
+      slides(kit, place, true);
+      swingFrame(kit, place, EQUIPMENT.swings, 2.5);
+      swingFrame(kit, place, EQUIPMENT.nestSwing, 2.6);
+      kit.member(
+        place(...EQUIPMENT.waka.bow, 0.4),
+        place(...EQUIPMENT.waka.stern, 0.4),
+        1.3,
+        "hull",
+        0.65
+      );
+    }
+
+    return kit.geometry();
+  }
 
   lighthouse(kit, place);
   slides(kit, place);

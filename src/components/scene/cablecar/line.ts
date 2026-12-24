@@ -1,6 +1,6 @@
 import { Vector3 } from "three/webgpu";
 import { TileIndex } from "../terrain/manifest";
-import { NetworkFile, RAIL_URL, RailNetwork } from "../trains/network";
+import { NetworkFile, RailNetwork } from "../trains/network";
 import type { Stops } from "./timetable";
 
 // The cable car's line, from public/rail/cablecar.json (built by
@@ -39,14 +39,7 @@ export function pointAlong(way: CarWay, distance: number, out: Vector3) {
   return out.lerpVectors(points[k - 1], points[k], t);
 }
 
-export async function loadCableCarLine(
-  index: TileIndex
-): Promise<CableCarLine> {
-  const response = await fetch(`${RAIL_URL}/cablecar.json`);
-
-  if (!response.ok) throw new Error(`cable car line: HTTP ${response.status}`);
-
-  const file: LineFile = await response.json();
+export function prepareLine(index: TileIndex, file: LineFile): CableCarLine {
   const network = new RailNetwork(file, index);
 
   const ways = file.cars.map(({ path }): CarWay => {

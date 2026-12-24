@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebGPURenderer } from "three/webgpu";
 import { rainFieldFor } from "../../src/components/scene/clouds/rainField";
+import { bindingsFor } from "../../src/components/scene/lighting/bindings";
 import {
   type CloudWeather,
   useCloudWeather,
@@ -31,6 +32,7 @@ it("keeps one rain binding through observations, map view and return to forecast
   vi.useFakeTimers();
   const renderer = new WebGPURenderer();
   const field = rainFieldFor(renderer);
+  const { rainfall } = bindingsFor(renderer);
   const step = vi.spyOn(field, "stepRainField");
   const initialProps: CloudWeather = { conditions, radar: [] };
 
@@ -42,12 +44,15 @@ it("keeps one rain binding through observations, map view and return to forecast
   const { rain } = result.current;
   const forecast = rain.extinction.value;
   expect(forecast).toBeGreaterThan(0);
+  expect(rainfall.value).toBe(2);
   act(() => vi.advanceTimersByTime(1000));
   expect(step).toHaveBeenCalledOnce();
 
   const gauges = [{ x: 0, z: 0, rate: 4 }];
   rerender({ conditions, gauges });
   expect(result.current.precipitation).toBe(4);
+  // The roads are wet by what's measured, not by the forecast.
+  expect(rainfall.value).toBe(4);
   expect(rain.extinction.value).toBeGreaterThan(forecast);
   expect(field.deck.value).toBe(1);
   act(() => vi.advanceTimersByTime(2000));
@@ -55,9 +60,11 @@ it("keeps one rain binding through observations, map view and return to forecast
 
   rerender({ conditions, gauges, hidden: true });
   expect(rain.extinction.value).toBe(0);
+  expect(rainfall.value).toBe(0);
   expect(field.deck.value).toBe(0);
   rerender({ conditions, gauges: [{ ...gauges[0], rate: 0 }] });
   expect(result.current.precipitation).toBe(0);
+  expect(rainfall.value).toBe(0);
   rerender({ conditions });
   expect(result.current.rain).toBe(rain);
   expect(rain.extinction.value).toBe(forecast);

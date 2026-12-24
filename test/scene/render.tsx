@@ -1,3 +1,7 @@
+import { brotliDecompressSync } from "node:zlib";
+import { brotliPath } from "../../next.config";
+
+import { prepareBuildingTile } from "../../scripts/buildings/prepare";
 import { readFile } from "node:fs/promises";
 import { RootState, useFrame, useThree } from "@react-three/fiber";
 import ReactThreeTestRenderer from "@react-three/test-renderer";
@@ -21,6 +25,8 @@ import {
 } from "../../src/components/scene/WellingtonScene";
 import { server } from "../msw";
 
+const encoded = new RegExp("^/" + brotliPath.source + "$");
+
 /** happy-dom's page: the scene's relative URLs resolve against it. */
 const ORIGIN = "http://localhost:3000";
 
@@ -37,9 +43,7 @@ const FAIR: Conditions = {
 };
 
 /**
- * Stands in for the scene's workers. The terrain's and the clouds' never
- * answer; the buildings' answers as the real one does, here on the main
- * thread.
+ * The terrain worker stays idle. Run the building decoder on this thread.
  */
 class StandInWorker extends EventTarget {
   onmessage: ((event: { data: TileAnswer }) => void) | null = null;
@@ -68,6 +72,12 @@ class StandInWorker extends EventTarget {
  * disk, and the live APIs with nothing moving but `aircraft` and `trains`.
  */
 function serve(aircraft: Aircraft[], trains: Train[]) {
+  // Exercise preparation on the checked-in inputs, even on a clean checkout.
+  // WIN1 still matches the unchanged vertex order of these survey fixtures.
+  const survey = readFile("public/buildings/manifest.json", "utf8").then(
+    JSON.parse
+  );
+
   server.use(
     http.get(`${ORIGIN}/api/flights`, () =>
       HttpResponse.json({ time: Date.now(), aircraft })
@@ -132,10 +142,10 @@ function serve(aircraft: Aircraft[], trains: Train[]) {
         ],
       })
     ),
-    // The clouds' baked noise isn't there, so they fall back to their
-    // worker, which never answers (StandInWorker): no GPU, no clouds.
-    http.get(`${ORIGIN}/clouds/noise.bin`, () =>
-      HttpResponse.json(null, { status: 404 })
+    // This headless renderer has no cloud pass. Keep its textures unloaded.
+    http.get(
+      `${ORIGIN}/clouds/noise.bin`,
+      () => new HttpResponse(null, { status: 404 })
     ),
     http.get(`${ORIGIN}/*`, async ({ request }) => {
       // The terrain worker is stubbed. Use the survey grid and its
@@ -146,7 +156,33 @@ function serve(aircraft: Aircraft[], trains: Train[]) {
       );
 
       try {
-        return new HttpResponse(await readFile(`public${path}`));
+        if (path.startsWith("/buildings-baked/")) {
+          const source = path.replace("/buildings-baked/", "public/buildings/");
+
+          if (path.endsWith("/manifest.json"))
+            return HttpResponse.json({
+              ...(await survey),
+              format: "BLD4",
+              compression: "br",
+            });
+          const file = await readFile(source);
+
+          if (path.endsWith(".bin"))
+            return new HttpResponse(
+              await prepareBuildingTile(
+                new Uint8Array(file).buffer,
+                (await survey).encoding
+              )
+            );
+
+          return new HttpResponse(file);
+        }
+
+        const file = await readFile(`public${path}`);
+
+        return new HttpResponse(
+          encoded.test(path) ? brotliDecompressSync(file) : file
+        );
       } catch {
         return new HttpResponse(null, { status: 404 });
       }
@@ -156,7 +192,7 @@ function serve(aircraft: Aircraft[], trains: Train[]) {
 
 /**
  * The renderer, without a GPU: it's never initialised, and drawing,
- * compute and compiling compute do nothing. The layers build their objects as they would.
+ * compute and compiling either do nothing. The layers build their objects as they would.
  */
 export function createRenderer({
   canvas,
@@ -170,6 +206,7 @@ export function createRenderer({
   vi.spyOn(renderer, "clearColor").mockImplementation(() => {});
   vi.spyOn(renderer, "compute").mockImplementation(() => undefined);
   vi.spyOn(renderer, "compileComputeAsync").mockResolvedValue(undefined);
+  vi.spyOn(renderer, "compileAsync").mockResolvedValue(undefined);
 
   return renderer;
 }

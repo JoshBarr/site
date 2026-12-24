@@ -1,8 +1,8 @@
-// Builds src/components/scene/vessels/berths.ts: the marina berths and
+// Builds scripts/cities/wellington/berths.ts: the marina berths and
 // moorings around the harbour and at Mana, each a slot a moored yacht can lie
 // in, where the scene puts generic yachts in some of them
-// (vessels/Moored.tsx, at the occupancy in vessels/moorings.ts); and
-// vessels/marinaOutlines.ts, the marinas' pontoons and breakwaters
+// (vessels/Moored.tsx, at the occupancy in scripts/cities/wellington/moorings.ts); and
+// scripts/cities/wellington/marinaOutlines.ts, the marinas' pontoons and breakwaters
 // (vessels/Marinas.tsx), from OpenStreetMap (© OpenStreetMap contributors,
 // ODbL) by way of ./marinas.mjs.
 //
@@ -34,11 +34,11 @@ const ROOT = path.resolve(
 
 const CACHE = path.join(ROOT, ".cache/moorings/survey.json");
 const OSM_CACHE = path.join(ROOT, ".cache/moorings/osm.json");
-const OUT = path.join(ROOT, "src/components/scene/vessels/berths.ts");
+const OUT = path.join(ROOT, "scripts/cities/wellington/berths.ts");
 
 const MARINAS_OUT = path.join(
   ROOT,
-  "src/components/scene/vessels/marinaOutlines.ts"
+  "scripts/cities/wellington/marinaOutlines.ts"
 );
 
 const TERRAIN = path.join(ROOT, "public/terrain");

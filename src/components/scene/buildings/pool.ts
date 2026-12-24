@@ -1,7 +1,10 @@
 import {
+  Box3,
+  type Frustum,
   BufferAttribute,
   Group,
   InstancedBufferGeometry,
+  InstancedBufferAttribute,
   Material,
   Mesh,
 } from "three/webgpu";
@@ -10,18 +13,25 @@ import {
   NEAR_SHADOW_LAYER,
   REFLECTION_LAYER,
 } from "../environment";
-import { precompileHidden } from "../pipelines";
-import { sendRange } from "../upload";
+import { standIn } from "../pipelines";
+import { sendRange, startsEmpty } from "../upload";
 import { longFrames } from "../longFrames";
 import type { TileStorage } from "../world/memory";
 import { DrawList, POOLED_ORDER, pooledBounds, RangePool } from "../multiDraw";
-import { type BuildingData, EXTRA_SIZE } from "./decode";
+import { BLOCK_INDICES } from "./peaks";
+import { VERTICAL_SCALE } from "../terrain/scale";
+import {
+  type BuildingData,
+  type PackedBuildingData,
+  type TileFrame,
+  EXTRA_SIZE,
+} from "./decode";
 
 // Every building tile as one object a pass, not one a tile: each tile's
 // vertices and indices kept in their own ranges of shared buffers, and a
-// list of indirect draws made each frame, one per tile shown (see
-// ../multiDraw.ts, as the trees do). A tile's vertices are in world space
-// (see decode.ts), so a draw needs only its index range and base vertex.
+// list of indirect draws made each frame, one per visible run (see
+// ../multiDraw.ts, as the trees do). Positions use four normalised u16s.
+// Each draw supplies its tile origin and size through firstInstance.
 // three spends 7–9 µs of the main thread on each object it
 // draws on an M1; the city view drew 34 tiles in the view alone, more in
 // the sea's mirror and the near shadow map.
@@ -30,15 +40,17 @@ import { type BuildingData, EXTRA_SIZE } from "./decode";
 // fits in none: one set of buffers that doubled as it filled was sent to
 // the GPU whole each time it grew, in one frame, and by the 3.1M triangles
 // a turn over the suburbs loads that was 150 MB of them. A new chunk is
-// 7 MiB of nothing, and what's loaded stays where it is. So it's an object
+// 6 MiB of nothing, and what's loaded stays where it is. So it's an object
 // a pass for each chunk with a tile in that pass, not one.
 
 /** Where a tile's buildings are in the shared buffers. */
 export interface PoolRange {
   /** How high they stand across the tile (./peaks.ts). */
   peaks?: Float32Array;
+  blocks?: Float32Array;
   /** Which chunk of them. */
   chunk: number;
+  instance: number;
   vertex: number;
   vertices: number;
   index: number;
@@ -62,9 +74,9 @@ export interface TileDraw {
 
 /**
  * Vertices and indices a chunk holds: about 350,000 triangles, as the tiles
- * run (0.74 vertices a triangle), in 5 MiB of vertices and 2 MiB of
- * 16-bit indices. Larger chunks take longer to upload on first use, and
- * smaller chunks spread the tiles in view over more objects.
+ * run (0.74 vertices a triangle), in 4 MiB of vertices and 2 MiB of
+ * 16-bit indices. Smaller chunks spread the tiles in view over more
+ * objects.
  */
 const CHUNK_VERTICES = 1 << 18;
 const CHUNK_INDICES = 1 << 20;
@@ -78,8 +90,54 @@ interface View {
   list: DrawList;
 }
 
-function drawTile(view: View, { index, indices, vertex }: PoolRange) {
-  return view.list.push(index, indices, 0, 1, undefined, vertex);
+function drawTile(view: View, { index, indices, vertex, instance }: PoolRange) {
+  return view.list.push(index, indices, instance, 1, undefined, vertex);
+}
+
+const box = new Box3();
+
+/** Keep adjacent visible blocks in one draw. A small margin covers
+ * float32 projection roundoff on a plane shared with the viewport edge. */
+function drawVisible(view: View, range: PoolRange, frustum?: Frustum) {
+  const { blocks, index, indices, vertex, instance } = range;
+
+  if (!blocks || !frustum) {
+    drawTile(view, range);
+
+    return;
+  }
+
+  let first = -1;
+
+  for (let i = 0; i < blocks.length; i += 6) {
+    box.min.fromArray(blocks, i);
+    box.max.fromArray(blocks, i + 3);
+    const start = (i / 6) * BLOCK_INDICES;
+
+    if (frustum.intersectsBox(box.expandByScalar(0.05))) {
+      if (first < 0) first = start;
+    } else if (first >= 0) {
+      view.list.push(
+        index + first,
+        start - first,
+        instance,
+        1,
+        undefined,
+        vertex
+      );
+      first = -1;
+    }
+  }
+
+  if (first >= 0)
+    view.list.push(
+      index + first,
+      indices - first,
+      instance,
+      1,
+      undefined,
+      vertex
+    );
 }
 
 /** A pass: its layer, and how its meshes take shadows. */
@@ -99,7 +157,9 @@ const MIRROR = 3;
 interface Chunk {
   vertices: RangePool;
   indices: RangePool;
-  positions: Float32Array;
+  positions: Uint16Array;
+  frames: RangePool;
+  frame: InstancedBufferAttribute;
   extras: Uint16Array;
   indexArray: BuildingData["index"];
   position: BufferAttribute;
@@ -111,39 +171,23 @@ interface Chunk {
   sent: boolean;
 }
 
-/**
- * A point of a triangle in the pool's layout, never drawn, for a shade's
- * shader to be built with the rest: some have no tile until dusk, or until
- * the camera's somewhere else, and building one then holds up a frame. Not a
- * chunk's own mesh, as three would send its buffers while they're empty.
- */
-function standIn(material: Material) {
-  const geometry = new InstancedBufferGeometry();
-  geometry.setAttribute(
-    "position",
-    new BufferAttribute(new Float32Array(9), 3)
-  );
-  geometry.setAttribute(
-    "extra",
-    new BufferAttribute(new Uint16Array(3 * EXTRA_SIZE), EXTRA_SIZE, true)
-  );
-  geometry.setIndex(new BufferAttribute(new Uint16Array(3), 1));
-  geometry.boundingSphere = pooledBounds();
+/** A point of a triangle in the pool's layout, for a stand-in. */
+const blankTile = () => ({
+  position: new BufferAttribute(new Uint16Array(12), 4, true),
+  extra: new BufferAttribute(new Uint16Array(3 * EXTRA_SIZE), EXTRA_SIZE, true),
+  buildingFrame: new InstancedBufferAttribute(new Float32Array(4), 4),
+});
 
-  const mesh = new Mesh(geometry, material);
-  mesh.name = "shade stand-in";
-  mesh.receiveShadow = true;
-  mesh.matrixAutoUpdate = false;
-  mesh.visible = false;
-  precompileHidden(mesh);
-
-  return mesh;
-}
-
-/** What a chunk's buffers come to, MB. */
-const megabytes = ({ positions, extras, indexArray }: Chunk) =>
+/** What's waiting to go into a chunk's buffers, MB. */
+const megabytes = ({ position, extra, index }: Chunk) =>
   (
-    (positions.byteLength + extras.byteLength + indexArray.byteLength) /
+    [position, extra, index].reduce(
+      (sum, { array, updateRanges }) =>
+        updateRanges.reduce((n, { count }) => n + count, 0) *
+          array.BYTES_PER_ELEMENT +
+        sum,
+      0
+    ) /
     2 ** 20
   ).toFixed(1);
 
@@ -200,30 +244,37 @@ export class PooledBuildings {
 
     this.addChunk(CHUNK_VERTICES, CHUNK_INDICES);
 
-    for (const shade of SHADES) {
-      const material = shades[shade];
-
-      if (material) this.object.add(standIn(material));
+    // Some shades have no tile until dusk, or until the camera's somewhere
+    // else, and the whole one's none until it's close to a building. Not a
+    // chunk's own mesh, as three would send its buffers while they're empty.
+    for (const each of [material, ...SHADES.map((shade) => shades[shade])]) {
+      if (each) this.object.add(standIn(each, blankTile()));
     }
   }
 
   /** A new chunk of buffers, empty, and its object in each pass. */
   private addChunk(vertices: number, indices: number, wide = false) {
-    const positions = new Float32Array(vertices * 3);
+    const positions = new Uint16Array(vertices * 4);
+
+    const frame = startsEmpty(
+      new InstancedBufferAttribute(new Float32Array(MAX_DRAWS * 4), 4)
+    );
+
     const extras = new Uint16Array(vertices * EXTRA_SIZE);
 
     const indexArray = wide
       ? new Uint32Array(indices)
       : new Uint16Array(indices);
 
-    const position = new BufferAttribute(positions, 3);
-    const extra = new BufferAttribute(extras, EXTRA_SIZE, true);
-    const index = new BufferAttribute(indexArray, 1);
+    const position = startsEmpty(new BufferAttribute(positions, 4, true));
+    const extra = startsEmpty(new BufferAttribute(extras, EXTRA_SIZE, true));
+    const index = startsEmpty(new BufferAttribute(indexArray, 1));
 
     const views = this.passes.map(
       ({ layer, castShadow, receiveShadow, material }) => {
         const geometry = new InstancedBufferGeometry();
         geometry.setAttribute("position", position);
+        geometry.setAttribute("buildingFrame", frame);
         geometry.setAttribute("extra", extra);
         geometry.setIndex(index);
         geometry.boundingSphere = pooledBounds();
@@ -240,7 +291,11 @@ export class PooledBuildings {
         mesh.visible = false;
         this.object.add(mesh);
 
-        const list = new DrawList(MAX_DRAWS);
+        // Each additional run requires at least one skipped block.
+        const extraDraws =
+          layer === 0 ? Math.ceil(indices / (2 * BLOCK_INDICES)) : 0;
+
+        const list = new DrawList(MAX_DRAWS + extraDraws);
         list.attach(geometry);
 
         return { mesh, list };
@@ -249,6 +304,8 @@ export class PooledBuildings {
 
     const chunk: Chunk = {
       vertices: new RangePool(vertices),
+      frames: new RangePool(MAX_DRAWS),
+      frame,
       indices: new RangePool(indices),
       positions,
       extras,
@@ -261,7 +318,10 @@ export class PooledBuildings {
     };
 
     this.retainedBytes +=
-      positions.byteLength + extras.byteLength + indexArray.byteLength;
+      frame.array.byteLength +
+      positions.byteLength +
+      extras.byteLength +
+      indexArray.byteLength;
 
     for (const { list } of views)
       this.retainedBytes += list.attribute.array.byteLength;
@@ -272,6 +332,7 @@ export class PooledBuildings {
 
   /** Runs of `vertices` and `indices` in a chunk, if it has them free. */
   private take(chunk: Chunk, vertices: number, indices: number) {
+    if (chunk.frames.used === MAX_DRAWS) return null;
     const vertex = chunk.vertices.allocate(vertices);
 
     if (vertex === null) return null;
@@ -284,7 +345,7 @@ export class PooledBuildings {
       return null;
     }
 
-    return { vertex, index };
+    return { vertex, index, instance: chunk.frames.allocate(1)! };
   }
 
   /**
@@ -292,8 +353,15 @@ export class PooledBuildings {
    * chunk with room, or a new one (as big as the tile, should one ever be
    * bigger than a chunk).
    */
-  add({ position, extra, index, peaks }: BuildingData): PoolRange {
-    const vertices = position.length / 3;
+  add({
+    position,
+    extra,
+    index,
+    peaks,
+    blocks,
+    frame,
+  }: PackedBuildingData): PoolRange {
+    const vertices = position.length / 4;
     const indices = index.length;
     let at = 0;
     let taken: ReturnType<PooledBuildings["take"]> = null;
@@ -320,31 +388,65 @@ export class PooledBuildings {
     }
 
     const chunk = this.chunks[at];
-    const { vertex, index: first } = taken;
+    const { vertex, index: first, instance } = taken;
 
-    chunk.positions.set(position, vertex * 3);
+    chunk.frame.array.set(frame, instance * 4);
+    chunk.positions.set(position, vertex * 4);
     chunk.extras.set(extra, vertex * EXTRA_SIZE);
 
     // Keep the tile's local indices. The draw adds its base vertex, so even
     // a tile high in a quarter-million-vertex chunk can use 16-bit indices.
     chunk.indexArray.set(index, first);
 
-    // The first draw uploads the entire chunk. Three leaves any ranges
-    // queued before that upload for the next edit, resending those tiles.
-    if (chunk.sent) {
-      sendRange(chunk.position, vertex * 3, vertices * 3);
-      sendRange(chunk.extra, vertex * EXTRA_SIZE, vertices * EXTRA_SIZE);
-      sendRange(chunk.index, first, indices);
-    }
+    sendRange(chunk.frame, instance * 4, 4);
+    sendRange(chunk.position, vertex * 4, vertices * 4);
+    sendRange(chunk.extra, vertex * EXTRA_SIZE, vertices * EXTRA_SIZE);
+    sendRange(chunk.index, first, indices);
 
-    return { chunk: at, vertex, vertices, index: first, indices, peaks };
+    return {
+      chunk: at,
+      instance,
+      vertex,
+      vertices,
+      index: first,
+      indices,
+      peaks,
+      blocks,
+    };
   }
 
   /** What `add` sends to the GPU for a tile, bytes. */
-  static bytes({ position, extra, index }: BuildingData) {
+  static bytes({ position, extra, index }: BuildingData | PackedBuildingData) {
     return position.byteLength + extra.byteLength + index.byteLength;
   }
 
+  // A few nearby tiles also serve contact probes, recessed panes and
+  // local light spill. Only those consumers need CPU coordinates.
+  // `world` is for one that's done with them at once, to use again.
+  worldPositions(
+    range: PoolRange,
+    encoding: TileFrame["encoding"],
+    world = new Float32Array(range.vertices * 3)
+  ) {
+    const { positions, frame } = this.chunks[range.chunk];
+
+    const k = range.instance * 4,
+      f = frame.array;
+
+    for (let i = 0; i < range.vertices; i++) {
+      const j = (range.vertex + i) * 4;
+      world[3 * i] = f[k] + (positions[j] / 65535) * f[k + 2];
+      world[3 * i + 1] =
+        ((positions[j + 3] / 65535) * encoding.ground.range +
+          encoding.ground.min) *
+          VERTICAL_SCALE +
+        (positions[j + 1] / 65535) * encoding.rel.range +
+        encoding.rel.min;
+      world[3 * i + 2] = f[k + 1] + (positions[j + 2] / 65535) * f[k + 3];
+    }
+
+    return world;
+  }
   shadowBuffers(range: PoolRange) {
     return this.chunks[range.chunk];
   }
@@ -356,8 +458,10 @@ export class PooledBuildings {
       positions,
       extras,
       indexArray,
+      frame,
       views,
     } of this.chunks) {
+      storage.auxiliary += frame.array.byteLength;
       const bytes = positions.byteLength + extras.byteLength;
       storage.pool(
         "vertices",
@@ -376,14 +480,17 @@ export class PooledBuildings {
   }
 
   /** Each range has a unique first index in the chunk. */
-  selected({ chunk, index }: PoolRange, layer: number) {
+  selected({ chunk, index, indices }: PoolRange, layer: number) {
     return this.chunks[chunk].views.some(
       ({ mesh, list }) =>
-        mesh.visible && mesh.layers.isEnabled(layer) && list.hasFirst(index)
+        mesh.visible &&
+        mesh.layers.isEnabled(layer) &&
+        list.hasFirst(index, indices)
     );
   }
 
-  remove({ chunk, vertex, vertices, index, indices }: PoolRange) {
+  remove({ chunk, vertex, vertices, index, indices, instance }: PoolRange) {
+    this.chunks[chunk].frames.release(instance, 1);
     this.chunks[chunk].vertices.release(vertex, vertices);
     this.chunks[chunk].indices.release(index, indices);
   }
@@ -399,11 +506,12 @@ export class PooledBuildings {
    * sides, for the mirror), in the mirror if `mirrored`, and in the near
    * and mid shadow maps if they take it in.
    */
-  draw(range: PoolRange, tile: TileDraw) {
+  draw(range: PoolRange, tile: TileDraw, frustum?: Frustum) {
     const { seen, shade, mirrored, near, mid } = tile;
     const { views } = this.chunks[range.chunk];
 
-    if (seen) drawTile(views[(shade && this.shades[shade]) ?? MAIN], range);
+    if (seen)
+      drawVisible(views[(shade && this.shades[shade]) ?? MAIN], range, frustum);
 
     if (near) drawTile(views[SHADOW], range);
 
@@ -422,10 +530,10 @@ export class PooledBuildings {
         shown ||= mesh.visible;
       }
 
-      // The frame its buffers go to the GPU, all of them (?longframes).
+      // The frame its buffers are made on the GPU (?longframes).
       if (shown && !chunk.sent) {
         chunk.sent = true;
-        longFrames.note(`chunk first drawn (${megabytes(chunk)} MB)`);
+        longFrames.note(`chunk first drawn (${megabytes(chunk)} MB of tiles)`);
       }
     }
   }

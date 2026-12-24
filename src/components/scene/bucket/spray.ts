@@ -31,7 +31,7 @@ import { hazeColor, phase } from "../haze";
 import { pixelAngle } from "../landmarks/common";
 import { BUCKETS, OUTLETS, WATER_LEVEL } from "./layout";
 import { MOUTH, MOUTH_RADIUS, place, shell, type V3 } from "./shape";
-import { POOL, toLocal } from "./site";
+
 import type { Tipping } from "./tipping";
 
 // The fountain's water in the air: a thread from each feed outlet, a sheet
@@ -85,9 +85,8 @@ const STREAM = 0;
 const SPLASH = 1;
 
 /** The pool's edge in the fountain's frame, for whether a drop's over it. */
-const POOL_EDGE = POOL.map(([e, n]) => toLocal(e, n));
 
-function inPool(x: number, z: number) {
+function inPool(POOL_EDGE: [number, number][], x: number, z: number) {
   let inside = false;
 
   for (let i = 0, j = POOL_EDGE.length - 1; i < POOL_EDGE.length; j = i++) {
@@ -113,7 +112,7 @@ const MOUTHS = BUCKETS.map((bucket) => ({
  * eye)` moves them on, throws new ones, and readies them to draw. `wind`
  * is in the fountain's frame (x, z), m/s; `eye` the camera, in it too.
  */
-export function createSpray() {
+export function createSpray(edge: [number, number][]) {
   const position = new Float32Array(MOST * 3);
   const velocity = new Float32Array(MOST * 3);
   const kind = new Uint8Array(MOST);
@@ -259,7 +258,7 @@ export function createSpray() {
         }
       }
 
-      if (!gone && y < WATER_LEVEL && inPool(x, z)) {
+      if (!gone && y < WATER_LEVEL && inPool(edge, x, z)) {
         gone = true;
 
         if (type === STREAM) splash(x, WATER_LEVEL, z, SPLASH_POOL, 1.5);

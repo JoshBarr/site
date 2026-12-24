@@ -1,6 +1,7 @@
+import { stations } from "../city/stations";
+import { city } from "../city";
 import { z } from "zod";
 import { nzTime } from "./nzClock";
-import { toNztm } from "./nztm";
 import { point, readJson } from "./schemas";
 
 // Wellington's birds, as birders count them: eBird's checklists
@@ -25,7 +26,7 @@ import { point, readJson } from "./schemas";
 const EBIRD = "https://api.ebird.org/v2";
 
 /** eBird's code for the Wellington region. */
-const REGION = "NZ-WGN";
+const REGION = stations.birdRegion;
 
 const TIMEOUT = 15_000;
 
@@ -184,7 +185,10 @@ function placed({ loc }: Listed): [number, number] | null {
   const round = (degrees: number) =>
     loc.isHotspot ? degrees : Math.round(degrees * 1000) / 1000;
 
-  const [easting, northing] = toNztm(round(loc.lat), round(loc.lng));
+  const [easting, northing] = city.projection.project(
+    round(loc.lat),
+    round(loc.lng)
+  );
 
   const on =
     easting >= WEST &&

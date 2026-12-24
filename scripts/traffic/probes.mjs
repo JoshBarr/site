@@ -12,6 +12,8 @@ const { TileIndex, clearUnderpasses } = load(
   "../../src/components/scene/terrain/manifest.ts"
 );
 
+const { decodeTerrain } = load("../../src/components/scene/terrain/planes.ts");
+
 const { sampleHeight } = load(
   "../../src/components/scene/terrain/sampleHeight.ts"
 );
@@ -187,17 +189,23 @@ export async function probeTerrain(
     const step = index.tileSize(level) / tileCells;
     const [west, north] = index.tileOrigin(level, tx, tz);
 
-    const { data, info } = await sharp(
-      root + "/" + level + "/" + tx + "/" + tz + ".webp"
-    )
-      .raw()
-      .toBuffer({ resolveWithObject: true });
+    const image = sharp(root + "/" + level + "/" + tx + "/" + tz + ".webp");
+    let heights;
 
-    const heights = new Uint8Array(index.samples ** 2 * 2);
+    if (manifest.versions) {
+      const pixels = await image.greyscale().raw().toBuffer();
+      heights = decodeTerrain(pixels, index.samples, 1).heights;
+    } else {
+      const { data, info } = await image
+        .raw()
+        .toBuffer({ resolveWithObject: true });
 
-    for (let k = 0, j = 0; k < heights.length; k += 2, j += info.channels) {
-      heights[k] = data[j];
-      heights[k + 1] = data[j + 1];
+      heights = new Uint8Array(index.samples ** 2 * 2);
+
+      for (let k = 0, j = 0; k < heights.length; k += 2, j += info.channels) {
+        heights[k] = data[j];
+        heights[k + 1] = data[j + 1];
+      }
     }
 
     if (!manifest.roadbedsBaked) {

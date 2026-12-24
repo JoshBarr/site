@@ -1,4 +1,7 @@
+import { useLayoutEffect } from "react";
 import type { BufferAttribute, InterleavedBuffer } from "three/webgpu";
+import { isWebGPU, useRenderer } from "./renderer";
+import { switchedOff } from "./stats";
 
 /**
  * Sends the first `items` of an attribute, skipping a retained prefix. Left to
@@ -43,4 +46,84 @@ export function sendRange(
   }
 
   attribute.needsUpdate = true;
+}
+
+/** The browser's, which TypeScript has no types for yet. */
+declare const GPUBufferUsage: Record<
+  "VERTEX" | "INDEX" | "COPY_SRC" | "COPY_DST",
+  number
+>;
+
+/** Attributes that are all zeros but for what sendRange() has queued. */
+const empties = new WeakSet<object>();
+
+/**
+ * Has only what's been queued with sendRange() sent as an attribute's first
+ * drawn, for one with room for much more to come: a WebGPU buffer starts as
+ * zeros. Every write to it has to be queued. Its items' bytes have to come in
+ * fours, or three pads them.
+ */
+export function startsEmpty<T extends BufferAttribute>(attribute: T) {
+  empties.add(attribute);
+
+  return attribute;
+}
+
+/**
+ * Makes startsEmpty() work. three sends all of an attribute the first time
+ * it's drawn: 6 MB for the buildings' next set of buffers with one tile in
+ * it, which held up a frame by 3 ms, and by 12 on a slower computer. Returns
+ * a function that puts three's own way back.
+ */
+export function sendWhatsThere(renderer: { backend: object }) {
+  if (!isWebGPU(renderer) || switchedOff("emptybuffers")) return () => {};
+
+  // SAFETY: the backend's internals are untyped. It keeps an attribute's
+  // buffer in get(attribute).buffer, and only makes one if that's not there.
+  const backend = renderer.backend as any;
+  const { createAttribute, createIndexAttribute } = backend;
+  const { VERTEX, INDEX, COPY_SRC, COPY_DST } = GPUBufferUsage;
+
+  function make(attribute: BufferAttribute, usage: number) {
+    const data = backend.get(attribute);
+
+    if (data.buffer || !empties.has(attribute)) return false;
+    const device: GPUDevice = backend.device;
+    data.buffer = device.createBuffer({
+      label: attribute.name,
+      size: Math.ceil(attribute.array.byteLength / 4) * 4,
+      usage: usage | COPY_SRC | COPY_DST,
+    });
+
+    // The ranges go as they're sent. Should it ever be made again, as after
+    // its geometry's disposed of, all of it has to.
+    empties.delete(attribute);
+
+    // Without a range it'd send the lot.
+    if (attribute.updateRanges.length) backend.updateAttribute(attribute);
+
+    return true;
+  }
+
+  backend.createAttribute = (attribute: BufferAttribute) => {
+    if (!make(attribute, VERTEX)) createAttribute.call(backend, attribute);
+  };
+
+  backend.createIndexAttribute = (attribute: BufferAttribute) => {
+    if (!make(attribute, INDEX)) createIndexAttribute.call(backend, attribute);
+  };
+
+  return () => {
+    backend.createAttribute = createAttribute;
+    backend.createIndexAttribute = createIndexAttribute;
+  };
+}
+
+/** See sendWhatsThere: for as long as it's mounted in the Canvas. */
+export function SendWhatsThere() {
+  const renderer = useRenderer();
+
+  useLayoutEffect(() => sendWhatsThere(renderer), [renderer]);
+
+  return null;
 }

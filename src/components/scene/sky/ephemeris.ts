@@ -1,5 +1,5 @@
+import { city } from "../../../city";
 import { Matrix3, Vector3 } from "three/webgpu";
-import { WELLINGTON } from "../sun";
 
 // Where the stars and planets are over Wellington. Directions are in the
 // J2000 equatorial frame (x to the March equinox, z to the celestial north
@@ -32,9 +32,9 @@ export function skyRotation(time: number, target = new Matrix3()) {
 
   // Greenwich mean sidereal time, then Wellington's.
   const lst =
-    (280.46061837 + 360.98564736629 * days + WELLINGTON.longitude) * RAD;
+    (280.46061837 + 360.98564736629 * days + city.observer.longitude) * RAD;
 
-  const lat = WELLINGTON.latitude * RAD;
+  const lat = city.observer.latitude * RAD;
   const [c, s] = [Math.cos(lst), Math.sin(lst)];
   const [cl, sl] = [Math.cos(lat), Math.sin(lat)];
 

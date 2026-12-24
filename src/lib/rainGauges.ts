@@ -1,5 +1,5 @@
+import { city } from "../city";
 import { hilltop, readings as series, unescape } from "./hilltop";
-import { toNztm } from "./nztm";
 
 // Rain as it's measured, from Greater Wellington Regional Council's rain
 // gauges through their Hilltop server (./hilltop.ts): forty-odd on the map,
@@ -11,7 +11,7 @@ import { toNztm } from "./nztm";
 /** Gauges this far from the map's centre are kept, m: a little past its edge. */
 const REACH = 40_000;
 
-const CENTRE: [number, number] = [1748000, 5428000];
+const CENTRE = city.origin;
 
 /** A rate is what fell in this long before a gauge's newest reading, ms. */
 const RATE_OVER = 30 * 60_000;
@@ -57,7 +57,7 @@ export async function fetchGaugeSites(): Promise<
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || /backup/i.test(name))
       continue;
 
-    const [easting, northing] = toNztm(lat, lon);
+    const [easting, northing] = city.projection.project(lat, lon);
 
     if (Math.hypot(easting - CENTRE[0], northing - CENTRE[1]) <= REACH) {
       sites.set(unescape(name), [Math.round(easting), Math.round(northing)]);

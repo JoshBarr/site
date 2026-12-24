@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   BufferAttribute,
+  Frustum,
+  Matrix4,
   InstancedBufferGeometry,
   Mesh,
   MeshBasicNodeMaterial,
@@ -12,10 +14,15 @@ import {
   REFLECTION_LAYER,
 } from "../../src/components/scene/environment";
 import {
-  BuildingData,
+  PackedBuildingData,
   EXTRA_SIZE,
 } from "../../src/components/scene/buildings/decode";
 import { PooledLights } from "../../src/components/scene/buildings/lights";
+import {
+  blockBounds,
+  BLOCK_INDICES,
+  peaksOf,
+} from "../../src/components/scene/buildings/peaks";
 import { PooledBuildings } from "../../src/components/scene/buildings/pool";
 import { TileStorage } from "../../src/components/scene/world/memory";
 
@@ -23,13 +30,13 @@ import { TileStorage } from "../../src/components/scene/world/memory";
 // tile's vertices and indices in their own ranges, and a draw a tile shown.
 
 /** A tile of `vertices` vertices, each its number in x, and triangles over them. */
-function tile(vertices: number, mark = 0): BuildingData {
-  const position = new Float32Array(vertices * 3);
+function tile(vertices: number, mark = 0): PackedBuildingData {
+  const position = new Uint16Array(vertices * 4);
   const extra = new Uint16Array(vertices * EXTRA_SIZE);
 
   for (let v = 0; v < vertices; v++) {
-    position[v * 3] = v;
-    position[v * 3 + 1] = mark;
+    position[v * 4] = v;
+    position[v * 4 + 1] = mark;
     extra[v * EXTRA_SIZE + 1] = mark;
   }
 
@@ -37,17 +44,26 @@ function tile(vertices: number, mark = 0): BuildingData {
 
   for (let t = 0; t < vertices - 2; t++) index.set([0, t + 1, t + 2], t * 3);
 
-  return { position, extra, index };
+  return { position, extra, index, frame: [0, 0, 65535, 65535] };
 }
 
+/** All it draws with, without what's there for its shaders. */
 const meshes = (pool: PooledBuildings) =>
   pool.object.children.filter(
-    (child): child is Mesh<InstancedBufferGeometry> => child instanceof Mesh
+    (child): child is Mesh<InstancedBufferGeometry> =>
+      child instanceof Mesh && child.name !== "stand-in"
   );
 
 /** A pass's mesh, on its layer, for the `chunk`th set of buffers. */
 const on = (pool: PooledBuildings, layer: number, chunk = 0) =>
   meshes(pool).filter((mesh) => mesh.layers.mask === 1 << layer)[chunk];
+
+/** What three does once it's drawn with a geometry. */
+function sent({ attributes, index }: InstancedBufferGeometry) {
+  for (const attribute of [...Object.values(attributes), index]) {
+    if (attribute instanceof BufferAttribute) attribute.clearUpdateRanges();
+  }
+}
 
 /** A mesh's draws this frame: [first index, index count] each. */
 function draws(mesh: Mesh<InstancedBufferGeometry>) {
@@ -67,6 +83,59 @@ const attribute = (mesh: Mesh, name: string) => {
 };
 
 describe("pooled buildings", () => {
+  it("skips only offscreen runs, leaving the mirror and shadow lists whole", () => {
+    const material = new MeshBasicNodeMaterial();
+    const pool = new PooledBuildings(material, true);
+    const prefix = pool.add(tile(4));
+    const data = tile(7);
+    const n = BLOCK_INDICES;
+    data.index = new Uint16Array(4 * n + 3);
+
+    // First and fourth blocks outside, two contiguous visible blocks,
+    // then a partial block crossing the right plane.
+    for (const [i, v] of [4, 0, 0, 4, 2].entries()) {
+      for (let j = i * n; j < Math.min((i + 1) * n, data.index.length); j += 3)
+        data.index.set([v, v + 1, v + 2], j);
+    }
+
+    const world = Float32Array.from({ length: 21 }, (_, i) =>
+      i % 3 === 0 ? i / 3 : 0
+    );
+
+    world[6] = 0.5;
+    data.blocks = blockBounds(data.index.length);
+    peaksOf(
+      world,
+      data.extra,
+      data.index,
+      { minX: 0, minZ: -1, maxX: 8, maxZ: 1 },
+      data.blocks
+    );
+    const range = pool.add(data);
+    const camera = new Frustum().setFromProjectionMatrix(new Matrix4());
+    const all = { seen: true, mirrored: true, near: true, mid: true };
+    pool.begin();
+    pool.draw(range, all, camera);
+    pool.end();
+    expect(draws(on(pool, 0))).toEqual([
+      [6 + n, 2 * n],
+      [6 + 4 * n, 3],
+    ]);
+    expect(pool.selected(range, 0)).toBe(true);
+    expect(pool.selected(prefix, 0)).toBe(false);
+
+    for (const layer of [NEAR_SHADOW_LAYER, MID_SHADOW_LAYER, REFLECTION_LAYER])
+      expect(draws(on(pool, layer))).toEqual([[6, 4 * n + 3]]);
+    camera.setFromProjectionMatrix(new Matrix4().makeTranslation(20, 0, 0));
+    pool.begin();
+    pool.draw(range, all, camera);
+    pool.end();
+    expect(pool.selected(range, 0)).toBe(false);
+    expect(pool.selected(range, MID_SHADOW_LAYER)).toBe(true);
+    pool.dispose();
+    material.dispose();
+  });
+
   it("switches camera materials without moving the tile or changing shadow and mirror draws", () => {
     const full = new MeshBasicNodeMaterial();
     const plain = new MeshBasicNodeMaterial();
@@ -78,7 +147,7 @@ describe("pooled buildings", () => {
     const all = { seen: true, near: true, mid: true, mirrored: true };
 
     const [near, middle, far] = meshes(pool).filter(
-      (mesh) => mesh.layers.mask === 1 && mesh.name !== "shade stand-in"
+      (mesh) => mesh.layers.mask === 1
     );
 
     expect(a.peaks).toBe(peaks);
@@ -126,6 +195,7 @@ describe("pooled buildings", () => {
 
     expect(a).toEqual({
       chunk: 0,
+      instance: 0,
       vertex: 0,
       vertices: 4,
       index: 0,
@@ -133,6 +203,7 @@ describe("pooled buildings", () => {
     });
     expect(b).toEqual({
       chunk: 0,
+      instance: 1,
       vertex: 4,
       vertices: 5,
       index: 6,
@@ -144,13 +215,13 @@ describe("pooled buildings", () => {
     expect(index).toBeInstanceOf(Uint16Array);
     expect(Array.from(index.slice(6, 15))).toEqual([0, 1, 2, 0, 2, 3, 0, 3, 4]);
     // b's second vertex: x 1, its mark in y and the seed.
-    expect(Array.from(attribute(main, "position").slice(15, 18))).toEqual([
+    expect(Array.from(attribute(main, "position").slice(20, 23))).toEqual([
       1, 2, 0,
     ]);
     expect(attribute(main, "extra")[5 * EXTRA_SIZE + 1]).toBe(2);
   });
 
-  it("uploads only new ranges after the first draw of a chunk", () => {
+  it("uploads only what's in a chunk as it's first drawn, and then what's new", () => {
     const pool = new PooledBuildings(new MeshBasicNodeMaterial(), true);
     const first = pool.add(tile(4));
     const { geometry } = on(pool, 0);
@@ -162,14 +233,16 @@ describe("pooled buildings", () => {
       expect(mesh.geometry.boundingSphere).not.toBeNull();
     }
 
-    expect(position.updateRanges).toEqual([]);
-    expect(geometry.index!.updateRanges).toEqual([]);
+    // All there is of it so far, and not the rest of the buffer.
+    expect(position.updateRanges).toEqual([{ start: 0, count: 16 }]);
+    expect(geometry.index!.updateRanges).toEqual([{ start: 0, count: 6 }]);
 
     pool.begin();
     pool.draw(first, { seen: true, mirrored: false, near: false, mid: false });
     pool.end();
+    sent(geometry);
     pool.add(tile(5));
-    expect(position.updateRanges).toEqual([{ start: 12, count: 15 }]);
+    expect(position.updateRanges).toEqual([{ start: 16, count: 20 }]);
     expect(geometry.index!.updateRanges).toEqual([{ start: 6, count: 9 }]);
     pool.dispose();
   });
@@ -182,11 +255,12 @@ describe("pooled buildings", () => {
     pool.begin();
     pool.draw(first, { seen: true, mirrored: false, near: false, mid: false });
     pool.end();
+    const { geometry } = on(pool, 0);
+    sent(geometry);
     pool.add(tile(4));
     pool.add(tile(5));
     pool.remove(second);
     pool.add(tile(4));
-    const { geometry } = on(pool, 0);
     expect(geometry.index!.updateRanges).toEqual([
       { start: 18, count: 15 },
       { start: 6, count: 6 },
@@ -201,7 +275,7 @@ describe("pooled buildings", () => {
     const data = tile(4);
     const range = pool.add(data);
     expect(range.vertex).toBe(70001);
-    expect(PooledBuildings.bytes(data)).toBe(4 * 20 + 6 * 2);
+    expect(PooledBuildings.bytes(data)).toBe(4 * 16 + 6 * 2);
 
     pool.begin();
     pool.draw(range, { seen: true, mirrored: true, near: true, mid: true });
@@ -213,7 +287,7 @@ describe("pooled buildings", () => {
         data.index
       );
       expect(indirect!.array.slice(0, 5)).toEqual(
-        new Uint32Array([6, 1, range.index, 70001, 0])
+        new Uint32Array([6, 1, range.index, 70001, 2])
       );
     }
   });
@@ -227,16 +301,16 @@ describe("pooled buildings", () => {
     expect(range.chunk).not.toBe(small.chunk);
     const index = on(pool, 0, range.chunk).geometry.index!.array;
     expect(index.slice(range.index, range.index + 3)).toEqual(large.index);
-    expect(PooledBuildings.bytes(large)).toBe(70000 * 20 + 3 * 4);
+    expect(PooledBuildings.bytes(large)).toBe(70000 * 16 + 3 * 4);
 
     const before = new TileStorage();
     pool.measureStorage(before);
     expect(before.report().pools.indices.payload).toBe(3 * 4 + 3 * 2);
-    expect(before.report().pools.vertices.payload).toBe(70003 * 20);
+    expect(before.report().pools.vertices.payload).toBe(70003 * 16);
     pool.remove(range);
     const after = new TileStorage();
     pool.measureStorage(after);
-    expect(after.report().payload).toBe(3 * 20 + 3 * 2);
+    expect(after.report().payload).toBe(3 * 16 + 3 * 2);
     expect(after.report().retained).toBe(before.report().retained);
   });
 
@@ -301,6 +375,7 @@ describe("pooled buildings", () => {
 
     expect(pool.add(tile(3))).toEqual({
       chunk: 0,
+      instance: 0,
       vertex: 0,
       vertices: 3,
       index: 0,
@@ -322,7 +397,7 @@ describe("pooled buildings", () => {
     // The first buffers are the ones they were: nothing's sent again.
     const main = on(pool, 0);
     expect(main.geometry.getAttribute("position")).toBe(before);
-    expect(attribute(main, "position")[4]).toBe(7);
+    expect(attribute(main, "position")[5]).toBe(7);
 
     // The new ones have a mesh a pass too, sharing them.
     const next = on(pool, 0, 1);
@@ -353,7 +428,7 @@ describe("pooled buildings", () => {
     const big = pool.add(tile(300_000, 9));
 
     expect(big).toMatchObject({ chunk: 1, vertex: 0, vertices: 300_000 });
-    expect(attribute(on(pool, 0, 1), "position")).toHaveLength(300_000 * 3);
+    expect(attribute(on(pool, 0, 1), "position")).toHaveLength(300_000 * 4);
   });
 });
 

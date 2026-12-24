@@ -1,3 +1,4 @@
+import { pixelAngle } from "../../src/components/scene/landmarks/common";
 import { describe, expect, it } from "vitest";
 import { InstancedBufferGeometry, Mesh, PerspectiveCamera } from "three/webgpu";
 import {
@@ -61,7 +62,7 @@ describe("wind turbines", () => {
   });
 
   it("draws every model from one mesh, a draw each from its turbines' instances", () => {
-    const turbines = createTurbineObject(FARMS, true);
+    const turbines = createTurbineObject(FARMS, true, createTurbineGeometry);
     const [mesh] = meshes(turbines.object);
     expect(meshes(turbines.object)).toHaveLength(1);
     expect(turbines.blades).toHaveLength(FARMS.length);
@@ -99,7 +100,8 @@ describe("wind turbines", () => {
   });
 
   it("culls farms in the camera independently of the near shadow draw", () => {
-    const turbines = createTurbineObject(FARMS, true, true);
+    const turbines = createTurbineObject(FARMS, true, createTurbineGeometry);
+
     const [mesh] = meshes(turbines.object);
     const camera = new PerspectiveCamera(30, 1, 1, 3000);
     camera.position.set(300, 50, 300);
@@ -125,7 +127,7 @@ describe("wind turbines", () => {
   });
 
   it("draws a mesh a model where it can't draw indirect", () => {
-    const turbines = createTurbineObject(FARMS, false);
+    const turbines = createTurbineObject(FARMS, false, createTurbineGeometry);
 
     expect(
       meshes(turbines.object).map((mesh) => mesh.geometry.instanceCount)
@@ -133,4 +135,40 @@ describe("wind turbines", () => {
     expect(turbines.poses.map(({ first }) => first)).toEqual([0, 0]);
     turbines.dispose();
   });
+
+  it.each([true, false])(
+    "selects distant and close rotor geometry with indirect=%s",
+    (multi) => {
+      const turbines = createTurbineObject(
+        [{ model: E_44, positions: [[0, 0, 0]] }],
+        multi,
+        createTurbineGeometry
+      );
+
+      const [mesh] = meshes(turbines.object);
+      const camera = new PerspectiveCamera(35, 1, 1, 20000);
+      const initial = pixelAngle.value;
+
+      const countAt = (z: number) => {
+        camera.position.set(0, 50, z);
+        turbines.selectView(camera);
+        expect(mesh.visible).toBe(true);
+
+        return (
+          mesh.geometry.indirect?.array[0] ?? mesh.geometry.drawRange.count
+        );
+      };
+
+      try {
+        pixelAngle.value = 0.001;
+        expect(countAt(5000)).toBe(
+          createTurbineGeometry(E_44, false, true).index!.count
+        );
+        expect(countAt(180)).toBe(createTurbineGeometry(E_44).index!.count);
+      } finally {
+        pixelAngle.value = initial;
+        turbines.dispose();
+      }
+    }
+  );
 });

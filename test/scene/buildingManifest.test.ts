@@ -32,12 +32,12 @@ describe("a building tile's URL", () => {
     const b = urlOf(new BuildingIndex(manifest(0x1234abce)));
 
     expect(a).not.toBe(b);
-    expect(a).toMatch(/^\/buildings\/2\/1\/1\.bin\?v=120\.4000\.3\./);
+    expect(a).toMatch(/^\/buildings-baked\/2\/1\/1\.bin\?v=120\.4000\.3\./);
   });
 
   it("still reads a manifest from before the hash", () => {
     expect(urlOf(new BuildingIndex(manifest()))).toBe(
-      "/buildings/2/1/1.bin?v=120.4000.3.0"
+      "/buildings-baked/2/1/1.bin?v=120.4000.3.0"
     );
   });
 });

@@ -1,8 +1,9 @@
+import { city } from "../city";
 // New Zealand's wall clock, as feeds that give local times without a zone
 // write them.
 
 const nzClock = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Pacific/Auckland",
+  timeZone: city.timeZone,
   hourCycle: "h23",
   year: "numeric",
   month: "2-digit",

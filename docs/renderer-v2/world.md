@@ -8,6 +8,58 @@ Wellington's survey data already has a useful index. The terrain and tree manife
 
 A **cell** answers where something is and bounds its possible contribution to a view. A **page** is a unit of transfer. A **batch** groups compatible draws. The three sizes need to vary independently. A road or wire can cross several cells, a tree page covers several tiles and a single material can draw instances from many pages.
 
+## City configuration and tile preparation
+
+This build selects Wellington in [src/city](../../src/city). The scene imports the [city settings](../../src/city/wellington/scene.ts), [traffic rules](../../src/city/wellington/traffic.ts) and [street settings](../../src/city/wellington/streets.ts) through separate entry points. The [poller](../../infra/poller/feeds.ts) selects [providers](../../src/city/wellington/providers.ts) separately so the scene can use the same settings without importing server fetchers. A replacement provider needs to return the same observation or vehicle records.
+
+Live feeds use `city.projection` to convert between latitude/longitude and projected east/north in metres. The scene subtracts the tile origin and points positive Z south. Wellington's survey importers and measured layouts still use NZTM. A new city needs matching survey preparation, projection and [layer selection](../../src/city/wellington/layers.tsx). That selection controls which local models and live systems mount.
+
+The [world definition](../../src/city/wellington/world.json) shares the origin and root size with the terrain and backdrop builders. Each distant mesh has its own URL and coverage. With `BATHYMETRY` pointing at NIWA's `nzbathy_2016.tif`, run `npm run build:assets -- farland` to regenerate the South Island, Tararua Range and shared coast mask. Check the `ranges-winter` and `ranges-tararua` views in the screenshot suite.
+
+The local bakes work from the checked-in survey files without downloading source GIS data.
+
+- `npm run bake:terrain` applies [Wellington's ground corrections](../../scripts/cities/wellington/terrain.ts) across terrain levels, including the wharves beside Te Papa and the western edge where the distant mesh takes over. It applies street corrections before the final pack. The private surface in `.cache/terrain/surface` feeds the survey and plant tools. Each published WebP stores a coarse grid and two refinements as height differences. The bake rounds down to preserve road clearance. The maximum drop is 3/32 m within two metres of a mapped kerb or on the road, 7/32 m elsewhere at the finest level, and 31/32 m at the coarsest levels. The worker interpolates decorative relief from a coarser grid. The bake checks every height against its bound, preserves building masks and kerb distances exactly, then probes the decoded road network. The export groups the level used for hill shadows into versioned `caster-*.bin` pages. The worker reads one page at a time and slices out the original WebPs. Camera refinement depends on projected sample size, with a minimum reach around roads and coastlines.
+- `npm run bake:buildings` converts the BLD3 files in `public/buildings` to BLD4 in `public/buildings-baked`. The [façade rules](../../scripts/cities/wellington/facade.ts) resolve survey labels and geometry into material and opening attributes. The worker expands the resulting runs onto vertices. After clearing streets, the bake rounds horizontal coordinates to 14 bits per tile and vertical coordinates to 4 cm steps. Where rounding would merge distinct corners, the tile carries corrections for the full column of vertices. The WIN2 layouts retain the vertex order, pane styles and vertical dimensions. Horizontal endpoints round to 1/255 of the wall width. Each layout gets the new shell hash. The bake removes obstructions and Brotli-compresses Meshopt shells and window layouts. The coarsest tiles without window layouts share files in 4 × 4 blocks. Each file holds at most 64 KiB before Brotli compression unless one tile alone exceeds that size. The bake writes separate skyline geometry and point light pages with byte ranges for each tile. The browser handles HTTP decompression. See the [hosting instructions](../../README.md#rebuilding-the-scenes-assets) for the full list of paths. Pooled WebGPU draws reconstruct positions from four normalized 16-bit words and a per-tile frame. WebGL keeps world-space floats. Camera, mirror and sun passes can independently refine the same building group.
+- `npm run bake:models` writes the prepared geometry, instance transforms, painted surfaces and viewing distances to `public/scenery`. It also writes `public/airport/designators.png` and the `surfaces.bin` files in `public/lakes` and `public/rivers`. The [water bake](../../scripts/cities/wellington/water.ts) selects pond materials and computes river flow from the survey. Use `npx jiti scripts/models/bake.ts --check` after terrain preparation to check for stale output.
+- Publish `roads/streets/highways/` and `roads/streets/highways.bin` together from `npm run bake:models`. The small initial pack contains the ramp surface, tyre contact index and page bounds. The renderer streams 1.5 km pages for visible carriageways and shadow casters within 9 km. It also preloads the nearest 2 km for camera turns and evicts pages beyond 18 km.
+- The same model bake writes `tunnels/road.bin`, `rail/railway.bin`, `rail/overhead.bin` and `rail/track` under `public`. The [rail bake](../../scripts/cities/wellington/rail.ts) stores routing adjacency and spatial cells, station and crossing positions, lamps, barriers, tunnel interiors and portals. Local track meshes stream within 6 km. The short cable line travels with its cars, terminal, paths and stops.
+- `npm run bake:survey` writes a single network to `roads/streets/prepared`. Publish it alongside `roads/wellington/prepared/edges` and the shelter pages. The GPU expands the profiles into kerbs and paths at either detail level. Only pages with bus shelters have an extra mesh in `roads/wellington/prepared/shelters`. The [road bake](../../scripts/traffic/bakeRoads.ts) resolves ramp joins and builds the tyre contact index before fitting road paint and signals.
+- The [road encoder](../../scripts/traffic/roadPack.ts) preserves triangle order for the draw ranges and wheel queries. Positions use integer coordinates wherever they round-trip exactly. Normals use 12 bits per component. The street and highway bakes share the same contact index format, so rebuild both after changing it and deploy them with the matching renderer.
+- `npm run bake:plants` needs prepared terrain and detail manifests. It samples the finest available terrain, selects plants and clears buildings, kerbs, rail, bus shelters and scenery. Publish `trees/understorey/placed`, including its index. A 1,024 m tile holds two byte grids for surveyed shrubs and understorey. Decoding a visible chunk uses the same cell seeds as the bake and fits plants to the current terrain height and slope. Habitat takes precedence over surveyed shrubs, so the bake can omit hidden shrubs entirely.
+
+The sea simulation derives shelter from the existing depth map as conditions change. The prepared street and plant directories are generated locally and ignored by Git. For a read-only rebuild comparison after preparing the inputs, run the following commands.
+
+```sh
+npx jiti scripts/models/bake.ts --check
+npx jiti scripts/traffic/bakeRoads.ts --check
+npx jiti scripts/traffic/bakeSurvey.ts --check
+npm run bake:plants -- --check
+```
+
+Use `npm run assets:scene` for a size breakdown or add `-- --out <new-directory>` to stage only runtime assets. Serve the prepared directories and their manifests together. For an external host, upload tiles before switching the manifest. BLD3 remains an input for survey tools and cannot be served to the BLD4 reader.
+
+[Transit](../../src/city/wellington/transit.ts) defines routes, vehicle counts, peak periods and sign abbreviations. [Station settings](../../src/city/wellington/stations.ts) select weather, tide, maritime and bird observations. [Event settings](../../src/city/wellington/events.ts) map venues and teams to external IDs. Provider selection is server-only. The [airfield definition](../../src/city/config.ts) currently supports one optional runway with two ends. Its axis and threshold distances feed the runway markings, flight paths and follow camera. The Wellington survey builder supplies the corresponding lamp locations and texture bounds.
+
+### Power tiles
+
+Run `npm run bake:models` to rebuild `public/scenery/power` from the checked-in survey. Use `npm run build:assets -- power` to refresh the Transpower and cable source data first. The survey in [grid.ts](../../scripts/cities/wellington/grid.ts) is also used to clear buildings and vegetation around the lines.
+
+The [bake](../../scripts/cities/wellington/power.ts) lays out the whole network before partitioning it. It resolves tower heights and rotations, conductor attachments, sag and cable depths. Each span belongs to one tile by midpoint. Its bounds include both ends and its sag. The shared `index.bin` contains the model templates, tile bounds and revisions, the substation weights and the starting point for `?grid=lit`. Publish the numbered tiles before replacing this index.
+
+The [load estimate](../../scripts/cities/wellington/feeding.ts) weights substations by distance along connected AC lines. It is a visual approximation. Each wire stores the IDs of both endpoints so that it can light correctly with neither tower tile resident. The [city adapter](../../src/city/wellington/power.ts) converts live readings into relative loads and link direction. The renderer applies those levels to the prepared weights and animates the pulses.
+
+Wellington uses level 3 tiles (8,192 m) with 2,000 m visibility cells inside each. On WebGPU the renderer issues indirect draws for visible cells. WebGL packs the same visible instances together. Run `PORT=3000 node scripts/shots/power.mjs` with the development server running to check the cut from Haywards to Cook Strait. Repeat with `--webgl` for the fallback.
+
+### Scenery and landmark models
+
+- Keep buildings in building tiles. To light a venue, supply its footprint and lighting in the [city landmark list](../../scripts/cities/wellington/landmarks.ts) and rerun the building bake. The [builder](../../scripts/buildings/landmarks.ts) stores sparse lighting runs at each level. A building crossing a tile edge shares one mask.
+- Put ordinary scenery in [detail tiles](../../scripts/cities/wellington/details.ts). Wharves, cranes, container stacks, the playground and Waitangi Park fixtures use this path. The [tile builder](../../scripts/models/tiles.ts) assigns each feature once by centre on the 512 m grid and records its full bounds for loading across tile edges. Wharves keep smaller 64 m visibility sections. The renderer handles materials, tides, lights and visibility. The [park bake](../../scripts/cities/wellington/park.ts) fits paving, planting and parked cars to both terrain variants. The `survey.json` detail manifest reuses every unchanged page. Publish it with the survey parking file and the street manifest, whose optional `survey` entry lists road, edge and shelter packets.
+- For an animated or interactive feature, pair the mesh in [models.ts](../../scripts/cities/wellington/models.ts) with its [site data](../../scripts/cities/wellington/landmarkData.ts). Select the packs in the city's [layers](../../src/city/wellington/layers.tsx). The [landmark controllers](../../src/components/scene/landmarks/Landmarks.tsx) read positions, focus profiles, beacon phases, turbine exposure and grid subscriptions, fountain hours and wind sensor settings from those packs. They respond to live conditions and camera distance. A lighthouse beam can remain visible after the tower drops out.
+
+Detail cuts use metres per CSS pixel at the nearest point of the feature bounds. Smaller values show more detail. The base tile can carry a small silhouette for `farFrom` and beyond. A separate `.fine.bin` loads on approach and replaces the base below `fineBelow` once ready. At `limit` the draw disappears. Use a single mesh and a limit for inexpensive features. Count instances when evaluating the cost of a draw.
+
+Use `?off=details`, `?off=landmarks` or `?off=cablecar` to isolate layers. With the dev server running, `PORT=3000 node scripts/shots/details.mjs` holds back a close tile and checks fallback, refinement, distant views, eviction and return. Repeat with `--webgl`. The [prepared model tests](../../test/scene/preparedModels.test.ts) check the baked budgets, tile boundaries and shader attributes.
+
 ## Build pipeline to aim for
 
 Keep the [existing asset build](../../scripts/build_assets.sh) as the source of truth. Add metadata alongside its current products one dependency at a time.
@@ -75,7 +127,7 @@ Chrome WebGPU on M1, with `EXTRA=memory` on the [standard flyover](migration.md#
 | Desktop, two laps                          |  7,200 |  60 |          0 |     236.74 MiB | 256 MiB |
 | Mobile settings in desktop Chrome, one lap |  3,600 |  60 |          0 |     100.51 MiB | 112 MiB |
 
-For a coverage check use `node scripts/shots/buildings.mjs --pressure` and `node scripts/shots/treeViews.mjs --pressure`. Repeat both with `--webgl`. These tests force a 1 MiB limit, below the terrain allocation alone. On both backends the lower detail remained drawable while the response was held, the finer data appeared after release and the camera cut rebuilt the view lists. The WebGPU mirror also refined before its scheduled expiry.
+For a coverage check use `node scripts/shots/buildings.mjs --pressure`. Repeat with `--webgl`. These tests force a 1 MiB limit, below the terrain allocation alone. On both backends the lower detail remained drawable while the response was held, the finer data appeared after release and the camera cut rebuilt the view lists. The WebGPU mirror also refined before its scheduled expiry.
 
 With the 170 MiB override and an 80 ms delay per tree file, the five-move WebGL run ended at **169.66 MiB**. It released 31.36 MiB of standalone building buffers and 1.61 MiB of tree data cumulatively. WebGPU ended at **212.44 MiB**, still 42.44 MiB over the test limit. It released 1.54 MiB of packed tree pages. Its shared allocations remained in place. The stress test shows why a hard cap would require a separate decision about pool sizes or geometry quality.
 
@@ -135,7 +187,7 @@ The main camera owns [read admission](../../src/components/scene/world/admission
 After first paint, the existing six terrain slots, four building slots and six tree slots give a combined limit of 16 outstanding tiles. An admitted tile holds its slot until installation or failure. Recounting each frame includes decoded pages still waiting to upload and drops disposed caches. Each terrain or building worker fetches and decodes in one operation. The scheduler preserves those worker pools, the building fallback on the main thread, and the existing first-view concurrency. A standalone preview starts work immediately.
 
 1. Admit ordinary camera work, missing coverage first. Keep a slot for each idle family so a cut can introduce a new request.
-2. Lend spare slots to first tree bands whose packed page is already in memory. A copy from that page can go ahead even when the six regular slots are busy. An unresolved or failed page still needs a regular slot because it may fetch a fallback file.
+2. Lend spare slots to first tree bands whose packed page is already in memory. A copy from that page can go ahead even when the six regular slots are busy. An unresolved or failed page still needs a regular slot for its network request.
 3. Admit secondary views, then background preparation. Loans and background work leave a camera slot in each partly occupied family. The local shadow and speculative limits still apply.
 
 Use `?off=admission` for independent starts with the same upload scheduler. The [recorder](../../scripts/perf/streamCapture.mjs) enables [stage timing](../../src/components/scene/world/readTrace.ts) with `?cost&readtrace` during each movement. To reproduce the comparison, run each capture in a fresh browser.
@@ -174,7 +226,7 @@ The [arrival queue](../../src/components/scene/arrivals.ts) compares the current
 | ----------------------- | ------------------------------------ | --------------------------------------------- | ------------------------------------------------------ |
 | Missing camera coverage | A patch has no usable height source  | No drawable parent covers the requested group | The camera needs a tile with no usable records         |
 | Visible detail          | A patch borrows an ancestor          | A parent covers the group while siblings load | The camera needs more records than the resident prefix |
-| Other views             | Regional shadow map                  | Near shadow, sea reflection, mid shadow       | Admitted offscreen casters in the `?treeviews` trial   |
+| Other views             | Regional shadow map                  | Near shadow, sea reflection, mid shadow       | Camera tiles within the near shadow map                |
 | Preload                 | A previous request has lost its view | Distant city preload or a withdrawn request   | Forecast or a band no longer needed                    |
 
 Among equally urgent pages the ground goes first, then buildings, then trees. Only pages in the same family and class compare local priorities. A tile keeps its claim through decoding. Repeated selection can promote or demote it right up to installation. For instance, a shadow read that comes into the camera can fill a gap before a terrain refinement. A held building parent still waits for the full set of visible children. The terrain mirror borrows resident data without issuing reads.
@@ -193,7 +245,7 @@ PORT=3000 DELAY=80 OUT=.cache/perf/residency-demand node scripts/perf/cameraPath
 npx jiti scripts/perf/liveStream.ts --residency .cache/perf/residency-layer .cache/perf/residency-demand
 ```
 
-An **inversion** is a frame that installed a less urgent page while a more urgent page was still waiting at the end of the drain. **Waits** sum the extra frames between the first possible installation and the actual installation across pages with camera demand at installation. A tile arriving between frames and going in on the next frame adds zero. The foreground p95 and [unmet demand](#live-tree-preparation) columns describe trees only. The gestures run independently and can produce different paths and request counts.
+An **inversion** is a frame that installed a less urgent page while a more urgent page was still waiting at the end of the drain. **Waits** sum the extra frames between the first possible installation and the actual installation across pages with camera demand at installation. A tile arriving between frames and going in on the next frame adds zero. The foreground p95 and unmet demand columns describe trees only. The gestures run independently and can produce different paths and request counts.
 
 ### Movement results on 18 December 2026
 
@@ -218,9 +270,9 @@ The final [Wellington flyover](migration.md#wellington-flyover) matched all 7,20
 
 ## Camera prediction
 
-The [camera observer](../../src/components/scene/world/PredictionRecorder.tsx) mounts with `?predict` or `?treeahead`. It samples the root camera at priority 0.85, after current tile selection at 0.8 and before dispatch at 0.9. It uses elapsed frame time, so a frozen scene can still have a moving camera. Only `?predict` saves the trace in memory and exposes the recording controls. Recording by itself makes no requests for scene data.
+The [camera observer](../../src/components/scene/world/PredictionRecorder.tsx) mounts with `?predict`. It samples the root camera at priority 0.85, after current tile selection at 0.8 and before dispatch at 0.9. It uses elapsed frame time, so a frozen scene can still have a moving camera. Only `?predict` saves the trace in memory and exposes the recording controls. Recording by itself makes no requests for scene data.
 
-The [predictor](../../src/components/scene/world/prediction.ts) produces eye position, orientation and vertical field of view 250, 750 and 1,500 ms ahead. The horizons are experimental. Confidence is a relative weight based on recent consistency and forecast duration. Only the [live trial](#live-tree-preparation) uses this weight to start work.
+The [predictor](../../src/components/scene/world/prediction.ts) produces eye position, orientation and vertical field of view 250, 750 and 1,500 ms ahead. The horizons are experimental. Confidence is a relative weight based on recent consistency and forecast duration. Forecasts are available for offline analysis.
 
 - **Free motion and following.** Estimate translation and angular velocity from consecutive poses. Walk and the controls already ease movement. Smoothing speed again lagged behind turns and stops in the first replay. Reduce the forecast distance on inconsistent movement, bound turns and drop momentum immediately on a reversal.
 - **Orbit and zoom.** When rotation around a fixed target explains the observed eye movement, continue the arc around that target. The controls also know the requested distance during a dolly. Limit radial motion to that endpoint while allowing the target to pan.
@@ -296,60 +348,22 @@ With the smaller cache, the harbour flight evicted eight more tiles and made 21 
 
 These are single recordings per condition. The model holds the camera, frame intervals and other layers fixed. It uses measured read times per file and installation costs per band, falling back to the route median read time and mean installation cost for unseen work. File bytes are raw payloads and upload bytes are reservations. This led to testing one spare slot and a cache reserve in the live scene, skipping map motion and discontinuities.
 
-## Live tree preparation
-
-Use `?treeahead` on the scene. Once the first view has loaded, the [camera observer](../../src/components/scene/world/PredictionRecorder.tsx) sends each interested layer in this scene one forecast alongside the final pose. It selects 250 ms of lead in exploration or 750 ms along a known flight. Map motion, cuts, seeks, unreliable movement and breaks in the trace withdraw the hint. A forecast has no authority over the current draw lists.
-
-The [tree planner](../../src/components/scene/trees/ahead.ts) uses a separate frustum and selection buffer for the forecast. The ordinary camera and any offscreen casters go first. With no backlog, it can start one extra band, leaving one of six slots immediately available. Count the raw incoming records of all pending bands, including packed prefixes, and reserve the last fifth of the cache. Check again before installation through the usual arrival queue. A cut or withdrawn hint can discard a speculative result. If the current view actually needs that density, it takes over the existing read and its queue priority. A failed speculative request leaves the regular loader free to retry.
-
-To compare actual reads, replay the same control gestures in two fresh browsers. Use `--webgl` on both commands for the fallback path, `CAP=500000` to exercise a tight cache, or omit `DELAY` for local file timing.
-
-```sh
-PORT=3000 DELAY=80 OUT=.cache/perf/live-current node scripts/perf/cameraPaths.mjs --stream
-PORT=3000 DELAY=80 OUT=.cache/perf/live-ahead node scripts/perf/cameraPaths.mjs --ahead
-npx jiti scripts/perf/liveStream.ts .cache/perf/live-current .cache/perf/live-ahead
-```
-
-The [live comparison](../../scripts/perf/liveStream.ts) reconstructs the installations recorded in each browser, checks the final resident count and reports each route separately. **Unmet demand** integrates missing tree records over time and divides by requested records integrated over the same interval. **Gap time** counts time with any requested tile completely absent. **Late records** counts new records that the camera requested on both sides of an installation. These quantities describe how much detail arrives late. Occlusion, thinning inside the shader and distance from the camera affect how much of it a viewer can see.
-
-The foreground 95th percentile measures elapsed time from a regular request to its installation. Prepared bands can remove work from this population, so compare this with unmet demand. Planning time measures just the additional selection and admission check. Both runs record the camera. File sizes are raw payloads and uploads are reservations.
-
-### Live comparison on 18 December 2026
-
-Chrome WebGPU on M1, 1,024 × 640, an extra 80 ms per tree file after startup and the desktop target of 2.5 million trees. Each pair shows the regular loader followed by the live trial. These runs issue the same gestures independently, so paths, durations and cache contents vary.
-
-| Motion         |    Unmet demand | Gap time (ms) |    Late records | Foreground p95 (ms) | Extra selection (µs/frame) |
-| -------------- | --------------: | ------------: | --------------: | ------------------: | -------------------------: |
-| Free flight    | 0.105% → 0.062% |   2,461 → 678 |  10,069 → 4,766 |           235 → 265 |                         22 |
-| Orbit          | 1.173% → 0.765% |   2,286 → 739 | 62,188 → 41,773 |           115 → 117 |                         15 |
-| Up the harbour | 6.826% → 5.933% | 2,229 → 1,667 | 52,720 → 34,927 |           167 → 167 |                         13 |
-| Walk then cut  | 2.368% → 2.059% |        68 → 0 | 12,159 → 10,215 |           517 → 583 |                         21 |
-| Map            | 0.077% → 0.073% |         0 → 0 |           0 → 0 |           283 → 250 |                          1 |
-
-The free flight read the same 1,103 KiB in both runs. Orbit read 12 KiB more and the harbour flight read 21 KiB more. Both harbour flights had one interval over 20 ms. The other routes had none. No speculative requests started on the map.
-
-At a 500,000-tree target the reserve stopped all early reads during the harbour flight and the subsequent cut. Unmet demand on that flight was 8.08% and 8.11%, and on the cut it rose from 7.44% to 8.15%. Earlier motion can still change what is available later. Keep the trial opt-in pending repeated comparisons of foreground delays and visually checking the late arrivals on a phone.
-
-The first WebGL baseline had long stalls. A repeat with the trial first gave similar route durations. With the desktop target and 80 ms delay, unmet demand fell from 0.082% to 0.051% during free flight, 1.173% to 0.732% in orbit and 6.506% to 4.790% on the harbour flight. Both loaders recorded two late intervals during the flight and three on the cut.
-
-The [airport loop](migration.md#wellington-flyover) with `EXTRA=treeahead` used local files at the original viewport and quality. With and without the trial the same 7,200 camera samples yielded 60.00 FPS, zero intervals above 20 ms and 7.1 ms p95 CPU time through submission.
-
 ## Building selection and residency
 
-[Buildings](../../src/components/scene/buildings/Buildings.tsx) use the [shared coverage walk](../../src/components/scene/world/coverage.ts) across the city's existing quadtree. The camera, near shadow, sea reflection and mid shadow each get a separate set of tile identities. The four sets can choose different detail at the same spot. The [planner](../../src/components/scene/buildings/views.ts) combines their page requests and the [cache](../../src/components/scene/buildings/tiles.ts) owns the resulting buffers. Use `?off=buildingviews` to compare the previous camera-driven selection. The experimental virtual shadow renderer retains its own path.
+[Buildings](../../src/components/scene/buildings/Buildings.tsx) use the [shared coverage walk](../../src/components/scene/world/coverage.ts) across the city's existing quadtree. The camera, near shadow, sea reflection and mid shadow each get a separate set of tile identities. The four sets can choose different detail at the same spot. The [planner](../../src/components/scene/buildings/views.ts) combines their page requests and the [cache](../../src/components/scene/buildings/tiles.ts) owns the resulting buffers. The decoder routes all slices of one skyline page to the same worker. It retains the page until the cache is disposed, up to 2.85 MB across Wellington. Daylight views skip the skyline point lights. As dusk approaches the cache can add them to a resident tile while its geometry stays visible.
 
 - After the main camera moves, the ocean publishes a reflected camera with the actual tide, oblique clipping and overscan. It clears the view when skipped or unmounted. Mobile quality omits building reflections. Night still allows window sprites in the mirror when the building shells are disabled.
-- At priority 0.8 the planner tests each active frustum against conservative bounds for the tile and its descendants. The current distance thresholds are relative to the main eye in all views. Only the camera applies terrain horizon rejection, and only when the sampled horizon is still close enough to the eye.
+- At priority 0.8 the planner tests each active frustum against conservative bounds for the tile and its descendants. The current distance thresholds are relative to the main eye in all views. Only the camera applies terrain horizon rejection, and only when the sampled horizon is still close enough to the eye. For mid shadows, the planner projects the tile bounds away from the sun using the cached shadow camera. It skips casters whose shadows cannot reach either the main view or the reflection, allowing five metres for filtering.
 - Each view retains a ready parent until all its required siblings can take over. A failed download cannot evict that fallback. With no drawable parent a cold view keeps any children it has and reports the gap. Coarse levels can omit small houses by design. The terrain keeps their painted footprints according to the main view alone.
 - Within a pass, coarse pages precede finer ones, then distance breaks ties. Camera demands take precedence over near shadows, the reflection, mid shadows and finally preloading. A page shared by several passes is requested once. The four in-flight slots include decoded tiles waiting for upload. Background work leaves a slot for a new camera request and does not hold up the reveal. A cut reprioritises pending uploads. Late completions can warm the cache without changing a draw list directly.
-- The triangle budget reserves the coarse city through level 5 and the main camera's detail first. Extra views refine a sibling group only when its additional triangles fit. Shared pages count once. As before, active camera coverage can exceed the target and idle detail is evicted first. Desktop has a 4.5 million triangle target and mobile 1.8 million. The shared [arrival queue](../../src/components/scene/arrivals.ts) retains the frame's time and upload limits, including the one-tile minimum.
+- The triangle budget reserves preloaded levels and the main camera's detail first. The preload limit is level 4, so level 5 skyline tiles stream on demand. Extra views refine a sibling group only when its additional triangles fit. Shared pages count once. As before, active camera coverage can exceed the target and idle detail is evicted first. Desktop has a 4.5 million triangle target and mobile 1.8 million. The shared [arrival queue](../../src/components/scene/arrivals.ts) retains the frame's time and upload limits, including the one-tile minimum.
 - The WebGPU pool writes per-pass commands and the standalone path sets mesh and sprite layers. A change in caster identities requests a refresh from the existing shadow scheduler. Rendering a cached map and deciding which pages to keep available for its next refresh are separate operations.
 
 The planner reuses its selections when the camera position, all four frusta, light demand and cache version match. Page installation, failure and eviction invalidate the result. Even on a hit, renew demand each frame to keep parents resident, retry queued pages and promote loads into the main view.
 
 ### Inspect and reproduce
 
-With `?worldQuery`, `window.__worldQuery().buildings` exposes the latest whole-city plan. `camera`, `near`, `mirror` and `mid` are selections before final draw filtering, and `wanted` is the union of page keys passed to the cache. `triangles` is the reservation estimate. `limited`, `fallback` and `missing` count budget stops, held parents and uncovered leaves across the views. A plan is null on the comparison path. The separate waterfront report below records actual layer and batch membership when each pass runs.
+With `?worldQuery`, `window.__worldQuery().buildings` exposes the latest whole-city plan. `camera`, `near`, `mirror` and `mid` are selections before final draw filtering, and `wanted` is the union of page keys passed to the cache. `triangles` is the reservation estimate. `limited`, `fallback` and `missing` count budget stops, held parents and uncovered leaves across the views. The separate waterfront report below records actual layer and batch membership when each pass runs.
 
 The [browser test](../../scripts/shots/buildings.mjs) delays a fine tile outside the camera at Waitangi Park. It checks both the chosen pages and real submissions, releases the tile, checks the refined shadow and then cuts to the harbour.
 
@@ -367,7 +381,7 @@ node scripts/shots/compare.mjs camera-only per-view
 
 ## Preserve the tree stream
 
-The [tree records](../../src/components/scene/trees/manifest.ts) are eight bytes each. Current 1,024 m tiles expose progressively denser prefixes. [Tree pages](../../src/components/scene/trees/pages.ts) coalesce the first two bands of a 4 × 4 neighbourhood. Keep the individual-band fallback. These pages are a proven optimisation in the shipped baseline. A common manifest must preserve that access pattern.
+The [tree records](../../src/components/scene/trees/manifest.ts) are eight bytes each. Current 1,024 m tiles expose progressively denser prefixes. [Tree pages](../../src/components/scene/trees/pages.ts) group the first two bands in 4 × 4 neighbourhoods, the third in 2 × 2 neighbourhoods and the densest band by individual tile. The layout contributes to the version in the page URL.
 
 The desktop policy draws full density to 2,500 m, admits distant trees to 20 km and allows near models to 200 m. Mobile limits reach to 12 km and near geometry to 100 m. Density thinning, card size compensation, close model transitions and residency are separate controls. Changing one can otherwise appear to save work by silently erasing the forest.
 
@@ -379,80 +393,7 @@ A future aggregate canopy experiment should start deep inside a mapped contiguou
 
 - **Default** keeps camera-driven residency and the current thinning, horizon, shader transitions and draw ordering. The camera still requests a tile before any horizon rejection. The near map can draw a shorter prefix on WebGPU. The standalone mesh path shares its instance count when both views use a tile.
 - **Observe** with `?worldQuery`. The planner tests offscreen tiles in the fitted near shadow frustum. It sweeps each padded box away from the light down to sea level and discards it if the swept box still misses the eye. This is a conservative test for above-water receivers. It cannot tell how many crowns cast onto visible surfaces. Inspection alone does not request or pin those records.
-- **Try** with `?treeviews`. Once the first view has settled, shadow-only tiles can spend spare capacity, nearest first. The camera reserves its whole bands first, including a larger prefix already held. The packed first pair counts together. A tile can keep casting from a partial prefix during a delayed or failed refinement. The original camera demand may exceed the target. Shadow-only work leaves one streaming slot for the eye and stays out of the loading indicator. A turn can promote an in-flight tile to camera demand.
-- **Refresh** through the [existing scheduler](frame.md#scheduling-shadows-and-reflections). A change to the set of drawable caster tiles or their installed bands invalidates the near map unless it is already rendering. Ordinary thinning during movement stays on the motion timer. The experiment leaves mobile without tree shadows, and leaves virtual shadow modes on their existing paths.
-
-Use [the park at sunset](http://localhost:3000/scene?worldQuery&treeviews&cam=1749080,5427450,85,1749320,5427510,4&t=2026-11-10T06:20:00Z&cloud=0&rain=0&vis=30000&wind=0,340&freeze). Inspect `window.__worldQuery().trees` for the current camera and near card lists, individual offscreen tiles, loaded and target bands, pending keys, failures and capacity stops. The lists come from the indirect draw arguments or the standalone mesh layers. `shadow.treeCasters` in the same report records the counts at the last observed near map render. It can lag the current lists.
-
-`cameraRecords` and `reserved` estimate installed records after road exclusions. `extraBytes` prices the additional planned bands from cold, counting a packed page once and excluding pages already needed by the camera. It assumes the packed files are served successfully. Browser caching, HTTP overhead and individual-band retries can change actual transfers.
-
-At 1024 × 640, the WebGPU sunset trial kept 62,144 camera cards and admitted eight offscreen tiles. The 402,512 extra bytes predicted by the planner matched the sum of the additional files requested on both backends. Near shadow cards went from 8,691 to 45,147. The noon overview admitted two tiles and rejected 59 others in the light frustum, adding 297 cards. These are submissions, before shader rejection and depth testing. In a separate 1280 × 800 pair of sunset captures, only 0.07% of pixels differed by more than eight channel levels. Moving objects and water also affect that comparison. Keep the trial opt-in while checking which offscreen crowns actually affect the picture.
-
-```sh
-npm test -- test/scene/treeViews.test.ts test/scene/treePages.test.ts test/scene/multiDraw.test.ts
-PORT=3000 node scripts/shots/treeViews.mjs
-PORT=3000 node scripts/shots/treeViews.mjs --webgl
-```
-
-[The browser check](../../scripts/shots/treeViews.mjs) compares tree requests with and without observation, delays a shadow-only band, checks the previous prefix in the shadow pass, releases the response and cuts to the harbour. In both backends, tile `33/33` contributed 913 cards during the hold and 3,649 after release. Camera membership stayed unchanged until the cut.
-
-## Spatial tree patches
-
-The [patch trial](../../src/components/scene/trees/patches.ts) separates the unit of drawing from the unit of streaming. Use `?treepatches` for four 512 m cells or `?treepatches=256` for sixteen 256 m cells. Both work with camera-only residency or with `&treeviews`. The unflagged renderer retains its single range per 1,024 m tile. Virtual shadows and the multi-copy stress test keep their original paths.
-
-1. Request, clear roads, admit, pin and evict the same bands and pages as before. Subdivide once the last band arrives and at least 1,024 trees remain. Sparse and incomplete tiles keep one range. Subdividing partial tiles in the first trial took the Belmont camera list from 74 commands to 659.
-2. Stably group the packed records by the high bits of local X and Z. Retain the original post-exclusion ordinal for the shader. A binary search within each cell finds the exact prefix for each view, including cuts between band boundaries. This preserves the thinning order when the camera turns or pulls away. Near models continue gathering from the full resident records.
-3. Bound each cell using its surveyed elevations, crown size, wind margin and card displacement. Test the camera against the cell and the terrain horizon. Test the light separately, including offscreen patches whose shadows might reach the eye. Changes in the set of casting patches enter the existing near map refresh schedule.
-4. WebGPU combines adjacent ranges with matching geometry and sort distance. WebGL uses standalone meshes with the original shared instance count when both views need a patch. The inspector reads `cameraDraws` and `shadowDraws` alongside card counts in `window.__worldQuery().trees`. These are CPU submissions before GPU clipping and shader rejection.
-
-Each record is still eight bytes on disk. The trial adds a four-byte ordinal attribute per card, including unsplit tiles that share the shader. The initial pooled instance buffer allocation keeps the same byte budget by fitting fewer records before growth. A long tour can trigger a larger allocation sooner. There is also extra indirect command capacity and per-cell CPU metadata. Check both memory and frame times before changing the default.
-
-### Fixed view comparison
-
-WebGPU at 1,024 × 640 with independent tree residency enabled throughout. Each cell gives **camera cards / camera commands**. The three variants requested the same tree files and ended with the same resident counts in each view.
-
-| View                 |    Whole tile |         512 m |         256 m |
-| -------------------- | ------------: | ------------: | ------------: |
-| Belmont kānuka       |  104,267 / 74 |  85,780 / 119 |  79,307 / 283 |
-| Karori tree ferns    |   47,207 / 36 |   31,400 / 49 |   20,818 / 93 |
-| Ōrongorongo          | 152,512 / 157 | 135,061 / 202 | 126,798 / 368 |
-| Waitangi Park sunset |  62,144 / 237 |  52,640 / 245 |  50,144 / 269 |
-| Noon overview        |  99,553 / 166 |  88,736 / 213 |  84,400 / 392 |
-
-At sunset the near shadow list fell from 45,147 cards to 36,419 at 512 m and 23,554 at 256 m. The 512 m setting also preserved request and residency parity on WebGL. The [capture check](../../scripts/shots/treePatches.mjs) saves PNGs and JSON reports in `.cache/shots/tree-patches-<backend>-<size>`. The delayed-band check exercises the change from one prefix to several patches, then makes a camera cut.
-
-```sh
-npm test -- test/scene/treePatches.test.ts test/scene/multiDraw.test.ts
-PORT=3000 node scripts/shots/treePatches.mjs
-PORT=3000 node scripts/shots/treePatches.mjs --fine
-PORT=3000 node scripts/shots/treePatches.mjs --webgl
-PORT=3000 node scripts/shots/treeViews.mjs --patches
-```
-
-### Patch timing and coverage
-
-[Profile the same five views](../../scripts/perf/treePatches.mjs) with a local development server and the recorded shot inputs. Chrome needs WebGPU timestamp queries. Each view rotates through the three sizes in a different order on each round. Raw frames go to `.cache/perf/tree-patches/`. Pass one or more shot names to narrow the run.
-
-```sh
-PORT=3000 node scripts/perf/treePatches.mjs
-node scripts/perf/treePatches.mjs --report
-```
-
-The 17 December 2026 comparison used an Apple M1, Chrome WebGPU at 1,024 × 640 and `?treeviews` throughout. Each of 45 page loads contributed 120 stationary frames and 120 frames of a ±7.5° sweep after a warm-up sweep. For each metric take the middle of three runs per view, then average the five views equally. GPU times cover the entire render pass containing the camera cards. CPU time runs from frame pacing through the last queue submission. Both use frame medians and can overlap. Near shadow time averages all moving frames, counting zero when the map rests.
-
-Two rounds also alternated the camera cards on and off in a separate stationary sequence. The timing difference includes changes in depth rejection. A [single-sample replay](../../scripts/perf/treeFragments.mjs) of the camera cards counts overlapping fragments rejected by the atlas alpha cut, keeping the LOD mask separate. It disables depth testing, so this measures potential coverage before occlusion. Cards clipped offscreen can still cost vertex work.
-
-| Spacing    | Stationary camera commands | Potential alpha discards | Stationary GPU (ms) | Moving GPU (ms) | Moving CPU (ms) | Near GPU / frame (ms) |
-| ---------- | -------------------------: | -----------------------: | ------------------: | --------------: | --------------: | --------------------: |
-| Whole tile |                        134 |                1,065,624 |               5.226 |           5.101 |            3.52 |                 0.246 |
-| 512 m      |                        166 |                1,062,500 |               5.179 |           5.038 |            3.60 |                 0.235 |
-| 256 m      |                        281 |                1,057,815 |               5.153 |           4.990 |            3.66 |                 0.224 |
-
-The whole tile to 512 m step removed 15.5% of submitted camera cards and only 0.3% of potential alpha discards. Belmont and Ōrongorongo kept almost identical coverage. In Karori the 256 m patches cut discards by 9% and the stationary card estimate fell from 0.60 to 0.34 ms.
-
-A separate Retina check at 2,130 × 1,032 used one run per size in Belmont and Karori. Moving camera GPU times averaged 5.00, 4.91 and 4.89 ms respectively. Belmont still had 4.60 million potential alpha discards at every size. Reproduce with `PORT=3000 RETINA=1 ROUNDS=1 node scripts/perf/treePatches.mjs trees-kanuka-belmont-noon-fine trees-fern-karori-noon-fine`.
-
-**Keep whole tiles as the default.** For further WebGPU trials, 512 m is the best compromise here. The 256 m step added 115 commands on average. Most of its moving GPU gain over 512 m came from Waitangi Park, where the near shadow pass also benefited. The other four views together averaged just 0.005 ms less camera time for that step. The small gains, extra CPU work and 50% larger instance records leave little reason to enable either split everywhere. These runs do not measure WebGL, cold installation, long tours or an FPS increase.
+  The renderer and bird simulation share the survey and cached pages for the lifetime of the terrain index. The packer removes road conflicts and stores the adjusted counts at each band boundary. Tree placement and bird perches use the same records. Run `npm test -- test/scene/treeViews.test.ts test/scene/treePages.test.ts` to check demand and caching.
 
 ## Cache ownership
 
@@ -474,13 +415,13 @@ The [observer](../../src/components/scene/world/waterfront.ts) loads only with `
 
 The trial covers a 512 m square at scene X 1280–1792 and Z 256–768, from Te Papa's eastern edge across Waitangi Park. The [candidate](../../src/components/scene/world/query.ts) intersects each contribution's bounds with the cell and tests them against each final projection. It preserves the family's distance thresholds and tests the wind-expanded sphere for each grass patch. It never requests, pins, evicts or submits anything.
 
-| Report field             | What to check                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `existing`, `candidate`  | Compare tile keys and the number of contributions per batch. Several building pages can feed one indirect draw list. Many grass patches share one atlas and two detail batches.                                                                                                                                                                       |
-| `differences`, `boxOnly` | Look for a tile or patch present on one side or at a different detail. `boxOnly` records patches whose box would pass but whose sphere is outside the frustum.                                                                                                                                                                                        |
-| `fallback`, `uncovered`  | A resident parent covers the visible siblings until every required child is ready. Without a parent, the candidate keeps the available children and records gaps.                                                                                                                                                                                     |
-| `pages`                  | `requested` accumulates keys observed in flight and the park's atlas request. `pending` includes decoding and park preparation. `resident` is the current CPU cache. `needed` unions the most recent candidate requirements across views. `missing` and `spare` compare this union with residency. An older view may still name a page since evicted. |
-| `unavailable`, `cars`    | Unavailable families may still be loading or switched off. `cars` counts local and parked vehicle centres in the cell after traffic placement, before model selection. The street page supplies the comparison for local traffic. Moving vehicles have a separate live shadow pass.                                                                   |
+| Report field             | What to check                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `existing`, `candidate`  | Compare tile keys and the number of contributions per batch. Several building pages can feed one indirect draw list. Many grass patches share one atlas and two detail batches.                                                                                                                                                                    |
+| `differences`, `boxOnly` | Look for a tile or patch present on one side or at a different detail. `boxOnly` records patches whose box would pass but whose sphere is outside the frustum.                                                                                                                                                                                     |
+| `fallback`, `uncovered`  | A resident parent covers the visible siblings until every required child is ready. Without a parent, the candidate keeps the available children and records gaps.                                                                                                                                                                                  |
+| `pages`                  | `requested` accumulates keys observed in flight and the park's atlas request. `pending` includes decoding and atlas loading. `resident` is the current CPU cache. `needed` unions the most recent candidate requirements across views. `missing` and `spare` compare this union with residency. An older view may still name a page since evicted. |
+| `unavailable`, `cars`    | Unavailable families may still be loading or switched off. `cars` counts local and parked vehicle centres in the cell after traffic placement, before model selection. The street page supplies the comparison for local traffic. Moving vehicles have a separate live shadow pass.                                                                |
 
 At 1024 × 640, the daylight waterfront capture matched in all three views on both backends. Three fine building pages can share a WebGPU batch. Their coarser parents stayed cached and the grass atlas had loaded before the beds reached drawing range.
 

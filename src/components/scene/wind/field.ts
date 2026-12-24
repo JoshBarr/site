@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import {
   ClampToEdgeWrapping,
   DataTexture,
@@ -13,7 +14,7 @@ import {
 // wind blowing toward the east and one toward the south. Any wind is the two
 // added in proportion, since the model behind them is linear.
 
-const FIELD_URL = "/wind/field.png";
+const FIELD_URL = city.windField;
 
 /** Components are stored as 128 + v * FIELD_SCALE, as build_wind.py's SCALE. */
 export const FIELD_SCALE = 32;

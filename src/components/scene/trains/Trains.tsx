@@ -59,7 +59,7 @@ import {
 } from "./models";
 import { createModelMaterial, isNear } from "../models/lod";
 import { MovingModels } from "../models/moving";
-import { LIVE_SHADOWS, SPLIT_CASTERS } from "../environment";
+
 import { useRenderer } from "../renderer";
 import { castersFor } from "../landmarks/liveShadow";
 
@@ -68,7 +68,7 @@ import { useTrains } from "./useTrains";
 import type { Watch } from "./crossingWatch";
 import { sceneNow, useSeek } from "../clock";
 import { DELAY, MAX_TRAINS, useRuns } from "./useRuns";
-import type { Line } from "../../../lib/trains";
+import { railLines } from "../../../city/transit";
 import {
   Candidate,
   followed,
@@ -115,14 +115,6 @@ const TAIL_FADE = 2 * 60;
 /** Further than this along the line in its trail, m, a train is moving. */
 const MOVING = 100;
 
-const LINE_NAMES: Record<Line, string> = {
-  KPL: "Kāpiti Line",
-  HVL: "Hutt Valley Line",
-  MEL: "Melling Line",
-  WRL: "Wairarapa Line",
-  JVL: "Johnsonville Line",
-};
-
 /** Head and tail lights. */
 const MAX_LIGHTS = MAX_TRAINS * 2;
 const LIGHT_SIZE = 0.8;
@@ -161,7 +153,7 @@ function createCars() {
   );
 
   const simple = new MovingModels(createCarGeometry(), material, MAX_CARS, {
-    enabled: SPLIT_CASTERS,
+    enabled: true,
   });
 
   seenUnderground(simple.mesh);
@@ -433,7 +425,7 @@ export function Trains({
       () =>
         runs.map(({ train, fixes }): Candidate => ({
           id: train.id,
-          label: LINE_NAMES[train.line],
+          label: railLines[train.line].name,
           detail: `#${train.id}`,
           moving: fixes[fixes.length - 1].s - fixes[0].s > MOVING,
         })),
@@ -492,7 +484,7 @@ export function Trains({
   );
 
   const renderer = useRenderer();
-  const { castsLive, nearShadowLight, movingCaster } = castersFor(renderer);
+  const { castsLive, nearShadowLight } = castersFor(renderer);
 
   // Sample each run once. Only carriage placement depends on the final view.
   const heads = useMemo(() => new Float64Array(MAX_TRAINS), []);
@@ -576,7 +568,7 @@ export function Trains({
       const { train } = run;
       const head = heads[i];
       const speed = speeds[i];
-      const moving = LIVE_SHADOWS && speed > 0.1;
+      const moving = speed > 0.1;
       let offset = 0;
 
       for (const [k, car] of run.cars.entries()) {
@@ -594,10 +586,12 @@ export function Trains({
         const detail = isNear(car.length, camera.position.distanceTo(centre));
         const radius = car.length * 0.6;
 
-        const live =
-          LIVE_SHADOWS &&
-          (detail || SPLIT_CASTERS) &&
-          castsLive(`train:${train.id}:${k}`, centre, radius, moving);
+        const live = castsLive(
+          `train:${train.id}:${k}`,
+          centre,
+          radius,
+          moving
+        );
 
         if (detail) {
           const { model, reversed } = detailed.modelFor(car, k);
@@ -608,7 +602,6 @@ export function Trains({
           if (model.add(matrix.compose(centre, turned, ONE), live)) continue;
         }
 
-        if (!SPLIT_CASTERS && moving) movingCaster(centre, radius);
         matrix.compose(
           centre,
           rotation,

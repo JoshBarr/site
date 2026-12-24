@@ -6,7 +6,7 @@ import { liftCrossings, crossings } from "./overpasses.mjs";
 import { createJiti } from "jiti";
 
 const load = createJiti(import.meta.url);
-const { decodeTile } = load("../../src/components/scene/buildings/decode.ts");
+const { decodeSurvey: decodeTile } = load("../buildings/prepare.ts");
 const { STREET_TOP } = load("../../src/components/scene/traffic/pavement.ts");
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 

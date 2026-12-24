@@ -368,6 +368,14 @@ function makeCar(town: boolean): Car {
   };
 }
 
+/** Cars `first` up to `last`, front first. */
+interface Range {
+  first: number;
+  last: number;
+}
+
+const NO_RANGES: readonly Range[] = [];
+
 /** One carriageway's traffic. */
 class Flow {
   readonly road: Carriageway;
@@ -399,6 +407,8 @@ class Flow {
   fed = false;
   /** Buses in it, front first: those shared since the last step. */
   blocks: Block[] = [];
+  /** The car last passed in each lane, or a bus: ahead of the next one there. */
+  readonly leaders: (Leader | null)[];
   /** The sim's clock, s: now, for cars stepped before it. */
   clock = 0;
   /**
@@ -411,6 +421,7 @@ class Flow {
 
   constructor(road: Carriageway, roads: Roads, index: TileIndex) {
     this.road = road;
+    this.leaders = Array.from({ length: road.maxLanes }, () => null);
     this.seen = new Uint8Array(
       Math.max(Math.ceil(road.length / SECTION), 1)
     ).fill(NEAR_TRAFFIC);
@@ -629,10 +640,15 @@ class Flow {
 
   // Cars are already front first for following. Seek once at each end of
   // a visible run instead of testing every car on a multi-kilometre road.
-  *visibleRanges(level: number) {
-    const { seen, cars } = this;
+  // Most roads are out of view, and those needn't make a generator.
+  visibleRanges(level: number): Iterable<Range> {
+    return this.cars.length && this.seen.includes(level)
+      ? this.runsAt(level)
+      : NO_RANGES;
+  }
 
-    if (!cars.length || !seen.includes(level)) return;
+  private *runsAt(level: number): Generator<Range> {
+    const { seen, cars } = this;
 
     // Allow a car to travel beyond the near boundary between distant
     // snapshots. The renderer skips cars already in the distant batch.
@@ -671,6 +687,47 @@ class Flow {
       Math.min(car.lateral, car.rearLateral) < centre + half &&
       Math.max(car.lateral, car.rearLateral) > centre - half
     );
+  }
+
+  /**
+   * `car` is the one the next in its lane follows, and in any others it's
+   * across. `stepped`, whether it's just been, or is where it was going.
+   */
+  reserve(car: Car, stepped: boolean) {
+    const { road, leaders } = this;
+    const lane = car.lane;
+    const old = leaders[lane];
+    const rear = (stepped ? car.s : car.now) - car.length;
+
+    if (!old || rear < this.pos(old) - old.length) leaders[lane] = car;
+
+    // Between steps the chassis and its road sample are unchanged.
+    // A bus may still force a change of lane before the next step.
+    if (leaders.length === 1 || (!stepped && car.exclusiveLane === lane))
+      return;
+    const i = car.hint;
+
+    if (
+      i >= 0 &&
+      car.lateral === car.rearLateral &&
+      lane < road.lanes[i] &&
+      road.lanes[i] === road.pavedLanes[i] &&
+      car.width <= road.laneWidth[i] &&
+      car.lateral === road.laneCentre(i, lane)
+    ) {
+      car.exclusiveLane = lane;
+
+      return;
+    }
+
+    car.exclusiveLane = -1;
+
+    for (let k = 0; k < leaders.length; k++) {
+      if (k === lane || !this.occupies(car, k)) continue;
+      const other = leaders[k];
+
+      if (!other || rear < this.pos(other) - other.length) leaders[k] = car;
+    }
   }
 
   /** The nearest cars ahead of and behind `s` in `lane`, but `skip`. */
@@ -1088,10 +1145,10 @@ export class Traffic {
     return back;
   }
 
-  /** Whether `car`, its front `now` along `flow`, is due a step. */
-  private due(flow: Flow, car: Car, now: number) {
+  /** Whether `car`, its front `car.now` along `flow`, is due a step. */
+  private due(flow: Flow, car: Car) {
     const every =
-      flow.seen[flow.section(now)] === NEAR_TRAFFIC
+      flow.seen[flow.section(car.now)] === NEAR_TRAFFIC
         ? this.pace.seen
         : this.pace.unseen;
 
@@ -1131,47 +1188,7 @@ export class Traffic {
       cars[j] = car;
     }
 
-    /** The car last passed in each lane, or a bus: ahead of the next one there. */
-    const leaders: (Leader | null)[] = Array.from(
-      { length: road.maxLanes },
-      () => null
-    );
-
-    function reserve(car: Car, stepped: boolean) {
-      const lane = car.lane;
-      const old = leaders[lane];
-      const rear = (stepped ? car.s : car.now) - car.length;
-
-      if (!old || rear < flow.pos(old) - old.length) leaders[lane] = car;
-
-      // Between steps the chassis and its road sample are unchanged.
-      // A bus may still force a change of lane before the next step.
-      if (leaders.length === 1 || (!stepped && car.exclusiveLane === lane))
-        return;
-      const i = car.hint;
-
-      if (
-        i >= 0 &&
-        car.lateral === car.rearLateral &&
-        lane < road.lanes[i] &&
-        road.lanes[i] === road.pavedLanes[i] &&
-        car.width <= road.laneWidth[i] &&
-        car.lateral === road.laneCentre(i, lane)
-      ) {
-        car.exclusiveLane = lane;
-
-        return;
-      }
-
-      car.exclusiveLane = -1;
-
-      for (let k = 0; k < leaders.length; k++) {
-        if (k === lane || !flow.occupies(car, k)) continue;
-        const other = leaders[k];
-
-        if (!other || rear < flow.pos(other) - other.length) leaders[k] = car;
-      }
-    }
+    const leaders = flow.leaders.fill(null);
 
     const { blocks } = flow;
     /** Buses passed: those with fronts ahead of the car now. */
@@ -1191,12 +1208,12 @@ export class Traffic {
 
       const dt = Math.min(clock - car.t, MAX_STEP);
 
-      if (dt <= 0 || !this.due(flow, car, now)) {
+      if (dt <= 0 || !this.due(flow, car)) {
         // A bus can appear anywhere between this driver's staggered
         // updates. Resolve an overlap immediately, without advancing time.
         if (blocks.length && !car.leaving) this.makeWay(flow, car, now, 0);
 
-        reserve(car, false);
+        flow.reserve(car, false);
         continue;
       }
 
@@ -1445,7 +1462,7 @@ export class Traffic {
         }
       }
 
-      if (!car.off) reserve(car, true);
+      if (!car.off) flow.reserve(car, true);
     }
 
     if (dropped) flow.cars = cars.filter((car) => !car.off);

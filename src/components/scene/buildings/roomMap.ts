@@ -8,23 +8,28 @@ const SIZE = 64;
 function roomFace(face: number) {
   const pixels = new Uint8Array(SIZE * SIZE * 4);
 
+  const ceiling = face === 2;
+  const floor = face === 3;
+  const back = face === 4;
+
+  // The four rooms share their base shading. Only office ceiling tiles
+  // differ before the furniture and lights go in.
+  for (let y = 0; y < SIZE; y++) {
+    const value = floor ? 54 : ceiling ? 176 : 168 - y * 1.55;
+
+    for (let x = 0; x < SIZE; x++) {
+      const edge = Math.min(x, SIZE - 1 - x, y, SIZE - 1 - y);
+      const shade = Math.min(1, 0.55 + edge * 0.06);
+      const i = 4 * (y * SIZE + x);
+      const tile = ceiling && (x % 16 === 0 || y % 16 === 0);
+      pixels[i] = pixels[i + 1] = value * shade;
+      pixels[i + 2] = pixels[i + 3] = tile ? 100 * shade : pixels[i];
+    }
+  }
+
   for (let room = 0; room < 4; room++) {
     const office = room >= 2;
     const alternate = room % 2;
-    const ceiling = face === 2;
-    const floor = face === 3;
-    const back = face === 4;
-
-    for (let y = 0; y < SIZE; y++) {
-      for (let x = 0; x < SIZE; x++) {
-        const edge = Math.min(x, 63 - x, y, 63 - y);
-        const shade = Math.min(1, 0.55 + edge * 0.06);
-        let value = floor ? 54 : ceiling ? 176 : 168 - y * 1.55;
-
-        if (office && ceiling && (x % 16 === 0 || y % 16 === 0)) value = 100;
-        pixels[4 * (y * SIZE + x) + room] = value * shade;
-      }
-    }
 
     const rect = (
       x: number,

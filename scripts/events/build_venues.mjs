@@ -1,4 +1,4 @@
-// Builds src/components/scene/events/venues.ts: where the venues the scene
+// Builds scripts/cities/wellington/venues.ts: where the venues the scene
 // lights for what's on (src/lib/events.ts) stand: their footprints, the
 // stadium's and the Basin's pitches, their ground height and roughly how
 // tall they are, in NZTM.
@@ -19,7 +19,7 @@ const ROOT = path.resolve(
 );
 
 const TERRAIN = path.join(ROOT, "public/terrain");
-const OUT = path.join(ROOT, "src/components/scene/events/venues.ts");
+const OUT = path.join(ROOT, "scripts/cities/wellington/venues.ts");
 
 /**
  * Each venue's OSM way and the name it should carry there, or, for those
@@ -178,7 +178,7 @@ await writeFile(
 // NZTM2000 metres; ground from the DEM (LINZ, CC BY 4.0), before the
 // terrain's vertical scale. Heights are OSM's, or guessed.
 
-import type { VenueKey } from "../../../lib/events";
+import type { VenueKey } from "../../../src/lib/events";
 
 export interface VenueSite {
   /** Where its icon goes over. */

@@ -102,11 +102,13 @@ function pushNode(
   if (slot === undefined) return -1;
 
   const f = 2 ** (level - source.level);
-  const [originX, originZ] = index.tileOrigin(level, x, y);
+  // As index.tileOrigin, without an array a patch.
+  const size = index.tileSize(level);
+  const half = index.manifest.rootSize / 2;
   out.push({
-    originX,
-    originZ,
-    size: index.tileSize(level),
+    originX: -half + x * size,
+    originZ: -half + y * size,
+    size,
     level,
     slot,
     u0: (x - source.x * f) / f,

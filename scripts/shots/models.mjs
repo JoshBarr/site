@@ -129,27 +129,27 @@ await checkPage({ width: 1400, height: 890 }, async (page, base, webgl) => {
 
   let requests = 0;
   page.on("request", (request) => {
-    if (request.url().includes("/ships/kaitaki-256.bin")) requests++;
+    if (request.url().includes("/ships/kaitaki-128.bin")) requests++;
   });
 
   await choose("Kaitaki");
   await press("Auto");
   await size(50);
-  await expectDraw("Far", "Far · 256 px");
+  await expectDraw("Far", "Far · 128 px");
   await expectDraw("Low", "Low", 1);
   const loaded = requests;
   assert.ok(loaded > 0);
   await size(51);
   await expectDraw("Low");
-  await expectDraw("Far", "Far · 256 px", 1);
+  await expectDraw("Far", "Far · 128 px", 1);
   await size(50);
-  await expectDraw("Far", "Far · 256 px");
+  await expectDraw("Far", "Far · 128 px");
   await shoot("ship-cut");
   assert.equal(requests, loaded, "A side swap reloaded the same card");
-  await size(32);
-  await expectDraw("Far", "Far · 128 px");
+  await size(16);
+  await expectDraw("Far", "Far · 64 px");
   await select("Pixel ratio", "2");
-  await expectDraw("Far", "Far · 256 px");
+  await expectDraw("Far", "Far · 128 px");
 
   await choose("RAV4");
   await size(8);

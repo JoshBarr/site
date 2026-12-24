@@ -10,7 +10,7 @@ import type { Species } from "./planting";
 // canopy down, so each of these fills its 4 m cell and runs into the next.
 // Far off a clump is one card, with a centre vertex to give it depth.
 
-/** Texels a view, as the trees have. A clump is as wide as some of them. */
+/** Clumps switch to cards at 45 m and need more detail than distant trees. */
 export const CLUMP_FRAME = 128;
 
 type Pictured = { plant: ModelBuilder; skin: number[]; normals: number[] };

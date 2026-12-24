@@ -1,7 +1,13 @@
 // @vitest-environment happy-dom
 import { StrictMode } from "react";
 import ReactThreeTestRenderer from "@react-three/test-renderer";
-import { Mesh, Scene, Vector3, WebGPURenderer } from "three/webgpu";
+import {
+  Mesh,
+  PerspectiveCamera,
+  Scene,
+  Vector3,
+  WebGPURenderer,
+} from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
 import { localLightsFor } from "../../src/components/scene/air/localLights";
 import { fogBanksFor } from "../../src/components/scene/air/fogBanks";
@@ -16,6 +22,7 @@ import { lastDepthFor } from "../../src/components/scene/lastDepth";
 import { bindingsFor } from "../../src/components/scene/lighting/bindings";
 import { overlaysFor } from "../../src/components/scene/overClouds";
 import { precompile } from "../../src/components/scene/pipelines";
+import { BuiltShaders } from "../../src/components/scene/shaders";
 import { retainRenderer } from "../../src/components/scene/rendererResources";
 import { getSceneDepth } from "../../src/components/scene/sceneDepth";
 import { skyForRenderer } from "../../src/components/scene/sky/skyModel";
@@ -110,9 +117,9 @@ it("alternates two mounted canvases through a shader sweep, graph rebuild and un
 
     const compiling = precompile(
       a.renderer,
-      { compileAsync: () => sweep.promise },
+      { camera: new PerspectiveCamera(), compileAsync: () => sweep.promise },
       new Scene().add(new Mesh()),
-      new WeakMap()
+      new BuiltShaders()
     );
 
     try {

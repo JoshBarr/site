@@ -1,6 +1,6 @@
+import { decodeSurvey as decodeTile } from "../../scripts/buildings/prepare";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { decodeTile } from "../../src/components/scene/buildings/decode";
 import type { BuildingsManifest } from "../../src/components/scene/buildings/manifest";
 import { shadeFor } from "../../src/components/scene/buildings/material";
 import { nearestTo, peaksOf } from "../../src/components/scene/buildings/peaks";

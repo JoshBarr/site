@@ -1,9 +1,9 @@
+import world from "../../src/city/wellington/world.json";
 import { readFile } from "node:fs/promises";
 import { Vector3 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import { snowlineAt } from "../../src/components/scene/farland/FarLand";
 import {
-  FAR_LAND_EAST,
   farLandGeometry,
   parseFarLand,
 } from "../../src/components/scene/farland/mesh";
@@ -80,8 +80,8 @@ describe("parseFarLand", () => {
 });
 
 describe("the mesh that's built", () => {
-  const load = async () => {
-    const file = await readFile("public/farland/land.bin");
+  const load = async (url = "/farland/land.bin") => {
+    const file = await readFile("public" + url);
 
     return parseFarLand(
       file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength),
@@ -104,13 +104,38 @@ describe("the mesh that's built", () => {
     for (let i = 0; i < count; i++) {
       const [easting, height] = vertex(positions, i);
 
-      expect(easting).toBeLessThanOrEqual(FAR_LAND_EAST);
+      expect(easting).toBeLessThanOrEqual(world.terrain.replaceWestOf);
       highest = Math.max(highest, height);
     }
 
     // Tapuae-o-Uenuku, 2885 m, less what a 250 m grid takes off a summit.
     expect(highest).toBeGreaterThan(2500);
     expect(highest).toBeLessThan(2900);
+  });
+
+  it("puts the Tararua summits beyond the northern edge of the local survey", async () => {
+    const north = world.backdrops.find(
+      (region) => region.name === "Tararua Range"
+    )!;
+
+    const { positions, indices } = await load(north.url);
+    const edge = world.origin[1] + world.rootSize / 2;
+    let highest = 0;
+
+    for (let i = 0; i < positions.length / 3; i++) {
+      const [east, height, northing] = vertex(positions, i);
+
+      if (height > 1000) {
+        expect(northing).toBeGreaterThan(edge);
+        expect(east).toBeGreaterThan(world.origin[0]);
+      }
+
+      highest = Math.max(highest, height);
+    }
+
+    expect(highest).toBeGreaterThan(1400);
+    expect(indices.length).toBeGreaterThan(0);
+    expect(Math.max(...indices)).toBeLessThan(positions.length / 3);
   });
 
   it("faces up, every triangle with land in it", async () => {

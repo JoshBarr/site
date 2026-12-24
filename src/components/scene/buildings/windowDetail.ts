@@ -10,6 +10,8 @@ import { windowMesh } from "../../../../scripts/buildings/window_mesh.mjs";
 import { ABOVE_GROUND } from "./decode";
 import { faceLookup, type Layout } from "./windowLayout";
 import { send, sendRange } from "../upload";
+import { REFLECTION_LAYER } from "../environment";
+import { blank, drawOnce, standIn } from "../pipelines";
 
 export { decodeWindows } from "./windowLayout";
 
@@ -388,6 +390,26 @@ export class WindowPage {
     this.mesh.removeFromParent();
     this.mesh.geometry.dispose();
   }
+}
+
+/** Three vertices as a page's are, for its shader to be built before any. */
+const blankPage = () => ({
+  position: blank(3),
+  extra: new BufferAttribute(new Uint16Array(12), 4, true),
+});
+
+/**
+ * For the pages' shaders, in the view and in the sea's mirror, to be there
+ * before the first building's near enough to have one.
+ */
+export function windowStandIns(material: Material, mirrored: boolean) {
+  const view = standIn(material, blankPage());
+
+  if (!mirrored) return [view];
+  const mirror = drawOnce(standIn(material, blankPage()));
+  mirror.layers.set(REFLECTION_LAYER);
+
+  return [view, mirror];
 }
 
 // The tile already owns the layout. Only the nearby mesh is transient.

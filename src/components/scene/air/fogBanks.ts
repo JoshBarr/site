@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import {
   DataTexture,
   LinearFilter,
@@ -75,10 +76,16 @@ export const fogBanksFor = perRenderer(
         const preset = new URLSearchParams(location.search).get("fog");
         const [sea, valley] = fogStrength(conditions, preset);
 
-        if (hidden || switchedOff("fogbanks")) density.value.set(0, 0);
+        if (!city.fog || hidden || switchedOff("fogbanks"))
+          density.value.set(0, 0);
         else density.value.set(sea, valley);
+
         // Relative to the middle of Wellington Harbour, x east, z south.
-        origin.value.set(east - 1754000, 5431000 - north);
+        if (city.fog)
+          origin.value.set(
+            east - city.fog.origin[0],
+            city.fog.origin[1] - north
+          );
 
         const [dx, dz] = windVector(
           conditions.wind.speed,
@@ -169,19 +176,20 @@ export function fogOpticalDepth(
         field.assign(field.add(eddy.mul(0.56)).add(curl.mul(0.46)).saturate());
       }
 
-      // An estuary opening south into Cook Strait and a narrower tongue
-      // along the Hutt valley. Terrain cuts the level lids at each hillside.
-      const harbour = smoothstep(2400, 6800, abs(q.x.sub(q.y.mul(0.28))))
+      if (!city.fog) return;
+      const { sea: bay, valley: band } = city.fog;
+
+      const harbour = smoothstep(...bay.width, abs(q.x.sub(q.y.mul(bay.skew))))
         .oneMinus()
-        .mul(smoothstep(-5400, -1500, q.y))
+        .mul(smoothstep(...bay.start, q.y))
         .mul(density.x);
 
-      const hutt = q.sub(vec2(4300, -3800));
-      const along = hutt.dot(vec2(0.72, -0.694));
+      const local = q.sub(vec2(...band.offset));
+      const [dx, dz] = band.axis;
 
-      const valley = smoothstep(1100, 3600, abs(hutt.dot(vec2(0.694, 0.72))))
+      const valley = smoothstep(...band.width, abs(local.dot(vec2(-dz, dx))))
         .oneMinus()
-        .mul(smoothstep(-1800, 450, along))
+        .mul(smoothstep(...band.start, local.dot(vec2(dx, dz))))
         .mul(density.y);
 
       const below = (height) =>

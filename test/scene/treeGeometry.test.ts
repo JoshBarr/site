@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { shrubs } from "../../src/components/scene/vegetation/shrubs";
@@ -9,7 +10,7 @@ import {
 } from "../../src/components/scene/vegetation/cards";
 
 describe("low canopy", () => {
-  const atlas = readFileSync("public/trees/shrubs/atlas.bin");
+  const atlas = gunzipSync(readFileSync("public/trees/shrubs/atlas.bin"));
 
   for (const [i, species] of shrubs.entries()) {
     it(

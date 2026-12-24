@@ -7,7 +7,6 @@ import {
   LinearMipmapLinearFilter,
   RedFormat,
   RepeatWrapping,
-  RGBAFormat,
   RGFormat,
   Vector2,
   Vector4,
@@ -25,7 +24,7 @@ import {
   vec2,
   vec3,
 } from "three/tsl";
-import { switchedOff } from "../stats";
+import type { CloudNoiseBytes } from "./noiseGen";
 import { cloudShare } from "./cloudField";
 import { coverageMap, LOW_ANGLE, MID_ANGLE, turned } from "./coverage";
 
@@ -66,38 +65,10 @@ export const deckLid = rendererNode((renderer) => layersFor(renderer).deckLid);
 export const NOISE_SIZE = 64;
 export const WEATHER_SIZE = 256;
 
-/**
- * The bodies' noise and the detail that erodes them are each read from a
- * texture of their own, a byte a texel, not from the four-channel one they
- * come in (?off=noisesplit reads that). The march reads the bodies' at
- * points far apart, so each read is new to the GPU's texture cache, and a
- * quarter of the bytes is a quarter of what it has to fetch. Texture reads
- * were over half the march's cost: with none at all (a made-up density) it
- * fell from 0.9 to 0.37 ms. On an M1, the city view under two broken
- * layers (scripts/perf/pass.mjs, three loads each in turn, 2026-12-02):
- * 0.91 ms a march from the four-channel texture, 0.76 from these, the
- * lower in every pair. The pictures match to what two runs of the same
- * code differ by.
- */
-const SPLIT = typeof location === "undefined" || !switchedOff("noisesplit");
-
-/** The detail's three octaves (shape.g/b/a), as they're summed. */
-const DETAIL_WEIGHTS = [0.625, 0.25, 0.125];
-
-/** The detail, of a read of the four-channel noise. */
-const summed = (shape) =>
-  shape.g
-    .mul(DETAIL_WEIGHTS[0])
-    .add(shape.b.mul(DETAIL_WEIGHTS[1]))
-    .add(shape.a.mul(DETAIL_WEIGHTS[2]));
-
-function createVolume(
-  data: Uint8Array,
-  format: typeof RGBAFormat | typeof RedFormat
-) {
+function createVolume(data: Uint8Array) {
   const volume = new Data3DTexture(data, NOISE_SIZE, NOISE_SIZE, NOISE_SIZE);
 
-  volume.format = format;
+  volume.format = RedFormat;
   volume.wrapS = volume.wrapT = volume.wrapR = RepeatWrapping;
   volume.minFilter = volume.magFilter = LinearFilter;
   volume.needsUpdate = true;
@@ -107,10 +78,10 @@ function createVolume(
 
 function createNoise() {
   const count = NOISE_SIZE ** 3;
-  const bodyData = new Uint8Array(count * (SPLIT ? 1 : 4));
-  const detailData = SPLIT ? new Uint8Array(count) : bodyData;
-  const body = createVolume(bodyData, SPLIT ? RedFormat : RGBAFormat);
-  const detail = SPLIT ? createVolume(detailData, RedFormat) : body;
+  const bodyData = new Uint8Array(count);
+  const detailData = new Uint8Array(count);
+  const body = createVolume(bodyData);
+  const detail = createVolume(detailData);
   const weatherData = new Uint8Array(WEATHER_SIZE ** 2 * 2);
 
   const weather = new DataTexture(
@@ -130,27 +101,11 @@ function createNoise() {
     body,
     detail,
     weather,
-    filled(shape: Uint8Array, map: Uint8Array) {
-      weatherData.set(map);
-
-      // Split straight from the bake or worker. Only ?off=noisesplit
-      // needs the original four-channel volume after the upload.
-      if (SPLIT) {
-        const [g, b, a] = DETAIL_WEIGHTS;
-
-        for (let i = 0; i < count; i++) {
-          const j = i * 4;
-          bodyData[i] = shape[j];
-          detailData[i] = Math.round(
-            shape[j + 1] * g + shape[j + 2] * b + shape[j + 3] * a
-          );
-        }
-
-        detail.needsUpdate = true;
-      } else {
-        bodyData.set(shape);
-      }
-
+    filled(data: CloudNoiseBytes) {
+      weatherData.set(data.weather);
+      bodyData.set(data.body);
+      detailData.set(data.detail);
+      detail.needsUpdate = true;
       body.needsUpdate = true;
       weather.needsUpdate = true;
     },
@@ -382,12 +337,7 @@ function fill(
       if (!cheap) {
         const at = vec3(drifted.x, p.y, drifted.y).div(DETAIL_SCALE);
 
-        // The three octaves summed already, or summed here.
-        const detail = SPLIT
-          ? texture3D(detailNoise, at).r
-          : summed(texture3D(detailNoise, at));
-
-        value.assign(erode(detail));
+        value.assign(erode(texture3D(detailNoise, at).r));
       } else if (erosion > 0) {
         value.assign(erode(float(erosion)));
       }

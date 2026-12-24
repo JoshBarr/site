@@ -135,7 +135,7 @@ export function towerHeight(spec: LatticeTowerSpec) {
 }
 
 /** Face width at a height. */
-export function widthAt(spec: LatticeTowerSpec, height: number) {
+function widthAt(spec: LatticeTowerSpec, height: number) {
   let below = { top: 0, width: spec.baseWidth };
 
   for (const section of spec.sections) {
@@ -159,7 +159,7 @@ const FOOTING = 6;
  * from its centre, up from the section's foot) and `frame` (half-widths at
  * foot and top, section height, panel count).
  */
-function createFaces(spec: LatticeTowerSpec) {
+export function createFaces(spec: LatticeTowerSpec) {
   const positions: number[] = [];
   const normals: number[] = [];
   const lattice: number[] = [];
@@ -397,7 +397,7 @@ function createLatticeMaterial(spec: LatticeTowerSpec, msaa: boolean) {
 const headingFor = (bearing: number) => Math.PI - (bearing * Math.PI) / 180;
 
 /** Platforms, panel antennas and dishes: plain solid shapes. */
-function createFittings(spec: LatticeTowerSpec) {
+export function createFittings(spec: LatticeTowerSpec) {
   const parts: BufferGeometry[] = [];
 
   for (const height of spec.platforms) {
@@ -461,11 +461,16 @@ function createFittings(spec: LatticeTowerSpec) {
  * The tower as meshes in its own frame (base at the origin, y up). `msaa`:
  * whether the canvas multisamples, for the lattice's partial coverage.
  */
-export function createLatticeTower(spec: LatticeTowerSpec, msaa: boolean) {
-  const faces = new Mesh(createFaces(spec), createLatticeMaterial(spec, msaa));
+export function createLatticeTower(
+  spec: LatticeTowerSpec,
+  msaa: boolean,
+  panels: BufferGeometry,
+  equipment: BufferGeometry
+) {
+  const faces = new Mesh(panels, createLatticeMaterial(spec, msaa));
 
   const fittings = new Mesh(
-    createFittings(spec),
+    equipment,
     new MeshStandardNodeMaterial({
       color: "#c9cccc",
       roughness: 0.6,

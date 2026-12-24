@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import { perRenderer, rendererNode } from "../rendererResources";
 import {
   ClampToEdgeWrapping,
@@ -16,7 +17,7 @@ import { float, mix, texture, uniform } from "three/tsl";
 // fades as the scan ages. Without a map the share's 1 everywhere.
 
 /** World metres the field spans, centred on the origin: the terrain's root. */
-const SPAN = 65536;
+const SPAN = city.rootSize;
 
 /** Cells a side, as src/lib/cloudMap.ts's MAP_SIZE (not imported: Node's). */
 export const FIELD_SIZE = 64;

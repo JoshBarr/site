@@ -6,7 +6,7 @@ import {
   VISIBILITY_PRIORITY,
 } from "../frameOrder";
 import { useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import {
   Group,
   Mesh,
@@ -15,23 +15,18 @@ import {
   MeshStandardNodeMaterial,
   Vector3,
 } from "three/webgpu";
-import { attribute, cos, float, mix, select, vec3 } from "three/tsl";
+import { Fn, If, attribute, cos, float, mix, select, vec3 } from "three/tsl";
 import { skyBrightness } from "../environment";
 import { GeometryPool, viewFrustum } from "../geometryPool";
 import { canMultiDraw } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
-import { TileIndex } from "../terrain/manifest";
+import type { Models } from "../assets/modelPack";
+import { PreparedModels } from "../assets/PreparedModels";
 import { roadColor } from "../traffic/markings";
-import { Bore, loadRoadBores, underground } from "./bores";
-import {
-  createLinings,
-  createPortals,
-  LAMP,
-  LAMP_EVERY,
-  ROAD,
-} from "./geometry";
+import { Bore, TUNNELS_URL, underground } from "./bores";
+import { LAMP, LAMP_EVERY, ROAD } from "./geometry";
 import { portalCuts } from "./portals";
 import { createCutaway, cutaway, cutRadius, LINING_ORDER } from "./reveal";
 
@@ -99,23 +94,22 @@ function createLiningMaterial(throughGround = true) {
 
   const lit = mix(LIT_DAY, LIT_NIGHT, night);
 
-  material.colorNode = select(
-    isPart(LAMP),
-    tone.mul(LAMP_GLOW),
-    select(isPart(ROAD), roadColor(mark), tone).mul(mix(BETWEEN_LAMPS, 1, pool))
-  ).mul(lit);
+  material.colorNode = Fn(() => {
+    // Kept, so a road's wear is worked out once for both its uses.
+    const surface = vec3(tone).toVar();
 
-  if (!throughGround) {
-    material.colorNode = select(
-      isPart(LAMP),
-      vec3(1.3),
-      material.colorNode
-        .mul(0.36)
-        .add(spill(select(isPart(ROAD), roadColor(mark), tone)))
-    );
+    If(isPart(ROAD), () => {
+      surface.assign(roadColor(mark));
+    });
 
-    return material;
-  }
+    const own = surface.mul(mix(BETWEEN_LAMPS, 1, pool)).mul(lit);
+
+    return throughGround
+      ? select(isPart(LAMP), tone.mul(LAMP_GLOW).mul(lit), own)
+      : select(isPart(LAMP), vec3(1.3), own.mul(0.36).add(spill(surface)));
+  })();
+
+  if (!throughGround) return material;
 
   material.opacityNode = cutaway().mul(1 - GROUND_LEFT);
 
@@ -132,21 +126,20 @@ function createPortalMaterial() {
   return material;
 }
 
-/**
- * The tunnels `bores` are: a portal on each end that has one and, if
- * they're `lined`, their insides, which show when something's followed
- * through them. While it's mounted they're listed as underground.
- */
-export function Bores({
-  bores,
-  name,
-  lined = true,
-}: {
+export interface BoreData {
   bores: Bore[];
+  portalCount: number;
+}
+
+/** Register prepared bores for camera following and select visible portals. */
+export function Bores({
+  models,
+  name,
+}: {
+  models: Models<BoreData>;
   name: string;
-  /** Not where nothing that goes through can be followed. */
-  lined?: boolean;
 }) {
+  const { bores, portalCount } = models.metadata;
   const camera = useThree((state) => state.camera);
 
   const renderer = useRenderer();
@@ -164,7 +157,7 @@ export function Bores({
       const cut = open.length ? portalCuts(open) : null;
 
       const interior = open.length
-        ? new Mesh(createLinings(open), materials.inside)
+        ? new Mesh(models.geometry("interior"), materials.inside)
         : null;
 
       if (interior) {
@@ -172,10 +165,9 @@ export function Bores({
         group.add(interior);
       }
 
-      const lining =
-        lined && bores.length
-          ? new Mesh(createLinings(bores), materials.lining)
-          : null;
+      const lining = bores.length
+        ? new Mesh(models.geometry("lining"), materials.lining)
+        : null;
 
       if (lining) {
         // Only there while something's cut away (see below), but built with
@@ -192,7 +184,9 @@ export function Bores({
       // a mesh a chunk of them).
       // All portals are known up front. Allocate only their vertices,
       // especially for the cable car's handful of tunnel mouths.
-      const pieces = createPortals(bores);
+      const pieces = Array.from({ length: portalCount }, (_, i) => ({
+        geometry: models.geometry("portal" + i),
+      }));
 
       const vertices = pieces.reduce(
         (sum, { geometry }) => sum + geometry.getAttribute("position").count,
@@ -217,7 +211,7 @@ export function Bores({
       const portals = pieces.map(({ geometry }) => pool.add(geometry));
 
       return { group, portals, pool, lining, materials, interior, cut };
-    }, [bores, lined, renderer]);
+    }, [bores, models, portalCount, renderer]);
 
   useEffect(() => underground.add(bores), [bores]);
 
@@ -290,17 +284,13 @@ function Cutaway() {
  * And for all of them, the ground cut away around a bus or train the
  * camera's following through one.
  */
-export function Tunnels({ index }: { index: TileIndex }) {
-  const [bores, setBores] = useState<Bore[] | null>(null);
-
-  useEffect(() => {
-    loadRoadBores(index).then(setBores, (e) => console.error(e));
-  }, [index]);
-
+export function Tunnels() {
   return (
     <>
       <Cutaway />
-      {bores && <Bores bores={bores} name="road tunnels" />}
+      <PreparedModels<BoreData> url={TUNNELS_URL + "/road.bin"}>
+        {(models) => <Bores models={models} name="road tunnels" />}
+      </PreparedModels>
     </>
   );
 }

@@ -22,10 +22,7 @@ import { bakeView, loadPaint, shipSource } from "../../scripts/vessels/raster";
 import type { Point } from "../../src/components/scene/vessels/models";
 import { createShipCards } from "../../src/components/scene/vessels/shipCards";
 import { describe, expect, it, vi } from "vitest";
-import {
-  fleet,
-  harbourShip,
-} from "../../src/components/scene/vessels/harbourShips";
+import { fleet, harbourShip } from "../../src/city/wellington/harbourShips";
 import { hullFor } from "../../src/components/scene/vessels/hulls";
 import {
   createShipModel,
@@ -236,14 +233,21 @@ describe("ship impostors", () => {
 });
 
 describe("impostor resolution", () => {
+  it("caps distant hulls at twice the mesh cutoff or better", () => {
+    for (const design of designs) {
+      const size = frameSize(98, design.frames);
+      expect(size).toBe(128);
+      expect(design.frames).toContain(size);
+    }
+  });
   it.each([
     [12, 1, 64],
     [12, 2, 128],
     [30, 1, 128],
     [30, 1.5, 128],
-    [31, 1.5, 256],
-    [100, 1, 256],
-    [100, 1.5, 256],
+    [31, 1.5, 128],
+    [100, 1, 128],
+    [100, 1.5, 128],
   ])("chooses a bake for %i CSS pixels at %f×", (css, dpr, expected) => {
     expect(frameSize(css * dpr)).toBe(expected);
   });
@@ -264,10 +268,10 @@ describe("impostor resolution", () => {
 
     try {
       const prepared = [...cards.group.children];
-      expect(prepared).toHaveLength(3);
+      expect(prepared).toHaveLength(spec.frames.length);
       expect(prepared.every((mesh) => !mesh.visible)).toBe(true);
 
-      for (const [i, pixels] of [10, 30, 60].entries()) {
+      for (const [i, pixels] of [10, 30].entries()) {
         loaded = Promise.withResolvers<void>();
         cards.begin();
         cards.add(spec, matrix, eye, pixels);
@@ -291,7 +295,7 @@ describe("impostor resolution", () => {
     const { geometry, lights } = createShipModel(spec);
     const source = shipSource(geometry, paint);
 
-    for (const size of [64, 128, 256] as const) {
+    for (const size of spec.frames) {
       const bytes = readFileSync(`public/ships/${spec.id}-${size}.bin`);
 
       const pack = await readPack(

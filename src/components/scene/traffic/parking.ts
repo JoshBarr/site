@@ -1,4 +1,5 @@
-import { pilotAsset } from "../streetPilot";
+import { city } from "../../../city";
+import { SURVEY } from "../../../city/streets";
 import { type Frustum, Sphere, type Vector3 } from "three/webgpu";
 import { featureLOD } from "../assets/featureLOD";
 import { random } from "../random";
@@ -101,10 +102,19 @@ export function parkingIndex(buffer: ArrayBuffer) {
 }
 
 export async function loadParking(signal: AbortSignal) {
-  const root = process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads";
-  const response = await fetch(pilotAsset(root + "/parking.bin"), { signal });
+  const urls = [SURVEY + "/parking.bin", ...(city.parking ?? [])];
 
-  if (!response.ok) throw new Error("Parking data: " + response.status);
+  const pages = await Promise.all(
+    urls.map(async (url) => {
+      const response = await fetch(url, { signal });
 
-  return parkingIndex(await response.arrayBuffer());
+      if (!response.ok) throw new Error("Parking data: " + response.status);
+
+      return parkingIndex(await response.arrayBuffer());
+    })
+  );
+
+  return (...args: Parameters<(typeof pages)[number]>) => {
+    for (const page of pages) page(...args);
+  };
 }

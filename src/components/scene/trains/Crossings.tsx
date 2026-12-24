@@ -5,6 +5,7 @@ import {
   AdditiveBlending,
   DoubleSide,
   InstancedBufferAttribute,
+  type BufferGeometry,
   Mesh,
   MeshStandardNodeMaterial,
   type Node,
@@ -40,23 +41,11 @@ import { hazeTransmittance } from "../haze";
 import { lampGlow } from "../lamps";
 import { pixelAngle, rotateZ } from "../landmarks/common";
 import { castsNearShadow } from "../landmarks/nearShadow";
-import {
-  ARM,
-  BLACK,
-  BOARD,
-  createDeckGeometry,
-  createMastGeometry,
-  LAMP_A,
-  LAMP_B,
-  LAMP_HEIGHT,
-  LAMP_OUT,
-  PIVOT,
-} from "./crossingGeometry";
+import { ARM, BLACK, BOARD, LAMP_A, LAMP_B, PIVOT } from "./crossingGeometry";
 import {
   ARMS_AFTER,
   ARMS_FALL,
   ARMS_RISE,
-  type Crossing,
   FLASH_PERIOD,
   flashing,
   type Watch,
@@ -73,9 +62,6 @@ const GLOW_RANGE = 9000;
 
 /** How far up the arms stand when they're raised, radians from level. */
 const RAISED = (88.5 * Math.PI) / 180;
-
-/** A path's masts and lamps against a road's. */
-const PATH_SCALE = 0.72;
 
 /** The arm's bands of red and white, m. */
 const BAND = 0.6;
@@ -136,23 +122,7 @@ function lamp(cycle: Node<"float">, turn: number) {
   );
 }
 
-function createMasts(crossings: Crossing[], signals: Signals) {
-  const masts = crossings.flatMap((crossing, index) =>
-    crossing.masts.map((mast) => ({ mast, index, path: crossing.path }))
-  );
-
-  const places = new Float32Array(masts.length * 4);
-  const facings = new Float32Array(masts.length * 4);
-
-  masts.forEach(({ mast, index, path }, i) => {
-    places.set([mast.x, mast.y, mast.z, index], i * 4);
-    facings.set([...mast.facing, mast.arm, path ? PATH_SCALE : 1], i * 4);
-  });
-
-  const geometry = createMastGeometry();
-  geometry.setAttribute("place", new InstancedBufferAttribute(places, 4));
-  geometry.setAttribute("facing", new InstancedBufferAttribute(facings, 4));
-
+function createMasts(geometry: BufferGeometry, signals: Signals) {
   const place = attribute<"vec4">("place", "vec4");
   const facing = attribute<"vec4">("facing", "vec4");
   const swing = attribute<"vec2">("swing", "vec2");
@@ -236,7 +206,7 @@ function createMasts(crossings: Crossing[], signals: Signals) {
 
   const mesh = new Mesh(geometry, material);
   mesh.name = "level crossing masts";
-  mesh.count = masts.length;
+  mesh.count = geometry.getAttribute("place").count;
   // Masts are placed in the shader; the geometry's bounds mean nothing.
   mesh.frustumCulled = false;
   castsNearShadow(mesh);
@@ -245,41 +215,17 @@ function createMasts(crossings: Crossing[], signals: Signals) {
 }
 
 /** The lamps' glow, a sprite to each: what's seen of them from far off. */
-function createGlow(crossings: Crossing[], signals: Signals) {
-  const lamps = crossings.flatMap((crossing, index) =>
-    crossing.masts.flatMap(({ x, y, z, facing: [fx, fz] }) => {
-      const size = crossing.path ? PATH_SCALE : 1;
+function createGlow(geometry: BufferGeometry, signals: Signals) {
+  const positions = geometry.getAttribute("position");
+  const types = geometry.getAttribute("kind");
 
-      return [-1, 1].map((side, turn) => ({
-        // Out along the mast's own x: (fz, -fx) in the world.
-        at: [
-          x + fz * side * LAMP_OUT * size,
-          y + LAMP_HEIGHT * size,
-          z - fx * side * LAMP_OUT * size,
-          index,
-        ],
-        turn: turn * 0.5,
-        size,
-      }));
-    })
-  );
-
-  const light = instancedBufferAttribute<"vec4">(
-    new InstancedBufferAttribute(
-      new Float32Array(lamps.flatMap(({ at }) => at)),
-      4
-    ),
-    "vec4"
-  );
-
-  // Its turn in the cycle, and its size against a road's.
-  const kind = instancedBufferAttribute<"vec2">(
-    new InstancedBufferAttribute(
-      new Float32Array(lamps.flatMap(({ turn, size }) => [turn, size])),
-      2
-    ),
-    "vec2"
-  );
+  if (
+    !(positions instanceof InstancedBufferAttribute) ||
+    !(types instanceof InstancedBufferAttribute)
+  )
+    throw Error("Missing signal lamp instances");
+  const light = instancedBufferAttribute<"vec4">(positions, "vec4");
+  const kind = instancedBufferAttribute<"vec2">(types, "vec2");
 
   const state = sequence(signals, light.w);
   const position = light.xyz;
@@ -316,7 +262,7 @@ function createGlow(crossings: Crossing[], signals: Signals) {
 
   const sprite = new Sprite(material);
   sprite.name = "level crossing lamps";
-  sprite.count = lamps.length;
+  sprite.count = positions.count;
   sprite.frustumCulled = false;
   sprite.renderOrder = 10;
   sprite.visible = false;
@@ -324,9 +270,9 @@ function createGlow(crossings: Crossing[], signals: Signals) {
   return sprite;
 }
 
-function createDecks(crossings: Crossing[]) {
+function createDecks(geometry: BufferGeometry) {
   const mesh = new Mesh(
-    createDeckGeometry(crossings),
+    geometry,
     new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 })
   );
 
@@ -345,14 +291,20 @@ const eye = new Vector3();
  * are lights, the masts either side with their lamps, bells and barrier
  * arms, flashing and falling as `watch` says the trains require.
  */
-export function Crossings({ watch }: { watch: Watch }) {
+export function Crossings({
+  watch,
+  models,
+}: {
+  watch: Watch;
+  models: import("../assets/modelPack").Models<unknown>;
+}) {
   const { epoch } = useSeek();
 
   const built = useMemo(() => {
     const signals = createSignals(watch.crossings.length);
 
-    const masts = createMasts(watch.crossings, signals);
-    const decks = createDecks(watch.crossings);
+    const masts = createMasts(models.geometry("masts"), signals);
+    const decks = createDecks(models.geometry("decks"));
     precompileHidden(masts);
     precompileHidden(decks);
 
@@ -360,9 +312,9 @@ export function Crossings({ watch }: { watch: Watch }) {
       signals,
       masts,
       decks,
-      glow: createGlow(watch.crossings, signals),
+      glow: createGlow(models.geometry("glow"), signals),
     };
-  }, [watch]);
+  }, [watch, models]);
 
   useEffect(
     () => () => {

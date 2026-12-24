@@ -9,6 +9,17 @@ import { TOWER_ROWS } from "./seed";
 const SIDE = 8;
 const SQUARES = SIDE * SIDE;
 
+// Meshopt already places nearby triangles together. Bound runs in that
+// order so a camera clipping the tile can skip whole vertex shader runs
+// without a second index buffer or moving the window and shadow indices.
+export const BLOCK_INDICES = 256 * 3;
+
+export function blockBounds(indices: number) {
+  if (indices <= BLOCK_INDICES) return undefined;
+
+  return new Float32Array(Math.ceil(indices / BLOCK_INDICES) * 6);
+}
+
 /** Where a tile's buildings reach, m (BuildingTile and TileFrame are these). */
 interface Extent {
   minX: number;
@@ -26,7 +37,8 @@ export function peaksOf(
   position: Float32Array,
   extra: Uint16Array,
   index: ArrayLike<number>,
-  { minX, minZ, maxX, maxZ }: Extent
+  { minX, minZ, maxX, maxZ }: Extent,
+  blocks?: Float32Array
 ) {
   const peaks = new Float32Array(SQUARES * 2).fill(-Infinity);
   const across = SIDE / Math.max(maxX - minX, 1e-3);
@@ -43,15 +55,34 @@ export function peaksOf(
     const rows = extra[index[i] * 4 + 3] & 255;
     const tower = rows >= TOWER_ROWS && rows < TOWER_ROWS + 4;
 
-    const west = Math.min(position[a], position[b], position[c]) - minX;
-    const east = Math.max(position[a], position[b], position[c]) - minX;
+    const west = Math.min(position[a], position[b], position[c]);
+    const east = Math.max(position[a], position[b], position[c]);
     const north = Math.min(position[a + 2], position[b + 2], position[c + 2]);
     const south = Math.max(position[a + 2], position[b + 2], position[c + 2]);
-    const lastX = square(east * across);
+
+    if (blocks) {
+      const k = Math.floor(i / BLOCK_INDICES) * 6;
+      const first = i % BLOCK_INDICES === 0;
+
+      const bottom = Math.min(
+        position[a + 1],
+        position[b + 1],
+        position[c + 1]
+      );
+
+      blocks[k] = first ? west : Math.min(blocks[k], west);
+      blocks[k + 1] = first ? bottom : Math.min(blocks[k + 1], bottom);
+      blocks[k + 2] = first ? north : Math.min(blocks[k + 2], north);
+      blocks[k + 3] = first ? east : Math.max(blocks[k + 3], east);
+      blocks[k + 4] = first ? top : Math.max(blocks[k + 4], top);
+      blocks[k + 5] = first ? south : Math.max(blocks[k + 5], south);
+    }
+
+    const lastX = square((east - minX) * across);
     const lastZ = square((south - minZ) * down);
 
     for (let z = square((north - minZ) * down); z <= lastZ; z++) {
-      for (let x = square(west * across); x <= lastX; x++) {
+      for (let x = square((west - minX) * across); x <= lastX; x++) {
         const at = z * SIDE + x;
 
         if (top > peaks[at]) peaks[at] = top;

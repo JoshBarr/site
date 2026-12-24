@@ -78,9 +78,9 @@ CACHE_DIR = ROOT_DIR / ".cache" / "terrain"
 SOURCE = "https://nz-elevation.s3.ap-southeast-2.amazonaws.com/new-zealand/new-zealand/dem_1m/2193"
 NODATA = -9999.0
 
-# Te Aro. Root tile is centred here.
-ORIGIN = (1748000.0, 5428000.0)
-ROOT_SIZE = 65536.0
+WORLD = json.loads((ROOT_DIR / "src/city/wellington/world.json").read_text())
+ORIGIN = tuple(WORLD["origin"])
+ROOT_SIZE = WORLD["rootSize"]
 TILE_CELLS = 256
 APRON = 1
 TILE_SAMPLES = TILE_CELLS + 1 + 2 * APRON

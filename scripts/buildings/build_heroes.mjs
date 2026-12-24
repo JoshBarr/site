@@ -1,11 +1,11 @@
-// Builds src/components/scene/buildings/heroes.ts: footprints of the
+// Builds scripts/cities/wellington/heroes.ts: footprints of the
 // waterfront's landmark buildings, which are floodlit at night (see
 // floodlights.ts), in NZTM.
 //
 //   node scripts/buildings/build_heroes.mjs [--osm cached.json]
 //
 // Footprints from OpenStreetMap (© OpenStreetMap contributors, ODbL). The
-// WCC models carry no names, so the scene finds these by where they stand.
+// WCC models carry no names, so the building bake uses these footprints.
 
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ const ROOT = path.resolve(
   "../.."
 );
 
-const OUT = path.join(ROOT, "src/components/scene/buildings/heroes.ts");
+const OUT = path.join(ROOT, "scripts/cities/wellington/heroes.ts");
 
 /** Key in the scene, OSM way, and the name it should carry there. */
 // prettier-ignore

@@ -1,6 +1,8 @@
+import { city } from "../../../city";
 import { Euler, Quaternion, Vector3 } from "three/webgpu";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
 import { random } from "../landmarks/common";
+import { weekdayPeaks, railLines } from "../../../city/transit";
 import type { Line } from "../../../lib/trains";
 import { Point, RailNetwork, Snap } from "./network";
 import {
@@ -77,10 +79,10 @@ export const LOCOMOTIVE: Car = {
 /** Between cars, m. */
 export const GAP = 0.8;
 
-/** Weekday rush hours, NZ time: when the longest trains run. */
+/** Weekday rush hours, local time: when the longest trains run. */
 export function isPeak(date: Date) {
   const parts = new Intl.DateTimeFormat("en-NZ", {
-    timeZone: "Pacific/Auckland",
+    timeZone: city.timeZone,
     weekday: "short",
     hour: "numeric",
     minute: "numeric",
@@ -92,27 +94,16 @@ export function isPeak(date: Date) {
   if (["Sat", "Sun"].includes(get("weekday"))) return false;
   const minutes = Number(get("hour")) * 60 + Number(get("minute"));
 
-  return (
-    (minutes >= 7 * 60 && minutes < 9 * 60) ||
-    (minutes >= 16 * 60 && minutes < 18.5 * 60)
-  );
+  return weekdayPeaks.some(([start, end]) => minutes >= start && minutes < end);
 }
 
-/**
- * What a line's trains are made up of. Metlink doesn't say, so these are
- * typical: Kāpiti and Hutt trains two Matangi units long, three at the
- * peaks; Melling and Johnsonville one; the Wairarapa a locomotive and six.
- */
 function consist(line: Line, peak: boolean): Car[] {
-  switch (line) {
-    case "WRL":
-      return [LOCOMOTIVE, ...Array(6).fill(CARRIAGE)];
-    case "MEL":
-    case "JVL":
-      return [MATANGI, MATANGI];
-    default:
-      return Array(peak ? 6 : 4).fill(MATANGI);
-  }
+  const { cars, hauled } = railLines[line];
+  const count = cars[peak ? 1 : 0];
+
+  return hauled
+    ? [LOCOMOTIVE, ...Array(count).fill(CARRIAGE)]
+    : Array(count).fill(MATANGI);
 }
 
 /**
@@ -546,7 +537,7 @@ export function drive(
 
   const pace = fitPace(
     course,
-    run.train.line === "WRL" ? HAULED_LIMITS : MATANGI_LIMITS,
+    railLines[run.train.line].hauled ? HAULED_LIMITS : MATANGI_LIMITS,
     before?.pace && shift !== null
       ? { pace: before.pace, shift, now }
       : undefined

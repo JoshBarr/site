@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import {
   ecfToLookAngles,
   eciToEcf,
@@ -10,7 +11,6 @@ import {
   sunPos,
 } from "satellite.js";
 import type { Orbit } from "../../../lib/satellites";
-import { WELLINGTON } from "../sun";
 
 // Satellites seen from Wellington: SGP4 from CelesTrak's mean elements (by
 // satellite.js), then where each is in the scene's sky and how bright,
@@ -19,8 +19,8 @@ import { WELLINGTON } from "../sun";
 const RAD = Math.PI / 180;
 
 const OBSERVER = {
-  latitude: WELLINGTON.latitude * RAD,
-  longitude: WELLINGTON.longitude * RAD,
+  latitude: city.observer.latitude * RAD,
+  longitude: city.observer.longitude * RAD,
   height: 0,
 };
 

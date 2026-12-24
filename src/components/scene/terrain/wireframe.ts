@@ -5,8 +5,8 @@ import { VERTICAL_SCALE } from "./scale";
 import type { HeightQuery } from "./Terrain";
 
 /**
- * Beyond the height tiles, draw the South Island's own coarse triangles.
- * Batch them in depth bands so the Sounds cover the more distant ranges
+ * Beyond the height tiles, draw the backdrops’ coarse triangles.
+ * Batch them in depth bands so nearby hills cover the more distant ranges
  * without a separate canvas stroke for every triangle.
  */
 function horizon(
@@ -86,7 +86,7 @@ export function* drawWireframe(
   ctx: CanvasRenderingContext2D,
   camera: PerspectiveCamera,
   heightAt: HeightQuery,
-  farLand?: FarLandMesh | null
+  farLand?: FarLandMesh[] | null
 ) {
   const { width, height } = ctx.canvas;
   const eye = camera.position;
@@ -158,7 +158,7 @@ export function* drawWireframe(
     ctx.stroke(strait);
   }
 
-  const bands = farLand ? horizon(ctx, camera, farLand) : [];
+  const bands = farLand?.flatMap((land) => horizon(ctx, camera, land)) ?? [];
   const share = bands.length ? 0.2 : 0;
 
   for (const [i, band] of bands.entries()) {

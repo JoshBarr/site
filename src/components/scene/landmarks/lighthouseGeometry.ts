@@ -141,13 +141,6 @@ export function lighthouseHeight(spec: LighthouseSpec) {
   );
 }
 
-/** Radius of the tower at a height above the ground, m. */
-export function lighthouseRadius(spec: LighthouseSpec, height: number) {
-  const t = Math.min(Math.max(height / spec.towerHeight, 0), 1);
-
-  return spec.baseRadius + (spec.topRadius - spec.baseRadius) * t;
-}
-
 /**
  * A part in one colour, its base `y` above the ground. `glazing` marks the
  * lantern's glass, 1, which a lit light shines through.

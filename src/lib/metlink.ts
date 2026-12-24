@@ -1,6 +1,7 @@
+import { lineCodes, railLines, NOT_BUSES } from "../city/transit";
+import { city } from "../city";
 import { z } from "zod";
 import type { Bus } from "./buses";
-import { toNztm } from "./nztm";
 import { readJson } from "./schemas";
 import type { Line, Train } from "./trains";
 
@@ -13,20 +14,9 @@ import type { Line, Train } from "./trains";
 const API = "https://api.opendata.metlink.org.nz/v1";
 const TIMEOUT = 5_000;
 
-/** Metlink's GTFS route ids for the rail lines (route_type 2). */
-const LINES = new Map<number, Line>([
-  [2, "KPL"],
-  [3, "MEL"],
-  [4, "WRL"],
-  [5, "HVL"],
-  [6, "JVL"],
-]);
-
-/**
- * Routes that aren't buses or trains: the Days Bay ferry (on AIS, so it's
- * among the ships already) and the cable car.
- */
-const NOT_BUSES = new Set([8, 9]);
+const LINES = new Map<number, Line>(
+  lineCodes.map((code) => [railLines[code].route, code])
+);
 
 const vehiclePositions = z.object({
   entity: z.array(
@@ -83,7 +73,10 @@ async function fetchVehicles(): Promise<Vehicle[]> {
 
 /** Where a vehicle is, in NZTM to the decimetre, and when. */
 function fix(v: Vehicle) {
-  const [easting, northing] = toNztm(v.position.latitude, v.position.longitude);
+  const [easting, northing] = city.projection.project(
+    v.position.latitude,
+    v.position.longitude
+  );
 
   const position: [number, number] = [
     Math.round(easting * 10) / 10,

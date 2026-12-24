@@ -13,6 +13,8 @@ import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import { rampMerges } from "../../scripts/traffic/merges.mjs";
 import {
   RampMerges,
+  MERGE_BLEND,
+  taperWidth,
   type RampMerge,
 } from "../../src/components/scene/traffic/merges";
 import {
@@ -22,7 +24,7 @@ import {
 import { Roads } from "../../src/components/scene/traffic/roads";
 import { buildStreets } from "../../src/components/scene/traffic/streets";
 import { Asphalt } from "../../src/components/scene/traffic/surface";
-import { clearRoads } from "../../src/components/scene/trees/manifest";
+import { clearRoads } from "../../scripts/trees/clearRoads";
 import { roadBores } from "../../src/components/scene/tunnels/bores";
 import {
   createPortals,
@@ -174,6 +176,33 @@ describe("motorway ramp tapers", () => {
   const published: RampMerge[] = read("roads/streets/manifest").merges;
   const joins = new RampMerges(highway, published);
 
+  it("tapers from zero to full width and keeps surveyed ramp levels beyond the blend", () => {
+    for (const merge of published) {
+      const { start, fork, width, id, cut } = merge;
+      const c = highway.carriageways.find((c) => c.name === merge.road)!;
+      expect(Math.abs(taperWidth(c, merge, start))).toBe(0);
+      expect(taperWidth(c, merge, fork)).toBeCloseTo(width);
+      const original = parts.find((p) => p.id === id);
+
+      if (!original) continue;
+      const [strip] = joins.trim([original]);
+
+      if (!strip) continue;
+
+      for (let i = 0; i < strip.rows.length; i += 9) {
+        const distance = strip.rows[i + 7];
+
+        if (Math.abs(distance - cut) < MERGE_BLEND * 10) continue;
+
+        const row =
+          original.rows.findIndex((v, j) => j % 9 === 7 && v === distance) - 7;
+
+        expect(strip.rows.slice(i + 4, i + 7)).toEqual(
+          original.rows.slice(row + 4, row + 7)
+        );
+      }
+    }
+  });
   it("rebuilds the Aotea Quay joins and follows the Murphy Street exit across ways", () => {
     const rebuilt = rampMerges(highway, [{ roads: parts }]);
 

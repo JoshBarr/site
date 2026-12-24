@@ -408,7 +408,7 @@ export function createShipCards(
     const { view, scale } = slot;
     matrix.copy(ship).scale(scale);
     toward.copy(eye).applyMatrix4(inverse.copy(matrix).invert()).normalize();
-    const size = chooseFrame(pixels);
+    const size = chooseFrame(pixels, slot.design.frames);
     views[size].blend(toward, blend);
 
     if (

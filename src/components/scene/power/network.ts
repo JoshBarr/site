@@ -21,6 +21,8 @@ type Point = [x: number, y: number, z: number];
 type Flat = [x: number, z: number];
 
 export interface PlacedTower {
+  /** Maximum distance to any tower, including unloaded tiles. */
+  spread?: number;
   kind: TowerKind;
   /** World position of its foot. */
   position: Point;
@@ -29,9 +31,6 @@ export interface PlacedTower {
   /** Foot to top as drawn, m. */
   height: number;
 }
-
-/** Floats to a wire in `wires`: from (xyz), to (xyz), sag, gauge. */
-export const WIRE_STRIDE = 8;
 
 interface PowerNetwork {
   /** One to a structure, in their order. */

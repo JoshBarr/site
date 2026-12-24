@@ -87,6 +87,36 @@ it("keeps independent camera, mirror and shadow cuts while coalescing their requ
   expect(plan(reader, views).midChanged).toBe(false);
 });
 
+it("preserves close camera and near shadow detail beyond the mid-shadow refinement limit", () => {
+  const { plan, views, reader, loaded, left, right, parent } = setup();
+  loaded.add(right);
+  views.camera.position.z = 65;
+  const cut = plan(reader, views);
+  expect([...cut.main]).toEqual([left]);
+  expect([...cut.near]).toEqual([left, right]);
+  expect([...cut.mid]).toEqual([parent]);
+  expect([...cut.mirror]).toEqual([right]);
+});
+
+it("keeps offscreen mid casters only when their shadows can reach a receiver", () => {
+  const { plan, views, left, right, reader, loaded } = setup();
+  loaded.add(right);
+  // With rays straight down -z, the right tile misses the camera, but
+  // still matters to the reflected view and to the near shadow fit.
+  const both = plan(reader, views);
+  expect([...both.mid]).toEqual([left, right]);
+  const cameraOnly = plan(reader, { ...views, mirror: null });
+  expect([...cameraOnly.mid]).toEqual([left]);
+  expect([...cameraOnly.near]).toEqual([left, right]);
+  expect(cameraOnly.midChanged).toBe(true);
+  // Low-angle light now sweeps the right tile across the camera.
+  const mid = views.mid.clone();
+  mid.planes[4].normal.set(1, 0.02, 0).normalize();
+  const grazing = plan(reader, { ...views, mirror: null, mid });
+  expect([...grazing.mid]).toEqual([left, right]);
+  expect(grazing.midChanged).toBe(true);
+});
+
 it("stays coarse when the complete extra sibling group would exceed the budget", () => {
   const { plan, views, reader, loaded, left, right, parent } = setup(34);
   loaded.add(right);

@@ -112,7 +112,7 @@ import {
   PENCARROW_LOWER,
   POINT_HALSWELL,
   TRIPOD_CRANE,
-} from "../../src/components/scene/landmarks/sites.ts";
+} from "../../scripts/cities/wellington/sites.ts";
 import {
   extractAwnings,
   attachAwnings,
@@ -138,8 +138,8 @@ import {
   STYLE,
   houseCode,
   surveyCode,
-} from "../../src/components/scene/buildings/character.ts";
-import { STRUCTURES } from "../../src/components/scene/power/grid.ts";
+} from "../cities/wellington/character.ts";
+import { STRUCTURES } from "../cities/wellington/grid.ts";
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),

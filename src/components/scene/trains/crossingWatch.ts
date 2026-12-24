@@ -1,6 +1,6 @@
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
-import { RAIL_URL } from "./network";
+
 import { paceTime } from "./pace";
 import { distanceAt, type Run } from "./run";
 
@@ -195,14 +195,6 @@ export function placeCrossings(
         : [],
     };
   });
-}
-
-export async function loadCrossings(index: TileIndex) {
-  const response = await fetch(`${RAIL_URL}/crossings.json`);
-
-  if (!response.ok) throw new Error(`crossings: HTTP ${response.status}`);
-
-  return placeCrossings(await response.json(), index);
 }
 
 // --- Which crossings a train's way goes over. ---

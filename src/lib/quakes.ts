@@ -1,5 +1,5 @@
+import { city } from "../city";
 import { z } from "zod";
-import { toNztm } from "./nztm";
 import { readJson } from "./schemas";
 
 // Earthquakes from GeoNet (https://www.geonet.org.nz/data/access/quake),
@@ -29,7 +29,7 @@ export interface Quake {
 }
 
 /** The middle of the scene's map, NZTM (public/terrain/manifest.json). */
-const WELLINGTON: [number, number] = [1748000, 5428000];
+const CENTRE = city.origin;
 
 /** Quakes this close to Wellington are on the map, or nearly, metres. */
 const NEARBY = 50_000;
@@ -99,7 +99,7 @@ export async function fetchQuakes(): Promise<Quake[]> {
           },
           properties: p,
         }) => {
-          const [easting, northing] = toNztm(lat, lon);
+          const [easting, northing] = city.projection.project(lat, lon);
 
           // To the metre, a tenth of a km and a hundredth of a magnitude:
           // finer is only noise, and a write each time it changes.
@@ -117,9 +117,9 @@ export async function fetchQuakes(): Promise<Quake[]> {
       .filter(
         (quake) =>
           Math.hypot(
-            quake.position[0] - WELLINGTON[0],
-            quake.position[1] - WELLINGTON[1]
-          ) < NEARBY || intensityAt(quake, WELLINGTON) >= FELT
+            quake.position[0] - CENTRE[0],
+            quake.position[1] - CENTRE[1]
+          ) < NEARBY || intensityAt(quake, CENTRE) >= FELT
       )
       .sort((a, b) => a.time - b.time)
   );

@@ -216,6 +216,11 @@ it("draws a grass mesh until its baked card arrives and rejects truncated data",
           : new Uint8Array(4);
 
         await act(async () => response.resolve(new Response(bytes)));
+        await vi.waitFor(() =>
+          expect(report).toHaveBeenCalledWith(
+            expect.objectContaining({ state: valid ? "ready" : "error" })
+          )
+        );
         expect(report).toHaveBeenLastCalledWith(
           valid
             ? { drawn: "Far", state: "ready", triangles: 2, frame: 32 }

@@ -1,8 +1,7 @@
+import { brotliDecompressSync } from "node:zlib";
+import { packRecords } from "../../scripts/trees/records";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  clearRoads,
-  TreeIndex,
-} from "../../src/components/scene/trees/manifest";
+import { TreeIndex } from "../../src/components/scene/trees/manifest";
 import { treeReader } from "../../src/components/scene/trees/pages";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -24,23 +23,30 @@ function survey(version?: string) {
   });
 }
 
+function response(data: Uint16Array) {
+  return new Response(
+    new Uint8Array(
+      brotliDecompressSync(packRecords(new Uint8Array(data.buffer)))
+    )
+  );
+}
+
 function records(...ids: number[]) {
   return new Uint16Array(ids.flatMap((id) => [id, 0, 0, 1]));
 }
 
-it("shares the first two bands across neighbours and preserves original road indices on reload", async () => {
+it("shares the first two bands across neighbours and keeps cached pages intact across reloads", async () => {
   const index = survey("abc");
   const [tile, other, small] = index.tiles;
   const read = treeReader(index);
 
   const fetch = vi.fn(async (url: string) => {
     if (url.includes("/pages/abc/0_0.bin"))
-      return new Response(records(1, 2, 3, 4, 5));
+      return response(records(1, 2, 3, 4, 5));
 
-    if (url.includes("/pages/abc/1_0.bin")) return new Response(records(6));
+    if (url.includes("/pages/abc/1_0.bin")) return response(records(6));
 
-    if (url === index.url(tile, 2))
-      return new Response(new Uint16Array(60 * 4));
+    if (url === index.url(tile, 2)) return response(new Uint16Array(60 * 4));
     throw new Error(url);
   });
 
@@ -58,7 +64,8 @@ it("shares the first two bands across neighbours and preserves original road ind
   expect(a.bandsLoaded).toBe(2);
   expect(a.start).toBe(0);
   expect(b.added).toEqual(records(5));
-  expect(clearRoads(a.added, a.start, [0, 2])).toEqual(records(2, 4));
+  expect(a.added).toEqual(records(1, 2, 3, 4));
+  a.added.fill(0);
   expect((await read(tile, 0)).added).toEqual(records(1, 2, 3, 4));
   expect((await read(other, 0)).added).toEqual(records(6));
   expect((await read(tile, 2)).start).toBe(4);
@@ -76,29 +83,61 @@ it("shares the first two bands across neighbours and preserves original road ind
   expect(read.pageBytes()).toBe(8);
 });
 
-it("reads the individual bands for a missing or truncated page and skips empty files", async () => {
-  for (const version of ["missing", "truncated", undefined]) {
-    const index = survey(version);
-    const [, , small] = index.tiles;
-    const read = treeReader(index);
+it("shares middle bands using adjusted offsets and keeps full density local", async () => {
+  const index = new TreeIndex({
+    ...survey("abc").manifest,
+    bands: [1 / 64, 1 / 16, 1 / 4, 1],
+    tiles: [
+      [2, 0, 16, 0, 0, 1],
+      [3, 0, 16, 0, 0, 1],
+      [2, 1, 1, 0, 0, 1],
+    ],
+    counts: { "2/0": [1, 1, 3, 15] },
+  });
 
-    const fetch = vi.fn(async (url: string) => {
-      if (url === index.url(small, 0)) return new Response(records(9));
+  const [left, right, empty] = index.tiles;
+  const read = treeReader(index);
 
-      return version === "missing"
-        ? new Response(null, { status: 404 })
-        : new Response(records(0));
-    });
+  const get = vi.fn(async (url: string) => {
+    if (url === "/trees/pages/abc/2/1_0.bin")
+      return response(records(2, 3, 4, 5, 6));
 
-    vi.stubGlobal("fetch", fetch);
-    expect(await read(small, 0)).toEqual({
-      added: records(9),
-      start: 0,
-      bandsLoaded: 1,
-    });
-    expect((await read(small, 1)).added).toHaveLength(0);
-    expect(read.cached(small)).toBe(false);
-    expect(read.pageBytes()).toBe(0);
-    expect(fetch).toHaveBeenCalledTimes(version ? 2 : 1);
-  }
+    if (url === index.url(left, 3)) return response(new Uint16Array(12 * 4));
+    throw Error(url);
+  });
+
+  vi.stubGlobal("fetch", get);
+  const [a, b] = await Promise.all([read(left, 2), read(right, 2)]);
+  expect(a).toEqual({ added: records(2, 3), start: 1, bandsLoaded: 3 });
+  expect(b).toEqual({ added: records(4, 5, 6), start: 1, bandsLoaded: 3 });
+  expect(read.cached(left, 2)).toBe(true);
+  expect(read.cached(left, 0)).toBe(false);
+  expect(read.pageBytes()).toBe(40);
+  expect((await read(empty, 2)).added.length).toBe(0);
+  expect(get).toHaveBeenCalledTimes(1);
+  const dense = await read(left, 3);
+  expect(dense.start).toBe(3);
+  expect(dense.added.length).toBe(48);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(read.trim(40, 1, (t) => t === right)).toBe(0);
+  expect(read.trim(40, 1, () => false)).toBe(1);
+  expect(read.pageBytes()).toBe(0);
+});
+
+it("retries a broken page at its published URL without fetching source bands", async () => {
+  const index = survey("abc");
+  const read = treeReader(index);
+  const [tile] = index.tiles;
+
+  const get = vi
+    .fn()
+    .mockResolvedValueOnce(response(records(1)))
+    .mockResolvedValueOnce(response(records(1, 2, 3, 4, 5)));
+
+  vi.stubGlobal("fetch", get);
+  await expect(read(tile, 0)).rejects.toThrow("unexpected size");
+  expect((await read(tile, 0)).added).toEqual(records(1, 2, 3, 4));
+  expect(get.mock.calls.map(([url]) => url)).toEqual(
+    Array(2).fill("/trees/pages/abc/0_0.bin")
+  );
 });

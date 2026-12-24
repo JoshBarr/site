@@ -153,19 +153,26 @@ export function createDistantMaterial(atlas?: WindowAtlas) {
           .mul(WINDOW_BRIGHTNESS)
       );
 
-    const windows = () => {
+    const windows = (occupied) => {
       const packed = profile.toVar();
       const face = packed.mod(256).toVar();
 
       /** Mapped windows are one lot, whichever storey they're on. */
       const mapped = float(0);
 
+      // Layout walls test up to seven candidates. The same building and
+      // ground-floor threshold applies to every one of them.
+      const mappedLimit = () =>
+        windowShare(seed, float(STREET_BUSIER), occupied).mul(windowLights);
+
       /** Whether a window's lit, on this storey. */
       const isLit = (chance: any, level: any) =>
         chance.lessThanEqual(
-          windowShare(seed, mix(STREET_BUSIER, 1, step(0.5, abs(level)))).mul(
-            windowLights
-          )
+          windowShare(
+            seed,
+            mix(STREET_BUSIER, 1, step(0.5, abs(level))),
+            occupied
+          ).mul(windowLights)
         );
 
       If(face.lessThan(208), () => {
@@ -222,13 +229,24 @@ export function createDistantMaterial(atlas?: WindowAtlas) {
           () => {
             if (!atlas) return;
 
-            const opening = wallOpening(atlas.map, true, packed, ends, (pane) =>
-              isLit(windowChance(seed, pane, mapped), mapped)
+            const limit = mappedLimit().toVar();
+            const chance = float(0).toVar();
+
+            const opening = wallOpening(
+              atlas.map,
+              true,
+              packed,
+              ends,
+              (pane) => {
+                chance.assign(windowChance(seed, pane, mapped));
+
+                return chance.lessThanEqual(limit);
+              }
             ).toVar();
 
             // Nothing there (0), or a door (208).
             If(opening.w.greaterThan(208), () => {
-              shine(windowChance(seed, opening.z, mapped), 1);
+              shine(chance, 1);
             });
           }
         )
@@ -241,7 +259,7 @@ export function createDistantMaterial(atlas?: WindowAtlas) {
           () => {
             const chance = windowChance(seed, ends.z.round(), mapped).toVar();
 
-            If(isLit(chance, mapped), () => {
+            If(chance.lessThanEqual(mappedLimit()), () => {
               shine(chance, 1);
             });
           }
@@ -255,15 +273,10 @@ export function createDistantMaterial(atlas?: WindowAtlas) {
             .mul(upright)
             .mul(WINDOW_BRIGHTNESS)
         );
-      }).ElseIf(
-        // Large enough to see, and somebody in.
-        size
-          .lessThan(UNRESOLVED[1])
-          .and(
-            hash(seed.add(OCCUPANCY_OFFSET)).greaterThanEqual(DARK_BUILDINGS)
-          ),
-        windows
-      );
+      }).ElseIf(size.lessThan(UNRESOLVED[1]), () => {
+        const occupied = hash(seed.add(OCCUPANCY_OFFSET)).toVar();
+        If(occupied.greaterThanEqual(DARK_BUILDINGS), () => windows(occupied));
+      });
     });
 
     return emitted;

@@ -1,6 +1,7 @@
-import { pilotMesh, type PilotData } from "./pilotMesh";
-import { Wellington, type WellingtonIndex } from "./wellington";
-import { pilotAsset } from "../streetPilot";
+import { SURVEY } from "../../../city/streets";
+import { StreetSurvey, type StreetSurveyIndex } from "./survey";
+import { fetchRoadPack } from "./roadPack";
+import { type Models } from "../assets/modelPack";
 import {
   Box3,
   Group,
@@ -16,9 +17,9 @@ import {
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { VERTICAL_SCALE } from "../terrain/scale";
 
-import { controlGeometry, controlMaterial } from "./controls";
-import { rampSurface } from "./geometry";
-import type { RampMerge, RampMerges } from "./merges";
+import { controlMaterial } from "./controls";
+
+import type { RampMerge } from "./merges";
 import { StreetQueue } from "./streetQueue";
 import {
   DECK_DEPTH,
@@ -28,6 +29,7 @@ import {
   STREET_TOP,
 } from "./pavement";
 import { Asphalt } from "./surface";
+import { holdStill } from "../still";
 import { vehicles, passengerModel } from "./vehicles";
 
 interface Track {
@@ -43,12 +45,12 @@ interface Track {
 }
 
 export interface StreetFile {
-  pilot?: PilotData;
   roads: {
     id?: number;
     counts?: number[];
     deck?: boolean;
     pilotWalks?: boolean;
+    surveyDeck?: boolean;
     piers?: number[];
     fill?: number[];
     paint: boolean;
@@ -77,12 +79,17 @@ export function buildStreets(
     counts,
     deck,
     pilotWalks,
+    surveyDeck,
     piers,
     fill,
     paint,
     lanes: full = 2,
     rows,
   } of roads) {
+    // The survey supplies the complete elevated surface at some crossings.
+    // Keep the regional piers and shadow without drawing a second road.
+    if (surveyDeck && !piers) continue;
+
     // Two kerbs, a centreline, distance along the way and line coverage.
     for (let i = 0; i < rows.length; i += 9) {
       const x = rows[i] / 10,
@@ -112,7 +119,7 @@ export function buildStreets(
           paint ? rows[i + 8] - 1 : -1
         );
 
-      if (i) {
+      if (i && !surveyDeck) {
         const faces = pavement(rows, i);
 
         const simplify = lod && !deck && canSpanKerbs(rows, i, faces);
@@ -202,6 +209,8 @@ export function buildStreets(
           indices.push(n, n + 1, n + 2, n + 1, n + 3, n + 2);
         }
       }
+
+    if (surveyDeck) continue;
 
     // Fascias and underside where the council mesh stops short.
     // Keep the edge low where a ramp joins another carriageway.
@@ -350,13 +359,78 @@ export class StreetOdometers {
 
   record(slot: number, key: number, x: number, y: number, z: number) {
     const entry = this.last.get(key) ?? { x, y, z, metres: 0 };
-    entry.metres += Math.hypot(x - entry.x, y - entry.y, z - entry.z);
+
+    const dx = x - entry.x,
+      dy = y - entry.y,
+      dz = z - entry.z;
+
+    entry.metres += Math.sqrt(dx * dx + dy * dy + dz * dz);
     entry.x = x;
     entry.y = y;
     entry.z = z;
     this.current.set(key, entry);
     this.travel[slot] = entry.metres;
   }
+}
+
+/** How a chassis sits on its wheels: its height, and its tilts. */
+const stance = { base: 0, pitch: 0, roll: 0 };
+
+/** The road under a point `along` and `across` a car at x, y, z facing s, c. */
+const under = (
+  surface: Asphalt,
+  x: number,
+  y: number,
+  z: number,
+  s: number,
+  c: number,
+  slope: number,
+  along: number,
+  across: number
+) =>
+  surface.height(
+    x + s * along + c * across,
+    z + c * along - s * across,
+    y + slope * along
+  );
+
+/**
+ * Stands a car on the road by its four wheels, into `stance`. Apart from
+ * placeCars: a closure over its loop's variables puts them all on the heap
+ * for every car, near enough to need this or not.
+ */
+function stand(
+  surface: Asphalt,
+  x: number,
+  y: number,
+  z: number,
+  dx: number,
+  dz: number,
+  slope: number,
+  width: number,
+  rear: number,
+  front: number
+) {
+  const d = Math.sqrt(dx * dx + dz * dz) || 1,
+    s = dx / d,
+    c = dz / d,
+    h = width * 0.44;
+
+  const rl = under(surface, x, y, z, s, c, slope, rear, -h),
+    rr = under(surface, x, y, z, s, c, slope, rear, h),
+    fl = under(surface, x, y, z, s, c, slope, front, -h),
+    fr = under(surface, x, y, z, s, c, slope, front, h);
+
+  const pitch = (fl + fr - rl - rr) / (2 * (front - rear));
+  stance.pitch = pitch;
+  stance.roll = (rr + fr - rl - fl) / (4 * h);
+  // A rigid chassis on a twisted strip rests on its higher diagonal.
+  stance.base =
+    Math.max(
+      (rl + fr) / 2 - (pitch * (front + rear)) / 2,
+      (rr + fl) / 2 - (pitch * (front + rear)) / 2,
+      under(surface, x, y, z, s, c, slope, 0, 0) - 0.08
+    ) + 0.013;
 }
 
 export function placeCars(
@@ -502,35 +576,8 @@ export function placeCars(
       // At distance the baked centreline already gives us elevation and
       // grade. Blend out the five triangle lookups before they go subpixel.
       if (surface && distance2 < 250 ** 2) {
-        const d = Math.sqrt(dx * dx + dz * dz) || 1,
-          s = dx / d,
-          c = dz / d;
-
-        const wheel = (along: number, across: number) =>
-          surface.height(
-            x + s * along + c * across,
-            z + c * along - s * across,
-            y + slope * along
-          );
-
-        const h = width * 0.44,
-          rear = axles[0],
-          front = axles[1];
-
-        const rl = wheel(rear, -h),
-          rr = wheel(rear, h),
-          fl = wheel(front, -h),
-          fr = wheel(front, h);
-
-        pitch = (fl + fr - rl - rr) / (2 * (front - rear));
-        roll = (rr + fr - rl - fl) / (4 * h);
-        // A rigid chassis on a twisted strip rests on its higher diagonal.
-        base =
-          Math.max(
-            (rl + fr) / 2 - (pitch * (front + rear)) / 2,
-            (rr + fl) / 2 - (pitch * (front + rear)) / 2,
-            wheel(0, 0) - 0.08
-          ) + 0.013;
+        stand(surface, x, y, z, dx, dz, slope, width, axles[0], axles[1]);
+        ({ base, pitch, roll } = stance);
 
         if (distance2 > 180 ** 2) {
           const weight = (250 - Math.sqrt(distance2)) / 70;
@@ -566,11 +613,32 @@ const RANGE = 2000;
 export { RANGE as STREET_RANGE };
 
 const SIGN_RANGE = 640;
-const ROOT = (process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads") + "/streets";
+
+export const ROOT =
+  (process.env.NEXT_PUBLIC_ROADS_URL ?? "/roads") + "/streets";
+
+export interface StreetData {
+  drivers: Track[];
+  nearCount: number;
+  farStart: number;
+  road: import("./surface").SurfaceIndex;
+  seal?: import("./surface").SurfaceIndex;
+  shadow: boolean;
+  controls: boolean;
+}
+
+export interface HighwayData {
+  chunks: {
+    key: string;
+    bounds: import("../assets/modelPack").Bounds;
+    ground: boolean;
+    decks: boolean;
+  }[];
+  ramp: import("./surface").SurfaceIndex;
+}
 
 interface Tile {
   seal?: Mesh;
-  pilot?: ReturnType<typeof pilotMesh>;
   box: Box3;
   key: string;
   pending?: AbortController;
@@ -578,32 +646,26 @@ interface Tile {
   mesh?: Mesh;
   nearCount?: number;
   farStart?: number;
-  controls?: number[][];
   signs?: Mesh;
   shadow?: Mesh;
   drivers?: Track[];
 }
 
 export interface StreetManifest {
-  wellington?: WellingtonIndex;
+  survey?: StreetSurveyIndex;
   merges?: RampMerge[];
   size: number;
   tiles: [number, number, number, number][];
 }
 
-async function read<T>(key: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(pilotAsset(ROOT + "/" + key + ".json"), {
-    signal,
-  });
+export async function loadStreetManifest(
+  signal: AbortSignal
+): Promise<StreetManifest> {
+  const response = await fetch(SURVEY + "/manifest.json", { signal });
 
-  if (!response.ok)
-    throw new Error("Street tile " + key + ": " + response.status);
+  if (!response.ok) throw Error("Street manifest: " + response.status);
 
   return response.json();
-}
-
-export function loadStreetManifest(signal: AbortSignal) {
-  return read<StreetManifest>("manifest", signal);
 }
 
 // Fetch one new tile per frame, nearest first. Keep a margin for camera
@@ -614,18 +676,22 @@ export class StreetTiles {
   readonly queue = new StreetQueue();
   private signs = controlMaterial();
   private tiles: Tile[] = [];
-  private city?: Wellington;
+  private margin = new Box3();
+  private survey?: StreetSurvey;
   constructor(
     private material: Material,
-    { tiles, size, wellington }: StreetManifest,
-    private merges: RampMerges
+    { tiles, size, survey }: StreetManifest,
+    highway: Models<HighwayData>
   ) {
-    this.surface.add(rampSurface(merges));
+    this.surface.add(highway.geometry("ramp"), highway.metadata.ramp);
 
-    if (wellington) {
-      this.city = new Wellington(wellington);
-      this.group.add(this.city.group);
+    if (survey) {
+      // The optional binary pages sit alongside the selected manifest.
+      this.survey = new StreetSurvey(SURVEY, survey);
+      this.group.add(this.survey.group);
     }
+
+    holdStill(this.group);
 
     this.tiles = tiles.map(([x, z, min, max]) => ({
       key: x + "_" + z,
@@ -646,58 +712,48 @@ export class StreetTiles {
     tile.pending = controller;
 
     try {
-      const packet = await this.city?.street(tile.key, controller.signal);
+      const path = ROOT + "/prepared/" + tile.key + ".bin";
+      const models = await fetchRoadPack<StreetData>(path, controller.signal);
 
-      const data =
-        packet?.data ?? (await read<StreetFile>(tile.key, controller.signal));
+      if (controller.signal.aborted) return;
 
-      if (controller.signal.aborted) {
-        packet?.geo.dispose();
+      const { nearCount, farStart, drivers, road, seal, shadow, controls } =
+        models.metadata;
 
-        return;
-      }
-
-      data.roads = this.merges.trim(data.roads);
-
-      const { geometry, drivers, nearCount, farStart } = buildStreets(
-        data,
-        true
-      );
-
+      const geometry = models.geometry("road");
+      geometry.setDrawRange(0, nearCount);
+      this.surface.add(geometry, road);
+      tile.mesh = new Mesh(geometry, this.material);
+      tile.drivers = drivers;
       tile.nearCount = nearCount;
       tile.farStart = farStart;
-      this.surface.add(geometry);
-      tile.drivers = drivers;
-      tile.mesh = new Mesh(geometry, this.material);
-      tile.mesh.receiveShadow = true;
-      tile.mesh.visible = false;
-      this.group.add(tile.mesh);
 
-      if (packet && this.city) {
-        tile.seal = new Mesh(packet.geo, this.city.seal);
+      if (seal && this.survey) {
+        tile.seal = new Mesh(models.geometry("seal"), this.survey.seal);
         tile.seal.receiveShadow = true;
-        this.surface.add(packet.geo);
+        this.surface.add(tile.seal.geometry, seal);
         tile.mesh.add(tile.seal);
       }
 
-      if (data.pilot) {
-        tile.pilot = pilotMesh(data.pilot, this.surface, this.city?.edge);
-        tile.mesh.add(tile.pilot.mesh);
+      if (shadow)
+        tile.shadow = new Mesh(models.geometry("shadow"), this.material);
+
+      if (controls) {
+        tile.signs = new Mesh(models.geometry("controls"), this.signs.material);
+        tile.signs.receiveShadow = true;
+        tile.signs.visible = false;
+        tile.mesh.add(tile.signs);
       }
 
-      // Cast just the elevated strips onto the tracks and ground below.
-      // The shadow pass has no need for the whole suburb's road mesh.
-      const decks = data.roads.filter((r) => r.deck);
+      tile.mesh.receiveShadow = true;
+      tile.mesh.visible = false;
+      this.group.add(holdStill(tile.mesh));
 
-      if (decks.length) {
-        const caster = buildStreets({ roads: decks, tracks: [], corners: [] });
-        tile.shadow = new Mesh(caster.geometry, this.material);
+      if (tile.shadow) {
         tile.shadow.layers.set(NEAR_SHADOW_LAYER);
         tile.shadow.castShadow = true;
-        this.group.add(tile.shadow);
+        this.group.add(holdStill(tile.shadow));
       }
-
-      if (data.controls?.length) tile.controls = data.controls;
     } catch (error) {
       if (!controller.signal.aborted) {
         tile.retry = performance.now() + 30000;
@@ -726,11 +782,8 @@ export class StreetTiles {
       this.group.remove(tile.mesh);
       tile.seal?.geometry.dispose();
       tile.seal = undefined;
-      tile.pilot?.dispose();
-      tile.pilot = undefined;
       tile.mesh.geometry.dispose();
       tile.signs?.geometry.dispose();
-      tile.controls = undefined;
       tile.signs = undefined;
       tile.mesh = undefined;
       tile.drivers = undefined;
@@ -740,14 +793,13 @@ export class StreetTiles {
   update(
     eye: Vector3,
     view: Frustum,
+    shadow: Frustum,
     seconds: number,
     draw: (drivers: Track[]) => void
   ) {
     this.signs.clock.value = seconds % 30;
-    this.city?.update(eye, view);
+    this.survey?.update(eye, view);
     let next: Tile | undefined;
-    let prepare: Tile | undefined;
-    let signDistance = SIGN_RANGE + 200;
 
     let nearest = Infinity,
       pending = 0;
@@ -764,7 +816,6 @@ export class StreetTiles {
 
       if (tile.mesh) {
         tile.mesh.visible = visible;
-        tile.pilot?.update(eye, visible);
 
         if (visible && tile.farStart) {
           const geometry = tile.mesh.geometry;
@@ -779,19 +830,21 @@ export class StreetTiles {
 
         if (tile.signs) tile.signs.visible = distance < SIGN_RANGE;
 
-        // Keep the paint and signal geometry out of the street tile's
-        // arrival frame. Prepare one tile at a time as it comes into range.
-        if (tile.controls && distance < signDistance) {
-          prepare = tile;
-          signDistance = distance;
-        }
-
         if (visible && tile.drivers) draw(tile.drivers);
       } else if (tile.pending) pending++;
       else if (
         distance < RANGE + 250 &&
         (!tile.retry || performance.now() > tile.retry)
       ) {
+        // Prefetch around turns and across the view edge. Distant tiles
+        // behind the camera matter only if a deck can cast into the scene.
+        if (
+          !visible &&
+          distance > SIGN_RANGE + 200 &&
+          !shadow.intersectsBox(tile.box) &&
+          !view.intersectsBox(this.margin.copy(tile.box).expandByScalar(150))
+        )
+          continue;
         const score = distance + (visible ? 0 : RANGE);
 
         if (score < nearest) {
@@ -801,23 +854,12 @@ export class StreetTiles {
       }
     }
 
-    if (prepare?.mesh && prepare.controls) {
-      prepare.signs = new Mesh(
-        controlGeometry(prepare.controls, this.surface),
-        this.signs.material
-      );
-      prepare.signs.receiveShadow = true;
-      prepare.signs.visible = signDistance < SIGN_RANGE;
-      prepare.mesh.add(prepare.signs);
-      prepare.controls = undefined;
-    }
-
     if (next && pending < 3) void this.request(next);
   }
 
   dispose() {
     this.signs.material.dispose();
-    this.city?.dispose();
+    this.survey?.dispose();
 
     for (const tile of this.tiles) this.drop(tile);
     this.tiles = [];

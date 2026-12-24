@@ -2,12 +2,14 @@
 import gzip
 import json
 
+import kelburn
 import numpy as np
+import overbridges
 from model import (
     CACHE,
     ORIGIN,
     OUT,
-    PUBLIC,
+    BASE,
     SCALE,
     SITES,
     STREETS,
@@ -15,7 +17,6 @@ from model import (
     Mesh,
     fit_bridge,
     mesh_files,
-    read,
     smooth,
     unit,
 )
@@ -30,15 +31,21 @@ def abutments(xyz):
     """Match native bridge ends and mark the openings for the edge bake."""
     lookup = cKDTree(xyz[:, :2])
     openings = []
+    decks = []
     for file in sorted(STREETS.glob("*_*.json")):
         data = json.loads(file.read_bytes())
+        if file.stem == kelburn.TILE:
+            kelburn.fit(data, SCALE)
         if file.stem == "0_-1":
             fit_bridge("easdale", "Bolton St", data, Mesh(SITES["easdale"] - ORIGIN),
-                       SCALE, Ground(SITES["easdale"]))
+                       SCALE, Ground(SITES["easdale"], BASE))
         for r in data["roads"]:
             if not r.get("bridge") or not r.get("deck"):
                 continue
             rows = np.array(r["rows"]).reshape(-1, 9)
+            if r["id"] in overbridges.SURVEYED:
+                decks.append(rows)
+                continue
             for road in (rows, rows[::-1]):
                 centre = road[0, :2] * [0.1, -0.1]
                 axis = unit((road[0, :2] - road[1, :2]) * [1, -1])
@@ -67,6 +74,7 @@ def abutments(xyz):
                 weight *= smooth((half + 3 - across) / 2)
                 xyz[ids,2] += np.where(abs(delta) < 2.5, delta * weight, 0)
     np.save(CACHE / "openings.npy", openings)
+    return overbridges.lift(xyz, lookup, decks, SCALE)
 
 
 def connect():
@@ -80,7 +88,7 @@ def connect():
     points = np.vstack(batches)
     _, first, ids = np.unique(points[:, :2], axis=0, return_index=True, return_inverse=True)
     xyz = points[first]
-    abutments(xyz)
+    deck = abutments(xyz)
     faces = ids[np.vstack(parts)]
     a, b = faces.ravel(), np.roll(faces, -1, axis=1).ravel()
     d = np.linalg.norm(xyz[a, :2] - xyz[b, :2], axis=1)
@@ -106,7 +114,7 @@ def connect():
     _, ix, counts = np.unique(key, return_index=True, return_counts=True)
     ix = ix[counts == 1]
     print("outside edges", len(ix), "non-manifold", sum(counts > 2))
-    np.savez(CACHE / "surface.npz", xyz=xyz, faces=faces, ids=ids, a=a[ix], b=b[ix])
+    np.savez(CACHE / "surface.npz", xyz=xyz, faces=faces, ids=ids, a=a[ix], b=b[ix], deck=deck)
     return xyz, faces
 
 
@@ -133,7 +141,7 @@ def terrain(xyz, faces):
     output = OUT / "cuts"
     output.mkdir(parents=True, exist_ok=True)
     files = []
-    for info in read("terrain-baked/manifest.json")["levels"][5:]:
+    for info in json.loads((BASE / "terrain-baked/manifest.json").read_bytes())["levels"][5:]:
         level = info["level"]
         scale = 2**(7-level)
         for x, y, *_ in info["tiles"]:
@@ -158,7 +166,7 @@ def terrain(xyz, faces):
             radius = 1 if scale == 1 else scale
             low = minimum_filter(sample, size=2*radius+1)[sel].T
             road = sample[sel].T
-            src = PUBLIC / f"terrain-baked/{level}/{x}/{y}.webp"
+            src = BASE / f"terrain-baked/{level}/{x}/{y}.webp"
             rgb = np.asarray(Image.open(src))
             h = rgb[:259, :, 0].astype(int)*256 + rgb[:259, :, 1] - 32000
             # A downhill sample bounds the filtered terrain under the

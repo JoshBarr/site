@@ -34,7 +34,7 @@ interface Planting {
   sites: readonly PlantSite[];
   /** Local x,z to scene coordinates. */
   origin: Vector3;
-  ground: (x: number, z: number) => number;
+  ground: (x: number, z: number, i: number) => number;
   /** Height of any paving or planting bed above the sampled ground. */
   lift?: number;
 }
@@ -74,7 +74,7 @@ function patches({ ground, sites, species, lift = 0 }: Planting) {
     indices.forEach((i, j) => {
       const [x, z, h] = sites[i];
       pose.x = x;
-      pose.y = ground(x, z) + lift;
+      pose.y = ground(x, z, i) + lift;
       pose.z = z;
       pose.width = 0.95 + random(i + 308) * 0.55;
       pose.height = h * pose.width;

@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import { InstancedMesh, Mesh, Vector3 } from "three/webgpu";
 import { expect, it } from "vitest";
@@ -38,7 +39,7 @@ it("keeps CPU tree views on the current instance buffer through appends, moves a
 it("scales shrub detail by height, caps mesh reach and defers hiding to chunks", () => {
   const pool = new PooledShrubs(
     false,
-    readFileSync("public/trees/shrubs/atlas.bin")
+    gunzipSync(readFileSync("public/trees/shrubs/atlas.bin"))
   );
 
   const eye = new Vector3();
@@ -89,7 +90,7 @@ it("scales shrub detail by height, caps mesh reach and defers hiding to chunks",
 it("switches shrubs to cards at the same site and keeps a shared shadow prefix", () => {
   const pool = new PooledShrubs(
     true,
-    readFileSync("public/trees/shrubs/atlas.bin")
+    gunzipSync(readFileSync("public/trees/shrubs/atlas.bin"))
   );
 
   const eye = new Vector3();

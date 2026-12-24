@@ -4,7 +4,10 @@ import {
   localLightsFor,
   spill,
 } from "../air/localLights";
+import { AO, skySeenAt } from "../ao";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
+import { bindingsFor } from "../lighting/bindings";
+import { precompileHidden } from "../pipelines";
 import { lightsFor } from "../environment";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { WorldQuery } from "../world/sources";
@@ -23,6 +26,7 @@ import {
   Vector3,
 } from "three/webgpu";
 import {
+  abs,
   attribute,
   cameraPosition,
   clamp,
@@ -32,20 +36,20 @@ import {
   instancedBufferAttribute,
   max,
   mix,
+  positionWorld,
   select,
   sin,
   smoothstep,
   sqrt,
+  step,
+  vec2,
   vec3,
 } from "three/tsl";
 import type { TileCache } from "../terrain/TileCache";
 import { loadParking, type ParkedCar } from "./parking";
-import { parkedCars } from "../waitangi/parking";
 import { drawnAssets } from "../sceneInfo";
-import { WATERFRONT_ORIGIN } from "../port/wharfPlan";
 import { vehicles } from "./vehicles";
-import { VERTICAL_SCALE } from "../terrain/scale";
-import { TileIndex, nztmToWorld } from "../terrain/manifest";
+import type { TileIndex } from "../terrain/manifest";
 import { devicePixelAngle, pixelAngle } from "../landmarks/common";
 import { hazeTransmittance } from "../haze";
 import { casterFrustum } from "../landmarks/nearShadow";
@@ -54,21 +58,27 @@ import { vehicleSkyFor } from "./vehicleSky";
 import { castersFor, type Casters } from "../landmarks/liveShadow";
 import { vehicleLod } from "./vehicleLod";
 import { send } from "../upload";
-import { GeometryPool, PoolPiece, viewFrustum } from "../geometryPool";
+import { GeometryPool, viewFrustum } from "../geometryPool";
 import { canMultiDraw } from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { distantDim, lampGlow, rowShare } from "../lamps";
-import { ASPHALT, createRoadChunks } from "./geometry";
-import { streetBuses } from "./streetQueue";
-import { RampMerges } from "./merges";
+import type { Models } from "../assets/modelPack";
+import { HighwayTiles } from "./highwayTiles";
+import { useModels } from "../assets/PreparedModels";
+import { ASPHALT } from "./geometry";
+import { type Footprint, streetBuses } from "./streetQueue";
 import {
   StreetTiles,
+  ROOT,
+  type HighwayData,
   StreetOdometers,
   placeCars,
   loadStreetManifest,
   type StreetManifest,
 } from "./streets";
-import { roadColor } from "./markings";
+import { roadFinish } from "./markings";
+import { facing, levelled, mirrorsSky } from "./seal";
+import { createStreaks, STREAKS } from "./streaks";
 import { loadRoads, Place, Roads, Carriageway } from "./roads";
 import { highways } from "./shared";
 import {
@@ -85,12 +95,6 @@ import { markSeen, stretchBounds } from "./stretches";
 import { switchedOff } from "../stats";
 import { useHolidays } from "./useHolidays";
 import { useTraffic } from "./useTraffic";
-
-/**
- * Road is drawn this near the camera, m, and dropped once twice as far:
- * beyond, a carriageway's under a couple of pixels.
- */
-const ROAD_RANGE = 9000;
 
 /** Vehicles are drawn this near, m. */
 const VEHICLE_RANGE = 14000;
@@ -131,17 +135,13 @@ const ABOVE_BEAM = 0.5;
  */
 const LIGHT_LEAST = 0.125;
 
-/** The pool's views: the camera's, and the near shadow map's. */
-const SEEN = 0;
-const NEAR_SHADOW = 1;
-
 /**
- * The road surfaces, each chunk built when the camera first comes near, and
+ * The road surfaces, each chunk uploaded when the camera first comes near, and
  * those in view drawn in batches (../geometryPool.ts; ?off=roadpool, a
  * mesh a chunk). A deck's off the ground: its shadow falls on what's under
  * it, so the decks are drawn into the near shadow map too.
  */
-function Surfaces({ roads, merges }: { roads: Roads; merges: RampMerges }) {
+function Surfaces({ models }: { models: Models<HighwayData> }) {
   const horizon = useTerrainHorizon();
   const camera = useThree((state) => state.camera);
   const renderer = useRenderer();
@@ -162,13 +162,24 @@ function Surfaces({ roads, merges }: { roads: Roads; merges: RampMerges }) {
     const isPart = (p: number) =>
       part.greaterThan(p - 0.5).and(part.lessThan(p + 0.5));
 
-    material.colorNode = select(
-      isPart(ASPHALT),
-      roadColor(mark),
-      vec3(CONCRETE_TONE.r, CONCRETE_TONE.g, CONCRETE_TONE.b)
+    const road = roadFinish(mark);
+
+    // Mixed, not selected: worked out in a branch, the seal's wear would be
+    // worked out over again for whatever asks for it outside.
+    const seal = select(isPart(ASPHALT), 1, 0);
+
+    material.colorNode = mix(
+      vec3(CONCRETE_TONE.r, CONCRETE_TONE.g, CONCRETE_TONE.b),
+      road.color,
+      seal
     );
 
-    material.emissiveNode = spill(undefined, true);
+    material.roughnessNode = mix(0.92, road.roughness, seal);
+    material.normalNode = levelled(road.wet, road.roughness.mul(seal));
+    material.contextNode = mirrorsSky();
+
+    if (AO) material.aoNode = skySeenAt(positionWorld);
+    material.emissiveNode = spill(undefined, road.wet, facing(road.wet));
 
     const pool = new GeometryPool(
       material,
@@ -184,82 +195,28 @@ function Surfaces({ roads, merges }: { roads: Roads; merges: RampMerges }) {
     return {
       pool,
       material,
-      chunks: createRoadChunks(roads, merges).map(
-        (
-          chunk
-        ): typeof chunk & {
-          built: boolean;
-          ground: PoolPiece | null;
-          decks: PoolPiece | null;
-        } => ({ ...chunk, built: false, ground: null, decks: null })
+      chunks: new HighwayTiles(
+        pool,
+        models.metadata.chunks,
+        ROOT + "/highways/"
       ),
     };
-  }, [roads, merges, renderer]);
+  }, [models, renderer]);
 
   useEffect(
     () => () => {
+      chunks.dispose();
       pool.dispose();
       material.dispose();
     },
-    [pool, material]
+    [chunks, pool, material]
   );
 
   useFrame(() => {
     eye.setFromMatrixPosition(camera.matrixWorld);
     viewFrustum(camera, roadView);
     casterFrustum(nearShadowLight, roadShadow);
-    let next: (typeof chunks)[number] | null = null;
-    let nearest = ROAD_RANGE;
-    pool.begin();
-
-    for (const chunk of chunks) {
-      const distance = chunk.box.distanceToPoint(eye);
-
-      if (chunk.built) {
-        if (distance > ROAD_RANGE * 2) {
-          if (chunk.ground) pool.remove(chunk.ground);
-
-          if (chunk.decks) pool.remove(chunk.decks);
-          chunk.built = false;
-          chunk.ground = chunk.decks = null;
-        } else if (distance < ROAD_RANGE) {
-          const { ground, decks } = chunk;
-
-          if (
-            ground &&
-            roadView.intersectsBox(ground.box) &&
-            !horizon?.hidesBox(ground.box, eye)
-          ) {
-            pool.draw(ground, SEEN);
-          }
-
-          if (
-            decks &&
-            roadView.intersectsBox(decks.box) &&
-            !horizon?.hidesBox(decks.box, eye)
-          ) {
-            pool.draw(decks, SEEN);
-          }
-
-          if (decks && roadShadow.intersectsBox(decks.box)) {
-            pool.draw(decks, NEAR_SHADOW);
-          }
-        }
-      } else if (distance < nearest) {
-        nearest = distance;
-        next = chunk;
-      }
-    }
-
-    // Drawn from the next frame.
-    if (next) {
-      const { ground, decks } = next.build();
-      next.built = true;
-      next.ground = ground && pool.add(ground);
-      next.decks = decks && pool.add(decks);
-    }
-
-    pool.end();
+    chunks.update(eye, roadView, roadShadow, horizon);
   }, VISIBILITY_PRIORITY);
 
   return <primitive object={pool.object} />;
@@ -282,6 +239,8 @@ function createFleet(capacity: number, casters: Casters) {
 
   const at = instancedBufferAttribute<"vec4">(place, "vec4");
   const size = instancedBufferAttribute<"vec4">(shape, "vec4");
+  // How bright its head and tail lamps are, and the gap between vehicles, m:
+  // less than nothing in a tunnel, where the road's dry.
   const lit = instancedBufferAttribute<"vec3">(glow, "vec3");
   const centre = at.xyz;
   const heading = at.w;
@@ -316,10 +275,12 @@ function createFleet(capacity: number, casters: Casters) {
     // resolved pair. Stand just clear of the bumper to avoid clipping.
     const side = vec3(cos(heading), 0, sin(heading).negate());
 
-    const position = centre
+    const foot = centre
       .add(forward.mul(size.x.mul(0.5).add(0.1).mul(end).mul(grow)))
-      .add(side.mul(size.w))
-      .add(vec3(0, float(LIGHT_HEIGHT).mul(grow), 0));
+      .add(side.mul(size.w));
+
+    const height = float(LIGHT_HEIGHT).mul(grow);
+    const position = foot.add(vec3(0, height, 0));
 
     // Pull the disc a few centimetres along the sight line at close
     // range. Its lower edge can otherwise disappear inside a grille.
@@ -341,7 +302,7 @@ function createFleet(capacity: number, casters: Casters) {
       toCamera,
       distance,
       row: forward,
-      spacing: lit.z,
+      spacing: abs(lit.z),
       size: scale,
       least: LIGHT_LEAST,
     });
@@ -355,20 +316,46 @@ function createFleet(capacity: number, casters: Casters) {
           )
         : float(1);
 
-    sprite.colorNode = vec3(tint.r, tint.g, tint.b)
-      .mul(lampGlow(0.4).mul(intensity).mul(share).mul(brightness))
+    const light = vec3(tint.r, tint.g, tint.b)
+      .mul(intensity.mul(share).mul(brightness))
       .mul(smoothstep(-0.6, 0.3, facing).mul(beam).mul(distantDim(distance)))
       .mul(sqrt(hazeTransmittance(cameraPosition, position)));
+
+    sprite.colorNode = light.mul(lampGlow(0.4));
     const object = new Sprite(sprite);
     object.count = 0;
     object.frustumCulled = false;
     object.renderOrder = 10;
 
-    return object;
+    const streaks = STREAKS
+      ? createStreaks({
+          foot,
+          height,
+          bearing: vec2(sin(heading), cos(heading)),
+          slope,
+          light,
+          open: step(0, lit.z),
+        })
+      : null;
+
+    if (streaks) precompileHidden(streaks);
+
+    return { object, streaks };
   };
 
-  const heads = lights(1, HEAD, HEAD_BRIGHTNESS, lit.x);
-  const tails = lights(-1, TAIL, TAIL_BRIGHTNESS, lit.y);
+  const { object: heads, streaks: headStreaks } = lights(
+    1,
+    HEAD,
+    HEAD_BRIGHTNESS,
+    lit.x
+  );
+
+  const { object: tails, streaks: tailStreaks } = lights(
+    -1,
+    TAIL,
+    TAIL_BRIGHTNESS,
+    lit.y
+  );
 
   return {
     lod,
@@ -391,6 +378,8 @@ function createFleet(capacity: number, casters: Casters) {
     odometers: new StreetOdometers(travel),
     heads,
     tails,
+    headStreaks,
+    tailStreaks,
     place,
     shape,
     glow,
@@ -419,63 +408,10 @@ function parkCar(
   fleet.glow.setXYZ(i, 0, 0, 0);
 }
 
-function waterfrontParking(index: TileIndex, cache: TileCache | null) {
-  const [east, south] = nztmToWorld(index.manifest, ...WATERFRONT_ORIGIN);
-  const bounds = new Sphere(new Vector3(east + 398, 3, south + 600), 155);
-  let cars: ReturnType<typeof parkedCars> | undefined;
-
-  return (fleet: Fleet, count: number) => {
-    if (
-      !cache ||
-      bounds.distanceToPoint(eye) * pixelAngle.value > 1.6 ||
-      !frustum.intersectsSphere(bounds)
-    )
-      return count;
-
-    if (!cars) {
-      // Wait for the same two fine terrain tiles used by the paving.
-      if (
-        cache.levelAt(east + 440, south + 640) < index.maxLevel ||
-        cache.levelAt(east + 554, south + 640) < index.maxLevel
-      )
-        return count;
-
-      let ready = true;
-
-      const placed = parkedCars((x, z) => {
-        const h = cache.heightAt(east + x, south + z, index.maxLevel);
-
-        if (h === undefined) ready = false;
-
-        return (h ?? 0) * VERTICAL_SCALE;
-      });
-
-      if (!ready) return count;
-
-      for (const car of placed) {
-        car.x += east;
-        car.z += south;
-      }
-
-      cars = placed;
-    }
-
-    sphere.radius = 3;
-
-    for (const car of cars) {
-      if (count >= fleet.capacity) break;
-      sphere.center.set(car.x, car.y, car.z);
-
-      if (frustum.intersectsSphere(sphere)) parkCar(fleet, count++, car);
-    }
-
-    return count;
-  };
-}
-
 function uploadFleet(
   fleet: Fleet,
   n: number,
+  raining: boolean,
   distant = false,
   firstParked = n
 ) {
@@ -511,6 +447,8 @@ function uploadFleet(
   for (let i = start; i < n; i++) {
     if (glow.getX(i) > 0) heads = lit + 1;
     else if (glow.getY(i) < 0.001) continue;
+
+    if (fleet.tunnel[i]) glow.setZ(i, -Math.abs(glow.getZ(i)));
 
     if (i !== lit) {
       place.copyAt(lit, place, i);
@@ -564,6 +502,15 @@ function uploadFleet(
   fleet.heads.visible = heads > 0;
   fleet.tails.visible = lit > 0;
 
+  for (const [streaks, lamps] of [
+    [fleet.headStreaks, heads],
+    [fleet.tailStreaks, lit],
+  ] as const) {
+    if (!streaks) continue;
+    streaks.count = lamps;
+    streaks.visible = raining && lamps > 0;
+  }
+
   for (const attribute of [place, shape, grade, glow])
     send(attribute, lit, saved.refreshed ? 0 : saved.lit);
   saved.refreshed = false;
@@ -589,6 +536,17 @@ const back: Place = { x: 0, y: 0, z: 0 };
 const frustum = new Frustum();
 const viewProjection = new Matrix4();
 const sphere = new Sphere();
+
+/** A highway car's place, handed to the streets' queue. */
+const footprint: Footprint = {
+  x: 0,
+  y: 0,
+  z: 0,
+  dx: 0,
+  dz: 0,
+  length: 0,
+  width: 0,
+};
 
 const drawn: Drawn = {
   travel: 0,
@@ -676,16 +634,14 @@ function placeHighways(
           dx * dx + dz * dz < 2040 ** 2
         ) {
           const d = run || 1;
-          streets.queue.traffic.add(
-            NaN,
-            x,
-            y,
-            z,
-            forwardX / d,
-            forwardZ / d,
-            car.length,
-            car.width
-          );
+          footprint.x = x;
+          footprint.y = y;
+          footprint.z = z;
+          footprint.dx = forwardX / d;
+          footprint.dz = forwardZ / d;
+          footprint.length = car.length;
+          footprint.width = car.width;
+          streets.queue.traffic.add(NaN, footprint);
         }
 
         const sh = fleet.shape.array;
@@ -722,7 +678,7 @@ function pace() {
 /** Simulated traffic, at NZTA's speeds, drawn near the camera. */
 function Vehicles({
   manifest,
-  merges,
+  highway,
   cache,
   roads,
   index,
@@ -731,7 +687,7 @@ function Vehicles({
 }: {
   roads: Roads;
   manifest: StreetManifest | null;
-  merges: RampMerges;
+  highway: Models<HighwayData>;
   index: TileIndex;
   cache: TileCache | null;
   lights: number;
@@ -770,14 +726,14 @@ function Vehicles({
 
   const renderer = useRenderer();
   const vehicleSky = vehicleSkyFor(renderer);
+  const { rainfall } = bindingsFor(renderer);
 
   const fleet = useMemo(
     () => createFleet(limit + 1500, castersFor(renderer)),
     [limit, renderer]
   );
 
-  const park = useMemo(() => waterfrontParking(index, cache), [index, cache]);
-  const streets = useStreets(manifest, merges);
+  const streets = useStreets(manifest, highway);
   const world = useContext(WorldQuery);
 
   const parking = useRef<Awaited<ReturnType<typeof loadParking>> | null>(null);
@@ -838,10 +794,16 @@ function Vehicles({
       fleet.lod.dispose();
       fleet.heads.material.dispose();
       fleet.tails.material.dispose();
+
+      for (const streaks of [fleet.headStreaks, fleet.tailStreaks]) {
+        streaks?.geometry.dispose();
+        streaks?.material.dispose();
+      }
     };
   }, [fleet]);
 
   useFrame(({ camera, clock }, delta) => {
+    const raining = rainfall.value > 0;
     eye.setFromMatrixPosition(camera.matrixWorld);
     viewProjection.multiplyMatrices(
       camera.projectionMatrix,
@@ -883,14 +845,14 @@ function Vehicles({
 
       const far = placeHighways(fleet, traffic, streets, lights, true, time);
 
-      uploadFleet(fleet, far, true);
+      uploadFleet(fleet, far, raining, true);
     }
 
     let count = placeHighways(fleet, traffic, streets, lights, false, time);
 
     const highwaysCount = count;
     fleet.odometers.begin();
-    streets?.update(eye, frustum, clock.elapsedTime, (drivers) => {
+    streets?.update(eye, frustum, roadShadow, clock.elapsedTime, (drivers) => {
       count = placeCars(
         drivers,
         clock.elapsedTime,
@@ -959,7 +921,6 @@ function Vehicles({
     }
 
     const firstParked = count;
-    count = park(fleet, count);
 
     parking.current?.(eye, frustum, devicePixelAngle.value, (car) => {
       if (count < fleet.capacity) parkCar(fleet, count++, car);
@@ -1001,7 +962,7 @@ function Vehicles({
       };
     drawnAssets.Cars = count;
     fleet.tunnel.fill(0, highwaysCount, count);
-    const hasProbe = uploadFleet(fleet, count, false, firstParked);
+    const hasProbe = uploadFleet(fleet, count, raining, false, firstParked);
 
     if (cache && hasProbe) {
       vehicleSky.capture(
@@ -1011,20 +972,29 @@ function Vehicles({
         clock.elapsedTime,
         cache
       );
-    }
+    } else vehicleSky.advance();
   }, VISIBILITY_PRIORITY);
 
   return (
-    <group name="traffic">
+    <group name="traffic" matrixAutoUpdate={false}>
       {streets && <primitive object={streets.group} name="local streets" />}
       <primitive object={fleet.lod.group} name="cars" />
       <primitive object={fleet.heads} name="headlights" />
       <primitive object={fleet.tails} name="tail lights" />
+      {fleet.headStreaks && (
+        <primitive object={fleet.headStreaks} name="headlight streaks" />
+      )}
+      {fleet.tailStreaks && (
+        <primitive object={fleet.tailStreaks} name="tail light streaks" />
+      )}
     </group>
   );
 }
 
-function useStreets(manifest: StreetManifest | null, merges: RampMerges) {
+function useStreets(
+  manifest: StreetManifest | null,
+  highway: Models<HighwayData>
+) {
   const material = useMemo(() => {
     const m = new MeshStandardNodeMaterial({
       roughness: 0.94,
@@ -1034,21 +1004,30 @@ function useStreets(manifest: StreetManifest | null, merges: RampMerges) {
     });
 
     const mark = attribute<"vec4">("mark", "vec4");
+    const seal = select(mark.w.lessThan(-1.5), 0, 1);
+    const road = roadFinish(mark, mark.w.add(1));
+
     // Street structures use the same neutral concrete as the viaducts.
-    m.colorNode = select(
-      mark.w.lessThan(-1.5),
+    m.colorNode = mix(
       vec3(CONCRETE_TONE.r, CONCRETE_TONE.g, CONCRETE_TONE.b),
-      roadColor(mark, mark.w.add(1))
+      road.color,
+      seal
     );
 
-    m.emissiveNode = spill(undefined, true);
+    m.roughnessNode = mix(0.94, road.roughness, seal);
+    m.normalNode = levelled(road.wet, road.roughness.mul(seal));
+    m.contextNode = mirrorsSky();
+
+    if (AO) m.aoNode = skySeenAt(positionWorld);
+
+    m.emissiveNode = spill(undefined, road.wet, facing(road.wet));
 
     return m;
   }, []);
 
   const streets = useMemo(
-    () => (manifest ? new StreetTiles(material, manifest, merges) : null),
-    [material, manifest, merges]
+    () => (manifest ? new StreetTiles(material, manifest, highway) : null),
+    [material, manifest, highway]
   );
 
   useEffect(() => {
@@ -1083,7 +1062,6 @@ export function Traffic({
   const [network, setNetwork] = useState<{
     roads: Roads;
     manifest: StreetManifest | null;
-    merges: RampMerges;
   } | null>(null);
 
   useEffect(() => {
@@ -1100,12 +1078,7 @@ export function Traffic({
 
     Promise.all([loadRoads(index), streets]).then(
       ([roads, manifest]) => {
-        if (!signal.aborted)
-          setNetwork({
-            roads,
-            manifest,
-            merges: new RampMerges(roads, manifest?.merges ?? []),
-          });
+        if (!signal.aborted) setNetwork({ roads, manifest });
       },
       (e) => console.error(e)
     );
@@ -1113,15 +1086,17 @@ export function Traffic({
     return () => controller.abort();
   }, [index]);
 
-  if (!network) return null;
-  const { roads, manifest, merges } = network;
+  const highway = useModels<HighwayData>(ROOT + "/highways.bin");
+
+  if (!network || !highway) return null;
+  const { roads, manifest } = network;
 
   return (
     <>
-      <Surfaces roads={roads} merges={merges} />
+      <Surfaces models={highway} />
       <Vehicles
         manifest={manifest}
-        merges={merges}
+        highway={highway}
         cache={cache}
         roads={roads}
         index={index}

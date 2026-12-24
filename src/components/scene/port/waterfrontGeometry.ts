@@ -1,7 +1,6 @@
 import {
   Box3,
   BoxGeometry,
-  type Frustum,
   Color,
   InstancedBufferAttribute,
   InstancedMesh,
@@ -9,7 +8,7 @@ import {
   Vector3,
   type Material,
 } from "three/webgpu";
-import { send } from "../upload";
+import { sectionVisibility } from "../details/sections";
 import { ModelBuilder, type Vec } from "../models/builder";
 import {
   DIVING_INLET,
@@ -379,18 +378,20 @@ function canopyPoint(u: number, v: number): Point {
   );
 }
 
-export function createCanopy() {
+export function createCanopy(coarse = false) {
+  const along = coarse ? 6 : 24;
+  const across = coarse ? 2 : 10;
   const fabric = new ModelBuilder();
   fabric.use(PAINT);
 
   const corner = (i: number, j: number): Vec => {
-    const [e, n, h] = canopyPoint(i / 24, j / 10);
+    const [e, n, h] = canopyPoint(i / along, j / across);
 
     return [e, h, -n];
   };
 
-  for (let i = 0; i < 24; i++)
-    for (let j = 0; j < 10; j++) {
+  for (let i = 0; i < along; i++)
+    for (let j = 0; j < across; j++) {
       const a = corner(i, j);
       fabric.quad(
         [a[0], 0, a[2]],
@@ -599,7 +600,7 @@ const lagoonRim: Plan[] = [
 
 // Suspended apron around the tidal opening. Reach past the filtered DEM
 // on all sides and tuck the outside edge into the surrounding plaza.
-export function createTePapaDeck() {
+export function createTePapaDeck(coarse = false) {
   const wharf = new ModelBuilder();
 
   const outer: Plan[] = [
@@ -692,6 +693,8 @@ export function createTePapaDeck() {
         [0, -0.48, 0]
       );
   }
+
+  if (coarse) return wharf.build();
 
   // Cut-off piles in the water and the taller guides either side of
   // the floating pontoon. Several lean out of true.
@@ -844,6 +847,7 @@ export function createTePapaStairs(material: Material) {
 
   return {
     mesh,
+    drop,
     setTide: (level: number) => {
       mesh.scale.y = (drop - level) / drop;
     },
@@ -1260,61 +1264,9 @@ export function createWaterfront(material: Material, origin = new Vector3()) {
   // Static source arrays, one compact instanced draw on WebGPU and WebGL.
   // Only repack from the first changed section. A stationary view uploads
   // nothing, and shortening just the last section costs no upload either.
-  const { mesh, lamp } = boxInstances(sorted, material);
+  const { mesh } = boxInstances(sorted, material);
 
-  const buffers = [mesh.instanceMatrix, mesh.instanceColor!, lamp].map(
-    (attribute) => ({
-      attribute,
-      source: attribute.array.slice(),
-    })
-  );
-
-  function update(eye: Vector3, angle: number, view: Frustum) {
-    let total = 0,
-      retained = 0;
-
-    let changed = false;
-
-    for (const section of sections) {
-      const { bounds, levels, start } = section;
-      const distance = bounds.distanceToPoint(eye);
-      const metres = distance * angle;
-      let count = 0;
-
-      // Keep nearby casters off the edge of the screen.
-      if (metres < 3 && (distance < 45 || view.intersectsBox(bounds))) {
-        for (const level of levels) {
-          if (metres >= level.limit) break;
-          count += level.count;
-        }
-      }
-
-      // The common prefix of the first changed section is still in place.
-      const skip = changed ? 0 : Math.min(count, section.count);
-      retained += skip;
-
-      if (count !== section.count) changed = true;
-
-      if (count > skip) {
-        for (const { attribute, source } of buffers) {
-          const size = attribute.itemSize;
-          attribute.array.set(
-            source.subarray((start + skip) * size, (start + count) * size),
-            (total + skip) * size
-          );
-        }
-      }
-
-      section.count = count;
-      total += count;
-    }
-
-    mesh.count = total;
-    mesh.visible = total > 0;
-
-    if (changed)
-      for (const { attribute } of buffers) send(attribute, total, retained);
-  }
+  const update = sectionVisibility(mesh, sections);
 
   return { mesh, update, sections };
 }

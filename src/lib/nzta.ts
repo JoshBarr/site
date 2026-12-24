@@ -1,3 +1,4 @@
+import { stations } from "../city/stations";
 import { z } from "zod";
 import { readJson } from "./schemas";
 import type { SignMessages } from "./signs";
@@ -11,13 +12,12 @@ import type { TrafficSpeeds } from "./traffic";
 // public data. It takes 15 seconds or so to answer, so trafficStore fetches
 // it behind the request, not in it.
 
-const API =
-  "http://trafficnz.info/service/traffic/rest/4/journeys/byregion/9/1";
+const API = `http://trafficnz.info/service/traffic/rest/4/journeys/byregion/${stations.nzta.region}/1`;
 
 const TIMEOUT = 45_000;
 
 /** The highways the scene draws. */
-const ROADS = new Set(["SH1", "SH2", "SH58", "SH59"]);
+const ROADS = new Set(stations.nzta.roads);
 
 /** Where there's only one, it comes as an object, not a list. */
 const oneOrMany = <T extends z.ZodType>(item: T) =>
@@ -98,7 +98,7 @@ export async function fetchTraffic(): Promise<TrafficSpeeds> {
  * West, south, east, north: as scripts/traffic/build_signs.mjs has it, so
  * every sign public/roads/signs.json binds is asked after.
  */
-const SIGNS_BOUNDS = [174.72, -41.36, 175.2, -40.94];
+const SIGNS_BOUNDS = stations.nzta.signs;
 
 const SIGNS_API = `http://trafficnz.info/service/traffic/rest/4/signs/vms/withinbounds/${SIGNS_BOUNDS.join("/")}`;
 

@@ -17,7 +17,6 @@ import type { TileStorage } from "../world/memory";
 import type { DecodeTimes } from "../world/readTrace";
 import { byDemand, type Claim, Demand, Layer } from "../world/residency";
 import { TileIndex, TileInfo, tileKey } from "./manifest";
-import { clearWharves } from "./wharves";
 import { sampleHeight } from "./sampleHeight";
 
 interface Pending extends Claim {
@@ -174,7 +173,9 @@ export class TileCache {
 
       if (slot === undefined) continue;
 
-      const [ox, oz] = this.index.tileOrigin(level, tx, ty);
+      // As index.tileOrigin, without an array a query.
+      const ox = -rootSize / 2 + tx * size;
+      const oz = -rootSize / 2 + ty * size;
       const u = ((x - ox) / size) * tileCells + apron;
       const v = ((z - oz) / size) * tileCells + apron;
       const height = sampleHeight(data, samples, u, v, slot);
@@ -222,7 +223,9 @@ export class TileCache {
 
       if (slot === undefined) continue;
 
-      const [ox, oz] = this.index.tileOrigin(level, tx, ty);
+      // As index.tileOrigin, without an array a query.
+      const ox = -rootSize / 2 + tx * size;
+      const oz = -rootSize / 2 + ty * size;
 
       const u = Math.min(
         Math.max(((x - ox) / size) * tileCells + apron, 0),
@@ -408,6 +411,14 @@ export class TileCache {
   measureStorage(storage: TileStorage) {
     storage.tiles = this.slotByKey.size;
 
+    // Reserve the full compressed caster level held by the workers.
+    for (const { ranges } of this.index.manifest.casterPages ?? []) {
+      storage.auxiliary += Math.max(
+        0,
+        ...Object.values(ranges).map(([, end]) => end)
+      );
+    }
+
     for (const [name, data] of [
       ["heights", this.heights],
       ["ground", this.grounds],
@@ -443,10 +454,9 @@ export class TileCache {
     const sample = trace?.start(Layer.Terrain, key, claim);
     const id = this.nextId++;
 
-    const url = new URL(
-      this.index.url(tile.level, tile.x, tile.y),
-      location.href
-    ).href;
+    const source = this.index.source(tile.level, tile.x, tile.y);
+    const { range } = source;
+    const url = new URL(source.url, location.href).href;
 
     const landed = () => {
       this.inFlight.delete(key);
@@ -494,10 +504,13 @@ export class TileCache {
       });
     });
 
-    const worker = this.workers[this.nextWorker];
-    this.nextWorker = (this.nextWorker + 1) % this.workers.length;
+    // Keep each shared blob on one worker so concurrent tiles use one fetch.
+    const worker =
+      this.workers[range ? range.page % this.workers.length : this.nextWorker];
+
+    if (!range) this.nextWorker = (this.nextWorker + 1) % this.workers.length;
     worker.postMessage(
-      { id, url, buffer, trace: !!sample || !!memory?.diagnostics },
+      { id, url, range, buffer, trace: !!sample || !!memory?.diagnostics },
       buffer ? [buffer] : []
     );
   }
@@ -523,7 +536,6 @@ export class TileCache {
     // Count as used now so it survives until the next selection pass.
     this.lastUsed[slot] = tile.level <= PINNED_LEVEL ? 0x7fffffff : this.frame;
 
-    clearWharves(this.index, tile, heights);
     this.heights.set(heights, slot * heights.length);
     this.texture.addLayerUpdate(slot);
     this.texture.needsUpdate = true;

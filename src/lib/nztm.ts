@@ -40,3 +40,30 @@ export function toNztm(lat: number, lon: number): [number, number] {
 
   return [FALSE_E + K0 * radius * eta, FALSE_N + K0 * radius * xi];
 }
+
+/** NZTM easting and northing back to latitude and longitude, degrees. */
+export function fromNztm(easting: number, northing: number): [number, number] {
+  let lat = -41.3;
+  let lon = 174.8;
+  const step = 1e-5;
+
+  // Newton's method on toNztm: a few steps from close by.
+  for (let i = 0; i < 4; i++) {
+    const [e0, n0] = toNztm(lat, lon);
+    const [e1, n1] = toNztm(lat + step, lon);
+    const [e2, n2] = toNztm(lat, lon + step);
+
+    const [a, b, c, d] = [e1 - e0, e2 - e0, n1 - n0, n2 - n0].map(
+      (v) => v / step
+    );
+
+    const det = a * d - b * c;
+    const de = easting - e0;
+    const dn = northing - n0;
+
+    lat += (d * de - b * dn) / det;
+    lon += (a * dn - c * de) / det;
+  }
+
+  return [lat, lon];
+}

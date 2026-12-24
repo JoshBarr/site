@@ -58,6 +58,39 @@ function at(utc: string, cloudCover = 0) {
   return lightingAt(new Date(utc), conditions, 900);
 }
 
+describe("lightingAt", () => {
+  const conditions: Conditions = {
+    time: "2026-11-22T00:00:00Z",
+    cloudCover: 0.5,
+    cloudBase: 900,
+    visibility: 30000,
+    humidity: 0.7,
+    precipitation: 0,
+    wind: { speed: 7, direction: 340 },
+    windAloft: { speed: 10, direction: 340 },
+  };
+
+  const noon = "2026-11-22T00:00:00Z";
+
+  const ask = (time = noon, seen = conditions, haze = 900) =>
+    lightingAt(new Date(time), seen, haze);
+
+  it("keeps the last, for a clock that asks ahead of the frame", () => {
+    const ready = ask();
+
+    expect(ask()).toBe(ready);
+  });
+
+  it("works it out again for another time, weather or haze", () => {
+    const ready = ask();
+
+    expect(ask("2026-11-22T00:00:20Z")).not.toBe(ready);
+    expect(ask(noon, { ...conditions })).not.toBe(ask());
+    expect(ask(noon, conditions, 600)).not.toBe(ask());
+    expect(ask()).toEqual(ready);
+  });
+});
+
 describe("Wellington lighting", () => {
   const renderer = rendererKey();
   const environment = { ...bindingsFor(renderer), ...lightsFor(renderer) };

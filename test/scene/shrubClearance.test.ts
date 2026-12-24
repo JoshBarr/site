@@ -3,11 +3,11 @@ import { gunzipSync } from "node:zlib";
 import sharp from "sharp";
 import { expect, it } from "vitest";
 import type { StreetFile } from "../../src/components/scene/traffic/streets";
-import { decodeStreet } from "../../src/components/scene/traffic/wellington";
+import { decodeStreet } from "../../scripts/traffic/surveyGeometry";
 import {
   clearPage,
   decodeCleared,
-} from "../../src/components/scene/trees/Shrubs";
+} from "../../scripts/cities/wellington/shrubClearance";
 
 const PAGE = 1024;
 const HALF = 32768;

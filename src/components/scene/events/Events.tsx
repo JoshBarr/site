@@ -2,11 +2,11 @@ import { useEffect, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { sceneNow } from "../clock";
 import { floodlitGround } from "../skyglow";
-import { nztmToWorld, type TileIndex } from "../terrain/manifest";
+import type { Models } from "../assets/modelPack";
 import { venueStates } from "./schedule";
 import { Stadium, stadiumLit } from "./Stadium";
 import { useEvents } from "./useEvents";
-import { VENUE_SITES } from "./venues";
+import type { StadiumData } from "./Stadium";
 
 // The stadium lit while something's on in it (lib/events.ts): its floodlights
 // for a game or a concert. It only shows at night.
@@ -17,7 +17,7 @@ const STADIUM_SKYGLOW = 0.8;
 /** How lit it is is worked out this often, ms: it comes up over minutes. */
 const EVERY = 1_000;
 
-export function Events({ index }: { index: TileIndex }) {
+export function Events({ models }: { models: Models<StadiumData> }) {
   const events = useEvents();
   const worked = useRef(-Infinity);
 
@@ -27,11 +27,10 @@ export function Events({ index }: { index: TileIndex }) {
   }, [events]);
 
   useEffect(() => {
-    const [e, n] = VENUE_SITES.stadium.centre;
-    const [x, z] = nztmToWorld(index.manifest, e, n);
+    const [x, z] = models.metadata.centre;
 
     floodlitGround.value.set(x, z, 0);
-  }, [index]);
+  }, [models]);
 
   useFrame(() => {
     const now = performance.now();
@@ -39,7 +38,9 @@ export function Events({ index }: { index: TileIndex }) {
     if (now - worked.current < EVERY) return;
     worked.current = now;
 
-    const stadium = venueStates(events, sceneNow()).get("stadium")?.lit ?? 0;
+    const stadium =
+      venueStates(events, sceneNow()).get(models.metadata.key)?.lit ?? 0;
+
     stadiumLit.value = stadium;
     floodlitGround.value.z = stadium * STADIUM_SKYGLOW;
   });
@@ -53,5 +54,5 @@ export function Events({ index }: { index: TileIndex }) {
     []
   );
 
-  return <Stadium index={index} />;
+  return <Stadium models={models} />;
 }

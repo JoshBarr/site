@@ -116,21 +116,21 @@ export function Birds({
 
   // How high the buildings reach, so the flocks keep over them.
   useEffect(() => {
-    loadBuildingIndex().then(
+    loadBuildingIndex(index).then(
       (buildings) => (roofs.current = roofsOf(buildings.manifest)),
       (e) => console.error("[birds] buildings:", e)
     );
-  }, []);
+  }, [index]);
 
   // The trees the hoppers hop between; without them drawn, no hoppers.
   useEffect(() => {
     if (switchedOff("trees")) return;
 
-    loadTreeIndex().then(
+    loadTreeIndex(index).then(
       (trees) => (perches.current = new Perches(trees)),
       (e) => console.error("[birds] trees:", e)
     );
-  }, []);
+  }, [index]);
   const seek = useSeek();
   const spots = useFollowSpots("bird");
 

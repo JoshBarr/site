@@ -1,3 +1,4 @@
+import { clearRoads } from "../../scripts/trees/clearRoads";
 import { readFileSync } from "node:fs";
 import { MeshStandardMaterial, Raycaster, Vector3 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
@@ -6,16 +7,15 @@ import {
   WATERFRONT_ORIGIN,
 } from "../../src/components/scene/port/wharfPlan";
 import { createWaterfront } from "../../src/components/scene/port/waterfrontGeometry";
+import { TreeIndex, bandEnd } from "../../src/components/scene/trees/manifest";
+import { planting } from "../../scripts/cities/wellington/waitangi/gardens";
 import {
-  TreeIndex,
-  clearRoads,
-  bandEnd,
-} from "../../src/components/scene/trees/manifest";
-import { planting } from "../../src/components/scene/waitangi/gardens";
-import { bays, parkedCars } from "../../src/components/scene/waitangi/parking";
+  bays,
+  parkedCars,
+} from "../../scripts/cities/wellington/waitangi/parking";
 import { vehicles } from "../../src/components/scene/traffic/vehicles";
-import { parkSurface } from "../../src/components/scene/waitangi/surface";
-import { createRecreation } from "../../src/components/scene/waitangi/recreation";
+import { parkSurface } from "../../scripts/cities/wellington/waitangi/surface";
+import { createRecreation } from "../../scripts/cities/wellington/waitangi/recreation";
 
 describe("Waitangi Park", () => {
   it("keeps the grove in the tree bands and clears both bridges and the play net", () => {
@@ -23,7 +23,11 @@ describe("Waitangi Park", () => {
       JSON.parse(readFileSync("public/trees/manifest.json", "utf8"))
     );
 
-    const { origin, bands, roadExclusions } = index.manifest;
+    const { origin, bands } = index.manifest;
+
+    const { roadExclusions } = JSON.parse(
+      readFileSync("public/trees/manifest.json", "utf8")
+    );
 
     const x0 = WATERFRONT_ORIGIN[0] - origin[0],
       z0 = origin[1] - WATERFRONT_ORIGIN[1];

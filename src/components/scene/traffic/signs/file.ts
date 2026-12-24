@@ -1,3 +1,4 @@
+import type { LaneZone } from "../../../../city/traffic";
 // public/roads/signs.json, as scripts/traffic/build_signs.mjs writes it: the
 // signs along State Highways 1 and 2 there's evidence for (what for each is
 // in scripts/traffic/signs.evidence.json), placed on roads.json's
@@ -35,12 +36,6 @@ export interface SpeedFace {
   kind: "speed";
   limit: number;
 }
-
-/**
- * Which stretch a lane sign's on: each runs its variable limit its own way
- * (see limits.ts).
- */
-export type LaneZone = "motorway" | "tunnel" | "gorge";
 
 /**
  * A lane control sign over one lane: the variable limit, or a lane closed.

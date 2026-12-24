@@ -8,11 +8,15 @@ import {
   fract,
   hash,
   max,
+  mix,
+  positionWorld,
+  select,
   sin,
   smoothstep,
   vec2,
 } from "three/tsl";
 
+import { filteredNoise } from "../traffic/sealNoise";
 import { CLADDING } from "./seed";
 
 // Dimensions and the projected pixel widths below are in metres.
@@ -115,16 +119,60 @@ export function cladding(
   })();
 }
 
+const PITCH = 0.095;
+const SHEET = 8 * PITCH;
+
 // A 95 mm wave with a wider raised lap every eight flutes. Filter
 // separately so the sheet edges survive after the flutes disappear.
 export function ironSlope(along: Scalar, pixel: Scalar) {
-  const pitch = 0.095;
-
-  const wave = sin(along.mul((2 * Math.PI) / pitch)).mul(
-    float(1).sub(smoothstep(0.14 * pitch, 0.44 * pitch, pixel))
+  const wave = sin(along.mul((2 * Math.PI) / PITCH)).mul(
+    float(1).sub(smoothstep(0.14 * PITCH, 0.44 * PITCH, pixel))
   );
 
-  const seam = joint(along, 8 * pitch, 0.075, pixel);
+  const seam = joint(along, SHEET, 0.075, pixel);
 
   return wave.mul(0.4).sub(seam.slope.mul(0.36));
+}
+
+// Fractional change in diffuse grey. Anchor the paint to world height so
+// the marks stay put as a wall switches from mapped to recessed windows.
+export function weathering(
+  seed: Scalar,
+  along: Scalar,
+  aboveGround: Scalar,
+  dx: Scalar,
+  dy: Scalar,
+  wall: Node<"bool">,
+  pitched: Node<"bool">,
+  iron: Node<"bool">
+) {
+  const vertical = vec2(along, positionWorld.y).toVar();
+  const plane = select(wall, vertical, positionWorld.xz);
+  const patch = filteredNoise(plane.mul(0.6), max(dx, dy).mul(0.6)).toVar();
+  const wear = patch.x.mul(0.17).toVar();
+
+  // Broad fading crosses the seams. Rain streaks follow the pitch,
+  // leaving flat roofs with just the broad patches.
+  If(wall.or(pitched), () => {
+    const streak = filteredNoise(
+      vertical.mul(vec2(11, 2.6)),
+      max(dx.mul(11), dy.mul(2.6))
+    ).toVar();
+
+    wear.addAssign(streak.x.mul(0.11));
+
+    If(wall, () => {
+      // Splash rises unevenly from the local ground, including on hills.
+      const height = aboveGround.add(patch.y.mul(0.23)).add(streak.y.mul(0.1));
+      const damp = float(1).sub(smoothstep(0, 0.95, height));
+      wear.subAssign(damp.mul(0.4));
+    }).ElseIf(iron, () => {
+      // Adjacent sheets age differently. Lose the step before it aliases.
+      const sheet = floor(along.div(SHEET)).add(seed.mul(37)).add(1e6);
+      const visible = float(1).sub(smoothstep(0.14, 0.36, dx));
+      wear.addAssign(hash(sheet).sub(0.5).mul(0.19).mul(visible));
+    });
+  });
+
+  return wear.mul(mix(0.55, 1.15, hash(seed.add(4153))));
 }

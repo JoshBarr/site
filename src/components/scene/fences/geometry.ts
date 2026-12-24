@@ -187,60 +187,120 @@ function hash(n: number) {
   return s - Math.floor(s);
 }
 
-class Builder {
-  position: number[] = [];
-  normal: number[] = [];
-  lift: number[] = [];
-  tone: number[] = [];
-  reach: number[] = [];
+/** A corner: x, ground, z and lift above it, m. */
+type Corner = [x: number, ground: number, z: number, lift: number];
 
-  constructor(private readonly verticalScale: number) {}
+/** Floats in a vertex: position and normal, then lift, tone and reach. */
+const LAYOUT = [
+  ["position", 3],
+  ["normal", 3],
+  ["lift", 1],
+  ["tone", 1],
+  ["reach", 1],
+] as const;
+
+const FLOATS = LAYOUT.reduce((sum, [, size]) => sum + size, 0);
+
+/** Which of a quad's corners its two triangles take. */
+const TRIANGLES = [0, 1, 2, 0, 2, 3];
+
+/**
+ * A chunk's vertices as they're worked out, one after another. One's kept
+ * for every chunk: a street of palings is tens of thousands of numbers, and
+ * lists of them grown afresh while the camera moved were a tenth of all the
+ * page allocated.
+ */
+class Builder {
+  private data = new Float32Array(4096 * FLOATS);
+  private verticalScale = 1;
+  vertices = 0;
+
+  begin(verticalScale: number) {
+    this.verticalScale = verticalScale;
+    this.vertices = 0;
+
+    return this;
+  }
 
   /**
-   * A quad from a to b (x, ground, z, lift each), up to their tops: a, b,
-   * b's top, a's top, facing `n`.
+   * A quad from a to b, up to their tops: a, b, b's top, a's top, facing
+   * (nx, ny, nz).
    */
   quad(
-    corners: [number, number, number, number][],
-    n: [number, number, number],
+    corners: Corner[],
+    nx: number,
+    ny: number,
+    nz: number,
     tone: number,
     reach: number
   ) {
-    for (const i of [0, 1, 2, 0, 2, 3]) {
-      const [x, ground, z, lift] = corners[i];
-      this.position.push(x, ground * this.verticalScale, z);
-      this.normal.push(...n);
-      this.lift.push(lift);
-      this.tone.push(tone);
-      this.reach.push(reach);
+    let at = this.vertices * FLOATS;
+
+    if (at + 6 * FLOATS > this.data.length) {
+      const grown = new Float32Array(this.data.length * 2);
+      grown.set(this.data);
+      this.data = grown;
     }
+
+    const { data, verticalScale } = this;
+
+    for (let k = 0; k < 6; k++) {
+      const corner = corners[TRIANGLES[k]];
+      data[at++] = corner[0];
+      data[at++] = corner[1] * verticalScale;
+      data[at++] = corner[2];
+      data[at++] = nx;
+      data[at++] = ny;
+      data[at++] = nz;
+      data[at++] = corner[3];
+      data[at++] = tone;
+      data[at++] = reach;
+    }
+
+    this.vertices += 6;
   }
 
   geometry() {
+    const { data, vertices } = this;
     const geometry = new BufferGeometry();
-    geometry.setAttribute(
-      "position",
-      new BufferAttribute(new Float32Array(this.position), 3)
-    );
-    geometry.setAttribute(
-      "normal",
-      new BufferAttribute(new Float32Array(this.normal), 3)
-    );
-    geometry.setAttribute(
-      "lift",
-      new BufferAttribute(new Float32Array(this.lift), 1)
-    );
-    geometry.setAttribute(
-      "tone",
-      new BufferAttribute(new Float32Array(this.tone), 1)
-    );
-    geometry.setAttribute(
-      "reach",
-      new BufferAttribute(new Float32Array(this.reach), 1)
-    );
+    let from = 0;
+
+    for (const [name, size] of LAYOUT) {
+      const array = new Float32Array(vertices * size);
+
+      for (let v = 0; v < vertices; v++) {
+        for (let k = 0; k < size; k++) {
+          array[v * size + k] = data[v * FLOATS + from + k];
+        }
+      }
+
+      geometry.setAttribute(name, new BufferAttribute(array, size));
+      from += size;
+    }
 
     return geometry;
   }
+}
+
+const builder = new Builder();
+
+/** The corners of the quad being added. */
+const quad: Corner[] = [0, 1, 2, 3].map(() => [0, 0, 0, 0]);
+
+/** Corner `k` of it: `out` to the line's right of p (x, ground, z), up `lift`. */
+function corner(
+  k: number,
+  p: [number, number, number],
+  nx: number,
+  nz: number,
+  out: number,
+  lift: number
+) {
+  const c = quad[k];
+  c[0] = p[0] + nx * out;
+  c[1] = p[1];
+  c[2] = p[2] + nz * out;
+  c[3] = lift;
 }
 
 /**
@@ -270,90 +330,62 @@ function slab(
   const nx = -dz / length;
   const nz = dx / length;
 
-  const at = (
-    p: [number, number, number],
-    side: number,
-    lift: number,
-    inset = 0
-  ): [number, number, number, number] => [
-    p[0] + nx * (half - inset) * side,
-    p[1],
-    p[2] + nz * (half - inset) * side,
-    lift,
-  ];
-
   const [ta, tb] = top;
   const [sa, sb] = [ta - shoulder, tb - shoulder];
 
   // Sides.
-  out.quad(
-    [at(a, 1, bottom), at(b, 1, bottom), at(b, 1, sb), at(a, 1, sa)],
-    [nx, 0, nz],
-    tone,
-    reach
-  );
-  out.quad(
-    [at(b, -1, bottom), at(a, -1, bottom), at(a, -1, sa), at(b, -1, sb)],
-    [-nx, 0, -nz],
-    tone,
-    reach
-  );
+  corner(0, a, nx, nz, half, bottom);
+  corner(1, b, nx, nz, half, bottom);
+  corner(2, b, nx, nz, half, sb);
+  corner(3, a, nx, nz, half, sa);
+  out.quad(quad, nx, 0, nz, tone, reach);
+  corner(0, b, nx, nz, -half, bottom);
+  corner(1, a, nx, nz, -half, bottom);
+  corner(2, a, nx, nz, -half, sa);
+  corner(3, b, nx, nz, -half, sb);
+  out.quad(quad, -nx, 0, -nz, tone, reach);
 
   // A hedge's shoulders, leaning in to its top.
   const inset = shoulder ? half * 0.45 : 0;
+  const crown = half - inset;
 
   if (shoulder) {
     const lean = Math.hypot(inset, shoulder);
     const [h, v] = [shoulder / lean, inset / lean];
-    out.quad(
-      [at(a, 1, sa), at(b, 1, sb), at(b, 1, tb, inset), at(a, 1, ta, inset)],
-      [nx * h, v, nz * h],
-      tone,
-      reach
-    );
-    out.quad(
-      [
-        at(b, -1, sb),
-        at(a, -1, sa),
-        at(a, -1, ta, inset),
-        at(b, -1, tb, inset),
-      ],
-      [-nx * h, v, -nz * h],
-      tone,
-      reach
-    );
+    corner(0, a, nx, nz, half, sa);
+    corner(1, b, nx, nz, half, sb);
+    corner(2, b, nx, nz, crown, tb);
+    corner(3, a, nx, nz, crown, ta);
+    out.quad(quad, nx * h, v, nz * h, tone, reach);
+    corner(0, b, nx, nz, -half, sb);
+    corner(1, a, nx, nz, -half, sa);
+    corner(2, a, nx, nz, -crown, ta);
+    corner(3, b, nx, nz, -crown, tb);
+    out.quad(quad, -nx * h, v, -nz * h, tone, reach);
   }
 
   // Top.
-  out.quad(
-    [
-      at(a, 1, ta, inset),
-      at(b, 1, tb, inset),
-      at(b, -1, tb, inset),
-      at(a, -1, ta, inset),
-    ],
-    [0, 1, 0],
-    tone,
-    reach
-  );
+  corner(0, a, nx, nz, crown, ta);
+  corner(1, b, nx, nz, crown, tb);
+  corner(2, b, nx, nz, -crown, tb);
+  corner(3, a, nx, nz, -crown, ta);
+  out.quad(quad, 0, 1, 0, tone, reach);
 
   // Ends, where the line starts or stops.
   if (ends[0]) {
-    out.quad(
-      [at(a, -1, bottom), at(a, 1, bottom), at(a, 1, sa), at(a, -1, sa)],
-      [-dx / length, 0, -dz / length],
-      tone,
-      reach
-    );
+    corner(0, a, nx, nz, -half, bottom);
+    corner(1, a, nx, nz, half, bottom);
+    corner(2, a, nx, nz, half, sa);
+    corner(3, a, nx, nz, -half, sa);
+    out.quad(quad, -dx / length, 0, -dz / length, tone, reach);
   }
 
   if (ends[1]) {
-    out.quad(
-      [at(b, 1, bottom), at(b, -1, bottom), at(b, -1, sb), at(b, 1, sb)],
-      [dx / length, 0, dz / length],
-      tone,
-      reach
-    );
+    corner(0, b, nx, nz, half, bottom);
+    corner(1, b, nx, nz, -half, bottom);
+    corner(2, b, nx, nz, -half, sb);
+    corner(3, b, nx, nz, half, sb);
+    out.quad(quad, dx / length, 0, dz / length, tone, reach);
   }
 }
 
@@ -476,11 +508,11 @@ function addLine(out: Builder, line: FenceLine, seed: number) {
 
 /** A chunk's fences as one non-indexed geometry, or null if it has none. */
 export function createChunkGeometry(chunk: FenceChunk, verticalScale: number) {
-  const out = new Builder(verticalScale);
+  const out = builder.begin(verticalScale);
 
   chunk.lines.forEach((line, l) => {
     addLine(out, line, chunk.cx * 7919 + chunk.cz * 104729 + l * 31);
   });
 
-  return out.position.length ? out.geometry() : null;
+  return out.vertices ? out.geometry() : null;
 }

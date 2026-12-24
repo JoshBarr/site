@@ -18,6 +18,7 @@ const { values, positionals } = parseArgs({
     frame: { type: "string" },
     candidate: { type: "string" },
     webgl: { type: "boolean" },
+    overhead: { type: "boolean" },
     out: { type: "string" },
     dpr: { type: "string", default: "2" },
     height: { type: "string", default: "800" },
@@ -201,6 +202,7 @@ await checkPage({ width: 800, height: 800 }, async (page, base, webgl) => {
     const options = {
       id,
       webgl,
+      overhead: values.overhead,
       dpr,
       height,
       sizes,

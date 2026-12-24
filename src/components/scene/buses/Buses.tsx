@@ -32,7 +32,7 @@ import {
 } from "../follow/store";
 import { createModelMaterial, isNear } from "../models/lod";
 import { MovingModels } from "../models/moving";
-import { LIVE_SHADOWS, SPLIT_CASTERS } from "../environment";
+
 import { useRenderer } from "../renderer";
 import { castersFor } from "../landmarks/liveShadow";
 
@@ -169,7 +169,7 @@ function createBuses() {
   );
 
   const simple = new MovingModels(createCarGeometry(), material, MAX_BUSES, {
-    enabled: SPLIT_CASTERS,
+    enabled: true,
   });
 
   seenUnderground(simple.mesh);
@@ -427,7 +427,7 @@ function Fleet({
   );
 
   const renderer = useRenderer();
-  const { castsLive, nearShadowLight, movingCaster } = castersFor(renderer);
+  const { castsLive, nearShadowLight } = castersFor(renderer);
 
   // Publish the very same poses the camera and both shadow passes will see.
   const centres = useMemo(() => new Float64Array(MAX_BUSES * 3), []);
@@ -570,18 +570,13 @@ function Fleet({
       const moving = speeds[i] > 0.1;
       const radius = BUS.length * 0.6;
 
-      const live =
-        LIVE_SHADOWS &&
-        (detail || SPLIT_CASTERS) &&
-        castsLive("bus:" + bus.id, centre, radius, moving);
+      const live = castsLive("bus:" + bus.id, centre, radius, moving);
 
       const detailed =
         detail &&
         fleet.detailed.add(matrix.compose(centre, rotation, ONE), live);
 
       if (!detailed) {
-        if (!SPLIT_CASTERS && LIVE_SHADOWS && moving)
-          movingCaster(centre, radius);
         fleet.simple.add(matrix.compose(centre, rotation, scale), live);
       } else {
         // Its signs: its route's number, and where it's going.

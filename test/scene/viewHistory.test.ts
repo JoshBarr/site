@@ -23,6 +23,7 @@ import {
   lastDepthFor,
 } from "../../src/components/scene/lastDepth";
 import { precompile } from "../../src/components/scene/pipelines";
+import { BuiltShaders } from "../../src/components/scene/shaders";
 import { FollowRig } from "../../src/components/scene/follow/rig";
 import {
   followVehicle,
@@ -209,9 +210,9 @@ it("restarts the quarter march before a cut and after rest, without advancing th
 
     const compiling = precompile(
       renderer,
-      { async compileAsync() {} },
+      { camera: new PerspectiveCamera(), async compileAsync() {} },
       new Scene().add(new Mesh()),
-      new WeakMap()
+      new BuiltShaders()
     );
 
     draw();
@@ -265,9 +266,9 @@ it("only publishes depth with a completed producer, its projection, clip planes 
 
     const compiling = precompile(
       renderer,
-      { async compileAsync() {} },
+      { camera, async compileAsync() {} },
       new Scene().add(new Mesh()),
-      new WeakMap()
+      new BuiltShaders()
     );
 
     keepLastDepth(renderer, target, camera);

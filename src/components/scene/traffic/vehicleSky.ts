@@ -12,6 +12,9 @@ import type { SunPosition } from "../sun";
 const SIZE = 64;
 export const SKY_RANGE = 2;
 
+/** Time given to working out the skyline in any one frame, ms. */
+const SLICE = 0.4;
+
 // Inverse cube lookup, including Three's X flip for uploaded cubemaps.
 function direction(face: number, u: number, v: number, d: Vector3) {
   switch (face) {
@@ -73,7 +76,10 @@ export function createVehicleSky() {
 
   texture.format = RedFormat;
   texture.name = "Vehicle sky";
-  const skyline = new Skyline();
+  /** What's reflected, and the one being worked out to take its place. */
+  let skyline = new Skyline();
+  let coming = new Skyline();
+  let work: Generator<void> | null = null;
   const light = new Uint8Array(6 * SIZE * SIZE);
   const dome = new Float32Array(BEARINGS * ELEVATIONS);
 
@@ -142,6 +148,25 @@ export function createVehicleSky() {
 
   let last = -Infinity;
 
+  /** Gets on with a skyline that's been started, for `budget` ms. */
+  function advance(budget = SLICE) {
+    if (!work) return;
+    const start = performance.now();
+
+    while (!work.next().done) {
+      if (performance.now() - start >= budget) return;
+    }
+
+    work = null;
+    [skyline, coming] = [coming, skyline];
+    compose();
+  }
+
+  /**
+   * Call once a frame with where the reflections are seen from, or
+   * advance() with nowhere to see them from. A new skyline's worked out over
+   * a few frames, and shown once it's whole.
+   */
   function capture(
     x: number,
     y: number,
@@ -149,23 +174,29 @@ export function createVehicleSky() {
     seconds: number,
     terrain: Pick<TileCache, "heightAt">
   ) {
-    const age = seconds - last;
+    // The first comes whole, so nothing's seen reflecting an empty city.
+    const budget = last === -Infinity ? Infinity : SLICE;
 
-    // Revisit a stationary probe for streaming tiles, cap a moving one at 4 Hz.
-    if (
-      age >= 0 &&
-      (age < 0.25 ||
-        (age < 1.5 &&
-          (x - skyline.x) ** 2 + (z - skyline.z) ** 2 + (y - skyline.y) ** 2 <
-            36))
-    )
-      return;
-    last = seconds;
-    skyline.sample(x, y, z, terrain);
-    compose();
+    if (!work) {
+      const age = seconds - last;
+
+      // Revisit a stationary probe for streaming tiles, cap a moving one at 4 Hz.
+      if (
+        age >= 0 &&
+        (age < 0.25 ||
+          (age < 1.5 &&
+            (x - skyline.x) ** 2 + (z - skyline.z) ** 2 + (y - skyline.y) ** 2 <
+              36))
+      )
+        return;
+      last = seconds;
+      work = coming.sample(x, y, z, terrain);
+    }
+
+    advance(budget);
   }
 
-  return { texture, update, capture };
+  return { texture, update, capture, advance };
 }
 
 export const vehicleSkyFor = perRenderer(createVehicleSky, (sky) =>

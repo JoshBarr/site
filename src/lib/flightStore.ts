@@ -1,19 +1,22 @@
+import { city } from "../city";
 import { z } from "zod";
 import type { Poll } from "./fold";
 import { Aircraft, Fix, HISTORY, Route, RouteEnd } from "./flights";
 import type { flights, LiveData } from "./liveRecords";
-import { toNztm } from "./nztm";
 import { readJson } from "./schemas";
 
 // Aircraft around Wellington from adsb.lol, a free community ADS-B network.
 // It keeps no history we can use, so the AWS poller logs what it hears (see
 // plans/dynamo.md) and trails are folded from that.
 
-const WLG: [number, number] = [-41.327, 174.805];
+const CENTRE: [number, number] = city.airfield?.centre ?? [
+  city.observer.latitude,
+  city.observer.longitude,
+];
 
 /** Nautical miles; past the terrain's edge fade (~31 km). */
 const RADIUS = 25;
-const API = `https://api.adsb.lol/v2/point/${WLG[0]}/${WLG[1]}/${RADIUS}`;
+const API = `https://api.adsb.lol/v2/point/${CENTRE[0]}/${CENTRE[1]}/${RADIUS}`;
 
 /** Positions older than this, seconds, are left out. */
 const MAX_SEEN_POS = 60;
@@ -106,7 +109,7 @@ export async function fetchAirspace(): Promise<Sighting[]> {
         : (r.alt_geom ?? (baro === undefined ? undefined : baro + baroOffset));
 
     if (feet === undefined) return [];
-    const [easting, northing] = toNztm(r.lat, r.lon);
+    const [easting, northing] = city.projection.project(r.lat, r.lon);
     const rate = r.geom_rate ?? r.baro_rate;
 
     return [
@@ -211,11 +214,11 @@ function toRouteEnd(
   airport: NonNullable<RouteReply["_airports"]>[number]
 ): RouteEnd {
   const at: LatLon = [airport.lat, airport.lon];
-  const distance = arc(WLG, at) * EARTH_RADIUS;
+  const distance = arc(CENTRE, at) * EARTH_RADIUS;
   const near = distance <= ROUTE_REACH;
 
-  const [easting, northing] = toNztm(
-    ...(near ? at : along(WLG, at, ROUTE_REACH / distance))
+  const [easting, northing] = city.projection.project(
+    ...(near ? at : along(CENTRE, at, ROUTE_REACH / distance))
   );
 
   return {

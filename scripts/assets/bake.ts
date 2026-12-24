@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { statSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { plants, ships } from "./catalogue";
@@ -61,7 +61,7 @@ if (values.list) {
             JSON.parse(readFileSync(stamp(report.id, file), "utf8")),
             { source: report.sha256, file: sha256(saved) }
           )
-        : saved.equals(data);
+        : saved.equals(await compress(data, report));
 
       if (!current) throw new Error("Outdated atlas " + file);
     } else {
@@ -80,6 +80,7 @@ if (values.list) {
         );
     }
 
+    report.bytes = statSync(file).size;
     reports.push(report);
     console.log(file, report.views, "views", report.bytes, "bytes");
   }

@@ -9,6 +9,7 @@ import {
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { precompileHidden } from "../pipelines";
+import { holdStill } from "../still";
 import { send } from "../upload";
 import {
   PLANT_BYTES,
@@ -216,6 +217,7 @@ function pool(
 
   if (shadows) castsNearShadow(mesh);
   group.add(mesh);
+  holdStill(group);
   precompileHidden(mesh);
 
   function allocate(capacity: number) {
@@ -229,7 +231,7 @@ function pool(
     shadow.castShadow = true;
     cards.mesh.receiveShadow = true;
     cards.mesh.frustumCulled = shadow.frustumCulled = false;
-    group.add(cards.mesh, shadow);
+    group.add(holdStill(cards.mesh), holdStill(shadow));
 
     return {
       ...cards,
@@ -346,6 +348,7 @@ export class PooledShrubs {
     }
 
     for (const batch of this.pools) this.object.add(batch.group);
+    holdStill(this.object);
   }
 
   /** The first `count` of a patch: see `reaching`. */

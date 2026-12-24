@@ -1,5 +1,5 @@
 """
-Builds src/components/scene/power/grid.ts: Transpower's towers and poles
+Builds scripts/cities/wellington/grid.ts: Transpower's towers and poles
 around Wellington, the spans strung between them, and the HVDC link's
 cables across Cook Strait.
 
@@ -40,7 +40,7 @@ from rasterio.windows import from_bounds
 from scipy.spatial import cKDTree
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-OUT = ROOT_DIR / "src" / "components" / "scene" / "power" / "grid.ts"
+OUT = ROOT_DIR / "scripts" / "cities" / "wellington" / "grid.ts"
 CACHE_DIR = ROOT_DIR / ".cache" / "power"
 TERRAIN_DIR = ROOT_DIR / "public" / "terrain"
 
@@ -495,35 +495,7 @@ def write(structures, spans, cable_list):
 // NZTM2000 metres; ground is the terrain's height, before its vertical
 // scale.
 
-/**
- * Transpower's kinds of structure: steel towers carrying two circuits,
- * three or one (D, T, S), single poles carrying two or one (DP, SP), a pi
- * pole (PI: two poles and a beam), and a line's termination at a
- * substation's gantry (X).
- */
-export type StructureType = "D" | "T" | "S" | "DP" | "SP" | "PI" | "X";
-
-/**
- * Where a structure stands, how tall the lidar found it (0 for a
- * termination, which wasn't measured), and the greatest design voltage of
- * the lines on it, kV. The HVDC link is the 350.
- */
-export type Structure = [
-  easting: number,
-  northing: number,
-  ground: number,
-  height: number,
-  type: StructureType,
-  kv: number,
-];
-
-/**
- * Two structures, by their place in STRUCTURES, with conductors strung
- * between them; and where the ground comes nearest the wires: how far
- * along (`at`, 0..1), and how far it rises there over the line between the
- * structures' feet, m.
- */
-export type Span = [a: number, b: number, at: number, rise: number];
+import type {{ Span, Structure }} from "../../../src/components/scene/power/grid";
 
 export const STRUCTURES: Structure[] = [
 {chr(10).join(structure_rows)}

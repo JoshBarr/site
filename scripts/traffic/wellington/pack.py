@@ -4,10 +4,13 @@ import gzip
 import json
 import struct
 
+import kelburn
 import numpy as np
+import overbridges
 import shapely as g
 import shelters
 from model import (
+    BASE,
     CACHE,
     ORIGIN,
     OUT,
@@ -148,6 +151,25 @@ def trim(data, seal, vertices, index, mouths):
 
     roads = []
     for r in data["roads"]:
+        if r.get("deck") and r.get("bridge") and r["id"] in overbridges.SURVEYED:
+            rows = np.array(r["rows"]).reshape(-1, 9)
+            survey = overbridges.surveyed_segments(rows, seal)
+            cuts = np.r_[0, np.flatnonzero(np.diff(survey)) + 1, len(survey)]
+            for start, end in zip(cuts, cuts[1:]):
+                part = street_slice(r, start, end + 1)
+                if "piers" in r and len(cuts) > 2:
+                    # Each pier is indexed by row. Assign shared stations
+                    # to the following slice so the pier appears once.
+                    piers = np.array(r["piers"]).reshape(-1, 2)
+                    stop = end + int(end == len(survey))
+                    own = (piers[:, 0] >= start) & (piers[:, 0] < stop)
+                    part["piers"] = (piers[own] - [start, 0]).ravel().tolist()
+                if survey[start]:
+                    part["surveyDeck"] = True
+                roads.append(part)
+            continue
+        if r.get("deck") and r["id"] in overbridges.CROSSING_WAYS:
+            overbridges.fit_crossing(r, vertices, index, SCALE)
         if r.get("deck") or r.get("ramp"):
             roads.append(r)
             continue
@@ -177,6 +199,10 @@ def trim(data, seal, vertices, index, mouths):
         if kind == 2 or not covered(np.array([[*point, y / 100]]))[0]:
             continue
         at_mouth = mouths.query(point)[0] < 12
+        # The private street beside the viaduct narrows to two 2.4 m
+        # lanes. Measure beyond the parapet and its flared corner.
+        narrow = np.linalg.norm(point - kelburn.EAST) < 7
+        minimum, maximum = (4.4, 5.1) if narrow else (5.2, 12)
         for back in np.arange(0, 13, 1):
             c = point + axis[::-1] * [-1, 1] * back
             along = np.arange(-8, 10.1, 0.2)
@@ -196,7 +222,7 @@ def trim(data, seal, vertices, index, mouths):
             # behind the line doesn't land on the returning footpath.
             if at_mouth and right - left > 2 * width + 0.5:
                 continue
-            if 5.2 < right - left < 12:
+            if minimum < right - left < maximum:
                 w = (right - left) / 2
                 stop = c + axis * (right - w / 2)
                 h = vertices[index.query(stop)[1], 2]
@@ -218,6 +244,7 @@ def run():
     g.prepare(seal)
     mesh = np.load(CACHE / "surface.npz")
     vertices, indexes = mesh["xyz"], mesh["ids"]
+    elevated = mesh["deck"] < overbridges.DECK_REACH
     index = cKDTree(vertices[:, :2])
     mouths = cKDTree(np.load(CACHE / "mouths.npy"))
     ends = cKDTree(np.vstack([np.load(CACHE / "ends.npy"), mouths.data]))
@@ -249,12 +276,19 @@ def run():
             else {"roads": [], "corners": [], "controls": [], "tracks": []}
         )
         before += sum(len(r["rows"]) // 9 - 1 for r in data["roads"])
+        if file.stem == kelburn.TILE:
+            kelburn.fit(data, SCALE, caps.setdefault(file.stem, Mesh(np.zeros(2))))
         if file.stem == "0_-1":
             bridge = caps.setdefault(file.stem, Mesh(np.zeros(2)))
             bridge.offset = SITES["easdale"] - ORIGIN
             fit_bridge(
-                "easdale", "Bolton St", data, bridge, SCALE, Ground(SITES["easdale"])
+                "easdale", "Bolton St", data, bridge, SCALE, Ground(SITES["easdale"], BASE)
             )
+        raised = elevated[indexes[offset - n : offset]]
+        if raised.any():
+            bridge = caps.setdefault(file.stem, Mesh(np.zeros(2)))
+            bridge.offset = np.zeros(2)
+            overbridges.underside(bridge, xyz, block["faces"], raised, SCALE)
         if file.stem in caps:
             data["pilot"] = caps[file.stem].export()
         trim(data, seal, vertices, index, mouths)
@@ -301,11 +335,11 @@ def run():
     print(signals, "give way, stop and signal approaches aligned")
     assert offset == len(indexes)
     manifest["tiles"] = [[*key, *values] for key, values in tiles.items()]
-    manifest["wellington"] = {
+    manifest["survey"] = {
         "streets": changed,
         "edges": json.loads((CACHE / "pages.json").read_bytes()),
     }
-    shelters.bake(manifest["wellington"])
+    shelters.bake(manifest["survey"])
     manifest["attribution"] = (
         "Adapted from Wellington City Council CC BY 4.0 and © OpenStreetMap contributors ODbL"
     )

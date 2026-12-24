@@ -5,11 +5,17 @@ import {
   PONTOON_RADIUS,
 } from "../../src/components/scene/fountain/pontoon";
 import {
-  scheduled,
-  tooWindy,
+  scheduled as active,
+  tooWindy as overLimit,
+} from "../../src/components/scene/fountain/schedule";
+import {
+  rules,
   WIND_LIMIT,
   GUST_FACTOR,
-} from "../../src/components/scene/fountain/schedule";
+} from "../../scripts/cities/wellington/fountain";
+
+const scheduled = (t: number) => active(rules, t);
+const tooWindy = (s: number) => overLimit(rules, s);
 
 const at = (iso: string) => new Date(iso).getTime();
 

@@ -11,8 +11,8 @@ import {
   Raycaster,
 } from "three";
 
-const { decodeTile } = createJiti(import.meta.url)(
-  "../../../src/components/scene/buildings/decode.ts"
+const { decodeSurvey: decodeTile } = createJiti(import.meta.url)(
+  "../../buildings/prepare.ts"
 );
 
 const root = "public/buildings/";

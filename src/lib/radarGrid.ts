@@ -1,3 +1,4 @@
+import { city } from "../city";
 // The rain radar's picture over the map as it's passed about (./radar.ts
 // reads it, the scene's rain field falls by it): a grid twice the terrain's
 // root across, so showers upwind of the map are known before they drift on
@@ -7,7 +8,7 @@
 export const RADAR_SIZE = 128;
 
 /** How far it spans, m, centred on the map's: twice the terrain's root. */
-export const RADAR_SPAN = 131072;
+export const RADAR_SPAN = city.rootSize * 2;
 
 /** The hardest rate a cell holds, mm/h: a cloudburst. */
 const MOST = 100;

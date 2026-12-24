@@ -47,13 +47,11 @@
 #   ships      public/ships: ferry paint and ship impostors for the harbour and model browser.
 #              Run after changing the ship models or view layout.
 #   clouds     public/clouds/noise.bin: the clouds' tiling noise, baked
-#              (clouds/noiseGen.ts). Not from data: run it when the noise
+#              (scripts/clouds/noiseGen.ts). Not from data: run it when the noise
 #              changes (test/scene/cloudNoiseBake.test.ts says)
 #   landcover  public/terrain/landcover.png, with the trees' canopy folded in
-#   farland    public/farland/land.bin: the South Island on the horizon, a
-#              coarse mesh of NIWA's grid, and coast.png: how far to the
-#              land past the root that nothing draws, which the far sea
-#              fades out short of
+#   farland    public/farland: South Island and Tararua Range meshes from
+#              NIWA's grid and the shared coast.png mask for the far sea
 #   wind-stations public/wind/stations.json: GWRC's wind stations against
 #              the wind at sea (Hilltop, Open-Meteo); tune_wind.py fits the
 #              field to it
@@ -75,27 +73,30 @@
 #   buildings  public/buildings (WCC I3S, and the footprints past it; less
 #              what's on the cable car's track, the highways' own
 #              structures, the sign gantries and the power towers (from
-#              power's grid.ts); decks, not walls, over the highways'
+#              scripts/cities/wellington/grid.ts); decks, not walls, over the highways'
 #              lanes and the railway, so it reads the trains step's
 #              network.json: when that or grid.ts changes, run this again;
 #              decks too where a model reaches across a street, from the
 #              terrain step's .cache/terrain/osm_roads.json, and all deck
 #              where it's one of OpenStreetMap's bridges, fetched once to
 #              .cache/buildings/osm_bridges.json)
-#   heroes     src/components/scene/buildings/heroes.ts: floodlit landmarks (OSM)
-#   venues     src/components/scene/events/venues.ts: venues lit for what's on
+#   heroes     scripts/cities/wellington/heroes.ts: floodlit landmarks (OSM)
+#   lakes      standing water outlines and levels
+#   rivers     channel cross sections and levels
+#   venues     scripts/cities/wellington/venues.ts: venues lit for what's on
 #              in them (OSM, and the DEM)
-#   airport    public/airport + src/components/scene/airport/airfield.ts
-#   landmarks  src/components/scene/landmarks/sites.ts
+#   airport    public/airport + src/city/wellington/airport.ts
+#   models     scenery, landmarks, highways, rail and tunnels
+#   landmarks  scripts/cities/wellington/sites.ts
 #   port       src/components/scene/port/terminal.ts
-#   berths     src/components/scene/vessels/berths.ts: the marinas' berths and
+#   berths     scripts/cities/wellington/berths.ts: the marinas' berths and
 #              moorings (Ethos GIS's survey, fetched once into .cache/moorings;
-#              how full each is, by hand in vessels/moorings.ts); and
-#              vessels/marinaOutlines.ts, their pontoons and breakwaters (OSM,
+#              how full each is, by hand in scripts/cities/wellington/moorings.ts); and
+#              scripts/cities/wellington/marinaOutlines.ts, their pontoons and breakwaters (OSM,
 #              also cached there; after terrain, which says what it has)
 #   playground src/components/scene/playground/site.ts: Frank Kitts Park's
 #              playground's anchor (OSM) and the DEM's ground under it
-#   power      src/components/scene/power/grid.ts: Transpower's towers and
+#   power      scripts/cities/wellington/grid.ts: Transpower's towers and
 #              lines, their heights from the lidar, and the Cook Strait
 #              cables. The trees step reads it, to clear what the lidar
 #              made of them, and the buildings step, to leave out the
@@ -126,7 +127,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain traffic streets lamps parking wellington shelters trees impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones character buildings heroes venues airport landmarks port berths playground power signs tunnels fences sheep buses trains stars)
+ALL=(terrain lakes rivers traffic streets lamps parking wellington shelters trees impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones character buildings heroes venues airport landmarks port berths playground models power signs tunnels fences sheep buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -160,7 +161,7 @@ run() {
   echo "=== $step done in $((SECONDS - start))s"
 }
 
-if wants wellington || wants shelters || wants parking || wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants character || wants power || wants sheep; then
+if wants lakes || wants rivers || wants wellington || wants shelters || wants parking || wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants character || wants power || wants sheep; then
   python_env
 fi
 
@@ -168,6 +169,8 @@ if wants terrain || wants landcover || wants trees || wants footprints; then
   run outlines "$PY" -I scripts/buildings/fetch_outlines.py
 fi
 wants terrain && run terrain "$PY" -I scripts/terrain/build_tiles.py
+# Trees and building clearance must see the updated structure survey.
+wants power && run power "$PY" -I scripts/power/build_power.py
 wants traffic && run traffic node scripts/traffic/build_roads.mjs
 wants traffic && run decks "$PY" -I scripts/traffic/build_decks.py
 wants trains && run trains node scripts/trains/build_rail.mjs
@@ -183,10 +186,8 @@ wants trees && run scrub "$PY" -I scripts/trees/build_trees.py scrub
 wants trees && run species-fetch "$PY" -I scripts/trees/build_species.py fetch
 wants trees && run shrubs "$PY" -I scripts/trees/build_shrubs.py
 wants trees && run species "$PY" -I scripts/trees/build_species.py
-wants trees && run tree-pages npx jiti scripts/trees/pack.ts
 wants impostors && run impostors npx jiti scripts/trees/bake_atlas.ts
 wants impostors && run shrub-impostors npx jiti scripts/assets/bake.ts plants
-wants impostors && run cards npx jiti scripts/trees/fitCards.ts
 wants aircraft && run aircraft npx jiti scripts/flights/liveries.ts
 wants ships && run liveries npx jiti scripts/vessels/liveries.ts
 wants ships && run ships npx jiti scripts/assets/bake.ts ships
@@ -210,33 +211,48 @@ if wants trees || wants streets; then
 fi
 wants lamps && run lamps "$PY" -I scripts/traffic/build_lamps.py
 wants heroes && run heroes node scripts/buildings/build_heroes.mjs
+wants lakes && run lakes "$PY" -I scripts/lakes/build_lakes.py
+wants rivers && run rivers "$PY" -I scripts/rivers/build_rivers.py
 wants venues && run venues node scripts/events/build_venues.mjs
 wants airport && run airport node scripts/airport/build_airfield.mjs
 wants landmarks && run landmarks node scripts/landmarks/build_sites.mjs
 wants port && run port node scripts/port/build_port.mjs
 wants berths && run berths node scripts/vessels/build_berths.mjs
 wants playground && run playground node scripts/playground/build_playground.mjs
-wants power && run power "$PY" -I scripts/power/build_power.py
 wants signs && run signs node scripts/traffic/build_signs.mjs
 wants tunnels && run tunnels node scripts/tunnels/build_tunnels.mjs
 wants fences && run fences node scripts/details/build_fences.mjs
-if wants parking || wants wellington; then
-  run roadbeds node scripts/traffic/bake_terrain.mjs --if-needed
+if wants parking; then
+  run roadbeds node scripts/traffic/bake_terrain.mjs --regional --if-needed
 fi
 wants parking && run parking "$PY" -I scripts/traffic/build_parking.py
 if wants wellington; then
   run wellington-survey "$PY" scripts/traffic/wellington/fetch.py
   run wellington "$PY" scripts/traffic/wellington/build.py
 elif wants shelters; then
+  run terrain-surface node scripts/traffic/bake_terrain.mjs --if-needed
   run shelters "$PY" scripts/traffic/wellington/shelters.py
 fi
+wants trains && run crossings node scripts/trains/build_crossings.mjs
+wants trains && run stations node scripts/trains/build_stations.mjs
+if wants models || wants trees || wants shelters || wants traffic || wants trains || wants tunnels || wants power || wants lakes || wants rivers || wants venues || wants berths || wants wellington || wants streets || wants airport || wants terrain || wants landmarks || wants port || wants playground || wants cablecar; then
+  run models npm run bake:models
+fi
+if wants buildings || wants heroes || wants wellington || wants shelters; then
+  run prepared-buildings node scripts/buildings/bake.mjs
+fi
+if wants wellington || wants streets || wants shelters || wants traffic || wants terrain; then
+  run survey-pages npm run bake:survey
+fi
 if wants trees || wants streets || wants wellington; then
+  run tree-pages npx jiti scripts/trees/pack.ts
   run understorey "$PY" -I scripts/trees/build_understorey.py
+fi
+if wants trees || wants streets || wants wellington || wants shelters || wants terrain || wants trains || wants landmarks || wants models; then
+  run plants npm run bake:plants
 fi
 wants sheep && run sheep "$PY" -I scripts/details/build_sheep.py
 wants buses && run buses node scripts/buses/build_routes.mjs
-wants trains && run crossings node scripts/trains/build_crossings.mjs
-wants trains && run stations node scripts/trains/build_stations.mjs
 wants stars && run stars node scripts/sky/build_stars.mjs
 
 echo

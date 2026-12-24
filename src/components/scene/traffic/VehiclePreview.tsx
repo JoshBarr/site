@@ -14,7 +14,7 @@ import type { PreviewModel } from "../models/preview";
 import { farVehicleGeometry, tinyVehicleGeometry } from "./farVehicle";
 import { vehicleDetails } from "./vehicleDetail";
 import { vehicleGeometry } from "./vehicleGeometry";
-import { vehicleMaterial, wheelRotation } from "./vehicleLod";
+import { packWheels, vehicleMaterial, wheelRotation } from "./vehicleLod";
 import { vehicles } from "./vehicles";
 import { createVehicleSky } from "./vehicleSky";
 import { skyFor } from "../sky/skyModel";
@@ -139,7 +139,9 @@ export const vehiclePreviews: PreviewModel[] = vehicles.map(
           ? tinyVehicleGeometry(tinyRoof)
           : level === "Low" || level === "Far"
             ? farVehicleGeometry(model)
-            : vehicleGeometry(model, level === "Close");
+            : level === "Close"
+              ? packWheels(vehicleGeometry(model, true))
+              : vehicleGeometry(model, false);
 
         const dy = uniform(new Vector3()),
           dz = uniform(new Vector3());

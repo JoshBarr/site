@@ -1,3 +1,5 @@
+import { CityLayers } from "../../city/layers";
+import { city } from "../../city";
 import { lightMattePlainly } from "./lighting/matte";
 import { localLightsFor } from "./air/localLights";
 import { fogBanksFor } from "./air/fogBanks";
@@ -52,8 +54,8 @@ import { scheduleFor } from "./stagger";
 import { SceneReveal, type Reveal } from "./SceneReveal";
 import { SceneLoading } from "./SceneLoading";
 import { WorldQuery, useWorldQuery } from "./world/sources";
-import { ForecastConsumers, type PrepareView } from "./world/forecast";
 import { CompileInBackground } from "./pipelines";
+import { SendWhatsThere } from "./upload";
 import { Travelling } from "./time/Travelling";
 import {
   HeightQuery,
@@ -74,7 +76,6 @@ import { useTide } from "./ocean/tide";
 import { type Gauge, useRainGauges } from "./rainGauges";
 import { useRadar } from "./radar";
 import type { RadarRates } from "./clouds/rainField";
-import { Quakes } from "./quakes/Quakes";
 import { OceanConditions, openHeight } from "./ocean/spectrum";
 import { seaConditions, useSwell } from "./ocean/swell";
 import { flightAt, type ViewFlight } from "./frame/flight";
@@ -86,9 +87,7 @@ import { useSeenClouds } from "./clouds/seenClouds";
 import { Wind, WIND_DESKTOP, WIND_MOBILE } from "./wind/Wind";
 import type { TileCache } from "./terrain/TileCache";
 import { CLOUDS_DESKTOP, CLOUDS_MOBILE } from "./clouds/cloudNode";
-import { Events } from "./events/Events";
-import { FarLand, useFarLand } from "./farland/FarLand";
-import { Landmarks } from "./landmarks/Landmarks";
+import { DistantBackdrop, useBackdrops } from "./farland/FarLand";
 import { VegetationLayer } from "./vegetation/layer";
 import { treeWind } from "./trees/material";
 import {
@@ -99,9 +98,7 @@ import {
 } from "./frameOrder";
 import { useFrameCamera } from "./frame/camera";
 import { pixelAngle } from "./landmarks/common";
-import { WaitangiPark } from "./waitangi/WaitangiPark";
 import { toggleGrid, towersAt } from "./power/energise";
-import { Power } from "./power/Power";
 import {
   Buildings,
   BUILDINGS_DESKTOP,
@@ -110,23 +107,10 @@ import {
 import { windowsLitAt } from "./buildings/wall";
 import { Shrubs, SHRUBS_DESKTOP, SHRUBS_MOBILE } from "./trees/Shrubs";
 import { Trees, TREES_DESKTOP, TREES_MOBILE } from "./trees/Trees";
-import { Vessels } from "./vessels/Vessels";
-import { Marinas } from "./vessels/Marinas";
 import { Fences, FENCES_DESKTOP, FENCES_MOBILE } from "./fences/Fences";
-import { Flights } from "./flights/Flights";
-import { Railway } from "./trains/Railway";
-import { Birds } from "./birds/Birds";
-import { Sheep } from "./sheep/Sheep";
-import { CableCar } from "./cablecar/CableCar";
-import { Buses } from "./buses/Buses";
-import { Traffic } from "./traffic/Traffic";
-import { StreetLights } from "./traffic/StreetLights";
-import { Signs } from "./traffic/signs/Signs";
 import { underground } from "./tunnels/bores";
 import { TerrainHorizon, TerrainHorizonContext } from "./terrain/horizon";
 import { cutRadius, seeThrough } from "./tunnels/reveal";
-import { Tunnels } from "./tunnels/Tunnels";
-import { AirfieldLights } from "./airport/AirfieldLights";
 import { Sky } from "./sky/Sky";
 import { skyAlong } from "./sky/backdrop";
 import { moonDisc } from "./sky/moon";
@@ -181,6 +165,7 @@ import {
 import { sceneNow, useSeek } from "./clock";
 import { beneath, ceilingFor, DECK_CLEARANCE } from "./underDeck";
 import { attachInspector, showStats, Stats, switchedOff } from "./stats";
+import { PerfOverlay } from "./PerfOverlay";
 import { exposeForCost } from "./cost";
 import { applyToneMapping } from "./tone";
 import { useFrameReport } from "./frames";
@@ -190,18 +175,13 @@ import { clearAssetCounts } from "./sceneInfo";
 // Before any material's built.
 lightMattePlainly();
 
-// Over the harbour, looking west across Te Aro to Kelburn.
-const START_POSITION: [number, number] = [1752500, 5429000];
-const START_ALTITUDE = 900;
-const START_TARGET: [number, number] = [1747500, 5428700];
-const TARGET_ALTITUDE = 150;
-
-/**
- * The orbit's northernmost, NZTM northing: Plimmerton, the top of Porirua
- * Harbour, and past the top of Haywards Hill. The 8 m terrain ends 1.5 km
- * on (scripts/terrain/build_tiles.py).
- */
-const NORTH_LIMIT = 5450500;
+const {
+  position: START_POSITION,
+  altitude: START_ALTITUDE,
+  target: START_TARGET,
+  targetAltitude: TARGET_ALTITUDE,
+  northLimit: NORTH_LIMIT,
+} = city.camera;
 
 /** The usual start, or under the low cloud if its base is lower. */
 const startAltitude = (deck: number | null) => ceilingFor(deck, START_ALTITUDE);
@@ -291,10 +271,9 @@ const MAX_POLAR_ANGLE = Math.PI * 0.5;
 
 const trials = new URLSearchParams(globalThis.location?.search);
 
-const PredictionRecorder =
-  trials.has("predict") || trials.has("treeahead")
-    ? React.lazy(() => import("./world/PredictionRecorder"))
-    : null;
+const PredictionRecorder = trials.has("predict")
+  ? React.lazy(() => import("./world/PredictionRecorder"))
+  : null;
 
 /** Before the controls update, so a step's in this frame's view. */
 const WALK_PRIORITY = -2;
@@ -1866,7 +1845,6 @@ function Controls({
       {PredictionRecorder && (
         <Suspense fallback={null}>
           <PredictionRecorder
-            record={trials.has("predict")}
             controls={controls}
             flight={flight}
             ceiling={ceiling}
@@ -1879,11 +1857,7 @@ function Controls({
 
 const SUN_DISTANCE = 20000;
 
-/** Width of the shadow-mapped square, centred on SHADOW_CENTRE. */
-const SHADOW_EXTENT = 32000;
-
-/** Middle of the high-detail core (NZTM). */
-const SHADOW_CENTRE: [number, number] = [1745500, 5429000];
+const { centre: SHADOW_CENTRE, extent: SHADOW_EXTENT } = city.shadows;
 
 /**
  * How often the scene's clock moves on, ms. The sun creeps under a tenth of
@@ -1894,25 +1868,47 @@ const CLOCK_TICK = 20000;
 /**
  * The scene's moment, as a Date for the sun and the lights: its clock
  * (./clock.ts), read every CLOCK_TICK and whenever it's set.
+ *
+ * A tick's light is worked out in one frame, and the scene lit with it
+ * after the next (see lightingAt): each is about 3 ms on an M1, and both
+ * on top of a frame made the longest of any that a slow machine flew.
  */
-function useSceneTime() {
+function useSceneTime(conditions: Conditions) {
   const seek = useSeek();
   const [time, setTime] = useState(() => new Date(sceneNow()));
+  const latest = useRef(conditions);
+
+  useEffect(() => {
+    latest.current = conditions;
+  }, [conditions]);
 
   useEffect(() => {
     // Held still (?freeze), the same time isn't a new one.
-    const tick = () =>
-      setTime((last) => {
-        const now = sceneNow();
+    const show = (next: Date) =>
+      setTime((last) => (last.getTime() === next.getTime() ? last : next));
 
-        return last.getTime() === now ? last : new Date(now);
+    let frame = 0;
+    let task = 0;
+
+    const tick = () => {
+      const next = new Date(sceneNow());
+      lightingAt(next, latest.current, hazeHeight.value);
+      cancelAnimationFrame(frame);
+
+      frame = requestAnimationFrame(() => {
+        task = window.setTimeout(show, 0, next);
       });
+    };
 
-    tick();
+    show(new Date(sceneNow()));
     // From the clock, not a count of ticks: background tabs skip them.
     const id = setInterval(tick, CLOCK_TICK);
 
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      cancelAnimationFrame(frame);
+      clearTimeout(task);
+    };
   }, [seek]);
 
   return time;
@@ -2011,6 +2007,7 @@ export const LAYERS = [
   "vegetation",
   "fences",
   "landmarks",
+  "details",
   "events",
   "power",
   "airfield",
@@ -2030,7 +2027,7 @@ export const LAYERS = [
   "sheep",
 ] as const;
 
-type Layer = (typeof LAYERS)[number];
+export type Layer = (typeof LAYERS)[number];
 
 /**
  * Which of LAYERS are in the scene yet: one more each frame, counted as
@@ -2141,16 +2138,11 @@ export function Scene({
     scene.matrixAutoUpdate = false;
   }, [scene]);
 
-  const farLand = useFarLand(index, !switchedOff("farland"));
+  const farLand = useBackdrops(index, city.backdrops, !switchedOff("farland"));
   const shown = useLayers();
   const plants = useMemo(() => new VegetationLayer(), []);
   const vegetation = shown("vegetation") ? plants : null;
   const world = useWorldQuery(index, plants);
-
-  const consumers = useMemo(
-    () => (trials.has("treeahead") ? new Set<PrepareView>() : null),
-    []
-  );
 
   const reflection = useRef<Camera | null>(null);
   const buildingViews = !switchedOff("buildingviews");
@@ -2170,8 +2162,7 @@ export function Scene({
   const banks = fogBanksFor(renderer);
   useLayoutEffect(() => {
     banks.set(conditions, index.manifest.origin, map);
-    local.wet.value = Math.min(1, conditions.precipitation / 2);
-  }, [banks, conditions, index, local, map]);
+  }, [banks, conditions, index, map]);
 
   useFrame(({ camera }, delta) => {
     local.grid.begin(
@@ -2243,18 +2234,24 @@ export function Scene({
           />
         </Suspense>
       )}
-      {shown("lakes") && <Lakes index={index} />}
-      {shown("rivers") && <Rivers index={index} sea={shown("ocean")} />}
-      {shown("farland") && farLand && <FarLand land={farLand} time={time} />}
-      {shown("quakes") && <Quakes index={index} />}
-      {shown("landmarks") && (
-        <Landmarks index={index} wind={conditions.wind} lights={lights} />
-      )}
-      {shown("landmarks") && cache && (
-        <WaitangiPark index={index} cache={cache} vegetation={vegetation} />
-      )}
-      {shown("power") && <Power index={index} />}
-      {shown("events") && <Events index={index} />}
+      {shown("lakes") && <Lakes />}
+      {shown("rivers") && <Rivers sea={shown("ocean")} />}
+      {shown("farland") &&
+        farLand?.map((land) => (
+          <DistantBackdrop key={land.url} land={land} time={time} />
+        ))}
+      <CityLayers
+        shown={shown}
+        index={index}
+        cache={cache}
+        lights={lights}
+        conditions={conditions}
+        heightAt={heightAt}
+        sea={sea}
+        time={time}
+        vegetation={vegetation}
+        sunAltitude={sun.altitude}
+      />
       {shown("buildings") && (
         <Buildings
           views={buildingViews}
@@ -2276,7 +2273,6 @@ export function Scene({
       {vegetation && <primitive object={vegetation.group} />}
       {shown("shrubs") && cache && (
         <Shrubs
-          terrain={index}
           cache={cache}
           quality={mobile ? SHRUBS_MOBILE : SHRUBS_DESKTOP}
         />
@@ -2286,32 +2282,6 @@ export function Scene({
           index={index}
           quality={mobile ? FENCES_MOBILE : FENCES_DESKTOP}
         />
-      )}
-      {shown("airfield") && <AirfieldLights index={index} lights={lights} />}
-      {shown("vessels") && <Vessels index={index} sea={sea} lights={lights} />}
-      {shown("marinas") && <Marinas index={index} />}
-      {shown("railway") && <Railway index={index} lights={lights} />}
-      {shown("cablecar") && <CableCar index={index} lights={lights} />}
-      {shown("traffic") && (
-        <Traffic cache={cache} index={index} lights={lights} time={time} />
-      )}
-      {shown("streetlights") && <StreetLights lights={lights} />}
-      {shown("signs") && <Signs index={index} lights={lights} />}
-      {shown("tunnels") && <Tunnels index={index} />}
-      {shown("buses") && (
-        <Buses index={index} heightAt={heightAt} lights={lights} />
-      )}
-      {shown("flights") && (
-        <Flights
-          index={index}
-          heightAt={heightAt}
-          lights={lights}
-          windFrom={conditions.wind.direction}
-        />
-      )}
-      {shown("sheep") && <Sheep index={index} heightAt={heightAt} />}
-      {shown("birds") && (
-        <Birds index={index} heightAt={heightAt} sunAltitude={sun.altitude} />
       )}
       {(wind || windShown) && cache && (
         <Wind
@@ -2357,13 +2327,7 @@ export function Scene({
     layers
   );
 
-  return consumers ? (
-    <ForecastConsumers.Provider value={consumers}>
-      {observed}
-    </ForecastConsumers.Provider>
-  ) : (
-    observed
-  );
+  return observed;
 }
 
 /**
@@ -2464,7 +2428,7 @@ export const WellingtonScene: React.FC<{
       : { ...now, cloudCover: 0, precipitation: 0, layers: null };
   }, [forecast, blowing, clouds]);
 
-  const time = useSceneTime();
+  const time = useSceneTime(conditions);
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
   const [stats] = useState(showStats);
   const inView = useInView(canvas);
@@ -2497,6 +2461,9 @@ export const WellingtonScene: React.FC<{
             // Only geometry needs MSAA. The canvas receives a full-screen
             // triangle with the scene colour already resolved.
             antialias: false,
+            // The presenter covers the canvas in one triangle. Geometry
+            // and the lens use the scene pass's own multisampled depth.
+            depth: switchedOff("flatcanvas"),
             // ?webgl tests the fallback path browsers without WebGPU get.
             forceWebGL: new URLSearchParams(location.search).has("webgl"),
           });
@@ -2514,6 +2481,7 @@ export const WellingtonScene: React.FC<{
         onCreated={({ gl }) => applyToneMapping(gl)}
       >
         <CompileInBackground />
+        <SendWhatsThere />
         {index && (
           <Scene
             locked={locked}
@@ -2538,6 +2506,7 @@ export const WellingtonScene: React.FC<{
           />
         )}
         {stats && <Stats />}
+        <PerfOverlay />
         {hidden && inView && <Ticker fps={HIDDEN_FPS} />}
       </Canvas>
       {!revealed && (

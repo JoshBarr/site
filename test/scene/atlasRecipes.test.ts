@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { plants, ships } from "../../scripts/assets/catalogue";
@@ -42,7 +43,7 @@ it("bakes every plant in the reader's order and reports the runtime cuts", async
       for (let i = 0; i < data.length; i += 4) white = Math.max(white, data[i]);
       expect(white).toBeGreaterThan(150);
       expect(white).toBeLessThan(255);
-    } else expect(data.equals(file)).toBe(true);
+    } else expect(data.equals(gunzipSync(file))).toBe(true);
     expect(report.views).toBe(64);
     paths.push(report.path);
 

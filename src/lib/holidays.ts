@@ -1,3 +1,4 @@
+import { city } from "../city";
 import { z } from "zod";
 import { readJson } from "./schemas";
 
@@ -10,7 +11,7 @@ const API = "https://date.nager.at/api/v3/PublicHolidays";
 const TIMEOUT = 10_000;
 
 /** Where Nager.Date marks Wellington's own holidays. */
-const WELLINGTON = "NZ-WGN";
+const REGION = city.holidays.region;
 
 /** Years Nager.Date answers for. */
 export const YEARS: [number, number] = [1976, 2075];
@@ -32,7 +33,7 @@ export interface HolidaysResponse {
 
 /** Wellington's public holidays in `year`. */
 export async function fetchHolidays(year: number): Promise<string[]> {
-  const response = await fetch(`${API}/${year}/NZ`, {
+  const response = await fetch(`${API}/${year}/${city.holidays.country}`, {
     signal: AbortSignal.timeout(TIMEOUT),
   });
 
@@ -43,8 +44,7 @@ export async function fetchHolidays(year: number): Promise<string[]> {
   return holidays
     .filter(
       (h) =>
-        h.types.includes("Public") &&
-        (h.global || h.counties?.includes(WELLINGTON))
+        h.types.includes("Public") && (h.global || h.counties?.includes(REGION))
     )
     .map((h) => h.date);
 }

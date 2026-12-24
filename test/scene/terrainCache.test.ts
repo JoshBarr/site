@@ -12,11 +12,39 @@ import {
   type Roadbed,
 } from "../../src/components/scene/terrain/roadbed";
 import { selectNodes } from "../../src/components/scene/terrain/quadtree";
-import { parkGround } from "../../src/components/scene/waitangi/prepare";
+import { parkGround } from "../../scripts/cities/wellington/waitangi/prepare";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import { TileCache } from "../../src/components/scene/terrain/TileCache";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("uses shared, versioned caster pages only for the listed WebP ranges", () => {
+  const index = new TileIndex({
+    crs: "",
+    origin: [0, 0],
+    rootSize: 32,
+    tileCells: 2,
+    apron: 0,
+    encoding: { offset: 0, scale: 1 },
+    levels: [],
+    versions: { "4/0/0": "near" },
+    casterPages: [
+      { version: "hills", ranges: { "3/0/0": [0, 11], "3/0/1": [11, 26] } },
+    ],
+  });
+
+  expect(index.source(3, 0, 0)).toEqual({
+    url: "/terrain-baked/caster-0.bin?v=hills",
+    range: { page: 0, start: 0, end: 11 },
+  });
+  expect(index.source(3, 0, 1)).toEqual({
+    url: "/terrain-baked/caster-0.bin?v=hills",
+    range: { page: 0, start: 11, end: 26 },
+  });
+  expect(index.source(4, 0, 0)).toEqual({
+    url: "/terrain-baked/4/0/0.webp?v=near",
+  });
+});
 
 it("returns a terrain buffer to the worker only after copying all three layers", () => {
   const index = new TileIndex({
@@ -129,7 +157,6 @@ it("returns a terrain buffer to the worker only after copying all three layers",
 
     // A worker gets independent layers with the same sampling at the seam.
     const ground = parkGround({
-      planted: false,
       tiles: [a, b].map((tile, i) => ({
         x: i * 8,
         z: 0,

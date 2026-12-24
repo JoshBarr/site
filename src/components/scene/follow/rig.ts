@@ -1,6 +1,6 @@
 import { PerspectiveCamera, Vector3 } from "three/webgpu";
 import { markCameraCut } from "../frame/viewHistory";
-import { RUNWAY } from "../airport/airfield";
+import { city } from "../../../city";
 import { smootherstep } from "../frame/flight";
 import { arcUnder } from "../underDeck";
 import { Category, getSnapshot, next, subject } from "./store";
@@ -115,7 +115,7 @@ const CLIMB_OUT = 1500;
 const LOW = 300;
 
 /**
- * Lined up on Wellington's runway, from this far out to TOUCHDOWN past the
+ * Lined up on the selected runway, from this far out to TOUCHDOWN past the
  * threshold, m, and this far off the centreline, plus SPLAY of the way out,
  * it's on final.
  */
@@ -177,24 +177,27 @@ function hash(text: string) {
   return (h >>> 0) / 2 ** 32;
 }
 
-/** Wellington's runway in world space. */
+/** The selected runway in world space. */
 function runwayIn(toWorld: ToWorld) {
-  const [sx, sz] = toWorld(...RUNWAY.south);
+  if (!city.airfield) return null;
+  const { runway: RUNWAY } = city.airfield;
+  const [sx, sz] = toWorld(...RUNWAY.start);
 
   const [ex, ez] = toWorld(
-    RUNWAY.south[0] + RUNWAY.axis[0],
-    RUNWAY.south[1] + RUNWAY.axis[1]
+    RUNWAY.start[0] + RUNWAY.axis[0],
+    RUNWAY.start[1] + RUNWAY.axis[1]
   );
 
   const [ax, az] = [ex - sx, ez - sz];
 
   return {
-    south: [sx, sz] as const,
-    /** Along runway 34, unit. */
+    thresholds: RUNWAY.thresholds,
+    start: [sx, sz] as const,
+    /** Along the runway, unit. */
     axis: [ax, az] as const,
-    /** Square to it, to the east. */
+    /** To the right of the runway axis. */
     across: [-az, ax] as const,
-    /** Heading landing 34. */
+    /** Heading along the axis. */
     course: Math.atan2(ax, -az),
   };
 }
@@ -628,20 +631,21 @@ export class FollowRig {
     this.wanted.fov = 45;
   }
 
-  /** Whether it's on final for Wellington's runway. */
+  /** Whether it's on final for the selected runway. */
   private onFinal() {
-    const { south, axis, across, course } = this.runway;
-    const dx = subject.x - south[0];
-    const dz = subject.z - south[1];
+    if (!this.runway) return false;
+    const { start, axis, across, course, thresholds } = this.runway;
+    const dx = subject.x - start[0];
+    const dz = subject.z - start[1];
     const along = dx * axis[0] + dz * axis[1];
     const off = Math.abs(dx * across[0] + dz * across[1]);
-    const north = Math.cos(subject.heading - course) > 0;
+    const forward = Math.cos(subject.heading - course) > 0;
 
     const angle = Math.abs(
-      wrap(subject.heading - course - (north ? 0 : Math.PI))
+      wrap(subject.heading - course - (forward ? 0 : Math.PI))
     );
 
-    const out = north ? RUNWAY.threshold34 - along : along - RUNWAY.threshold16;
+    const out = forward ? thresholds[0] - along : along - thresholds[1];
 
     return (
       angle < FINAL_ALIGNED &&

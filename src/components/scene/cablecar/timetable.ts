@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import type { CableCarTrip, Timetable } from "../../../lib/cablecar";
 
 // Where the cable car's two cars are, from its timetable. They're tied to
@@ -30,7 +31,7 @@ export interface Run {
 
 type Schedule = Omit<Timetable, "etag">;
 
-const ZONE = "Pacific/Auckland";
+const ZONE = city.timeZone;
 
 const dates = new Intl.DateTimeFormat("en-CA", {
   timeZone: ZONE,

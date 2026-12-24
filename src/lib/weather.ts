@@ -1,3 +1,4 @@
+import { stations } from "../city/stations";
 import { z } from "zod";
 import type { CloudLayer } from "./metar";
 import { readJson } from "./schemas";
@@ -82,7 +83,7 @@ export async function getConditions(): Promise<Conditions | null> {
         method: "post",
         headers: { "Content-Type": "application/json", "x-api-key": apiKey },
         body: JSON.stringify({
-          points: [{ lon: 174.7787, lat: -41.276825 }],
+          points: [stations.forecast],
           variables: CONDITION_VARIABLES,
           time: { from: hour, interval: "1h", repeat: 0 },
         }),

@@ -1,10 +1,6 @@
+import { treeReader } from "../trees/pages";
 import { crownTop, LOBE_FLAT, onLobe } from "../trees/crown";
-import {
-  bandEnd,
-  groundOf,
-  type TreeIndex,
-  type TreeTile,
-} from "../trees/manifest";
+import { groundOf, type TreeIndex, type TreeTile } from "../trees/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 
 // Trees for the hoppers to perch in: the lidar's (../trees), as the trees
@@ -202,7 +198,10 @@ export class Perches {
   private readonly grids = new Map<string, PerchGrid | null>();
   private readonly byXY = new Map<string, TreeTile>();
 
+  private readonly reader: ReturnType<typeof treeReader>;
   constructor(private readonly index: TreeIndex) {
+    this.reader = treeReader(index);
+
     for (const tile of index.tiles) this.byXY.set(`${tile.x}/${tile.y}`, tile);
   }
 
@@ -273,17 +272,10 @@ export class Perches {
         const { bands } = this.index.manifest;
         const parts: Uint16Array[] = [];
 
-        for (let band = 0; band < Math.min(BANDS, bands.length); band++) {
-          const start = band ? bandEnd(tile.count, bands[band - 1]) : 0;
-          const end = bandEnd(tile.count, bands[band]);
-
-          // Small tiles can have an empty band, with no file.
-          if (end <= start) continue;
-          const response = await fetch(this.index.url(tile, band));
-
-          if (!response.ok)
-            throw new Error(`${tile.key}/${band}: ${response.status}`);
-          parts.push(new Uint16Array(await response.arrayBuffer()));
+        for (let band = 0; band < Math.min(BANDS, bands.length);) {
+          const { added, bandsLoaded } = await this.reader(tile, band);
+          parts.push(added);
+          band = bandsLoaded;
         }
 
         const data = new Uint16Array(parts.reduce((n, p) => n + p.length, 0));

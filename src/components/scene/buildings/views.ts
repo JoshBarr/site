@@ -52,6 +52,36 @@ function rememberView() {
   };
 }
 
+// A square shadow map extends behind the viewer. For each receiver plane,
+// find when the caster box, translated away from the sun, could be inside.
+// Disjoint intervals prove that even an infinitely long shadow misses the view.
+// Keep a margin for filtering and small offsets in the prepared geometry.
+function reachesView(box: Box3, sun: Vector3, view: Frustum) {
+  let enter = 0,
+    exit = Infinity;
+
+  for (const plane of view.planes) {
+    const n = plane.normal;
+
+    const distance =
+      plane.constant +
+      5 +
+      n.x * (n.x >= 0 ? box.max.x : box.min.x) +
+      n.y * (n.y >= 0 ? box.max.y : box.min.y) +
+      n.z * (n.z >= 0 ? box.max.z : box.min.z);
+
+    const rate = n.dot(sun);
+
+    if (rate > 0) exit = Math.min(exit, distance / rate);
+    else if (rate < 0) enter = Math.max(enter, distance / rate);
+    else if (distance < 0) return false;
+
+    if (exit < enter) return false;
+  }
+
+  return true;
+}
+
 /** One plan per mounted city. Draw sets are borrowed until the next walk. */
 export function createBuildingViews(index: BuildingIndex, limits: Limits) {
   const mainView = viewFrustum();
@@ -127,12 +157,42 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
       }
 
       const visit = coverageQuery<Tile>({
-        visible: (tile) => frustum.intersectsBox(tileBounds(tile, bounds)),
+        visible(tile) {
+          if (!frustum.intersectsBox(tileBounds(tile, bounds))) return false;
+
+          if (draws !== mid) return true;
+          // The orthographic far plane points back towards the light. Use
+          // the actual cached shadow fit, including when sun updates pause.
+          const sun = frustum.planes[4].normal;
+
+          return (
+            reachesView(bounds, sun, camera) ||
+            (!!reflection && reachesView(bounds, sun, reflection))
+          );
+        },
         children(tile) {
           if (tile.level >= (limits.maxLevel ?? Infinity)) return;
 
-          if (distance(tile) < index.tileSize(tile.level) * limits.lodFactor)
-            return tile.children;
+          // Roof detail matters to the eye and near sun. The blurred reflection
+          // and mid shadow can cover a much larger area than the visible city.
+          // Keep house-sized blocks there and refine only close groups.
+          const fine = tile.level === index.maxLevel - 1;
+
+          const factor =
+            draws === mid
+              ? fine
+                ? 0.45
+                : 1
+              : draws === mirror
+                ? fine
+                  ? 0.8
+                  : 1.4
+                : limits.lodFactor;
+
+          const reach =
+            index.tileSize(tile.level) * Math.min(limits.lodFactor, factor);
+
+          if (distance(tile) < reach) return tile.children;
         },
         refine(children) {
           let extra = 0;

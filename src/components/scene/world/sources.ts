@@ -16,14 +16,11 @@ export interface Sources {
     index: TreeIndex;
     plan: TreePlan;
     count(key: string, shadow: boolean): number;
-    independent: boolean;
-    patchSide: number;
     draws: { cameraDraws: number; shadowDraws: number };
     state: {
       loadedTrees: number;
       inFlight: ReadonlySet<string>;
       failed: ReadonlySet<string>;
-      failedBackground: ReadonlySet<string>;
     };
   };
   buildings?: {

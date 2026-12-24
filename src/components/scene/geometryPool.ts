@@ -10,7 +10,7 @@ import {
   Mesh,
 } from "three/webgpu";
 import { longFrames } from "./longFrames";
-import { sendRange } from "./upload";
+import { sendRange, startsEmpty } from "./upload";
 import { DrawList, POOLED_ORDER, pooledBounds, RangePool } from "./multiDraw";
 
 // Pieces of geometry that share a material (the road's chunks, a set of
@@ -87,7 +87,9 @@ export class GeometryPool {
     const attributes = Object.entries(this.layout).map(
       ([name, size]): [string, BufferAttribute] => [
         name,
-        new BufferAttribute(new Float32Array(capacity * size), size),
+        startsEmpty(
+          new BufferAttribute(new Float32Array(capacity * size), size)
+        ),
       ]
     );
 

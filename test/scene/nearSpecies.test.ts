@@ -1,6 +1,7 @@
 import { rendererKey } from "./rendererKey";
 import {
   Frustum,
+  InstancedBufferAttribute,
   InstancedBufferGeometry,
   Material,
   Mesh,
@@ -55,8 +56,68 @@ function treeScene() {
 
   const visible = () => models.group.children.filter((o) => o.visible);
 
-  return { models, data, update, visible, view, intersects };
+  return { models, data, update, visible, view, intersects, records, tile };
 }
+
+it("keeps an unchanged tail and uploads only changed rows after a gather", () => {
+  const { models, update, visible, view, intersects, records, tile } =
+    treeScene();
+
+  update(10);
+  const [mesh] = visible();
+
+  if (
+    !(mesh instanceof Mesh && mesh.geometry instanceof InstancedBufferGeometry)
+  )
+    throw new Error("Expected an instanced near tree mesh");
+
+  const geometry = mesh.geometry;
+
+  const attributes = ["tree", "treeTile", "treeRandom"].map((name) => {
+    const attribute = geometry.getAttribute(name);
+
+    if (!(attribute instanceof InstancedBufferAttribute))
+      throw new Error("Expected instanced " + name);
+
+    return attribute;
+  });
+
+  for (const attribute of attributes) attribute.clearUpdateRanges();
+  const versions = () => attributes.map((attribute) => attribute.version);
+  const initial = versions();
+  let checked = 0;
+  intersects.mockImplementation(() => ++checked <= 20);
+  view.planes[0].constant++;
+  update(10);
+  expect(geometry.instanceCount).toBe(20);
+  expect(versions()).toEqual(initial);
+
+  intersects.mockReturnValue(true);
+  models.invalidate();
+  update(10);
+  expect(geometry.instanceCount).toBe(40);
+  expect(versions()).toEqual(initial);
+
+  // Two adjacent edits arrive before the renderer consumes the first.
+  for (const i of [25, 26]) {
+    records[4 * i + 3] += 256;
+    models.invalidate();
+    update(10);
+
+    for (const attribute of attributes)
+      expect(attribute.updateRanges).toEqual([
+        { start: 100, count: 4 * (i - 24) },
+      ]);
+  }
+
+  for (const attribute of attributes) attribute.clearUpdateRanges();
+  tile.minX++;
+  models.invalidate();
+  update(11);
+  expect(attributes[1].getX(0)).toBe(1);
+  expect(attributes[1].updateRanges).toEqual([{ start: 0, count: 160 }]);
+  models.dispose();
+});
 
 it("keeps the gather margin on the CPU until the camera approaches", () => {
   const { models, data, update, visible, view, intersects } = treeScene();

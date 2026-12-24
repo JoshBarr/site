@@ -1,8 +1,20 @@
+import {
+  prepareBuildingTile,
+  compactShell,
+  compactWindows,
+} from "../../scripts/buildings/prepare";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw/http";
 import { server } from "../msw";
-import { BufferAttribute, MeshBasicMaterial, Ray, Vector3 } from "three/webgpu";
+import { PooledBuildings } from "../../src/components/scene/buildings/pool";
+import {
+  MeshBasicNodeMaterial,
+  BufferAttribute,
+  MeshBasicMaterial,
+  Ray,
+  Vector3,
+} from "three/webgpu";
 import {
   findGables,
   gableFace,
@@ -309,7 +321,7 @@ async function nearTile(x: number, y: number) {
     encoding: manifest.encoding,
   };
 
-  const shell = await bytes("bin");
+  const shell = await prepareBuildingTile(await bytes("bin"), frame.encoding);
   const { data } = await decodeTile(shell, frame);
 
   return {
@@ -322,6 +334,75 @@ async function nearTile(x: number, y: number) {
 }
 
 describe("street windows on the installed Kelburn tile", () => {
+  it("reconstructs the same world coordinates from packed WebGPU tiles", async () => {
+    const material = new MeshBasicNodeMaterial();
+    const pool = new PooledBuildings(material, true);
+    const { shell, frame } = await nearTile(63, 64);
+
+    const { data, local } = await decodeTile(await compactShell(shell), {
+      ...frame,
+      pooled: true,
+    });
+
+    const { minX, minZ, maxX, maxZ, encoding } = frame;
+    expect(local!.byteLength).toBe((data!.position.length / 3) * 8);
+
+    for (const shift of [0, 500]) {
+      const range = pool.add({
+        ...data!,
+        position: local!,
+        frame: [minX + shift, minZ, maxX - minX, maxZ - minZ],
+      });
+
+      const world = pool.worldPositions(range, encoding);
+      let drift = 0;
+      world.forEach((value, i) => {
+        drift = Math.max(
+          drift,
+          Math.abs(value - data!.position[i] - (i % 3 === 0 ? shift : 0))
+        );
+      });
+      expect(drift).toBeLessThan(0.001);
+    }
+
+    pool.dispose();
+    material.dispose();
+  });
+  it("keeps matching corners, styles and heights in the published compact streams", async () => {
+    const { shell, frame, windows, hash, data } = await nearTile(63, 64);
+    const decoded = await decodeTile(await compactShell(shell), frame);
+    expect(decoded.data!.index).toEqual(data.index);
+    let error = 0;
+    decoded.data!.position.forEach((v, i) => {
+      error = Math.max(error, Math.abs(v - data.position[i]));
+    });
+    expect(error).toBeLessThan(0.021);
+
+    // No formerly distinct corners of a triangle may end up coincident.
+    const same = (p: Float32Array, a: number, b: number) =>
+      p[a] === p[b] && p[a + 1] === p[b + 1] && p[a + 2] === p[b + 2];
+
+    const { index, position } = decoded.data!;
+
+    for (let i = 0; i < index.length; i++) {
+      const a = index[i] * 3,
+        b = index[i % 3 === 2 ? i - 2 : i + 1] * 3;
+
+      if (same(position, a, b)) expect(same(data.position, a, b)).toBe(true);
+    }
+
+    const original = await decodeWindows(windows, hash);
+    const packed = await compactWindows(Buffer.from(windows), 12345);
+    const layout = await decodeWindows(new Uint8Array(packed).buffer, 12345);
+    expect(layout.walls).toEqual(original.walls);
+    expect(layout.starts).toEqual(original.starts);
+    let drift = 0;
+    layout.boxes.forEach((v, i) => {
+      if (i % 4 >= 2) expect(v).toBe(original.boxes[i]);
+      else drift = Math.max(drift, Math.abs(v - original.boxes[i]));
+    });
+    expect(drift).toBeLessThanOrEqual(128);
+  });
   it("transfers the matching layout with the shell and tolerates a stale file", async () => {
     const { hash, windows, shell, frame } = await nearTile(63, 64);
     const url = "https://tiles.test/7/63/64";

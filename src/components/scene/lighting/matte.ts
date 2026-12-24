@@ -25,8 +25,6 @@ import { switchedOff } from "../stats";
 // and the tint of a metal at every pixel, and the scene has no such map and
 // next to no metal: concrete, paint, leaves and grass, lit by the sun and a
 // sky that's all diffuse. What's left is the same sums.
-//
-// ?off=matte has three's own back.
 
 /** What an even, non-metal surface throws straight back, face on. */
 const F0 = 0.04;
@@ -161,12 +159,17 @@ class MatteLighting extends LightingModel {
   }
 
   indirect(builder: NodeBuilder) {
-    // SAFETY: LightingContextNode sets these up before the model starts.
-    const { irradiance, ambientOcclusion, reflectedLight } =
+    // SAFETY: LightingContextNode sets these up before the model starts;
+    // mirrorsSky is a material's own context (../traffic/seal.ts).
+    const { irradiance, ambientOcclusion, reflectedLight, mirrorsSky } =
       builder.context as {
         irradiance: Node<"vec3">;
         ambientOcclusion: Node<"float">;
-        reflectedLight: { indirectDiffuse: Node<"vec3"> };
+        reflectedLight: {
+          indirectDiffuse: Node<"vec3">;
+          indirectSpecular: Node<"vec3">;
+        };
+        mirrorsSky?: boolean;
       };
 
     reflectedLight.indirectDiffuse.addAssign(
@@ -177,6 +180,16 @@ class MatteLighting extends LightingModel {
           .mul(1 / Math.PI)
       )
     );
+
+    // What the surface throws back uncoloured, which is most of the light off
+    // a wet road seen along it. The sky's radiance is taken as what falls on
+    // the surface over pi: right for an even sky, and near enough for any
+    // other, blurred as wide as a rough surface blurs it.
+    if (mirrorsSky) {
+      reflectedLight.indirectSpecular.addAssign(
+        irradiance.mul(this.reflected.mul(ambientOcclusion).mul(1 / Math.PI))
+      );
+    }
   }
 }
 

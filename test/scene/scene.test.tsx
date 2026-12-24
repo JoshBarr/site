@@ -130,7 +130,15 @@ async function settled(time: Date, aircraft: Aircraft[] = []) {
       drawn("trees")[0]?.children.length > 0 &&
       drawn("trains").length > 0 &&
       drawn("buses").length > 0 &&
-      drawn("cars").length > 0
+      drawn("cars").length > 0 &&
+      drawn("lakes").length > 0 &&
+      drawn("rivers").length > 0 &&
+      drawn("airfield lights").length > 0 &&
+      drawn("cable cars").length > 0 &&
+      drawn("container crane").length === 2 &&
+      drawn("container yard").length > 0 &&
+      drawn("wind turbines").length > 0 &&
+      drawn("lighthouse").length === 4
   );
 
   return scene;
@@ -181,8 +189,10 @@ describe("the scene", { timeout: 30_000 }, () => {
       "terrain",
       "ocean",
       "lakes",
+      "ponds",
       "rivers",
       "South Island",
+      "Tararua Range",
       "buildings",
       "trees",
       "container yard",
@@ -256,7 +266,8 @@ describe("the scene", { timeout: 30_000 }, () => {
     // Moonlight.
     expect(sun(drawn).intensity).toBeLessThan(0.5);
     expect(drawn("airfield lights").filter(shown)).toHaveLength(1);
-    expect(drawn("obstruction lights").filter(shown)).toHaveLength(1);
+    // Regional beacons and the detail tiles' crane lights.
+    expect(drawn("obstruction lights").filter(shown)).toHaveLength(2);
     // Pencarrow's upper light is long out of use.
     expect(drawn("lighthouse light").filter(shown)).toHaveLength(3);
   });

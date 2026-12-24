@@ -1,5 +1,98 @@
 const shots = [
   [
+    "bridge-hawkestone",
+    "Hawkestone Street",
+    [1748565, 5429161, 68, 1748618, 5429220, 28],
+  ],
+  [
+    "bridge-molesworth",
+    "Molesworth and Murphy",
+    [1748807, 5429476, 78, 1748901, 5429527, 23],
+  ],
+  [
+    "bridge-clifton",
+    "Clifton Terrace and Everton Terrace",
+    [1748466, 5428100, 119, 1748451, 5428126, 48],
+  ],
+  [
+    "bridge-terrace",
+    "The Terrace and Boulcott Street",
+    [1748522, 5427979, 93, 1748510, 5427986, 48],
+  ],
+  [
+    "bridge-everton",
+    "Everton Terrace and Kumutoto Lane",
+    [1748476, 5428030, 93, 1748467, 5428057, 46],
+  ],
+  [
+    "bridge-helston",
+    "Helston Road",
+    [1751544, 5435071, 186, 1751580, 5435134, 169],
+  ],
+  [
+    "bridge-ghuznee",
+    "Ghuznee Street",
+    [1748306, 5427258, 54, 1748352, 5427312, 24],
+  ],
+  [
+    "bridge-westchester",
+    "Westchester Drive",
+    [1751855, 5437168, 111, 1751900, 5437234, 87],
+  ],
+  [
+    "bridge-kenepuru",
+    "Kenepuru Link Road",
+    [1754374, 5442946, 93, 1754477, 5442919, 48],
+  ],
+  ["bridge-box", "Box Hill", [1749930, 5432461, 192, 1749978, 5432421, 170]],
+  [
+    "bridge-rangoon",
+    "Rangoon Street",
+    [1750497, 5433069, 220, 1750537, 5433112, 191],
+  ],
+  [
+    "bridge-broderick",
+    "Broderick Road",
+    [1751228, 5434695, 204, 1751238, 5434762, 168],
+  ],
+  [
+    "bridge-takapu",
+    "Takapu Road",
+    [1753321, 5439097, 87, 1753352, 5439032, 54],
+  ],
+  [
+    "bridge-mclellan",
+    "McLellan Street",
+    [1753374, 5441602, 47, 1753361, 5441660, 22],
+  ],
+  [
+    "upland-crossing",
+    "Glenmore Street · Across the valley",
+    [1747212.7, 5427928, 146, 1747224.4, 5427885.8, 134.2],
+    "2026-12-23T05:20:00.000Z",
+  ],
+  [
+    "upland-viaduct",
+    "Kelburn Viaduct · Upland Road",
+    [1747228.64, 5427990.41, 203.61, 1747223.4, 5427892.15, 139.22],
+    "2026-12-23T05:20:00.000Z",
+  ],
+  [
+    "upland-east",
+    "Upland Road · Side street",
+    [1747241, 5427905, 162, 1747266, 5427896, 145],
+  ],
+  [
+    "upland-west",
+    "Kelburn Viaduct · Roundabout",
+    [1747192, 5427894, 186, 1747182, 5427875, 145],
+  ],
+  [
+    "upland-below",
+    "Glenmore Street · Under the viaduct",
+    [1747228, 5427914, 133, 1747224, 5427886, 130],
+  ],
+  [
     "join-northland-lower",
     "Northland · Lower junction",
     [1747778, 5428842, 224, 1747764, 5428824, 210],

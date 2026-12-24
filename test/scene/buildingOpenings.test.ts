@@ -1,3 +1,4 @@
+import { decodeSurvey as decodeTile } from "../../scripts/buildings/prepare";
 import { MeshoptEncoder } from "meshoptimizer";
 import { describe, expect, it } from "vitest";
 import {
@@ -5,7 +6,6 @@ import {
   wallBoxes,
   towerWall,
 } from "../../scripts/buildings/openings.mjs";
-import { decodeTile } from "../../src/components/scene/buildings/decode";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 
 const a = [10, 10, 8];

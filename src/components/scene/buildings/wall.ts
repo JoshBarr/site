@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import { FrontSide, MeshStandardNodeMaterial, type Node } from "three/webgpu";
 import {
   abs,
@@ -26,9 +27,9 @@ import { AO, AO_SHOWN, aoShown, skySeenAt } from "../ao";
 import { bindingsFor } from "../lighting/bindings";
 import { rendererNode } from "../rendererResources";
 import { switchedOff } from "../stats";
-import { FORM, STYLE } from "./character";
 import { ABOVE_GROUND } from "./decode";
 import {
+  OPENINGS,
   DARK_BUILDINGS,
   LATER_ROWS,
   OCCUPANCY_OFFSET,
@@ -140,7 +141,7 @@ const OCCUPANCY: [number, number][] = [
 /** Share of the city's windows lit at a given moment. */
 export function windowsLitAt(date: Date) {
   const parts = new Intl.DateTimeFormat("en-NZ", {
-    timeZone: "Pacific/Auckland",
+    timeZone: city.timeZone,
     hour: "numeric",
     minute: "numeric",
     hourCycle: "h23",
@@ -162,7 +163,7 @@ const ROOF_TONE_LEVELS = 31;
 /**
  * A building's seed as stored (0..65535, whole) taken apart: its chance,
  * whether it's windowless, and its roof's tone from the aerial photos,
- * 0..1, or -1 where they didn't give one.
+ * 0..1, or negative where they didn't give one.
  */
 export function splitSeed(stored) {
   const raw = floor(stored.add(0.5));
@@ -174,7 +175,8 @@ export function splitSeed(stored) {
   return {
     seed,
     windowless,
-    roofTone: select(level.greaterThan(0.5), photo, float(-1)),
+    // Level zero already gives a negative value.
+    roofTone: photo,
   };
 }
 
@@ -182,9 +184,11 @@ export function splitSeed(stored) {
  * Share of a building's windows lit on one storey: none in the dark ones,
  * and `street` times more at street level.
  */
-export function windowShare(seed, street) {
-  const occupied = hash(seed.add(OCCUPANCY_OFFSET));
-
+export function windowShare(
+  seed,
+  street: Node<"float">,
+  occupied: Node<"float"> = hash(seed.add(OCCUPANCY_OFFSET))
+) {
   return min(
     windowsLit
       .mul(mix(0.2, 1.8, occupied))
@@ -426,7 +430,7 @@ export function storeyAt(up: any, profile: any, style: any, postwar: any) {
   const rise = floor(profile.div(8192)).mul(0.25);
 
   // Keep downhill foundations blank below the surveyed window rows.
-  return select(style.equal(STYLE.unknown), up, max(up.sub(rise), 0)).div(
+  return select(style.equal(OPENINGS.plain), up, max(up.sub(rise), 0)).div(
     select(postwar, 2.85, STOREY)
   );
 }
@@ -457,14 +461,14 @@ export function towerOpening(face: any, x: any, y: any, footprint: any) {
  * for the reflected sky and the light behind it.
  */
 export function windowShape({ seed, style, postwar, bay, level }: any) {
-  const state = style.equal(FORM.state);
-  const split = style.equal(FORM.split);
-  const stucco = style.equal(FORM.stucco);
+  const state = style.equal(OPENINGS.state);
+  const split = style.equal(OPENINGS.split);
+  const stucco = style.equal(OPENINGS.stucco);
   const width = hash(seed.add(6037));
 
   // Vary rooms on the same wall. Narrow utility lights alternate
   // with picture windows and sliders. Never vary within one opening.
-  const room = hash(bay.add(seed.mul(123)).add(level.mul(71)));
+  const room = hash(bay.add(seed.mul(123)).add(level.mul(71))).toVar();
   const small = room.lessThan(0.22);
 
   const entry = level
@@ -475,10 +479,10 @@ export function windowShape({ seed, style, postwar, bay, level }: any) {
   const upper = level.greaterThan(0);
 
   const traditional = select(
-    style.equal(STYLE.unknown),
+    style.equal(OPENINGS.plain),
     mix(HALF_WIDTH[0], HALF_WIDTH[1], width),
     select(
-      style.equal(STYLE.villa),
+      style.equal(OPENINGS.sash),
       mix(0.18, 0.22, width),
       mix(0.32, 0.39, width)
     )
@@ -494,14 +498,14 @@ export function windowShape({ seed, style, postwar, bay, level }: any) {
     )
   );
 
-  const half = select(entry, 0.15, select(postwar, later, traditional));
+  const half = select(entry, 0.15, select(postwar, later, traditional)).toVar();
   const centre = select(postwar.and(entry.not()), mix(0.45, 0.55, room), 0.5);
 
   const baseSill = select(
-    style.equal(STYLE.villa).or(style.equal(STYLE.bay)),
+    style.equal(OPENINGS.sash).or(style.equal(OPENINGS.bay)),
     0.22,
     select(
-      style.equal(STYLE.bungalow),
+      style.equal(OPENINGS.bungalow),
       0.32,
       mix(SILL[0], SILL[1], hash(seed.add(3517)))
     )
@@ -513,13 +517,13 @@ export function windowShape({ seed, style, postwar, bay, level }: any) {
     select(
       postwar,
       select(
-        style.equal(FORM.terrace),
+        style.equal(OPENINGS.terrace),
         select(upper, 0.17, 0.055),
         select(small, 0.44, select(state, 0.3, select(split, 0.22, 0.14)))
       ),
       baseSill
     )
-  );
+  ).toVar();
 
   return {
     entry,

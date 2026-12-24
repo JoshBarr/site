@@ -1,3 +1,5 @@
+import { city } from "../../../city";
+import { traffic, type Profiles } from "../../../city/traffic";
 import type { TrafficSpeeds } from "../../../lib/traffic";
 import type { Carriageway } from "./roads";
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
@@ -18,135 +20,6 @@ export const HEADWAY = 1.2;
 
 /** An average vehicle's length, m, trucks and all. */
 const MEAN_LENGTH = 5;
-
-/**
- * Traffic per lane, vehicles an hour, each hour from midnight, as NZTA's
- * counters (TMS, CC BY 4.0) had it in June 2024, a month of NZ standard
- * time, so local. On the commuter motorways north of the city (SH1 at Tawa
- * and Newlands, SH2 north of Ngauranga in; SH1 and SH2 at Ngauranga and
- * the Terrace Tunnel out), weekdays toward the city and away from it, and
- * weekends either way: the morning comes in early from Porirua and the
- * Hutt, busiest from 6 to 7 at Tawa.
- */
-const COMMUTE_IN = [
-  40, 30, 40, 70, 110, 340, 1130, 1290, 1160, 920, 780, 780, 760, 770, 820, 890,
-  1010, 940, 620, 400, 320, 260, 160, 90,
-];
-
-const COMMUTE_OUT = [
-  60, 30, 30, 30, 50, 120, 360, 720, 740, 610, 580, 640, 710, 740, 860, 830,
-  880, 770, 740, 550, 460, 360, 200, 120,
-];
-
-const COMMUTE_WEEKEND = [
-  120, 80, 60, 60, 60, 80, 170, 260, 400, 600, 760, 860, 920, 920, 910, 900,
-  860, 740, 560, 420, 340, 280, 200, 130,
-];
-
-/**
- * South of the city, through Te Aro and out to the airport: the shape of
- * Ruahine St, Calabar Rd, Patterson St and Vivian St, either way, at the
- * mean of those, Cobham Dr's and Arthur St's weekday counts. Busy all day,
- * but later in the morning than the motorways.
- */
-const CITY_WEEKDAY = [
-  90, 50, 30, 70, 120, 240, 520, 780, 850, 770, 720, 740, 790, 780, 800, 860,
-  840, 830, 810, 690, 550, 400, 250, 150,
-];
-
-const CITY_WEEKEND = [
-  190, 130, 90, 110, 130, 120, 190, 390, 520, 640, 760, 850, 860, 860, 860, 860,
-  820, 790, 710, 570, 440, 340, 260, 180,
-];
-
-/**
- * SH58 over Haywards Hill, at NZTA's Pāuatahanui East counter (TMS site 73,
- * one lane each way), June 2024 like the rest: weekdays west, toward
- * Porirua and Transmission Gully, busiest in the morning, and east, toward
- * the Hutt, in the evening; weekends the mean of both ways. Vehicles an
- * hour each way, however many lanes there are: ~9,500 a weekday.
- */
-const HAYWARDS_WEST = [
-  30, 20, 10, 30, 40, 130, 620, 1160, 870, 600, 460, 460, 470, 540, 620, 800,
-  980, 820, 440, 230, 170, 140, 80, 50,
-];
-
-const HAYWARDS_EAST = [
-  20, 20, 20, 20, 40, 130, 520, 800, 790, 550, 480, 470, 490, 530, 630, 810,
-  1100, 940, 400, 240, 180, 140, 90, 50,
-];
-
-const HAYWARDS_WEEKEND = [
-  70, 60, 30, 20, 20, 40, 80, 130, 260, 400, 560, 640, 660, 670, 700, 700, 640,
-  490, 330, 220, 170, 110, 70, 40,
-];
-
-/** The commute either way, for roads it runs both ways round: a ring. */
-const COMMUTE_BOTH = [
-  50, 30, 40, 50, 80, 230, 740, 1000, 950, 760, 680, 710, 740, 760, 840, 860,
-  940, 860, 680, 480, 390, 310, 180, 100,
-];
-
-/** Weekdays toward the city and away from it, and weekends, an hour. */
-interface Profiles {
-  inbound: readonly number[];
-  outbound: readonly number[];
-  weekend: readonly number[];
-}
-
-const COMMUTE: Profiles = {
-  inbound: COMMUTE_IN,
-  outbound: COMMUTE_OUT,
-  weekend: COMMUTE_WEEKEND,
-};
-
-const TOWN: Profiles = {
-  inbound: CITY_WEEKDAY,
-  outbound: CITY_WEEKDAY,
-  weekend: CITY_WEEKEND,
-};
-
-/**
- * How busy roads other than SH1 and SH2 are, by roads.json's `road`: as
- * `scale` times a profile, vehicles an hour each way, spread over the
- * lanes (SH1's and SH2's are per lane). Which way's toward the city is
- * taken over the whole carriageway, not bin by bin, since these wind.
- * SH59 has no counter between Linden and the edge of the map (only at
- * Paekākāriki, past it, ~4,500 a day each way): the commute's shape at
- * ~9,600 a day each way is a guess, busier through Porirua than up the
- * coast. The Mungavin Interchange's ring and ramps are guesses too.
- */
-const ROAD_DEMAND = new Map<string, { profiles: Profiles; scale: number }>([
-  [
-    "SH58",
-    {
-      profiles: {
-        inbound: HAYWARDS_WEST,
-        outbound: HAYWARDS_EAST,
-        weekend: HAYWARDS_WEEKEND,
-      },
-      scale: 1,
-    },
-  ],
-  ["SH59", { profiles: COMMUTE, scale: 0.7 }],
-  [
-    "Mungavin Interchange",
-    {
-      profiles: {
-        inbound: COMMUTE_BOTH,
-        outbound: COMMUTE_BOTH,
-        weekend: COMMUTE_WEEKEND,
-      },
-      scale: 0.35,
-    },
-  ],
-]);
-
-/**
- * Where "toward the city" is toward, and south of which traffic's the
- * city's: Lambton Quay, NZTM.
- */
-const CITY: [number, number] = [1748700, 5427800];
 
 /**
  * Town streets at 50 or less run this far under their limit at best, for
@@ -173,9 +46,14 @@ export function demand(
   date: Date,
   holidays: ReadonlySet<string> | null,
   inbound: boolean,
-  city: boolean
+  inTown: boolean
 ) {
-  return hourly(city ? TOWN : COMMUTE, date, holidays, inbound);
+  return hourly(
+    inTown ? traffic.town : traffic.commute,
+    date,
+    holidays,
+    inbound
+  );
 }
 
 /** As `demand`, from `profiles`. */
@@ -186,7 +64,7 @@ function hourly(
   inbound: boolean
 ) {
   const parts = new Intl.DateTimeFormat("en-NZ", {
-    timeZone: "Pacific/Auckland",
+    timeZone: city.timeZone,
     weekday: "short",
     year: "numeric",
     month: "2-digit",
@@ -267,8 +145,8 @@ export function createBins(road: Carriageway, index: TileIndex): Bins {
     town: new Uint8Array(count),
   };
 
-  const [cx, cz] = nztmToWorld(index.manifest, ...CITY);
-  const own = ROAD_DEMAND.get(road.road);
+  const [cx, cz] = nztmToWorld(index.manifest, ...traffic.centre);
+  const own = traffic.roads.get(road.road);
   const last = road.count - 1;
 
   if (own) {
@@ -289,7 +167,7 @@ export function createBins(road: Carriageway, index: TileIndex): Bins {
     const tx = road.x[i + 1] - road.x[i];
     const tz = road.z[i + 1] - road.z[i];
     bins.inbound[b] = tx * (cx - road.x[i]) + tz * (cz - road.z[i]) > 0 ? 1 : 0;
-    bins.city[b] = road.z[i] > cz ? 1 : 0;
+    bins.city[b] = traffic.inTown(road.x[i] - cx, road.z[i] - cz) ? 1 : 0;
     bins.lanes[b] = road.lanes[i];
     bins.limit[b] = road.limit[i];
     bins.town[b] = road.limit[i] <= 50 / 3.6 + 0.1 ? 1 : 0;
@@ -423,7 +301,7 @@ export function fillDensity(
     demand(date, holidays, true, false),
   ];
 
-  const city = demand(date, holidays, false, true);
+  const urban = demand(date, holidays, false, true);
   const own = bins.road;
 
   // Roads with their own profile carry it each way, spread over the lanes;
@@ -434,7 +312,7 @@ export function fillDensity(
 
   for (let b = 0; b < bins.count; b++) {
     const v = speed[b];
-    const busy = bins.city[b] ? city : commute[bins.inbound[b]];
+    const busy = bins.city[b] ? urban : commute[bins.inbound[b]];
 
     const q = own
       ? ownBusy / bins.lanes[b]

@@ -1,3 +1,4 @@
+import { stations } from "../city/stations";
 import { hilltop, readings as series, unescape } from "./hilltop";
 
 // The sea off Baring Head as it's measured, by Greater Wellington Regional
@@ -10,8 +11,7 @@ import { hilltop, readings as series, unescape } from "./hilltop";
 // two buoys, North (A) and South (B), one of them reporting at a time.
 
 /** The buoys' sites: not the ones retired, nor each one's "-Offline" twin. */
-const BUOY =
-  /^Wellington Harbour at Baring Head Wave Buoy \((?:North \(A\)|South \(B\))\)$/;
+const BUOY = stations.buoy;
 
 /** Each series wanted, by its data source's name. */
 const SERIES = {

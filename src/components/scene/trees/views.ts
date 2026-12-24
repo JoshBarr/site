@@ -2,7 +2,7 @@ import { Box3, type Frustum, type Vector3 } from "three/webgpu";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { type Claim, Demand } from "../world/residency";
 import { shadowCards } from "./cards";
-import { bandEnd, type TreeIndex, type TreeTile } from "./manifest";
+import type { TreeIndex, TreeTile } from "./manifest";
 import { PACKED_BANDS } from "./pages";
 
 interface Views {
@@ -16,8 +16,6 @@ interface Views {
   cap: number;
   /** Also plan the demand outside the main view, without doing any I/O. */
   compare: boolean;
-  /** Only real shadow requests can promote a queued band. */
-  independent?: boolean;
   /** Include camera reservations even when this quality has no shadows. */
   inspect?: boolean;
 }
@@ -26,7 +24,6 @@ export interface TreeViewCache {
   resident: ReadonlyMap<string, { data: Uint16Array; bands: number }>;
   inFlight: ReadonlySet<string>;
   failed: ReadonlySet<string>;
-  failedBackground: ReadonlySet<string>;
 }
 
 // Bounds include the wind and enlargement of thinned crowns.
@@ -50,7 +47,7 @@ export function treeBounds(tile: TreeTile, box: Box3) {
 // each offscreen box down the light to sea level before asking for it.
 const swept = new Box3();
 
-export function reachesCamera(
+function reachesCamera(
   bounds: Box3,
   { sun, camera }: Pick<Views, "sun" | "camera">
 ) {
@@ -101,7 +98,7 @@ function part(tile: TreeTile): TreeSelection {
  * until the next call. A request always advances just one file at a time.
  */
 export function createTreeViews(index: TreeIndex) {
-  const { bands, version, roadExclusions } = index.manifest;
+  const { bands, version } = index.manifest;
   const packed = version && bands.length >= PACKED_BANDS;
   const parts = index.tiles.map(part);
   const bounds = new Box3();
@@ -110,22 +107,13 @@ export function createTreeViews(index: TreeIndex) {
 
   function reserve(p: TreeSelection, count: number, room: number) {
     const { tile } = p;
-    const removed = roadExclusions?.[tile.key];
+
     let records = p.loaded;
     let target = p.bands;
 
     while (records < count && target < bands.length) {
       const next = !target && packed ? PACKED_BANDS : target + 1;
-      const end = bandEnd(tile.count, bands[next - 1]);
-
-      let kept = end;
-
-      if (removed) {
-        for (const i of removed) {
-          if (i >= end) break;
-          kept--;
-        }
-      }
+      const kept = index.end(tile, next - 1);
 
       if (kept > room) break;
       records = kept;
@@ -178,9 +166,7 @@ export function createTreeViews(index: TreeIndex) {
         : 0;
       p.priority = p.bands * 1e6 + distance + (visible ? 0 : 1e8);
 
-      const failed =
-        cache.failed.has(tile.key) ||
-        (!visible && cache.failedBackground.has(tile.key));
+      const failed = cache.failed.has(tile.key);
 
       p.request =
         p.loaded < Math.max(p.camera, p.near) &&
@@ -204,8 +190,7 @@ export function createTreeViews(index: TreeIndex) {
     for (const p of offscreen) {
       const room = view.cap - reserved;
 
-      const failed =
-        cache.failed.has(p.tile.key) || cache.failedBackground.has(p.tile.key);
+      const failed = cache.failed.has(p.tile.key);
 
       const records = reserve(p, failed ? p.loaded : p.near, room);
 
@@ -218,8 +203,6 @@ export function createTreeViews(index: TreeIndex) {
       )
         limited++;
       p.request &&= p.target > p.bands;
-
-      if (view.independent && p.target > p.bands) p.demand = Demand.Secondary;
     }
 
     return { camera, offscreen, cameraRecords, reserved, rejected, limited };
@@ -227,35 +210,3 @@ export function createTreeViews(index: TreeIndex) {
 }
 
 export type TreePlan = ReturnType<ReturnType<typeof createTreeViews>>;
-
-// Track the identity and installed prefix of actual shadow casters. Tiny
-// changes to distance thinning stay on the existing motion timer.
-export function treeCasters() {
-  let last = new Map<TreeTile, number>();
-  let next = new Map<TreeTile, number>();
-
-  return {
-    add(tile: TreeTile, bands: number, mask = 1) {
-      // Up to sixteen patches per tile. A turn can admit new casters
-      // without changing the installed bands or the tile identities.
-      next.set(tile, bands * 65536 + mask);
-    },
-    changed() {
-      let dirty = last.size !== next.size;
-
-      if (!dirty) {
-        for (const [tile, bands] of next) {
-          if (last.get(tile) !== bands) {
-            dirty = true;
-            break;
-          }
-        }
-      }
-
-      [last, next] = [next, last];
-      next.clear();
-
-      return dirty;
-    },
-  };
-}

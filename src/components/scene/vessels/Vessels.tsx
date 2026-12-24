@@ -11,7 +11,9 @@ import {
   InstancedInterleavedBuffer,
   InstancedMesh,
   InterleavedBufferAttribute,
+  type Material,
   Matrix4,
+  type Mesh,
   MeshStandardNodeMaterial,
   NormalBlending,
   Quaternion,
@@ -61,7 +63,7 @@ import { useVessels } from "./useVessels";
 import { sceneNow, useSeek } from "../clock";
 import { useShore } from "./shore";
 import { hullFor } from "./hulls";
-import { withHikitia } from "./harbourShips";
+import { withResidentVessels } from "../../../city/maritime";
 import {
   createShipModel,
   Point,
@@ -74,17 +76,13 @@ import { FERRY_PAINT } from "./ferryPaint";
 import { shipMaterial } from "./shipMaterial";
 import { createModelMaterial, HIDDEN } from "../models/lod";
 import { createShipCards } from "./shipCards";
-import { precompileHidden } from "../pipelines";
+import { blank, precompileHidden, standIn } from "../pipelines";
 import { send } from "../upload";
 import { viewFrustum } from "../geometryPool";
 import { switchedOff } from "../stats";
-import { Moored } from "./Moored";
-import {
-  LIVE_SHADOWS,
-  LIVE_SHADOW_LAYER,
-  NEAR_SHADOW_LAYER,
-  seaLevel,
-} from "../environment";
+import { PreparedModels } from "../assets/PreparedModels";
+import { Moored, type Boat } from "./Moored";
+import { LIVE_SHADOW_LAYER, NEAR_SHADOW_LAYER, seaLevel } from "../environment";
 import { useRenderer } from "../renderer";
 import { castersFor } from "../landmarks/liveShadow";
 import { castsNearShadow } from "../landmarks/nearShadow";
@@ -299,19 +297,49 @@ function createDetailed() {
   const group = new Group();
   const { material, lit } = createModelMaterial({ roughness: 0.6 });
   const closeMaterial = shipMaterial(lit);
-  let paint: Texture | undefined;
-  const painted = new Map<boolean, MeshStandardNodeMaterial>();
+  let paintOf: Texture | undefined;
+  let painted: Record<"near" | "far", MeshStandardNodeMaterial> | undefined;
+
+  // Each with its shader built before the first ship's near enough for it.
+  // All but the low models have a finish; only the ferries are painted.
+  const standIns: Mesh[] = [];
+
+  const readyFor = (of: Material, finish: boolean, uv = false) => {
+    const mesh = standIn(
+      of,
+      {
+        position: blank(3),
+        normal: blank(3),
+        color: blank(3),
+        glow: blank(3),
+        ...(finish && { finish: blank(3) }),
+        ...(uv && { uv: blank(2) }),
+      },
+      true
+    );
+
+    standIns.push(mesh);
+    group.add(mesh);
+  };
+
+  readyFor(material, false);
+  readyFor(material, true);
+  readyFor(closeMaterial, true);
 
   function ferryMaterial(close: boolean) {
-    let finish = painted.get(close);
-
-    if (!finish) {
-      paint ??= new TextureLoader().load(FERRY_PAINT);
-      finish = shipMaterial(lit, paint, close);
-      painted.set(close, finish);
+    if (!painted) {
+      const paint = new TextureLoader().load(FERRY_PAINT);
+      painted = {
+        near: shipMaterial(lit, paint, true),
+        far: shipMaterial(lit, paint, false),
+      };
+      paintOf = paint;
+      readyFor(painted.far, false, true);
+      readyFor(painted.far, true, true);
+      readyFor(painted.near, true, true);
     }
 
-    return finish;
+    return close ? painted.near : painted.far;
   }
 
   const models = new Map<number, Detailed>();
@@ -388,10 +416,12 @@ function createDetailed() {
   const dispose = () => {
     keep(new Set());
 
-    for (const finish of painted.values()) finish.dispose();
-    painted.clear();
-    paint?.dispose();
-    paint = undefined;
+    for (const mesh of standIns) mesh.geometry.dispose();
+    painted?.near.dispose();
+    painted?.far.dispose();
+    painted = undefined;
+    paintOf?.dispose();
+    paintOf = undefined;
     closeMaterial.dispose();
     material.dispose();
   };
@@ -571,10 +601,12 @@ const color = new Color();
  * lighting-up, turns on their navigation lights ship by ship, for night.
  */
 export function Vessels({
+  moorings,
   index,
   sea,
   lights = 0,
 }: {
+  moorings?: string;
   index: TileIndex;
   sea: OceanConditions;
   lights?: number;
@@ -604,7 +636,7 @@ export function Vessels({
   const ships = useMemo(() => {
     if (!shore) return [];
 
-    return withHikitia(vessels)
+    return withResidentVessels(vessels)
       .flatMap((vessel) => {
         const at = nztmToWorld(index.manifest, ...vessel.position);
 
@@ -1032,21 +1064,15 @@ export function Vessels({
       if (simple) fallback = true;
 
       if (model) {
-        if (LIVE_SHADOWS) {
-          const live = castsLive(
-            "ship:" + vessel.mmsi,
-            position,
-            length * 0.6,
-            underWay
-          );
+        const live = castsLive(
+          "ship:" + vessel.mmsi,
+          position,
+          length * 0.6,
+          underWay
+        );
 
-          model.mesh.layers.disable(
-            live ? NEAR_SHADOW_LAYER : LIVE_SHADOW_LAYER
-          );
-          model.mesh.layers.enable(
-            live ? LIVE_SHADOW_LAYER : NEAR_SHADOW_LAYER
-          );
-        }
+        model.mesh.layers.disable(live ? NEAR_SHADOW_LAYER : LIVE_SHADOW_LAYER);
+        model.mesh.layers.enable(live ? LIVE_SHADOW_LAYER : NEAR_SHADOW_LAYER);
 
         model.mesh.setMatrixAt(0, ship);
         model.mesh.instanceMatrix.needsUpdate = true;
@@ -1137,13 +1163,17 @@ export function Vessels({
       <primitive object={trails.heads.lines} />
       <primitive object={sprites.sprite} name="ship lights" />
       <primitive object={detailed.group} name="detailed ships" />
-      {shore && !switchedOff("moored") && (
-        <Moored
-          index={index}
-          shore={shore}
-          taken={taken}
-          windDirection={sea.windDirection}
-        />
+      {moorings && shore && !switchedOff("moored") && (
+        <PreparedModels<Boat[]> url={moorings}>
+          {({ metadata }) => (
+            <Moored
+              boats={metadata}
+              shore={shore}
+              taken={taken}
+              windDirection={sea.windDirection}
+            />
+          )}
+        </PreparedModels>
       )}
     </>
   );

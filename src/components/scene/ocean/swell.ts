@@ -1,3 +1,4 @@
+import { city } from "../../../city";
 import { useEffect, useState } from "react";
 import type { Waves } from "../../../lib/waves";
 import { layerUrl, sceneNow, useSeek } from "../clock";
@@ -60,20 +61,16 @@ export function measuredSea(waves: Waves, now: number): Sea | null {
  * Sea state from the wind, and the open sea from the buoy if it's been
  * heard from. Without it the open sea's guessed from the wind's fetch, the
  * open water it has blown across, which depends on where it comes from:
- * southerlies arrive off the Southern Ocean, northerlies through Cook
- * Strait.
+ * the city provides the exposure by direction.
  */
 export function seaConditions(
   wind: { speed: number; direction: number },
   measured: Sea | null
 ): OceanConditions {
-  const southerly = wind.direction > 120 && wind.direction < 240;
-
   return {
     windSpeed: wind.speed,
     windDirection: wind.direction,
-    fetch: southerly ? 500000 : 80000,
-    swell: southerly ? 0.6 : 0.3,
+    ...city.ocean.exposure(wind.direction),
     sea: measured,
   };
 }

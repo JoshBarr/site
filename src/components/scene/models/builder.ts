@@ -48,6 +48,39 @@ const centroid = (points: Vec[]): Vec => {
   ];
 };
 
+/**
+ * The way each triangle of `p` faces, for its three corners: what three's
+ * computeVertexNormals() gives to the bit, as the baked ship views are known
+ * by a hash of it, without going through an attribute's getters and setters.
+ * That was over half of the time a ship took to build as it came near.
+ */
+export function flatNormals(p: Float32Array) {
+  const normals = new Float32Array(p.length);
+
+  for (let i = 0; i < p.length; i += 9) {
+    const cx = p[i + 6] - p[i + 3];
+    const cy = p[i + 7] - p[i + 4];
+    const cz = p[i + 8] - p[i + 5];
+    const ax = p[i] - p[i + 3];
+    const ay = p[i + 1] - p[i + 4];
+    const az = p[i + 2] - p[i + 5];
+
+    // Rounded before it's made a unit long, as three keeps it in between.
+    const x = Math.fround(cy * az - cz * ay);
+    const y = Math.fround(cz * ax - cx * az);
+    const z = Math.fround(cx * ay - cy * ax);
+    const unit = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+
+    for (let j = i; j < i + 9; j += 3) {
+      normals[j] = x * unit;
+      normals[j + 1] = y * unit;
+      normals[j + 2] = z * unit;
+    }
+  }
+
+  return normals;
+}
+
 export class ModelBuilder {
   private position: number[] = [];
   private colors: number[] = [];
@@ -232,10 +265,8 @@ export class ModelBuilder {
 
   build() {
     const geometry = new BufferGeometry();
-    geometry.setAttribute(
-      "position",
-      new BufferAttribute(new Float32Array(this.position), 3)
-    );
+    const position = new Float32Array(this.position);
+    geometry.setAttribute("position", new BufferAttribute(position, 3));
     geometry.setAttribute(
       "color",
       new BufferAttribute(new Float32Array(this.colors), 3)
@@ -244,7 +275,10 @@ export class ModelBuilder {
       "glow",
       new BufferAttribute(new Float32Array(this.glows), 3)
     );
-    geometry.computeVertexNormals();
+    geometry.setAttribute(
+      "normal",
+      new BufferAttribute(flatNormals(position), 3)
+    );
 
     return geometry;
   }

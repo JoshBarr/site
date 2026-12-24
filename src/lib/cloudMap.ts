@@ -1,6 +1,6 @@
+import { city } from "../city";
 import { z } from "zod";
 import { sunPosition } from "../components/scene/sun";
-import { toNztm } from "./nztm";
 import { decodePng, type Image } from "./png";
 import { readJson } from "./schemas";
 
@@ -22,8 +22,8 @@ export const MAP_SIZE = 64;
  * NZTM of the map's centre, and how far it spans, m: the terrain's root
  * (public/terrain/manifest.json), as the scene's world is laid out.
  */
-const ORIGIN = [1748000, 5428000] as const;
-const SPAN = 65536;
+const ORIGIN = city.origin;
+const SPAN = city.rootSize;
 
 /** Its tiles' size, pixels: 2^zoom of them across the full disk. */
 const TILE = 688;
@@ -114,33 +114,6 @@ export function himawariPixel(lat: number, lon: number, height = 0) {
   };
 }
 
-/** NZTM easting and northing back to latitude and longitude, degrees. */
-export function fromNztm(easting: number, northing: number): [number, number] {
-  let lat = -41.3;
-  let lon = 174.8;
-  const step = 1e-5;
-
-  // Newton's method on toNztm: a few steps from close by.
-  for (let i = 0; i < 4; i++) {
-    const [e0, n0] = toNztm(lat, lon);
-    const [e1, n1] = toNztm(lat + step, lon);
-    const [e2, n2] = toNztm(lat, lon + step);
-
-    const [a, b, c, d] = [e1 - e0, e2 - e0, n1 - n0, n2 - n0].map(
-      (v) => v / step
-    );
-
-    const det = a * d - b * c;
-    const de = easting - e0;
-    const dn = northing - n0;
-
-    lat += (d * de - b * dn) / det;
-    lon += (a * dn - c * de) / det;
-  }
-
-  return [lat, lon];
-}
-
 /** Each cell's centre on the half-kilometre grid, for cloud at CLOUD_TOP. */
 let cellPixels: { column: number; line: number }[] | null = null;
 
@@ -148,7 +121,7 @@ function cellsOnGrid() {
   cellPixels ??= Array.from({ length: MAP_SIZE * MAP_SIZE }, (_, k) => {
     const x = -SPAN / 2 + ((k % MAP_SIZE) + 0.5) * (SPAN / MAP_SIZE);
     const z = -SPAN / 2 + (Math.floor(k / MAP_SIZE) + 0.5) * (SPAN / MAP_SIZE);
-    const [lat, lon] = fromNztm(ORIGIN[0] + x, ORIGIN[1] - z);
+    const [lat, lon] = city.projection.unproject(ORIGIN[0] + x, ORIGIN[1] - z);
 
     return himawariPixel(lat, lon, CLOUD_TOP);
   });

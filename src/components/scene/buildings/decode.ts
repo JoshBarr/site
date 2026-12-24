@@ -1,8 +1,8 @@
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import type { BuildingTile } from "./manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import type { DecodeTimes } from "../world/readTrace";
-import { peaksOf } from "./peaks";
-import { emitsLight, facade, TOWER_ROWS } from "./seed";
+import { blockBounds, peaksOf } from "./peaks";
 import { decodeWindows, packWindows, type Layout } from "./windowLayout";
 
 // A building tile's file into what the scene draws. Run in a worker
@@ -12,9 +12,10 @@ import { decodeWindows, packWindows, type Layout } from "./windowLayout";
 // thread's, as each landed. So nothing here may import three, or the worker
 // would carry it.
 
-/** "BLD3": see scripts/buildings/build_tiles.mjs for the format. */
-const MAGIC = 0x33444c42;
-const HEADER_BYTES = 32;
+/** BLD4 adds a building count and runs of final GPU profile words.
+ * See scripts/buildings/prepare.ts. The mesh order stays compatible with WIN1. */
+export const MAGIC = 0x34444c42;
+const HEADER_BYTES = 36;
 const VERTEX_BYTES = 12;
 const LIGHT_BYTES = 16;
 
@@ -45,6 +46,8 @@ export interface BuildingData {
   index: Uint16Array | Uint32Array;
   /** How high they stand across the tile (./peaks.ts). */
   peaks?: Float32Array;
+  /** World bounds of consecutive index blocks, for the main view. */
+  blocks?: Float32Array;
 }
 
 /** Light sprites only need the drawn bit from the last word. */
@@ -56,11 +59,18 @@ export interface LightData {
 }
 
 /** A tile's file decoded: either may be missing. */
-export interface Decoded {
+// World floats are temporary on the indirect WebGPU path. Keep the four
+// source words intact through worker transfer, window splits and upload.
+export interface PackedBuildingData extends Omit<BuildingData, "position"> {
+  position: Uint16Array;
+  frame: [number, number, number, number];
+}
+
+export interface Decoded<T = BuildingData | PackedBuildingData> {
   windows?: Layout & { packed: ReturnType<typeof packWindows> };
   times?: DecodeTimes;
   buildingCount: number;
-  data: BuildingData | null;
+  data: T | null;
   lights: LightData | null;
 }
 
@@ -71,6 +81,8 @@ interface EncodedRange {
 
 /** What of a tile and its manifest decoding needs. */
 export interface TileFrame {
+  page?: BuildingTile["page"];
+  pooled?: boolean;
   windows?: { url: string; hash: number };
   minX: number;
   minZ: number;
@@ -91,7 +103,7 @@ export interface TileFrame {
 export async function decodeTile(
   buffer: ArrayBuffer,
   tile: TileFrame
-): Promise<Decoded> {
+): Promise<Decoded<BuildingData> & { local?: Uint16Array }> {
   await MeshoptDecoder.ready;
 
   const { encoding } = tile;
@@ -100,22 +112,21 @@ export async function decodeTile(
     magic,
     vertexCount,
     indexCount,
-    indexSize,
+    format,
     vertexBytes,
     indexBytes,
     lightCount,
     lightBytes,
-  ] = new Uint32Array(buffer, 0, 8);
+    buildingCount,
+  ] = new Uint32Array(buffer, 0, 9);
 
-  if (magic !== MAGIC) throw new Error("not a building tile");
+  if (magic !== MAGIC)
+    throw new Error("Expected a prepared BLD4 building tile");
+  const indexSize = format & 255;
   const indexStart = HEADER_BYTES + padded(vertexBytes);
   const lightStart = indexStart + padded(indexBytes);
 
   let lights: LightData | null = null;
-  // Drawn lights carry the original roof height even when this LOD
-  // simplifies the mesh. Keep it for dark homes too, before filtering.
-  // Low 16 bits hold the encoded top. Carry the survey above it.
-  const tops = new Map<number, number>();
 
   if (lightCount) {
     const raw = new Uint16Array(lightCount * (LIGHT_BYTES / 2));
@@ -129,61 +140,66 @@ export async function decodeTile(
     const decode = (q: number, { min, range }: EncodedRange) =>
       (q / 65535) * range + min;
 
-    // Count first so the worker transfers only what the GPU will use.
-    let count = 0;
+    const position = new Float32Array(lightCount * 3);
+    const info = new Uint16Array(lightCount * 4);
+    lights = { position, info };
+    let at = 0;
+    let meta = 0;
 
     for (let i = 0; i < raw.length; i += 8) {
-      if (raw[i + 7] & 1) {
-        const key = raw[i + 2] * 65536 + raw[i + 4];
-        const prior = tops.get(key);
-        const survey = raw[i + 7] >> 1;
-        // Rare ground/seed collisions must not assign a neighbour's style.
-        const same = prior === undefined || prior >> 16 === survey;
-        tops.set(
-          key,
-          Math.max((prior ?? 0) & 65535, raw[i + 6]) | (same ? survey << 16 : 0)
-        );
-      }
+      const seed = raw[i + 4];
+      const wall = raw[i + 5];
 
-      if (emitsLight(raw[i + 4], raw[i + 5])) count++;
-    }
-
-    if (count) {
-      const position = new Float32Array(count * 3);
-      const info = new Uint16Array(count * 4);
-      lights = { position, info };
-      let at = 0;
-      let meta = 0;
-
-      for (let i = 0; i < raw.length; i += 8) {
-        const seed = raw[i + 4];
-        const wall = raw[i + 5];
-
-        if (!emitsLight(seed, wall)) continue;
-
-        position[at++] = tile.minX + (raw[i] / 65535) * (tile.maxX - tile.minX);
-        position[at++] =
-          decode(raw[i + 2], encoding.ground) * VERTICAL_SCALE +
-          decode(raw[i + 3], encoding.rel);
-        position[at++] =
-          tile.minZ + (raw[i + 1] / 65535) * (tile.maxZ - tile.minZ);
-        info[meta++] = seed;
-        info[meta++] = wall;
-        info[meta++] = raw[i + 6];
-        info[meta++] = raw[i + 7] & 1;
-      }
+      position[at++] = tile.minX + (raw[i] / 65535) * (tile.maxX - tile.minX);
+      position[at++] =
+        decode(raw[i + 2], encoding.ground) * VERTICAL_SCALE +
+        decode(raw[i + 3], encoding.rel);
+      position[at++] =
+        tile.minZ + (raw[i + 1] / 65535) * (tile.maxZ - tile.minZ);
+      info[meta++] = seed;
+      info[meta++] = wall;
+      info[meta++] = raw[i + 6];
+      info[meta++] = raw[i + 7] & 1;
     }
   }
 
   if (!indexCount) return { buildingCount: 0, data: null, lights };
 
   const vertices = new Uint16Array(vertexCount * (VERTEX_BYTES / 2));
+  const compact = (format & 256) !== 0;
+  const encoded = compact ? vertexBytes - vertexCount : vertexBytes;
   MeshoptDecoder.decodeVertexBuffer(
     new Uint8Array(vertices.buffer),
     vertexCount,
     VERTEX_BYTES,
-    new Uint8Array(buffer, HEADER_BYTES, vertexBytes)
+    new Uint8Array(buffer, HEADER_BYTES, encoded)
   );
+
+  // Bit 8 marks a compact stream. Restore the survey units before
+  // computing bounds, positions or shader attributes.
+  if (compact) {
+    // Sparse signed two-bit corrections keep thin features from collapsing.
+    const corrections = new Uint8Array(
+      buffer,
+      HEADER_BYTES + encoded,
+      vertexCount
+    );
+
+    for (let i = 0; i < vertices.length; i += 6) {
+      let bits = corrections[i / 6];
+
+      for (let j = i; j < i + 3; j++) {
+        const correction = (bits << 30) >> 30;
+        vertices[j] = Math.min(65535, vertices[j] * 4 + correction);
+        bits >>= 2;
+      }
+
+      const flags = vertices[i + 4];
+
+      if (!(flags & 8192) && flags >>> 14 < 2)
+        vertices[i + 3] = Math.min(65535, vertices[i + 3] * 16);
+    }
+  }
 
   const indices =
     indexSize === 4 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
@@ -202,6 +218,7 @@ export async function decodeTile(
   const ground = encoding.ground.range / 65535;
   const above = 65535 / ABOVE_GROUND.range;
   const position = new Float32Array(vertexCount * 3);
+  const local = tile.pooled ? new Uint16Array(vertexCount * 4) : undefined;
   const extra = new Uint16Array(vertexCount * EXTRA_SIZE);
 
   const kept = (metres: number) =>
@@ -210,29 +227,11 @@ export async function decodeTile(
       65535
     );
 
-  // Blank walls have no drawn light. Fill in their heights from the mesh
-  // using the same ground and seed pair that estimates the building count.
-  let previous = -1;
-  let top = -1;
+  const runs = new Uint16Array(buffer, lightStart + padded(lightBytes));
 
-  for (let q = 0; q < vertices.length; q += 6) {
-    // Only the ordinary roof vertices carry the full seed on a tower.
-    if (vertices[q + 4] & 8192) continue;
-    const key = (vertices[q + 4] & 8191) * 65536 + vertices[q + 5];
-
-    if (key !== previous) {
-      top = tops.get(key) ?? -1;
-      previous = key;
-    }
-
-    if (top < 0 || vertices[q + 2] > (top & 65535)) {
-      top = vertices[q + 2] | (top < 0 ? 0 : top & ~65535);
-      tops.set(key, top);
-    }
-  }
-
-  previous = -1;
-  let profile = 0;
+  let run = 0,
+    end = 0,
+    profile = 0;
 
   for (let v = 0; v < vertexCount; v++) {
     const q = v * 6;
@@ -243,6 +242,21 @@ export async function decodeTile(
       height;
     position[v * 3 + 2] = tile.minZ + vertices[q + 1] * down;
 
+    if (local) {
+      local[4 * v] = vertices[q];
+      local[4 * v + 1] = vertices[q + 2];
+      local[4 * v + 2] = vertices[q + 1];
+      local[4 * v + 3] = vertices[q + 4] & 8191;
+    }
+
+    if (v === end) {
+      if (!runs[run] || run + 1 >= runs.length)
+        throw Error("Missing façade run");
+      end += runs[run++];
+      profile = runs[run++];
+    }
+
+    extra[v * EXTRA_SIZE + 3] = profile;
     const mode = vertices[q + 4] >>> 14;
 
     if (vertices[q + 4] & 8192) {
@@ -252,20 +266,7 @@ export async function decodeTile(
       extra[v * EXTRA_SIZE] = uv & 2047;
       extra[v * EXTRA_SIZE + 1] = vertices[q + 5] & 1023;
       extra[v * EXTRA_SIZE + 2] = uv >>> 11;
-      extra[v * EXTRA_SIZE + 3] = TOWER_ROWS + mode;
       continue;
-    }
-
-    const key = (vertices[q + 4] & 8191) * 65536 + vertices[q + 5];
-
-    if (key !== previous) {
-      const record = tops.get(key)!;
-      profile = facade(
-        vertices[q + 5],
-        (record & 65535) * rel + encoding.rel.min,
-        record >> 16
-      );
-      previous = key;
     }
 
     const drop = mode >= 2 ? 0 : vertices[q + 3] * rel + encoding.rel.min;
@@ -275,19 +276,22 @@ export async function decodeTile(
     extra[v * EXTRA_SIZE] = kept(height - drop * scale);
     extra[v * EXTRA_SIZE + 1] = vertices[q + 5];
     extra[v * EXTRA_SIZE + 2] = mode >= 2 ? vertices[q + 3] : kept(height);
-    // Zero rows leave the wall around mapped openings blank. The tallest
-    // encoded building can have at most 163 rows, leaving 254/255 free.
-    extra[v * EXTRA_SIZE + 3] =
-      mode === 0 ? profile : (profile & ~255) | (mode === 1 ? 0 : 252 + mode);
   }
 
+  if (end !== vertexCount || run !== runs.length)
+    throw Error("Invalid façade coverage");
+
+  const blocks = blockBounds(indices.length);
+
   return {
-    buildingCount: tops.size,
+    buildingCount,
+    local,
     data: {
       position,
       extra,
       index: indices,
-      peaks: peaksOf(position, extra, indices, tile),
+      blocks,
+      peaks: peaksOf(position, extra, indices, tile, blocks),
     },
     lights,
   };
@@ -308,24 +312,30 @@ export type TileAnswer =
   | { id: number; error: string };
 
 /** Fetches a tile's file and decodes it. */
-export async function fetchTile(url: string, tile: TileFrame, trace = false) {
+export async function fetchTile(
+  url: string,
+  tile: TileFrame,
+  trace = false,
+  pages?: Map<string, Promise<ArrayBuffer>>
+): Promise<Decoded> {
   const layout = tile.windows;
 
   const windows =
     layout &&
     fetch(layout.url)
-      .then(async (response) => {
+      .then((response) => {
         if (!response.ok) throw Error(String(response.status));
 
-        return decodeWindows(await response.arrayBuffer(), layout.hash);
+        return response.arrayBuffer();
       })
+      .then((buffer) => decodeWindows(buffer, layout.hash))
       .catch((error) => {
         console.warn("Window layout", layout.url, error);
 
         return undefined;
       });
 
-  const result = await fetchBuildings(url, tile, trace);
+  const { local, ...result } = await fetchBuildings(url, tile, trace, pages);
 
   if (windows && result.data) {
     const decoded = await windows;
@@ -337,16 +347,62 @@ export async function fetchTile(url: string, tile: TileFrame, trace = false) {
       };
   }
 
+  if (local && result.data) {
+    const { minX, minZ, maxX, maxZ } = tile;
+
+    return {
+      ...result,
+      data: {
+        ...result.data,
+        position: local,
+        frame: [minX, minZ, maxX - minX, maxZ - minZ],
+      },
+    };
+  }
+
   return result;
 }
 
-async function fetchBuildings(url: string, tile: TileFrame, trace: boolean) {
-  const start = trace ? performance.now() : 0;
+async function download(url: string) {
   const response = await fetch(url);
 
-  if (!response.ok) throw new Error(`${response.status}`);
+  if (!response.ok) throw Error(url + " " + response.status);
 
-  const buffer = await response.arrayBuffer();
+  return response.arrayBuffer();
+}
+
+// Only skyline pages are shared. Keep one copy on the assigned worker,
+// and decode each tile against its own bounds as the views request it.
+async function fetchBuildings(
+  url: string,
+  tile: TileFrame,
+  trace: boolean,
+  pages?: Map<string, Promise<ArrayBuffer>>
+) {
+  const start = trace ? performance.now() : 0;
+  let buffer: ArrayBuffer;
+
+  if (tile.page) {
+    const { offset, length, bytes } = tile.page;
+    let pending = pages?.get(url);
+
+    if (!pending) {
+      pending = download(url)
+        .then((data) => {
+          if (data.byteLength !== bytes)
+            throw Error("Invalid skyline page " + url);
+
+          return data;
+        })
+        .catch((error) => {
+          pages?.delete(url);
+          throw error;
+        });
+      pages?.set(url, pending);
+    }
+
+    buffer = (await pending).slice(offset, offset + length);
+  } else buffer = await download(url);
 
   if (!trace) return decodeTile(buffer, tile);
   const fetched = performance.now();
@@ -359,7 +415,7 @@ async function fetchBuildings(url: string, tile: TileFrame, trace: boolean) {
     decode: performance.now() - fetched,
     scratch:
       buffer.byteLength +
-      (indices ? vertices * VERTEX_BYTES : 0) +
+      (indices ? vertices * (VERTEX_BYTES + (tile.pooled ? 12 : 0)) : 0) +
       lights * LIGHT_BYTES,
   };
 
@@ -370,12 +426,15 @@ async function fetchBuildings(url: string, tile: TileFrame, trace: boolean) {
  * The worker's whole job: a request to its answer, and the buffers in it to
  * hand over, not copy.
  */
-export async function answer({ id, url, tile, trace }: TileRequest): Promise<{
+export async function answer(
+  { id, url, tile, trace }: TileRequest,
+  pages?: Map<string, Promise<ArrayBuffer>>
+): Promise<{
   message: TileAnswer;
   transfer: ArrayBuffer[];
 }> {
   try {
-    const decoded = await fetchTile(url, tile, trace);
+    const decoded = await fetchTile(url, tile, trace, pages);
     const { data, lights } = decoded;
 
     const arrays = [
@@ -383,6 +442,7 @@ export async function answer({ id, url, tile, trace }: TileRequest): Promise<{
       data?.extra,
       data?.index,
       data?.peaks,
+      data?.blocks,
       lights?.position,
       lights?.info,
       decoded.windows?.walls,

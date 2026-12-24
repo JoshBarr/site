@@ -156,15 +156,19 @@ const toTarget = new Vector3();
  */
 function landmarkDistance(slop: number) {
   let nearest = Infinity;
+  const across = axis.x * axis.x + axis.z * axis.z;
 
+  // Every pylon and mast, each frame. Read by index and measured without
+  // Math.hypot: unpacking a place and calling that each allocate.
   for (const list of subjects) {
     for (const subject of list) {
       if (subject.kind === "post") {
-        // Closest approach to the mast's axis, seen from above.
-        const [x, y, z] = subject.base;
-        const across = axis.x * axis.x + axis.z * axis.z;
-
         if (across < 1e-6) continue;
+        // Closest approach to the mast's axis, seen from above.
+        const { base } = subject;
+        const x = base[0];
+        const y = base[1];
+        const z = base[2];
         const t = ((x - origin.x) * axis.x + (z - origin.z) * axis.z) / across;
 
         if (t <= 0 || t >= nearest) continue;
@@ -172,19 +176,18 @@ function landmarkDistance(slop: number) {
 
         if (up < 0 || up > subject.height + t * slop) continue;
 
-        const miss = Math.hypot(
-          origin.x + axis.x * t - x,
-          origin.z + axis.z * t - z
-        );
+        const dx = origin.x + axis.x * t - x;
+        const dz = origin.z + axis.z * t - z;
+        const miss = Math.sqrt(dx * dx + dz * dz);
 
         const radius = subject.radius(Math.min(up, subject.height));
 
         if (miss <= radius + t * slop) nearest = t;
       } else {
-        const [x, y, z] = subject.centre;
-        const dx = x - origin.x;
-        const dy = y - origin.y;
-        const dz = z - origin.z;
+        const { centre } = subject;
+        const dx = centre[0] - origin.x;
+        const dy = centre[1] - origin.y;
+        const dz = centre[2] - origin.z;
         const t = dx * axis.x + dy * axis.y + dz * axis.z;
 
         if (t <= 0 || t >= nearest) continue;

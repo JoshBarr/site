@@ -1,0 +1,23 @@
+{
+  "origin": [1748000, 5428000],
+  "rootSize": 65536,
+  "backdrops": [
+    {
+      "name": "South Island",
+      "url": "/farland/land.bin",
+      "east": 1724000,
+      "north": 5514000,
+      "radius": 190000
+    },
+    {
+      "name": "Tararua Range",
+      "url": "/farland/tararua.bin",
+      "east": 1934000,
+      "north": 5620000,
+      "radius": 124000,
+      "angularTolerance": 0.00065,
+      "bounds": [1724000, 5459250, 1854000, 5552000]
+    }
+  ],
+  "terrain": { "replaceWestOf": 1724000, "floor": -30 }
+}

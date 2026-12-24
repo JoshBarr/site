@@ -57,6 +57,23 @@ The sea, lakes and pool now use one `levelLambert` expression for a level, white
 
 `sunlit` already includes local cloud and geometric visibility. Reflection, specular, foam, absorption and depth still belong to the individual water surfaces. Keep visibility for the reflected sky separate from visibility of the direct highlight. Albedo, normals and coverage stored in an impostor should be lit with the same incident illumination as its corresponding geometry.
 
+## Road surfaces
+
+[Highways](../../src/components/scene/traffic/markings.ts) and [streets](../../src/components/scene/traffic/pilotMesh.ts) share one seal, [`wornSeal`](../../src/components/scene/traffic/seal.ts). It darkens the wheel tracks and the edges near the kerb, varies the tone in patches and wears the paint. `?off=worn` restores the flat grey.
+
+The chips stand up from the seal and catch the light, drawn some seven times their real size to be visible from the camera. They show most in low sun close to the road and hardly at midday. Lamps are cut off by the road's plain normal, since head lamps skim it and the lean of a chip would switch them on and off. `?off=bumps` lies the chips flat and `?bumps=2` doubles them.
+
+All of the seal's noise comes from [one small repeating tile](../../src/components/scene/traffic/sealNoise.ts), read at a different scale for each use. The tones, patches and speckle take one read each. The bumps take two, one for the chips and one, turned and larger, for a swell under them. The tile's mips fade each out with distance. With the road filling half the screen, the same noise worked out at each pixel cost 0.6–1.1 ms for the bumps and 0.6 ms for the wear. The five reads together cost at most about 0.15 ms.
+
+Work out a road's finish outside any branch. A node first used inside `select()` or `If` is built again for each use outside it, which had the wear computed three times a pixel. Check with `scripts/perf/shaders.mjs`.
+
+Roads get wet from [`rainRate`](../../src/components/scene/clouds/rainField.ts), the measured rain at that spot, so a shower wets only the suburbs below it. A wet road is darker and smoother, and its normal is pulled level by the film of water. Roads dry as soon as the rain stops. `?off=wetroads` keeps them dry.
+
+- **Sky.** A material reflects the sky probe only if its `contextNode` sets `mirrorsSky`. The probe holds nine coefficients, so buildings and trees do not appear in the reflection.
+- **Lamps.** Street lamps and windows add a glint through `spill(albedo, wet)`. Head and tail lamps are drawn as [streaks](../../src/components/scene/traffic/streaks.ts), additive quads laid on the road towards the eye. They are hidden in dry weather and for vehicles in tunnels. `?off=streaks` removes them.
+
+When screen-space ambient occlusion is off, the [terrain](../../src/components/scene/terrain/Terrain.tsx) darkens the ground at the foot of each wall instead (`?off=contact`). The two fade against each other.
+
 ## Directional diffuse light
 
 Wellington and [the model browser](../../src/components/scene/lighting/PreviewLights.tsx) default to a Three `LightProbe`. The scene updates its nine coefficients when the lighting snapshot commits. They already include the calibrated intensity. The probe stays mounted through clock changes and is shared with the water and pool reflection layers. The sun or moon still supplies a separate direct beam. In the scene the cloud shadow map occludes it locally. The preview blocks it under a closed deck.
