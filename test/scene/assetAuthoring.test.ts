@@ -102,9 +102,12 @@ describe("planning an isolated draft", () => {
       );
       const published = await readFile("public/trees/shrubs/atlas.bin");
       const standard = await stage.prepare({ recipe: "shrubs", frames: [32] });
-      expect(standard.get("/trees/shrubs/atlas.bin")!.equals(published)).toBe(
-        true
-      );
+      // The gzip header names the system it was made on, so compare the contents.
+      expect(
+        gunzipSync(standard.get("/trees/shrubs/atlas.bin")!).equals(
+          gunzipSync(published)
+        )
+      ).toBe(true);
       expect(stage.manifest()).toHaveLength(2);
     } finally {
       await rm(dir, { recursive: true, force: true });
