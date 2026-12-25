@@ -10,7 +10,16 @@ import { type FenceChunk, type FenceLine, KIND, type Kind } from "./file";
 // into the ground as it goes out of range rather than pop it away; and
 // `reach`, the range of its kind, since a post goes under a pixel well
 // before a wall does. Greys only: `tone` is the albedo, negative where it's
-// chain-link mesh, which the shader draws a share of the pixels of.
+// chain-link mesh, which the shader draws a share of the pixels of, BOARDS
+// over it where it's made of boards, which the shader draws close up, and
+// WATER over it where it's that.
+//
+// Decks, pools and trampolines are here too: level, over the square of ground
+// their four points are the corners of.
+
+/** Added to a tone to say it's boards, or water. */
+export const BOARDS = 2;
+export const WATER = 4;
 
 /** What each kind is drawn as. Sizes in metres, tones as albedo. */
 interface Style {
@@ -24,11 +33,31 @@ interface Style {
   /** Rails are this thick. */
   rail: number;
   tone: number;
+  /** Upright boards side by side. */
+  boards?: boolean;
+  /** Its ends are left open: they're at a corner, or a post's width. */
+  open?: boolean;
   /** Fully sunk by this distance from the camera, m. */
   reach: number;
 }
 
+/** What's in a yard isn't along a line: see addThing. */
+const THING = {
+  slab: 0,
+  postSpacing: 0,
+  post: 0,
+  rails: [],
+  rail: 0,
+  reach: 420,
+};
+
 const STYLES: Record<Kind, Style> = {
+  [KIND.deck]: { ...THING, tone: 0.17 },
+  // The coping, and the sides of one that isn't sunk.
+  [KIND.pool]: { ...THING, tone: 0.34 },
+  [KIND.tub]: { ...THING, tone: 0.3 },
+  // The pad round its mat.
+  [KIND.trampoline]: { ...THING, tone: 0.2 },
   // Timber boundary fences: a weathered board slab.
   [KIND.paling]: {
     slab: 0.06,
@@ -37,7 +66,21 @@ const STYLES: Record<Kind, Style> = {
     rails: [],
     rail: 0,
     tone: 0.2,
+    boards: true,
     reach: 650,
+  },
+  // The same between homes. There are hundreds of thousands, so only as far as
+  // one's a few pixels tall.
+  [KIND.yard]: {
+    slab: 0.06,
+    postSpacing: 0,
+    post: 0,
+    rails: [],
+    rail: 0,
+    tone: 0.2,
+    boards: true,
+    open: true,
+    reach: 420,
   },
   // Farm post-and-wire: the posts, since wire's under a pixel past a few
   // metres anyway.
@@ -404,6 +447,174 @@ function post(
   slab(out, a, b, h, -SINK, [height, height], tone, reach, [true, true]);
 }
 
+/** Sides to a round thing. */
+const ROUND = 12;
+
+/** A pool's coping, and the rim of one that isn't sunk, m across. */
+const RIMS = { sunk: 0.35, stood: 0.1 };
+
+/** A pool taller than this, m, isn't sunk. */
+const SUNK = 0.3;
+
+/** Water's this far under its rim, m, and this light. */
+const FREEBOARD = 0.05;
+const WATER_TONE = 0.24;
+
+/** A trampoline's pad and posts, m across, and its mat's tone. */
+const PAD = 0.3;
+const POST = 0.05;
+const MAT_TONE = 0.04;
+
+/** Two trampolines in three have a net this tall, m: a guess. */
+const NETTED = 0.67;
+const NET = 1.8;
+
+/**
+ * The corners of the square a line's four points are, `inset` m in from its
+ * edge, or the sides of the circle in it: anticlockwise from above. Each is
+ * (x, ground, z).
+ */
+function outline({ points }: FenceLine, round: boolean, inset: number) {
+  const at = (axis: number, signs: number[]) =>
+    signs.reduce((sum, sign, i) => sum + sign * points[i * 3 + axis], 0) / 4;
+
+  const axes = [0, 1, 2];
+  const middle = axes.map((axis) => at(axis, [1, 1, 1, 1]));
+
+  // From the middle to the edge, each way.
+  const [along, across] = [
+    [-1, 1, 1, -1],
+    [-1, -1, 1, 1],
+  ].map((signs) => {
+    const half = axes.map((axis) => at(axis, signs));
+    const length = Math.hypot(half[0], half[2]);
+    const kept = Math.max(0, 1 - inset / Math.max(length, 1e-3));
+
+    return half.map((value) => value * kept);
+  });
+
+  return Array.from(
+    { length: round ? ROUND : 4 },
+    (_, i): [number, number, number] => {
+      const turn = (i / ROUND) * 2 * Math.PI;
+      const u = round ? Math.cos(turn) : [-1, 1, 1, -1][i];
+      const v = round ? Math.sin(turn) : [-1, -1, 1, 1][i];
+
+      const [x, ground, z] = axes.map(
+        (axis) => middle[axis] + along[axis] * u + across[axis] * v
+      );
+
+      return [x, ground, z];
+    }
+  );
+}
+
+/** A deck, pool or trampoline. */
+function addThing(
+  out: Builder,
+  line: FenceLine,
+  shade: number,
+  chance: number,
+  verticalScale: number
+) {
+  const { kind, height, points } = line;
+  const { tone: base, reach } = STYLES[kind];
+  const tone = base * shade;
+  const round = kind === KIND.tub || kind === KIND.trampoline;
+  const edge = outline(line, round, 0);
+  // Its level's over the highest corner.
+  const level = Math.max(points[1], points[4], points[7], points[10]);
+
+  type Ring = typeof edge;
+
+  /** Puts corner k of the quad at p, `up` over the level or, for null, into
+   * the ground. */
+  function place(k: number, p: [number, number, number], up: number | null) {
+    const lift = up === null ? -SINK : (level - p[1]) * verticalScale + up;
+    corner(k, p, 0, 0, 0, lift);
+  }
+
+  /** A side all the way round, from `from` up to `to`; or facing in. */
+  function sides(
+    ring: Ring,
+    from: number | null,
+    to: number,
+    shade: number,
+    inside = false
+  ) {
+    ring.forEach((p, i) => {
+      const next = ring[(i + 1) % ring.length];
+      const [a, b] = inside ? [next, p] : [p, next];
+      const [dx, dz] = [b[0] - a[0], b[2] - a[2]];
+      const length = Math.hypot(dx, dz) || 1;
+      place(0, a, from);
+      place(1, b, from);
+      place(2, b, to);
+      place(3, a, to);
+      out.quad(quad, -dz / length, 0, dx / length, shade, reach);
+    });
+  }
+
+  /** A level top. Its normal leans a hair along its boards, if it has any,
+   * to say which way they lie. */
+  function top(ring: Ring, up: number, shade: number, lean = [0, 0]) {
+    for (let i = 1; i + 1 < ring.length; i += 2) {
+      place(0, ring[0], up);
+      place(1, ring[i], up);
+      place(2, ring[i + 1], up);
+      place(3, ring[Math.min(i + 2, ring.length - 1)], up);
+      out.quad(quad, lean[0], 1, lean[1], shade, reach);
+    }
+  }
+
+  /** A level band between two rings. */
+  function band(outer: Ring, inner: Ring, up: number, shade: number) {
+    outer.forEach((p, i) => {
+      const next = (i + 1) % outer.length;
+      place(0, p, up);
+      place(1, outer[next], up);
+      place(2, inner[next], up);
+      place(3, inner[i], up);
+      out.quad(quad, 0, 1, 0, shade, reach);
+    });
+  }
+
+  if (kind === KIND.deck) {
+    const [dx, dz] = [edge[1][0] - edge[0][0], edge[1][2] - edge[0][2]];
+    const [ux, uz] = [edge[3][0] - edge[0][0], edge[3][2] - edge[0][2]];
+
+    const [lx, lz] =
+      Math.hypot(dx, dz) > Math.hypot(ux, uz) ? [dx, dz] : [ux, uz];
+
+    const length = Math.hypot(lx, lz) * 1000;
+    sides(edge, null, height, tone + BOARDS);
+    top(edge, height, tone + BOARDS, [lx / length, lz / length]);
+  } else if (kind === KIND.trampoline) {
+    const inner = outline(line, round, PAD);
+    top(inner, height, MAT_TONE);
+    band(edge, inner, height + 0.02, tone);
+    sides(edge, height - 0.08, height + 0.02, tone);
+    const netted = chance < NETTED;
+
+    if (netted) {
+      // Its far side shows through its near one.
+      sides(edge, height, height + NET, -MAT_TONE);
+      sides(edge, height, height + NET, -MAT_TONE, true);
+    }
+
+    for (let i = 0; i < edge.length; i += 2) {
+      const [x, ground, z] = edge[i];
+      const tall = (level - ground) * verticalScale + height;
+      post(out, [x, ground, z], POST, tall + (netted ? NET : 0), tone, reach);
+    }
+  } else {
+    const rim = height > SUNK ? RIMS.stood : RIMS.sunk;
+    sides(edge, null, height, tone);
+    band(edge, outline(line, round, rim), height, tone);
+    top(edge, height - FREEBOARD, WATER_TONE + WATER);
+  }
+}
+
 /** Point i of a line, as (x, ground, z). */
 function pointOf(line: FenceLine, i: number): [number, number, number] {
   const { points } = line;
@@ -411,7 +622,12 @@ function pointOf(line: FenceLine, i: number): [number, number, number] {
   return [points[i * 3], points[i * 3 + 1], points[i * 3 + 2]];
 }
 
-function addLine(out: Builder, line: FenceLine, seed: number) {
+function addLine(
+  out: Builder,
+  line: FenceLine,
+  seed: number,
+  verticalScale: number
+) {
   const style: Style | undefined = STYLES[line.kind];
   const count = line.points.length / 3;
 
@@ -421,6 +637,13 @@ function addLine(out: Builder, line: FenceLine, seed: number) {
   // Each line its own shade, a little either side of its kind's.
   const shade = 0.85 + hash(seed) * 0.3;
   const tone = style.tone * shade;
+
+  if (line.kind > KIND.yard) {
+    if (count === 4)
+      addThing(out, line, shade, hash(seed + 0.5), verticalScale);
+
+    return;
+  }
 
   // A retaining wall's ground at its line is halfway down its step: it
   // stands that far above it and reaches that far below.
@@ -441,9 +664,9 @@ function addLine(out: Builder, line: FenceLine, seed: number) {
         style.slab / 2,
         bottom,
         [top(i - 1), top(i)],
-        tone,
+        style.boards ? tone + BOARDS : tone,
         reach,
-        [i === 1, i === count - 1],
+        [!style.open && i === 1, !style.open && i === count - 1],
         hedge ? Math.min(HEDGE_SHOULDER, height * 0.3) : 0
       );
     }
@@ -511,7 +734,8 @@ export function createChunkGeometry(chunk: FenceChunk, verticalScale: number) {
   const out = builder.begin(verticalScale);
 
   chunk.lines.forEach((line, l) => {
-    addLine(out, line, chunk.cx * 7919 + chunk.cz * 104729 + l * 31);
+    const seed = chunk.cx * 7919 + chunk.cz * 104729 + l * 31;
+    addLine(out, line, seed, verticalScale);
   });
 
   return out.vertices ? out.geometry() : null;

@@ -10,10 +10,21 @@
 #              Terrain, landcover, trees and footprints each first match
 #              LINZ NZ Building Outlines against OSM (cached in .cache/buildings).
 #   streets    public/roads/streets from the terrain step’s cached OSM roads,
-#              building decks, rail network and cached lidar. Refreshes road clearance in
-#              the terrain and tree manifests. Run after those builds.
+#              building decks, rail network and cached lidar. Streets are as wide as
+#              scripts/traffic/street-widths.json has them, where the photos
+#              showed: the wellington step measures those, so if it changes
+#              them run this again, and wellington after it. Refreshes road
+#              clearance in the terrain and tree manifests. Run after those builds.
 #   wellington WCC seals, kerbs, footpaths and shelters after the standard street,
-#              building, tree, lamp, parking and terrain builds
+#              building, tree, lamp, parking and terrain builds. For the whole
+#              region, off LINZ's aerial photos and parcels (scripts/gardens;
+#              the first run fetches 6 GB of photos): the other cities' kerbs
+#              and footpaths, and every home's driveway, front path, patio
+#              and front wall
+#   gardens    public/trees/gardens: what's planted in garden beds, hedges and
+#              borders, from the same photos. Keeps clear of the drawn streets,
+#              drives and walls and of the bush floor, so the wellington and
+#              trees steps run it again. Its impostors are in the impostors step.
 #   shelters   refresh WCC bus shelters and matching building exclusions
 #              using the most recent Wellington street bake
 #   lamps      public/roads/lamps.bin: mapped street lamps with infill on
@@ -37,12 +48,13 @@
 #              The bush floor between and under the trees comes last
 #              (build_understorey.py): it keeps clear of the drawn streets,
 #              so the streets and wellington steps run it again.
-#   impostors  public/trees/impostors.ktx2: the trees' impostor atlas, drawn
-#              from their models (trees/impostor.ts) and compressed (needs
+#   impostors  public/trees/impostors.ktx2 (and -small, for phones): the
+#              trees' impostor atlas, drawn from their models
+#              (trees/impostor.ts) and compressed (needs
 #              basisu: brew install basis_universal). Not from data: run it
 #              when the models change (test/scene/impostorBake.test.ts says)
-#              Also bakes atlas.bin and wetland.bin in public/trees/shrubs, and
-#              public/trees/understorey/atlas.ktx2.
+#              Also bakes atlas.ktx2 and wetland.ktx2 in public/trees/shrubs, and
+#              public/trees/understorey/atlas.ktx2 and public/trees/gardens/atlas.ktx2.
 #   aircraft   public/aircraft: paint and window masks for the Wellington fleet.
 #   ships      public/ships: ferry paint and ship impostors for the harbour and model browser.
 #              Run after changing the ship models or view layout.
@@ -110,8 +122,11 @@
 #              from roads.json, the rest OSM)
 #   sheep      Grazing groups on open hills (after fences and landcover)
 #   fences     public/details/fences: OSM's fences, walls, hedges, retaining
-#              walls and guard rails, on the terrain's ground, in tiles (needs
-#              terrain's OSM buildings cache, to leave out what's inside them)
+#              walls and guard rails, and the fences between homes and the
+#              decks, pools and trampolines in their yards from the aerial
+#              photos, on the terrain's ground, in tiles (needs
+#              terrain's OSM buildings cache, to leave out what's inside them,
+#              and the wellington step, for the gaps where drives go through)
 #   buses      public/buses/routes.json (Metlink GTFS), through the tunnels
 #   trains     public/rail/network.json, public/rail/crossings.json: the
 #              level crossings on it (OSM), and public/rail/stations.json:
@@ -128,7 +143,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain lakes rivers traffic streets lamps parking wellington shelters trees impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones character buildings heroes venues airport landmarks port berths playground models power signs tunnels fences sheep buses trains stars)
+ALL=(terrain lakes rivers traffic streets lamps parking wellington shelters trees gardens impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones character buildings heroes venues airport landmarks port berths playground models power signs tunnels fences sheep buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -162,7 +177,7 @@ run() {
   echo "=== $step done in $((SECONDS - start))s"
 }
 
-if wants lakes || wants rivers || wants wellington || wants shelters || wants parking || wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants character || wants power || wants sheep; then
+if wants lakes || wants rivers || wants wellington || wants shelters || wants parking || wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants character || wants power || wants gardens || wants sheep; then
   python_env
 fi
 
@@ -225,17 +240,25 @@ wants berths && run berths node scripts/vessels/build_berths.mjs
 wants playground && run playground node scripts/playground/build_playground.mjs
 wants signs && run signs node scripts/traffic/build_signs.mjs
 wants tunnels && run tunnels node scripts/tunnels/build_tunnels.mjs
-wants fences && run fences node scripts/details/build_fences.mjs
+if wants fences || wants wellington; then
+  run barriers node scripts/details/build_fences.mjs --fetch
+fi
 if wants parking; then
   run roadbeds node scripts/traffic/bake_terrain.mjs --regional --if-needed
 fi
 wants parking && run parking "$PY" -I scripts/traffic/build_parking.py
 if wants wellington; then
   run wellington-survey "$PY" scripts/traffic/wellington/fetch.py
+  run photos "$PY" scripts/gardens/detect.py
+  run fine-photos "$PY" scripts/gardens/detect.py --fine
+  run kerbsides "$PY" scripts/gardens/streets.py
   run wellington "$PY" scripts/traffic/wellington/build.py
 elif wants shelters; then
   run terrain-surface node scripts/traffic/bake_terrain.mjs --if-needed
   run shelters "$PY" scripts/traffic/wellington/shelters.py
+fi
+if wants fences || wants wellington; then
+  run fences node scripts/details/build_fences.mjs
 fi
 wants trains && run crossings node scripts/trains/build_crossings.mjs
 wants trains && run stations node scripts/trains/build_stations.mjs
@@ -251,6 +274,10 @@ fi
 if wants trees || wants streets || wants wellington; then
   run tree-pages npx jiti scripts/trees/pack.ts
   run understorey "$PY" -I scripts/trees/build_understorey.py
+fi
+if wants gardens || wants trees || wants wellington; then
+  run photos "$PY" scripts/gardens/detect.py
+  run gardens "$PY" scripts/gardens/build_gardens.py
 fi
 if wants trees || wants streets || wants wellington || wants shelters || wants terrain || wants trains || wants landmarks || wants models; then
   run plants npm run bake:plants

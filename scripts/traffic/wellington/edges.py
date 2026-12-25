@@ -5,12 +5,14 @@ import json
 
 import frontage
 import kelburn
+import kerbside
 import markings
 import numpy as np
 import overbridges
 import shapely as g
 from model import CACHE, ORIGIN, OUT, PUBLIC, SCALE, Ground, islands, read, unit
 from scipy.spatial import cKDTree
+from sections import columns, levels, outward, unpinched
 
 
 def group(keys):
@@ -171,14 +173,7 @@ def run():
         a, b = remap[a], remap[b]
         keep = a != b
         a, b = a[keep], b[keep]
-    incoming = np.arange(len(xy))
-    outgoing = np.arange(len(xy))
-    incoming[b] = a
-    outgoing[a] = b
-    prev = unit(xy - xy[incoming])
-    nxt = unit(xy[outgoing] - xy)
-    normal = unit(prev + nxt)[:, ::-1] * [1, -1]
-    normal /= (normal * (nxt[:, ::-1] * [1, -1])).sum(axis=1)[:, None].clip(0.78)
+    normal, incoming, outgoing = outward(xy, a, b)
     # Turn the pavement around the parapet instead of projecting the
     # short return at the east landing back into the bridge lane.
     normal[kelburn.side_corner(xy)] = -unit(kelburn.ALONG + kelburn.ACROSS)
@@ -207,32 +202,11 @@ def run():
     # street. Follow its new kerb instead of widening the verge mid-turn.
     start[corner] = 0.24
     end = start + np.where(path, 1.54, 0.47)
-    reach = end + 0.95
-    # Do not cross opposite kerbs at tight corners and island tips.
+    start, end, reach = unpinched(xy, a, b, normal, start, end)
     tangent = unit(xy[b] - xy[a])
-    active = np.arange(len(a))
-    for _ in range(17):
-        u, v = a[active], b[active]
-        span = xy[v] - xy[u] + normal[v] * reach[v, None] - normal[u] * reach[u, None]
-        active = active[(span * tangent[active]).sum(axis=1) < 0.035]
-        if not len(active):
-            break
-        reach[a[active]] *= 0.83
-        reach[b[active]] *= 0.83
-    reach = reach.clip(0.25)
-    end = np.minimum(end, reach * 0.86)
-    start = np.minimum(start, end * 0.8)
     ground = Ground(ORIGIN)
     y = xyz[:, 2] * SCALE
-    outside = ground(xy + normal * reach[:, None])
-    top = y + rise
-    foot = np.maximum(
-        top + (outside - top).clip(-0.04, 0.065),
-        ground(xy + normal * end[:, None]) + 0.04,
-    )
-    inner = np.maximum(top, ground(xy + normal * start[:, None]) + 0.04)
-    toe = np.maximum(foot - 0.8, np.minimum(outside - 0.065, foot + 0.18))
-    wall = np.minimum(toe, outside) - 0.45
+    inner, foot, toe, wall = levels(xy, y + rise, normal, start, end, reach, ground)
     # Leave openings where the boundary runs across an existing approach.
     mid = (xy[a] + xy[b]) / 2
     traffic = np.load(CACHE / "traffic.npy")
@@ -262,18 +236,22 @@ def run():
     rails = overbridges.parapets(
         xy, y, normal, end, reach, foot, toe, wall, elevated, a[keep], b[keep]
     )
-    sections = np.c_[
-        normal * 10000,
-        rise * 1000,
-        start * 100,
-        end * 100,
-        reach * 100,
-        (inner - y) * 100,
-        (foot - y) * 100,
-        (toe - y) * 100,
-        (wall - y) * 100,
-        path.astype(int) + 2 * (drop < 0.7),
-    ]
+    sections = columns(
+        normal, rise, start, end, reach,
+        (inner - y, foot - y, toe - y, wall - y), path.astype(int) + 2 * (drop < 0.7),
+    )
+    # The other cities', the same way.
+    outskirts, their_sections, their_keep, their_end = kerbside.kerbs(ground)
+    first, theirs = len(xyz), [outskirts[end][their_keep] for end in ("a", "b")]
+    # How far out each footpath comes, for the planting to keep off.
+    np.savez(
+        CACHE / "walks.npz",
+        xy=np.r_[xy, outskirts["xyz"][:, :2]],
+        normal=np.r_[normal, their_sections[:, :2] / 10000],
+        end=np.r_[end, their_end],
+        a=np.r_[a[keep], first + theirs[0]],
+        b=np.r_[b[keep], first + theirs[1]],
+    )
     furniture(xyz, a[keep], b[keep], normal, rise, seal, mouths)
     road = markings.Surface(mesh)
     lines, poses = markings.bays(seal)
@@ -284,8 +262,17 @@ def run():
         *rails,
         markings.poles(posts, ground),
         *frontage.surfaces({"xyz": xyz, "a": a, "b": b}, sections, ground),
+        *frontage.surfaces(outskirts, their_sections, ground, frontage.REGIONAL),
+        frontage.patios(ground),
     ]
-    pack(xyz, a[keep], b[keep], sections, details)
+    details.sort(key=lambda detail: not detail[2])
+    pack(
+        np.r_[xyz, outskirts["xyz"]],
+        np.r_[a[keep], first + theirs[0]],
+        np.r_[b[keep], first + theirs[1]],
+        np.r_[sections, their_sections],
+        details,
+    )
 
 
 if __name__ == "__main__":

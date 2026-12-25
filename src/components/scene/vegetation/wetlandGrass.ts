@@ -16,7 +16,9 @@ export const wetlandGrass: Species = {
   ]),
   cut: [0.3, 0.16],
   thinBlades: true,
+  crisp: true,
   cardTone: 1,
+  lightest: 0.25,
   sway: 0.008,
 };
 

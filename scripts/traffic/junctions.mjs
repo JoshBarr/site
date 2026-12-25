@@ -1,3 +1,5 @@
+import { rankOf } from "./street_routes.mjs";
+
 // Signs mapped at a shared vertex control approaches. Those on a separate
 // node normally face away from the junction, on the arriving side only.
 export function lanesFor(tags, one, width) {
@@ -153,7 +155,7 @@ export function controlsFor(nodes, mapped) {
         n.arms.some((b) => n.arms.some((c) => alignment(b, c) < -0.86));
 
       const minor = n.arms.some(
-        (b) => b.width > a.way.width + 1 && Math.abs(alignment(a, b)) < 0.55
+        (b) => b.rank > rankOf(a.way) + 1 && Math.abs(alignment(a, b)) < 0.55
       );
 
       if (ring || side || minor) set(a, "give_way", n.radius);

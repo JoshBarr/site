@@ -1,31 +1,29 @@
-import { gunzipSync } from "node:zlib";
-import { readFileSync } from "node:fs";
-import {
-  bakePlant,
-  PLANT_BYTES,
-} from "../../src/components/scene/vegetation/cards";
 import {
   InstancedMesh,
   InstancedBufferGeometry,
   Mesh,
   MeshLambertNodeMaterial,
   PerspectiveCamera,
+  Texture,
   Vector3,
 } from "three/webgpu";
 import { normalViewGeometry } from "three/tsl";
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import {
   createModel,
   VegetationLayer,
 } from "../../src/components/scene/vegetation/layer";
 import { wetlandGrass } from "../../src/components/scene/vegetation/wetlandGrass";
-import { shrubs } from "../../src/components/scene/vegetation/shrubs";
+import {
+  SHRUB_FRAME,
+  shrubs,
+} from "../../src/components/scene/vegetation/shrubs";
 import { scatter } from "../../src/components/scene/vegetation/planting";
 
-const atlas = gunzipSync(readFileSync("public/trees/shrubs/wetland.bin"));
+const sheet = () => ({ map: new Texture(), row: 0, rows: 1 });
 
 it("lights both sides of each grass blade with the same smooth normals the atlas stores", () => {
-  const model = createModel(wetlandGrass, atlas);
+  const model = createModel(wetlandGrass, sheet());
   const { position, normal } = model.geometry.attributes;
   const directions = new Map<string, Vector3>();
 
@@ -56,18 +54,15 @@ it("lights both sides of each grass blade with the same smooth normals the atlas
   }
 });
 
-it("ships the wetland grass atlas baked from the current geometry", () => {
-  const mesh = wetlandGrass.geometry();
-  expect(atlas.equals(bakePlant(mesh, wetlandGrass))).toBe(true);
-  mesh.dispose();
-});
-
-it("shades folded flax tips with the upward normals in the shipped card", () => {
+it("shades folded flax tips with the upward normals its card is baked with", () => {
   const index = shrubs.findIndex((species) => species.name === "Flax");
   expect(index).toBeGreaterThanOrEqual(0);
-  const sheet = gunzipSync(readFileSync("public/trees/shrubs/atlas.bin"));
-  const bytes = sheet.subarray(index * PLANT_BYTES, (index + 1) * PLANT_BYTES);
-  const model = createModel(shrubs[index], bytes);
+
+  const model = createModel(
+    shrubs[index],
+    { map: new Texture(), row: index, rows: shrubs.length },
+    SHRUB_FRAME
+  );
 
   try {
     expect(model.material).toBeInstanceOf(MeshLambertNodeMaterial);
@@ -77,8 +72,6 @@ it("shades folded flax tips with the upward normals in the shipped card", () => 
 
     for (let i = 0; i < normal.count; i++)
       expect(normal.getY(i)).toBeGreaterThanOrEqual(0);
-
-    expect(bytes.equals(bakePlant(model.geometry, shrubs[index]))).toBe(true);
   } finally {
     model.dispose();
   }
@@ -95,7 +88,7 @@ it("selects whole patches at strict cutoffs and retains uploads outside the bed"
       species: wetlandGrass,
       sites: [[0, 0, 1.75]],
     },
-    atlas
+    sheet()
   );
 
   const bed = layer.group.children[0];
@@ -153,7 +146,7 @@ it("draws each visible clump once and reuses unchanged batches", () => {
         [350, 400, 1],
       ],
     },
-    atlas
+    sheet()
   );
 
   const [blades, cards] = layer.group.children[0].children;
@@ -197,6 +190,8 @@ it("draws each visible clump once and reuses unchanged batches", () => {
 
 it("shares one model and impostor material until the last planting is removed", () => {
   const layer = new VegetationLayer();
+  const views = sheet();
+  const dropped = vi.spyOn(views.map, "dispose");
   const defaults = { ground: () => 3, species: wetlandGrass, lift: 0.08 };
 
   const first = layer.plant(
@@ -205,7 +200,7 @@ it("shares one model and impostor material until the last planting is removed", 
       origin: new Vector3(0, 0, -10),
       sites: [[0, 0, 1]],
     },
-    atlas
+    views
   );
 
   const second = layer.plant(
@@ -214,7 +209,7 @@ it("shares one model and impostor material until the last planting is removed", 
       origin: new Vector3(0, 0, 60),
       sites: [[0, 0, 1]],
     },
-    atlas
+    sheet()
   );
 
   const [a, b] = layer.group.children;
@@ -244,6 +239,7 @@ it("shares one model and impostor material until the last planting is removed", 
   first();
   first();
   expect(disposals).toBe(0);
+  expect(dropped).not.toHaveBeenCalled();
   camera.lookAt(0, 0, 60);
   camera.updateMatrixWorld();
   layer.update(camera, 0.001);
@@ -251,6 +247,7 @@ it("shares one model and impostor material until the last planting is removed", 
   expect(otherFar.visible).toBe(true);
   second();
   expect(disposals).toBe(1);
+  expect(dropped).toHaveBeenCalledOnce();
 });
 
 it("keeps jittered plants inside the bed, with gaps between plantings", () => {

@@ -49,7 +49,8 @@ import { WorldQuery } from "../world/sources";
 import { joinBands, TreeRecords } from "./treeRecords";
 import { treeDistances } from "./lod";
 import { NearSpecies } from "./nearSpecies";
-import { loadBakedAtlas } from "./bakedAtlas";
+import { loadTreeAtlas } from "./bakedAtlas";
+import { FRAME, SMALL_FRAME, treeAtlas } from "./impostor";
 import {
   createAtlas,
   createLeafyMaterial,
@@ -87,6 +88,8 @@ export interface TreesQuality {
   maxTrees: number;
   /** Trees closer than this distance in metres use 3D models. */
   nearDistance: number;
+  /** Past that, pictures at half the size: a third of the download. */
+  smallAtlas?: boolean;
 }
 
 export const TREES_DESKTOP: TreesQuality = {
@@ -103,6 +106,7 @@ export const TREES_MOBILE: TreesQuality = {
   shadows: false,
   maxTrees: 1_250_000,
   nearDistance: 100,
+  smallAtlas: true,
 };
 
 // The opening view needs hundreds of small bands. Overlap more round
@@ -204,7 +208,13 @@ function TreeTiles({
         ? createPoolTable(index, quality.maxTrees)
         : null;
 
-    const material = createOctMaterial(index.manifest, atlas, pool?.node);
+    const material = createOctMaterial(
+      index.manifest,
+      atlas,
+      pool?.node,
+      undefined,
+      treeAtlas(quality.smallAtlas ? SMALL_FRAME : FRAME)
+    );
 
     if (pool && new URLSearchParams(location.search).has("cost")) {
       exposeForCost({
@@ -238,7 +248,7 @@ function TreeTiles({
   useEffect(() => {
     let live = true;
 
-    track(loadBakedAtlas(renderer)).then(
+    track(loadTreeAtlas(renderer, quality.smallAtlas)).then(
       (map) => {
         if (live) {
           setAtlas(atlas, map);
@@ -254,7 +264,7 @@ function TreeTiles({
       live = false;
       atlas.value.dispose();
     };
-  }, [atlas, renderer]);
+  }, [atlas, renderer, quality]);
 
   // ?treefull=, ?treemax=, ?treenear= try other distances, m,
   // and ?treecap= another count kept loaded.

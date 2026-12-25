@@ -42,6 +42,8 @@ The cut still exceeds the provisional review limits. The moving `scrub-close` vi
 
 For grass at 67.4 CSS px, 64 texels reduced coverage error from 30.9% to 27.1%. Narrowing the 32-texel coverage ramp from 0.15–0.75 to 0.25–0.65 at the finest level reduced it to 29.4%, but worsened the 95th percentile edge distance from 7.83 to 11.41 CSS px. Keep the wider ramp in `wetland-close` to preserve long tips.
 
+On 25 December both sheets moved to 128 texels with one view leading. Averaged over the evaluator's sizes, views and skies at 2×, the grass went from 6.54 to 2.42 CSS px at the 95th percentile edge distance and from 29.0% to 26.2% in coverage error, and the flax from 4.43 to 1.78 CSS px.
+
 ### Four-ferry turn
 
 The 24 December regional budget pass capped the seven named ferries at 128 texels, saving 12.7 MB. The probe now compares the two published frame sizes of 64 and 128 texels. The earlier measurements below document the trade-off at 256 texels.

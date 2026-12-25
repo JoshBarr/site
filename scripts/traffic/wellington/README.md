@@ -1,6 +1,6 @@
 # Wellington City streets
 
-The scene combines Wellington council streets with the regional network outside survey coverage. The same prepared files work locally and on external hosts.
+The scene combines Wellington council streets with the regional network outside survey coverage, which gets its widths, kerbs and footpaths from aerial photos. The same prepared files work locally and on external hosts.
 
 ## Rebuild
 
@@ -33,13 +33,30 @@ The manifest stores the council object ID, local east, drawn height, local south
 - At Kelburn Viaduct, council section 174 covers both the bridge and the approach to the roundabout. After separating the span from Glenmore Street, `kelburn.py` fits the regional deck to the upper kerbs and keeps the side street on the eastern landing. The four mapped lamps along the parapets use the bridge footpath heights because the regional lamp bake samples the valley floor. The same placement code follows the curved barrier on Kenepuru Link Road. Only move mapped lamps after checking which road they serve.
 - Cut the fine terrain and clear its painted road mask by the new pavement. Check the filtered result at vertices, edge midpoints and triangle centres. The bake repairs low clearances and stops on unresolved probes.
 - Fit kerbs, verges, footpaths and driveways to the same edges. Realign lamps and exclude conflicting trees, shrubs and parked cars. The cut terrain has no painted road mask under the seal, so shrubs rely on `shrubs.bin` here. It lists only those with stems on the asphalt. Kerbs, berms and footpaths keep theirs. The list also covers the regional streets, where the mask can miss the drawn kerb or a newer street. Each 256 m edge page supplies one set of profiles for both detail levels. Near pages show raised kerbs within 120 m when screen detail allows. Simpler strips extend to 450 m. Distances are measured to page bounds.
-- Keep the regional traffic tracks. Sample the visible asphalt for wheel heights. An extra mapped road can appear without simulated traffic. Streets outside the WCC survey still use the regional meshes.
+- Keep the regional traffic tracks. Sample the visible asphalt for wheel heights. An extra mapped road can appear without simulated traffic. Streets outside the WCC survey still use the regional meshes, with kerbs added along them.
 
 Widths, kerb drops, markings, paving and island treatments are estimates. The survey does not establish a vertical datum for the kerb samples. Inspect steep retaining edges, older building footprints, traffic through islands and transitions to regional roads visually.
 
+## Streets outside the survey
+
+The council survey stops at Wellington's edge. Past it, [streets.py](../../gardens/streets.py) measures the streets in LINZ's 0.15 m photos. It cuts each street into lengths and averages each one along itself, so cars and drives drop out and the asphalt, the pale line of a kerb, the verge and the footpath remain.
+
+- Widths go to [street-widths.json](../street-widths.json), in metres by OpenStreetMap way. [build_streets.mjs](../build_streets.mjs) draws a street that wide unless OpenStreetMap has a width for it, or it's a bridge, a ramp or a roundabout. Priority, simulated speed and lane markings still go by the class of road. A change to this file needs the `streets` step, then `wellington` again.
+- [kerbside.py](kerbside.py) follows the regional streets' outline from [regional.py](regional.py) with the same kerb, verge and footpath sections as the survey's. A footpath appears only on the side and stretch where the photos show one. Kerbs stop where the asphalt runs on into a council street, a bridge or a highway, and on banks too steep for a berm. A street with measured kerbs has no painted edge line.
+
+Where neither side of a street could be measured there's no kerb. The painted roads in the coarser terrain tiles keep OpenStreetMap's typical widths, so a street narrows slightly at a distance.
+
 ## Property frontages and road markings
 
-The parcel query requests geometry and object IDs only. At a residential lot, take the boundary facing the nearby kerb and cut gaps around accesses, existing barriers and parking. Mapped driveways take priority. A clear approach to a small garage or a perpendicular off-street car can supply an inferred driveway. A shorter, narrower path connects a house to its footpath. The bake checks intervening buildings, neighbouring lots and slope. Wall finishes, path destinations and widths are estimates. The model does not know the exact position of each front door.
+This pass covers the whole region. [drives.py](../../gardens/drives.py) looks from every kerb into each section for a strip that the 2025 aerial photos show as paved, and records its line, width and tone. [frontage.py](frontage.py) uses a mapped driveway first, then a photographed one, then an inferred one. Lower Hutt, Upper Hutt, Porirua and Wellington's streets outside the council survey get theirs along the regional streets' outline ([regional.py](regional.py)), with parcels from LINZ. Drives hidden by trees or deep shade are missed. Drives, paths and patios draw as far as the streets' paint, walls only close up.
+
+Shade and paving look alike in the photos, so the finders treat shade as unknown and look for evidence either side of it. An inferred drive is dropped where the photos show open grass across it.
+
+- [paths.py](../../gardens/paths.py) walks from the street or the drive to the house wall, keeping to paving where it can, and keeps the walk only if nearly all of it is paved with grass or planting beside it. Where trees or shade hide the whole front of a house with no drive, it draws a straight path as a guess.
+- [fences.py](../../gardens/fences.py) follows the thin straight edge a fence makes along a section's boundary, so it stands where the photo has it. The lidar tells tall ones from low walls. Under trees and in shade it carries on from what can be seen, and takes a home's sides and back as fenced. Along the street only a fence that's seen counts. Low ones along the street become the walls here. The rest go to the [fence layer](../../details/build_fences.mjs), with gaps where a drive or path goes through.
+- [yards.py](../../gardens/yards.py) finds patios, which are laid here a little below the drives and paths, and decks, pools and trampolines, which go to the fence layer.
+
+The parcel query requests geometry and object IDs only. Cut gaps in the front walls around accesses, existing barriers and parking. Mapped driveways take priority. A clear approach to a small garage or a perpendicular off-street car can supply an inferred driveway. The bake checks intervening buildings, neighbouring lots and slope. Wall finishes and path widths are estimates. The model does not know the exact position of each front door.
 
 The obstruction check reads the building meshes across LODs. The building bake removes a low structure when its centre and over 70% of its bounding rectangle are on asphalt. It checks the tile, seed and position before removing the geometry. Run `npm run bake:buildings` after editing `obstacles.json`. The survey source stays intact.
 

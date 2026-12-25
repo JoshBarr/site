@@ -9,7 +9,11 @@ import {
   attribute,
   dot,
   float,
+  floor,
   fract,
+  fwidth,
+  hash,
+  normalLocal,
   positionLocal,
   screenCoordinate,
   select,
@@ -32,18 +36,23 @@ import {
   type FenceChunk,
   type FencesManifest,
   loadFencesManifest,
+  isSolid,
   loadFenceTile,
+  splitYards,
 } from "./file";
 import {
+  BOARDS,
   createChunkGeometry,
   fenceBounds,
   fenceRanges,
   MAX_REACH,
+  WATER,
 } from "./geometry";
 
 // The fences, walls, hedges, retaining walls and guard rails OpenStreetMap
-// has (public/details/fences.bin; scripts/details/build_fences.mjs), drawn
-// near the camera only: past a few hundred metres a fence is under a pixel
+// has, and the fences between homes that aerial photos show, with the decks,
+// pools and trampolines in their yards (public/details/fences;
+// scripts/details/build_fences.mjs), drawn near the camera only: past a few hundred metres a fence is under a pixel
 // tall, and a post long before. Each chunk's built as it comes in range and
 // let go once well out of it, and the chunks in view are drawn in batches
 // (../geometryPool.ts). Each kind sinks into the ground over the last
@@ -66,6 +75,7 @@ type Tile = FencesManifest["tiles"][number];
 
 interface LoadedChunk extends ReturnType<typeof fenceBounds> {
   chunk: FenceChunk;
+  pool: GeometryPool;
   distance: number;
   /** Undefined until built, null when there was nothing to draw. */
   piece?: PoolPiece | null;
@@ -80,12 +90,21 @@ const BUILD_BUDGET = 1;
 /** The share of chain-link mesh's pixels drawn. */
 const MESH_COVER = 0.35;
 
+/** A paling's width, m, and enough of them that none's numbered below 0. */
+const BOARD = 0.15;
+const BOARD_ZERO = 2 ** 19;
+
 /** The main camera, for the sinking in every pass (the shadow's too). */
 const viewer = uniform(new Vector3());
 const rangeScale = uniform(1);
 
-function createMaterial() {
-  const material = new MeshStandardNodeMaterial({ roughness: 0.9 });
+/**
+ * Chain-link is drawn a share of its pixels, and some fences stand where a
+ * tunnel's mouth is cut. Whatever can be left out like that stops the GPU
+ * skipping what a fence hides, so `solid` is for the many that never are.
+ */
+function createMaterial(solid: boolean) {
+  const material = new MeshStandardNodeMaterial();
   const lift = attribute<"float">("lift", "float");
   const tone = attribute<"float">("tone", "float");
   const reach = attribute<"float">("reach", "float").mul(rangeScale);
@@ -93,9 +112,29 @@ function createMaterial() {
   const sunk = smoothstep(reach.mul(SINK_FROM), reach, distance);
 
   material.positionNode = positionLocal.add(
-    vec3(0, lift.mul(float(1).sub(sunk)), 0)
+    // Just under it at the last, for the tops of decks and pools.
+    vec3(0, lift.mul(float(1).sub(sunk)).sub(sunk.mul(0.1)), 0)
   );
-  material.colorNode = vec3(abs(tone));
+  // Boards, each its own shade with a dark line between, until they're finer
+  // than a pixel. There's no telling which way a fence faces but its normal,
+  // or a deck's boards lie but how its normal leans.
+  const water = tone.greaterThan(WATER);
+  const boards = tone.greaterThan(1);
+  const facing = normalLocal.xz.div(normalLocal.xz.length().max(1e-6));
+  const along = dot(positionLocal.xz, vec2(facing.y.negate(), facing.x));
+  const board = along.div(BOARD);
+  const across = fract(board).sub(0.5).abs();
+  const fine = fwidth(board);
+  const seen = float(1).sub(smoothstep(0.3, 0.8, fine));
+  const gap = smoothstep(float(0.46).sub(fine), 0.48, across).mul(0.5);
+  const shade = hash(floor(board).add(BOARD_ZERO)).sub(0.5).mul(0.3);
+  const boarded = tone.sub(BOARDS).mul(float(1).add(shade.sub(gap).mul(seen)));
+  material.colorNode = vec3(
+    select(water, tone.sub(WATER), select(boards, boarded, abs(tone)))
+  );
+  material.roughnessNode = select(water, float(0.12), float(0.9));
+
+  if (solid) return material;
   material.maskNode = outsidePortals();
 
   // Chain-link: a share of its pixels, in an even scatter (interleaved
@@ -155,36 +194,44 @@ export function Fences({
 
   const layer = useMemo(() => {
     if (!manifest) return null;
-    const material = createMaterial();
 
-    const pool = new GeometryPool(
-      material,
-      { position: 3, normal: 3, lift: 1, tone: 1, reach: 1 },
-      [
-        { layer: 0, receiveShadow: true },
-        ...(shadows
-          ? [
-              {
-                layer: NEAR_SHADOW_LAYER,
-                castShadow: true,
-                receiveShadow: true,
-              },
-            ]
-          : []),
-      ],
-      canMultiDraw(renderer) && !switchedOff("fencepool"),
-      "fences"
-    );
+    const pools = [false, true].map((solid) => {
+      const material = createMaterial(solid);
 
-    if (pool.object.children.length) precompileHidden(pool.object.children[0]);
+      const pool = new GeometryPool(
+        material,
+        { position: 3, normal: 3, lift: 1, tone: 1, reach: 1 },
+        [
+          { layer: 0, receiveShadow: true },
+          ...(shadows
+            ? [
+                {
+                  layer: NEAR_SHADOW_LAYER,
+                  castShadow: true,
+                  receiveShadow: true,
+                },
+              ]
+            : []),
+        ],
+        canMultiDraw(renderer) && !switchedOff("fencepool"),
+        solid ? "yard fences" : "fences"
+      );
+
+      if (pool.object.children.length)
+        precompileHidden(pool.object.children[0]);
+
+      return { pool, material };
+    });
+
+    const [{ pool: mapped }, { pool: yards }] = pools;
 
     const tiles = new Map<string, Tile>(
       manifest.tiles.map((tile) => [`${tile[0]},${tile[1]}`, tile])
     );
 
     return {
-      material,
-      pool,
+      pools,
+      poolFor: (chunk: FenceChunk) => (isSolid(chunk) ? yards : mapped),
       tiles,
       /** Empty while loading. Keep the decoded lines only near the viewer. */
       loaded: new Map<Tile, LoadedChunk[]>(),
@@ -230,9 +277,10 @@ export function Fences({
             (file) => {
               if (!live.value || loaded.get(tile) !== chunks) return;
 
-              for (const chunk of file.chunks) {
+              for (const chunk of file.chunks.flatMap(splitYards)) {
                 chunks.push({
                   chunk,
+                  pool: layer.poolFor(chunk),
                   ...fenceBounds(chunk, VERTICAL_SCALE),
                   distance: Infinity,
                 });
@@ -248,15 +296,18 @@ export function Fences({
   useEffect(
     () => () => {
       if (layer) layer.live.value = false;
-      layer?.pool.dispose();
-      layer?.material.dispose();
+
+      for (const { pool, material } of layer?.pools ?? []) {
+        pool.dispose();
+        material.dispose();
+      }
     },
     [layer]
   );
 
   useFrame(() => {
     if (!layer) return;
-    const { pool, loaded, tileSize, wanted, built } = layer;
+    const { pools, loaded, tileSize, wanted, built } = layer;
     const range = MAX_REACH * quality.range;
 
     cameraPosition.setFromMatrixPosition(camera.matrixWorld);
@@ -285,7 +336,7 @@ export function Fences({
         const distance = entry.box.distanceToPoint(cameraPosition);
 
         if (entry.piece && (evict || distance > limits.keep)) {
-          pool.remove(entry.piece);
+          entry.pool.remove(entry.piece);
           built.delete(entry);
           entry.piece = undefined;
         }
@@ -302,7 +353,7 @@ export function Fences({
 
     for (const entry of wanted) {
       const geometry = createChunkGeometry(entry.chunk, VERTICAL_SCALE);
-      entry.piece = geometry ? pool.add(geometry) : null;
+      entry.piece = geometry ? entry.pool.add(geometry) : null;
 
       if (entry.piece) built.add(entry);
 
@@ -312,9 +363,10 @@ export function Fences({
     viewFrustum(camera, frustum);
 
     if (shadows) casterFrustum(nearShadowLight, shadowFrustum);
-    pool.begin();
 
-    for (const { piece, longest } of built) {
+    for (const { pool } of pools) pool.begin();
+
+    for (const { pool, piece, longest } of built) {
       if (!piece || longest === undefined) continue;
       const { lod, shadow } = ranges[longest];
       const distance = piece.box.distanceToPoint(cameraPosition);
@@ -330,10 +382,12 @@ export function Fences({
       }
     }
 
-    pool.end();
+    for (const { pool } of pools) pool.end();
   }, VISIBILITY_PRIORITY);
 
   if (!layer) return null;
 
-  return <primitive object={layer.pool.object} name="fences" />;
+  return layer.pools.map(({ pool }) => (
+    <primitive key={pool.object.name} object={pool.object} />
+  ));
 }

@@ -19,10 +19,14 @@ interface BakedAtlas {
 }
 
 /** The trees' own, as scripts/trees/bake_atlas.ts baked it. */
-const TREES: BakedAtlas = {
-  ...bake,
-  url: `${TREES_URL}/impostors.ktx2?v=${bake.file.slice(0, 12)}`,
-};
+export function loadTreeAtlas(renderer: WebGPURenderer, small = false) {
+  const { name, file, ...size } = small ? bake.small : bake.large;
+
+  return loadBakedAtlas(renderer, {
+    ...size,
+    url: `${TREES_URL}/${name}?v=${file.slice(0, 12)}`,
+  });
+}
 
 // Overlapping tree and bush bakes can use the same transcoder and workers.
 // Support is device-specific. Release the pool after the last load settles.
@@ -31,12 +35,10 @@ const active = new WeakMap<
   { loader: KTX2Loader; pending: number }
 >();
 
-/**
- * ETC1S with an alpha slice. The renderer chooses a supported GPU format.
- */
+/** Basis Universal. The renderer chooses a GPU format it supports. */
 export async function loadBakedAtlas(
   renderer: WebGPURenderer,
-  { url, width, height, levels } = TREES
+  { url, width, height, levels }: BakedAtlas
 ) {
   let group = active.get(renderer);
 

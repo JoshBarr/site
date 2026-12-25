@@ -91,6 +91,7 @@ import {
 import { marks, quakeGlow } from "../quakes/glow";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
+import { bushFloorAt } from "../trees/floor";
 import { thatchAt } from "../grass/standing";
 import { createTurfMap } from "../grass/turfMap";
 
@@ -576,6 +577,7 @@ function createMaterial(
       building: painted,
       kerb: roadCode.mul(255).sub(ROAD_ZERO).div(ROAD_UNIT),
       cell,
+      floor: switchedOff("bushfloor") ? float(0) : bushFloorAt(point),
       away,
       thatch: thatchAt(away),
     });

@@ -13,6 +13,8 @@ import {
   atlasCorner,
   FRAMES,
   LEVELS,
+  SMALL_FRAME,
+  treeAtlas,
   TREE_LAYERS,
 } from "../../src/components/scene/trees/impostor";
 import bake from "../../src/components/scene/trees/impostorBake.json";
@@ -73,23 +75,32 @@ describe("the baked impostor atlas", () => {
   }, 60_000);
 
   it("is the file the bake wrote", () => {
-    const file = readFileSync("public/trees/impostors.ktx2");
+    for (const [sheet, frame] of [
+      [bake.large, FRAME],
+      [bake.small, SMALL_FRAME],
+    ] as const) {
+      const file = readFileSync(`public/trees/${sheet.name}`);
 
-    expect(createHash("sha256").update(file).digest("hex")).toBe(bake.file);
-    // KTX2 header dimensions and mip count must match the shader layout
-    // and the loader's version stamp after a frame size change.
-    expect([
-      file.readUInt32LE(20),
-      file.readUInt32LE(24),
-      file.readUInt32LE(40),
-    ]).toEqual([ATLAS_WIDTH, ATLAS_HEIGHT, LEVELS]);
-    expect(bake).toMatchObject({
-      width: ATLAS_WIDTH,
-      height: ATLAS_HEIGHT,
-      levels: LEVELS,
-      bytes: file.length,
-    });
-    expect(FRAME >> (LEVELS - 1)).toBe(4);
+      expect(createHash("sha256").update(file).digest("hex")).toBe(sheet.file);
+
+      // KTX2 header dimensions and mip count must match the shader layout
+      // and the loader's version stamp after a frame size change.
+      const { columns, rows, levels } = treeAtlas(frame);
+
+      const size = {
+        width: columns * FRAMES * frame,
+        height: rows * FRAMES * frame,
+        levels,
+      };
+
+      expect([
+        file.readUInt32LE(20),
+        file.readUInt32LE(24),
+        file.readUInt32LE(40),
+      ]).toEqual(Object.values(size));
+      expect(sheet).toMatchObject({ ...size, bytes: file.length });
+      expect(frame >> (levels - 1)).toBe(4);
+    }
   });
 
   it("shares a transcoder until both sheets settle, even when one fails", async () => {

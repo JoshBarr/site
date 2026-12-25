@@ -6,6 +6,10 @@ import { ModelBuilder, type Vec } from "../models/builder";
 import { random } from "../random";
 import type { Species } from "./planting";
 
+/** Texels a view. A card takes over at some 60 px tall, twice that on a dense
+ * screen. */
+export const SHRUB_FRAME = 128;
+
 // Wellington growth forms. The 2 m lidar samples resolve the clump, so
 // the last few pairs of leaves are grouped into sprays at this scale.
 function woody(fine: boolean) {
@@ -154,7 +158,9 @@ const common: Omit<Species, "name" | "geometry"> = {
     { kind: "impostor", id: "card" },
   ]),
   cut: [0.3, 0.14],
-  cardTone: 0.78,
+  crisp: true,
+  cardTone: 0.9,
+  lightest: 0.2,
   sway: 0.004,
 };
 

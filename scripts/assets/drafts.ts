@@ -12,8 +12,9 @@ import { sha256 } from "./ktx2";
 const recipes = indexRecipes([...plants, ...ships]);
 
 // One bake per recipe and resolution in this session. All layers in a plant
-// sheet share one file, even when the review selects only one of them.
-export function drafts(out: string) {
+// sheet share one file, even when the review selects only one of them. `pack`
+// is swapped out where there's no encoder.
+export function drafts(out: string, pack: typeof compress = compress) {
   const files = new Map<
     string,
     { data: Buffer; report: AtlasReport; file: string }
@@ -39,7 +40,7 @@ export function drafts(out: string) {
 
       if (!files.has(key)) {
         for await (const baked of bakeImpostors([job], frame)) {
-          const data = await compress(baked.data, baked.report);
+          const data = await pack(baked.data, baked.report);
 
           const report = {
             ...baked.report,

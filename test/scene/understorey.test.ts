@@ -1,6 +1,12 @@
-import { gunzipSync } from "node:zlib";
-import { InstancedMesh, Matrix4, Mesh, Texture, Vector3 } from "three/webgpu";
-import { readFileSync } from "node:fs";
+import {
+  Color,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  Quaternion,
+  Texture,
+  Vector3,
+} from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
 import {
   frameBaker,
@@ -10,9 +16,12 @@ import {
 import {
   kinds,
   packShrubs,
-  PooledShrubs,
+  PooledPlants,
+  shrubBatches,
 } from "../../src/components/scene/trees/shrubBatch";
 import { resolvePlant } from "../../scripts/cities/wellington/understorey";
+import { plantChunk } from "../../src/components/scene/trees/plantTile";
+import { SHRUBS_DESKTOP } from "../../src/components/scene/trees/Shrubs";
 import { undergrowth } from "../../src/components/scene/trees/understorey";
 import { shrubs } from "../../src/components/scene/vegetation/shrubs";
 import {
@@ -43,7 +52,7 @@ describe("the bush floor", () => {
       columns: 1,
       rows: 1,
       albedoScale: 1,
-      depths: true,
+      crisp: true,
     });
 
     const leaf = (z: number) => [0, 0, z - 0.2, 0, 0, z + 0.2, 0, 0.5, z];
@@ -65,6 +74,43 @@ describe("the bush floor", () => {
       0
     );
     expect([...data.subarray(0, 4)]).toEqual([32, 128, 64, 128]);
+  });
+
+  it("lights the side of a leaf that's seen, for a mesh that does", () => {
+    const toward = (facing: number[], bothSides: boolean) => {
+      const data = new Uint8Array(FRAMES ** 2 * 4);
+
+      // Frame (0, 0) is seen from -x.
+      frameBaker(data, {
+        ...TREE_ATLAS,
+        frameSize: 1,
+        samples: 1,
+        columns: 1,
+        rows: 1,
+        albedoScale: 1,
+        bothSides,
+      })(
+        {
+          at: new Float32Array([0, 0, -2, 0, 0, 2, 0, 3, 0]),
+          paint: new Float32Array(9).fill(0.5),
+          facing: new Float32Array([facing, facing, facing].flat()),
+          index: new Uint32Array([0, 1, 2]),
+          skin: new Float32Array(),
+          solid: 0,
+        },
+        0.5,
+        0
+      );
+
+      return data[1] / 127.5 - 1;
+    };
+
+    // Its back is to us, so its other side's what we see.
+    expect(toward([0.8, -0.6, 0], true)).toBeCloseTo(-0.8, 1);
+    expect(toward([0.8, -0.6, 0], false)).toBeCloseTo(0.8, 1);
+    expect(toward([-0.8, 0.6, 0], true)).toBeCloseTo(-0.8, 1);
+    // Facing us and down: as near as a frame can hold is level.
+    expect(toward([-0.8, -0.6, 0], true)).toBeCloseTo(-1, 1);
   });
 
   it("puts nothing where there's no bush", () => {
@@ -104,75 +150,121 @@ describe("the bush floor", () => {
     expect(ferns((1 << 2) | 3)).toBeLessThan(0.15);
   });
 
-  it("lies along the slope in the mesh and the card alike", () => {
+  it("stands every clump upright, and up to the eye as it nears", () => {
     const sheet = new Texture();
     const dropped = vi.fn();
     sheet.addEventListener("dispose", dropped);
 
-    const pool = new PooledShrubs(
-      true,
-      gunzipSync(readFileSync("public/trees/shrubs/atlas.bin")),
-      sheet
-    );
+    const pool = new PooledPlants(true, shrubBatches(new Texture(), sheet));
 
-    const kind = shrubs.length;
+    for (const kind of clumps.keys()) {
+      const clump = {
+        x: 0,
+        y: 5,
+        z: 0,
+        width: 1.5,
+        height: 1.2,
+        turn: 0.8,
+        tone: 0.9,
+        reach: 900,
+      };
 
-    const clump = {
-      x: 0,
-      y: 5,
-      z: 0,
-      width: 1.5,
-      height: 1,
-      turn: 0.8,
-      tone: 1,
-      lean: [0.5, -0.25] as const,
-      reach: 900,
-    };
+      const row = [10, 50, 200, 210].map((x) => ({ ...clump, x }));
+      pool.draw(
+        packShrubs(shrubs.length + kind, row),
+        row.length,
+        new Vector3(0, 5, 0),
+        0.001,
+        true
+      );
+      pool.end();
 
-    pool.draw(
-      packShrubs(kind, [clump, { ...clump, x: 200 }]),
-      2,
-      new Vector3(),
-      0.001,
-      true
-    );
-    pool.end();
-    const [mesh, card, shadow] = pool.object.children[kind].children;
+      const [close, middle, card, shadow] =
+        pool.object.children[shrubs.length + kind].children;
 
-    if (
-      !(
-        mesh instanceof InstancedMesh &&
-        card instanceof Mesh &&
-        shadow instanceof Mesh
+      if (
+        !(
+          close instanceof InstancedMesh &&
+          middle instanceof InstancedMesh &&
+          card instanceof Mesh &&
+          shadow instanceof Mesh
+        )
       )
-    )
-      throw Error("missing passes");
-    expect([mesh.count, card.geometry.instanceCount]).toEqual([1, 1]);
-    // One raised centre for the camera, a plain quad for the shadow.
-    const corners = card.geometry.getAttribute("corner");
-    expect(corners.count).toBe(5);
-    expect([corners.getX(4), corners.getY(4)]).toEqual([0, 0]);
-    expect(card.geometry.index?.count).toBe(12);
-    expect(shadow.geometry.index?.count).toBe(6);
-    expect(card.material.depthNode).toBeNull();
-    const matrix = new Matrix4();
-    mesh.getMatrixAt(0, matrix);
+        throw Error("missing passes");
 
-    // Any point rises with the slope under it, and a stem stays upright.
-    for (const [x, y, z] of [
-      [2, 0, 0],
-      [0, 0, 3],
-      [-1, 2, 1],
-    ]) {
-      const p = new Vector3(x, y, z).applyMatrix4(matrix);
-      expect(p.y).toBeCloseTo(5 + y + p.x * 0.5 - p.z * 0.25, 5);
+      // Each is drawn once: whole, thinned out, then as pictures.
+      expect([
+        close.count,
+        middle.count,
+        card.geometry.instanceCount,
+        shadow.geometry.instanceCount,
+      ]).toEqual([1, 1, 2, 2]);
+
+      const triangles = ({ geometry }: Mesh) =>
+        (geometry.index ?? geometry.getAttribute("position")).count / 3;
+
+      expect(triangles(middle)).toBeLessThan(triangles(close) / 2);
+      expect(triangles(card)).toBe(2);
+
+      // Turned and sized as the pose says, and never tipped or skewed.
+      for (const [mesh, x] of [
+        [close, 10],
+        [middle, 50],
+      ] as const) {
+        const matrix = new Matrix4();
+        const colour = new Color();
+        mesh.getMatrixAt(0, matrix);
+        mesh.getColorAt(0, colour);
+
+        const posed = new Matrix4().compose(
+          new Vector3(x, 5, 0),
+          new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 0.8),
+          new Vector3(1.5, 1.2, 1.5)
+        );
+
+        for (const [i, v] of posed.elements.entries())
+          expect(matrix.elements[i]).toBeCloseTo(v, 5);
+        expect(colour.r).toBeCloseTo(0.9, 5);
+      }
     }
 
-    const lean = card.geometry.getAttribute("lean");
-    expect([lean.getX(0), lean.getY(0)]).toEqual([0.5, -0.25]);
-    expect(shadow.geometry.getAttribute("lean")).toBe(lean);
     pool.dispose();
-    // Four kinds share it, and the next pool may want it too.
+    // The kinds all share it, and the next pool may want it too.
     expect(dropped).not.toHaveBeenCalled();
+  });
+
+  it("keeps each clump's thinner model within the shape of the whole", () => {
+    for (const species of clumps) {
+      const [whole, thin] = [species.geometry(), species.mid!()].map((g) => {
+        g.computeBoundingBox();
+
+        return g.boundingBox!;
+      });
+
+      // So nothing much sticks out or shrinks where one takes over.
+      for (const axis of ["x", "y", "z"] as const) {
+        const size = whole.max[axis] - whole.min[axis];
+        expect(thin.max[axis] - thin.min[axis]).toBeGreaterThan(size * 0.8);
+        expect(thin.max[axis] - thin.min[axis]).toBeLessThan(size * 1.25);
+      }
+    }
+  });
+
+  it("grows taller on a bank, where its cell is a step up the hill", () => {
+    const planted = new Uint8Array(2 * 256 * 256);
+    planted.fill((TREE_FERNS << 2) | 3, 256 * 256);
+
+    const heights = (slope: number) => {
+      const { patches } = plantChunk(planted.buffer, 0, 0, SHRUBS_DESKTOP, {
+        heightAt: (x: number) => 50 + x * slope,
+      });
+
+      return patches[0].shapes.filter((_, i) => i % 4 === 0).toSorted();
+    };
+
+    const [flat, bank, cliff] = [0, 0.8, 9].map(heights);
+    expect(bank.every((h, i) => h > flat[i] * 1.3)).toBe(true);
+    // A cliff's clumps stop growing before they're trees.
+    expect(cliff.every((h, i) => h < flat[i] * 2)).toBe(true);
   });
 });

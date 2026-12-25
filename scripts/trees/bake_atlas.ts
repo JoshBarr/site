@@ -4,7 +4,8 @@
 //   npx jiti scripts/trees/bake_atlas.ts
 //
 // Needs basisu (brew install basis_universal). Writes
-// public/trees/impostors.ktx2 and src/components/scene/trees/impostorBake.json
+// public/trees/impostors.ktx2, the same without its finest level for phones
+// (impostors-small.ktx2) and src/components/scene/trees/impostorBake.json
 // (the hash of what was baked, which test/scene/impostorBake.test.ts holds the
 // models to: change a tree and this has to be run again).
 
@@ -19,48 +20,52 @@ import {
 } from "../../src/components/scene/trees/impostor";
 import { encodeKtx2, sha256 } from "../assets/ktx2";
 
-const OUT = join("public", "trees", "impostors.ktx2");
 const STAMP = join("src", "components", "scene", "trees", "impostorBake.json");
 
 console.log("drawing the atlas");
 
-const levels = bakeAtlas();
+const drawn = bakeAtlas();
 
-if (levels.length !== LEVELS) throw new Error("unexpected level count");
+if (drawn.length !== LEVELS) throw new Error("unexpected level count");
 
 const hash = createHash("sha256");
 
-for (const level of levels) hash.update(level);
+for (const level of drawn) hash.update(level);
 
 const source = hash.digest("hex");
 
-console.log("encoding ETC1S");
+/** Every level from `first` on, as a file of its own. */
+async function publish(name: string, first: number) {
+  console.log(`encoding ${name}`);
 
-const file = await encodeKtx2(
-  levels,
-  ATLAS_WIDTH,
-  ATLAS_HEIGHT,
-  join(".cache", "trees", "atlas")
-);
+  const levels = drawn.slice(first);
+  const [width, height] = [ATLAS_WIDTH >> first, ATLAS_HEIGHT >> first];
 
-const bytes = file.length;
+  const file = await encodeKtx2(
+    levels,
+    width,
+    height,
+    join(".cache", "trees", name)
+  );
 
-writeFileSync(OUT, file);
+  writeFileSync(join("public", "trees", name), file);
+  console.log(`${name}: ${(file.length / 1e6).toFixed(2)} MB`);
 
-writeFileSync(
-  STAMP,
-  `${JSON.stringify(
-    {
-      source,
-      file: sha256(file),
-      width: ATLAS_WIDTH,
-      height: ATLAS_HEIGHT,
-      levels: LEVELS,
-      bytes,
-    },
-    null,
-    2
-  )}\n`
-);
+  return {
+    name,
+    file: sha256(file),
+    width,
+    height,
+    levels: levels.length,
+    bytes: file.length,
+  };
+}
 
-console.log(`${OUT}: ${(bytes / 1e6).toFixed(2)} MB; ${STAMP}: ${source}`);
+const [large, small] = await Promise.all([
+  publish("impostors.ktx2", 0),
+  publish("impostors-small.ktx2", 1),
+]);
+
+writeFileSync(STAMP, `${JSON.stringify({ source, large, small }, null, 2)}\n`);
+
+console.log(`${STAMP}: ${source}`);

@@ -11,7 +11,7 @@ import {
 } from "three/webgpu";
 import type { PreviewModel, Report, Residency } from "../models/preview";
 import { useRenderer } from "../renderer";
-import { loadBakedAtlas } from "./bakedAtlas";
+import { loadTreeAtlas } from "./bakedAtlas";
 import { cardGeometry } from "./cards";
 import { FRAME, FRAMES } from "./impostor";
 import { treeDistances, treeLOD } from "./lod";
@@ -70,7 +70,7 @@ function load(renderer: WebGPURenderer) {
   const entry = {
     atlas,
     users: 0,
-    ready: loadBakedAtlas(renderer).then((map) => {
+    ready: loadTreeAtlas(renderer).then((map) => {
       if (entry.users) setAtlas(atlas, map);
       else map.dispose();
     }),

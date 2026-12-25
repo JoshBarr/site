@@ -1,7 +1,10 @@
 // public/details/fences, as scripts/details/build_fences.mjs writes it: the
 // fences, walls, hedges, retaining walls and guard rails OpenStreetMap has
-// round the city, as lines of points on the ground, in chunks, in tiles
-// fetched as the camera comes near (fences.json lists them).
+// round the city, and the fences between homes that aerial photos show, as
+// lines of points on the ground, in chunks, in tiles fetched as the camera
+// comes near (fences.json lists them). With them are the decks, pools and
+// trampolines the photos show in the yards: four points, the corners of the
+// square each is, or fills.
 
 const DETAILS_URL = process.env.NEXT_PUBLIC_DETAILS_URL ?? "/details";
 
@@ -17,13 +20,22 @@ export const KIND = {
   retaining: 5,
   hedge: 6,
   guard: 7,
+  /** Between homes, off the photos. */
+  yard: 8,
+  deck: 9,
+  /** Square, sunk or not. */
+  pool: 10,
+  /** Round, and stood on the ground. */
+  tub: 11,
+  trampoline: 12,
 } as const;
 
 export type Kind = (typeof KIND)[keyof typeof KIND];
 
 export interface FenceLine {
   kind: Kind;
-  /** Above the ground, m; a retaining wall's is its step. */
+  /** Above the ground, m; a retaining wall's is its step, a deck's or a
+   * pool's is over its highest corner. */
   height: number;
   /** World x, ground height (m, not exaggerated), z, per point. */
   points: Float32Array;
@@ -34,6 +46,25 @@ export interface FenceChunk {
   cx: number;
   cz: number;
   lines: FenceLine[];
+}
+
+/** Drawn whole, unlike chain-link and a trampoline's net: what's between
+ * homes and in their yards. */
+const solid = ({ kind }: FenceLine) =>
+  kind >= KIND.yard && kind !== KIND.trampoline;
+
+/** Whether all of a chunk is, once it's been through splitYards. */
+export const isSolid = ({ lines }: FenceChunk) => lines.every(solid);
+
+/** What's between homes and in their yards apart from the rest: there's far
+ * more of it, and it needn't be drawn from as far. */
+export function splitYards({ cx, cz, lines }: FenceChunk): FenceChunk[] {
+  const yard = lines.filter(solid);
+  const rest = lines.filter((line) => !solid(line));
+
+  return [yard, rest].flatMap((part) =>
+    part.length ? [{ cx, cz, lines: part }] : []
+  );
 }
 
 export interface FencesFile {

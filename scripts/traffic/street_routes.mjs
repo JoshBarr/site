@@ -4,6 +4,9 @@
 const distance = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 const dot = (a, b) => a.x * b.x + a.z * b.z;
 
+/** A street's class, as the width its kind usually is: its own can differ. */
+export const rankOf = (way) => way.rank ?? way.width;
+
 export function network(ways) {
   const nodes = new Map(),
     edges = [];
@@ -23,7 +26,13 @@ export function network(ways) {
     const x = (to.p[0] - from.p[0]) / d,
       z = (to.p[1] - from.p[1]) / d;
 
-    from.arms.push({ x, z, width: way.width, lanes: way.lanes });
+    from.arms.push({
+      x,
+      z,
+      width: way.width,
+      lanes: way.lanes,
+      rank: rankOf(way),
+    });
 
     if (!allowed) return;
 
@@ -57,11 +66,11 @@ export function network(ways) {
 
   for (const n of nodes.values()) {
     const choices = [];
-    const width = Math.max(...n.arms.map((a) => a.width));
+    const rank = Math.max(...n.arms.map((a) => a.rank));
 
     if (n.arms.length >= 3) {
       junctions++;
-      n.radius = width / 2 + 1.6;
+      n.radius = Math.max(...n.arms.map((a) => a.width)) / 2 + 1.6;
     }
 
     // On some three-way junctions feed a terminating lane into the
@@ -97,7 +106,7 @@ export function network(ways) {
       if (cosine < 0.8 && n.radius) turns++;
 
       if (n.radius) {
-        a.giveWay = !a.way.ring && (a.way.width < width || b.way.ring);
+        a.giveWay = !a.way.ring && (rankOf(a.way) < rank || b.way.ring);
       }
     }
   }
@@ -141,7 +150,7 @@ function drive(chain) {
     path.push({ p, d, v, way });
   }
 
-  const speed = (e) => (e.way.ring ? 5 : e.way.width >= 9 ? 11 : 7);
+  const speed = (e) => (e.way.ring ? 5 : rankOf(e.way) >= 9 ? 11 : 7);
   add(lane(chain[0], chain[0].from.p), speed(chain[0]));
 
   for (const [i, a] of chain.entries()) {
@@ -352,9 +361,9 @@ export async function journeys(edges, height, emit, overlap) {
         e.d /
         (e.way.ramp
           ? 130
-          : e.way.width >= 10
+          : rankOf(e.way) >= 10
             ? 105
-            : e.way.width >= 9
+            : rankOf(e.way) >= 9
               ? 220
               : 680) /
         (e.way.one ? 1 : 2);

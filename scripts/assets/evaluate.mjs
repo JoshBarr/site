@@ -148,7 +148,8 @@ await checkPage({ width: 800, height: 800 }, async (page, base, webgl) => {
 
     if (
       author &&
-      (pathname.endsWith(".bin") || pathname.includes("/understorey/"))
+      (pathname.endsWith(".bin") ||
+        /\/(understorey|shrubs|gardens)\//.test(pathname))
     ) {
       const body = staged.get(pathname);
 

@@ -1,7 +1,7 @@
 import { WorldQuery } from "../world/sources";
-import { loadPlantAtlas, wetlandAtlas } from "../assets/atlas";
-import { TREES_URL } from "../trees/manifest";
-import { PLANT_BYTES } from "../vegetation/cards";
+import { useRenderer } from "../renderer";
+import { loadPlantSheet } from "../vegetation/loadSheet";
+import { wetlandSheet } from "../vegetation/plantSheets";
 import { wetlandGrass } from "../vegetation/wetlandGrass";
 import type { VegetationLayer } from "../vegetation/layer";
 import type { PlantSite } from "../vegetation/planting";
@@ -124,6 +124,8 @@ function usePlanting(
   vegetation: Vegetation
 ) {
   const world = useContext(WorldQuery);
+  const renderer = useRenderer();
+
   useEffect(() => {
     if (!extra || !vegetation) return;
 
@@ -139,13 +141,9 @@ function usePlanting(
     if (world) world.wetland = "pending";
 
     async function plant(models: Models, layer: VegetationLayer) {
-      const atlas = await loadPlantAtlas(
-        TREES_URL + wetlandAtlas,
-        PLANT_BYTES,
-        signal
-      );
+      const map = await loadPlantSheet(renderer, wetlandSheet);
 
-      if (signal.aborted) return;
+      if (signal.aborted) return map.dispose();
 
       for (const { id, position } of beds) {
         const data = models.geometry(id + "-plants");
@@ -166,7 +164,7 @@ function usePlanting(
               origin: new Vector3(...position),
               ground: (_x, _z, i) => at.getY(i),
             },
-            atlas
+            { map, row: 0, rows: 1 }
           )
         );
         data.dispose();
@@ -188,7 +186,7 @@ function usePlanting(
 
       if (world) world.wetland = undefined;
     };
-  }, [extra, items, vegetation, world]);
+  }, [extra, items, renderer, vegetation, world]);
 }
 
 function Page({

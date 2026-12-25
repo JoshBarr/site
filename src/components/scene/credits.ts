@@ -72,7 +72,7 @@ export const credits: { title: string; entries: Credit[] }[] = [
         licence: CC_BY,
       },
       {
-        what: "Waterfront structures, gardens, low vegetation and roof tones from 2025 aerial photography",
+        what: "Waterfront structures, gardens, driveways, paths, fences, street widths, low vegetation and roof tones from 2025 aerial photography",
         who: [
           {
             name:

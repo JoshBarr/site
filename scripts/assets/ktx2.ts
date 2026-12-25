@@ -1,9 +1,13 @@
 // Compresses an impostor atlas for the browser. It needs basisu (brew install
 // basis_universal).
 //
-// Compress the authored mip chain as ETC1S at maximum quality. The channels
-// encode linear albedo, normals and coverage. Check transcoded texels against
-// the source, including the effect of dividing normals by coverage.
+// The channels encode linear albedo, normals and coverage. Check transcoded
+// texels against the source, including the effect of dividing normals by
+// coverage.
+//
+// UASTC keeps the channels apart. Basis's smaller ETC1S gives each 4 × 4 block
+// one hue and a ramp of brightness, so a block has one normal, and up close
+// that's a mosaic.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -82,6 +86,10 @@ function errors(source: Uint8Array, decoded: Uint8Array) {
   return { psnr, normal: normal / Math.max(covered, 1), worst };
 }
 
+// A light search for repeats (rdo). More of it shows as blocks, and saves
+// little: the pictures are already near as small as they get.
+const FORMAT = ["-uastc", "-uastc_level", "3", "-uastc_rdo_l", "0.5"];
+
 /** Compress an atlas and its mip levels. Working files go in `cache`. */
 export async function encodeKtx2(
   levels: Uint8Array[],
@@ -96,18 +104,7 @@ export async function encodeKtx2(
 
   execFileSync(
     "basisu",
-    [
-      "-file",
-      source,
-      "-q",
-      "255",
-      "-comp_level",
-      "2",
-      "-linear",
-      "-ktx2",
-      "-output_file",
-      out,
-    ],
+    ["-file", source, ...FORMAT, "-linear", "-ktx2", "-output_file", out],
     { stdio: ["ignore", "ignore", "inherit"] }
   );
 

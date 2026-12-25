@@ -78,6 +78,33 @@ it("draws upward-facing asphalt and interrupts lines at a junction", () => {
   expect(geometry.getAttribute("mark").getW(3)).toBe(-1);
 });
 
+it("keeps the edge lines off a street with kerbs, and its middle one on it", () => {
+  const across = (kerbed: boolean) => {
+    const { geometry } = buildStreets({
+      roads: [
+        {
+          paint: true,
+          kerbed,
+          rows: [0, 0, 0, -50, 0, 0, 0, 0, 1, 50, 0, 0, -50, 0, 0, 0, 50, 1],
+        },
+      ],
+      tracks: [],
+      corners: [],
+    });
+
+    return [0, 1, 2].map((i) => geometry.getAttribute("mark").getX(i));
+  };
+
+  // Lines are at 0, 1 and 2 lanes from the left kerb.
+  const [left, middle, right] = across(true);
+  expect(left).toBeGreaterThan(0);
+  expect(middle).toBe(1);
+  expect(right).toBeLessThan(2);
+  const open = across(false);
+  expect(open[0]).toBeLessThan(0);
+  expect(open[2]).toBeGreaterThan(2);
+});
+
 it("assigns a car to exactly one tile at a boundary, keeping pitch, braking and range", () => {
   const track = { phase: 0, period: 10000, count: 1 };
   const row = (x: number) => [x * 10, 0, x * 10, x * 100, 1];

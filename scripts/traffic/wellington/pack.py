@@ -335,10 +335,17 @@ def run():
     print(signals, "give way, stop and signal approaches aligned")
     assert offset == len(indexes)
     manifest["tiles"] = [[*key, *values] for key, values in tiles.items()]
-    manifest["survey"] = {
-        "streets": changed,
-        "edges": json.loads((CACHE / "pages.json").read_bytes()),
-    }
+    manifest["survey"] = {"streets": changed}
+    (CACHE / "packed.json").write_text(json.dumps(manifest, separators=(",", ":")))
+    print(
+        len(changed), "WCC packets", before, "native segments before", after, "retained"
+    )
+
+
+def index():
+    """List the packed streets, once their edges and shelters are baked too."""
+    manifest = json.loads((CACHE / "packed.json").read_bytes())
+    manifest["survey"]["edges"] = json.loads((CACHE / "pages.json").read_bytes())
     shelters.bake(manifest["survey"])
     manifest["attribution"] = (
         "Adapted from Wellington City Council CC BY 4.0 and © OpenStreetMap contributors ODbL"
@@ -346,9 +353,6 @@ def run():
     (OUT / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":")))
     cuts = (CACHE / "cuts.txt").read_text().splitlines()
     (OUT / "cuts.json").write_text(json.dumps(cuts, separators=(",", ":")))
-    print(
-        len(changed), "WCC packets", before, "native segments before", after, "retained"
-    )
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
-import { gunzipSync } from "node:zlib";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { drafts } from "../../scripts/assets/drafts";
+import { sha256 } from "../../scripts/assets/ktx2";
 import {
   matchReference,
   copyReference,
@@ -20,7 +20,11 @@ import {
 import { plantBytes } from "../../src/components/scene/vegetation/cards";
 import { shipPreviews } from "../../src/components/scene/vessels/ShipPreview";
 import { vehiclePreviews } from "../../src/components/scene/traffic/VehiclePreview";
-import { shrubs } from "../../src/components/scene/vegetation/shrubs";
+import {
+  SHRUB_FRAME,
+  shrubs,
+} from "../../src/components/scene/vegetation/shrubs";
+import shrubsBake from "../../src/components/scene/vegetation/shrubsBake.json";
 import { readPack } from "../../src/components/scene/vessels/shipBake";
 
 const options = { height: 800, dpr: 2 };
@@ -78,7 +82,8 @@ describe("planning an isolated draft", () => {
     const dir = await mkdtemp(join(tmpdir(), "lod-plants-"));
 
     try {
-      const stage = drafts(dir);
+      // Not every machine has the encoder, so keep the pictures as drawn.
+      const stage = drafts(dir, (data) => data);
 
       for (const p of plants) {
         expect(levelsFor(p)).toEqual(["Close", "Far"]);
@@ -90,9 +95,9 @@ describe("planning an isolated draft", () => {
         );
         expect(p.atlas!.withFrame(64).bakeInfo!(80).size).toBe(64);
         const routes = await stage.prepare(plan);
-        expect(
-          gunzipSync(routes.get("/trees/shrubs/atlas.bin")!).byteLength
-        ).toBe(3 * plantBytes(64));
+        expect(routes.get("/trees/shrubs/atlas.ktx2")!.byteLength).toBe(
+          3 * plantBytes(64)
+        );
       }
 
       const manifest = stage.manifest();
@@ -100,14 +105,16 @@ describe("planning an isolated draft", () => {
       expect(manifest[0].layers).toMatchObject(
         shrubs.map((s, i) => ({ name: s.name, offset: i * plantBytes(64) }))
       );
-      const published = await readFile("public/trees/shrubs/atlas.bin");
-      const standard = await stage.prepare({ recipe: "shrubs", frames: [32] });
-      // The gzip header names the system it was made on, so compare the contents.
-      expect(
-        gunzipSync(standard.get("/trees/shrubs/atlas.bin")!).equals(
-          gunzipSync(published)
-        )
-      ).toBe(true);
+
+      const standard = await stage.prepare({
+        recipe: "shrubs",
+        frames: [SHRUB_FRAME],
+      });
+
+      // What was published came from the same picture.
+      expect(sha256(standard.get("/trees/shrubs/atlas.ktx2")!)).toBe(
+        shrubsBake.source
+      );
       expect(stage.manifest()).toHaveLength(2);
     } finally {
       await rm(dir, { recursive: true, force: true });

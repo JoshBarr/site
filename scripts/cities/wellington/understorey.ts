@@ -2,36 +2,37 @@ import { random2 } from "../../../src/components/scene/random";
 import {
   GROUND_FERNS,
   REGROWTH,
+  STRAPPY,
   THICKET,
   TREE_FERNS,
 } from "../../../src/components/scene/vegetation/undergrowth";
 
-/** Shares of thicket, regrowth, tree ferns and ground ferns. */
-type Mix = [number, number, number, number];
+/** Shares of thicket, regrowth, tree ferns, ground ferns and strap leaves. */
+type Mix = [number, number, number, number, number];
 
-const KINDS = [THICKET, REGROWTH, TREE_FERNS, GROUND_FERNS];
+const KINDS = [THICKET, REGROWTH, TREE_FERNS, GROUND_FERNS, STRAPPY];
 
 /** In a gap and in the shade, by kind of bush. */
 const MIXES: [gap: Mix, shade: Mix][] = [
   // Native
   [
-    [0.54, 0.16, 0.3, 0],
-    [0.42, 0.06, 0.24, 0.28],
+    [0.36, 0.1, 0.26, 0, 0.28],
+    [0.26, 0.04, 0.22, 0.22, 0.26],
   ],
   // Kānuka and gorse
   [
-    [0.27, 0.65, 0.08, 0],
-    [0.3, 0.45, 0.05, 0.2],
+    [0.2, 0.57, 0.07, 0, 0.16],
+    [0.24, 0.38, 0.05, 0.17, 0.16],
   ],
   // Pine
   [
-    [0.5, 0.28, 0.22, 0],
-    [0.38, 0.12, 0.16, 0.34],
+    [0.4, 0.22, 0.18, 0, 0.2],
+    [0.3, 0.1, 0.14, 0.28, 0.18],
   ],
   // Gullies and thick planting in town
   [
-    [0.68, 0.2, 0.12, 0],
-    [0.62, 0.12, 0.08, 0.18],
+    [0.5, 0.16, 0.1, 0, 0.24],
+    [0.46, 0.1, 0.07, 0.15, 0.22],
   ],
 ];
 

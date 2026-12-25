@@ -1,11 +1,10 @@
-import { gunzipSync } from "node:zlib";
-import { readFileSync } from "node:fs";
-import { InstancedMesh, Mesh, Vector3 } from "three/webgpu";
+import { InstancedMesh, Mesh, Texture, Vector3 } from "three/webgpu";
 import { expect, it } from "vitest";
 import {
   packShrubs,
-  PooledShrubs,
+  PooledPlants,
   reaching,
+  shrubBatches,
 } from "../../src/components/scene/trees/shrubBatch";
 import {
   joinBands,
@@ -37,9 +36,9 @@ it("keeps CPU tree views on the current instance buffer through appends, moves a
 });
 
 it("scales shrub detail by height, caps mesh reach and defers hiding to chunks", () => {
-  const pool = new PooledShrubs(
+  const pool = new PooledPlants(
     false,
-    gunzipSync(readFileSync("public/trees/shrubs/atlas.bin"))
+    shrubBatches(new Texture(), new Texture())
   );
 
   const eye = new Vector3();
@@ -88,9 +87,9 @@ it("scales shrub detail by height, caps mesh reach and defers hiding to chunks",
 });
 
 it("switches shrubs to cards at the same site and keeps a shared shadow prefix", () => {
-  const pool = new PooledShrubs(
+  const pool = new PooledPlants(
     true,
-    gunzipSync(readFileSync("public/trees/shrubs/atlas.bin"))
+    shrubBatches(new Texture(), new Texture())
   );
 
   const eye = new Vector3();

@@ -1,8 +1,19 @@
 {
-  "source": "f2af6e4abf60551d60369af19e5c334883c60a64119e872bcb9258569e168afb",
-  "file": "cd55064e40929f6781c1532d874f2f098474b6534f68abe150a44c380cd472b9",
-  "width": 2048,
-  "height": 2560,
-  "levels": 5,
-  "bytes": 1304057
+  "source": "a6c701217a618364c34e13b850ef6430c8b6f8bbfe057abd0e957f2f8d9e29b4",
+  "large": {
+    "name": "impostors.ktx2",
+    "file": "ada2386316300d027343bbc271e25798c8f4392e1e8b9ea2d7d7384dca401246",
+    "width": 4096,
+    "height": 5120,
+    "levels": 6,
+    "bytes": 9016208
+  },
+  "small": {
+    "name": "impostors-small.ktx2",
+    "file": "9ae44160009ebbaa52a33221d42298b4e7c5b63f40555fe3857e419f54760a81",
+    "width": 2048,
+    "height": 2560,
+    "levels": 5,
+    "bytes": 2776047
+  }
 }

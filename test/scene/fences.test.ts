@@ -2,23 +2,29 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import {
   classify,
+  corners,
   densify,
   encodeChunks,
   inside,
   parseHeight,
   runs,
+  thin,
 } from "../../scripts/details/build_fences.mjs";
 import {
+  isSolid,
   KIND,
   type Kind,
   parseFences,
+  splitYards,
   type FencesManifest,
 } from "../../src/components/scene/fences/file";
 import {
+  BOARDS,
   createChunkGeometry,
   fenceBounds,
   fenceRanges,
   MAX_REACH,
+  WATER,
 } from "../../src/components/scene/fences/geometry";
 
 // The fences layer: what the build makes of OpenStreetMap's tags and lines,
@@ -105,6 +111,36 @@ describe("the build", () => {
     ]);
   });
 
+  it("drops the points a straight fence's ground runs straight past", () => {
+    const along = (heights: number[]) => heights.map((h, i) => [i * 4, 0, h]);
+
+    // A steady slope needs its ends alone, give or take a few centimetres.
+    expect(thin(along([10, 11.04, 11.97, 13]), 0.06)).toEqual([
+      [0, 0, 10],
+      [12, 0, 13],
+    ]);
+    // A bank keeps its foot and its top.
+    expect(
+      thin(along([10, 10, 12, 12, 12]), 0.06).map((p: number[]) => p[0])
+    ).toEqual([0, 4, 8, 16]);
+  });
+
+  it("turns a square's corners round its middle, anticlockwise", () => {
+    const round = corners([100, 50], 6, 2, Math.PI / 2);
+
+    const expected = [
+      [101, 47],
+      [101, 53],
+      [99, 53],
+      [99, 47],
+    ];
+
+    round.forEach((corner: number[], i: number) => {
+      expect(corner[0]).toBeCloseTo(expected[i][0]);
+      expect(corner[1]).toBeCloseTo(expected[i][1]);
+    });
+  });
+
   it("finds a point in a footprint far from the origin", () => {
     const ring = [
       [1750000, 5430000],
@@ -158,6 +194,33 @@ describe("the chunks' geometry", () => {
     points: new Float32Array([0, 10, 0, 4, 10, 0, 8, 12, 0]),
   });
 
+  /** A deck, pool or trampoline 6 m by 4, its ground falling 1 m along it. */
+  const thing = (kind: Kind, height: number) => ({
+    kind,
+    height,
+    points: new Float32Array([0, 11, 4, 6, 10, 4, 6, 10, 0, 0, 11, 0]),
+  });
+
+  const YARD_THINGS = [KIND.deck, KIND.pool, KIND.tub, KIND.trampoline];
+
+  /** Each vertex as it's drawn close up, on ground scaled by `scale`. */
+  function drawn(kind: Kind, height: number, scale: number) {
+    const chunk = { cx: 0, cz: 0, lines: [thing(kind, height)] };
+    const geometry = createChunkGeometry(chunk, scale)!;
+    const position = geometry.getAttribute("position");
+    const lift = geometry.getAttribute("lift");
+    const normal = geometry.getAttribute("normal");
+    const tone = geometry.getAttribute("tone");
+
+    return Array.from({ length: position.count }, (_, i) => ({
+      x: position.getX(i),
+      y: position.getY(i) + lift.getX(i),
+      z: position.getZ(i),
+      up: normal.getY(i),
+      tone: tone.getX(i),
+    }));
+  }
+
   it("keeps mixed chunks through their longest fade with separate residency and shadow limits", () => {
     const { longest } = fenceBounds(
       {
@@ -190,7 +253,8 @@ describe("the chunks' geometry", () => {
   it.each(Object.values(KIND))(
     "bounds every vertex before building kind %i",
     (kind) => {
-      const chunk = { cx: 0, cz: 0, lines: [line(kind, 1.8)] };
+      const lines = [kind > KIND.yard ? thing(kind, 0.8) : line(kind, 1.8)];
+      const chunk = { cx: 0, cz: 0, lines };
       const { box, reach } = fenceBounds(chunk, 1.15);
       const geometry = createChunkGeometry(chunk, 1.15)!;
       geometry.computeBoundingBox();
@@ -218,6 +282,80 @@ describe("the chunks' geometry", () => {
 
     // Two sides and a top a piece, and the two ends.
     expect(position.count).toBe((2 * 3 + 2) * 6);
+  });
+
+  it("draws a yard's fence as boards, without the ends nobody sees", () => {
+    const geometry = createChunkGeometry(
+      { cx: 0, cz: 0, lines: [line(KIND.yard, 1.8)] },
+      1
+    )!;
+
+    // Two sides and a top for each of its two pieces.
+    expect(geometry.getAttribute("position").count).toBe(2 * 3 * 6);
+    const tone = geometry.getAttribute("tone");
+
+    for (let i = 0; i < tone.count; i++) {
+      expect(tone.getX(i)).toBeGreaterThan(BOARDS);
+      expect(tone.getX(i)).toBeLessThan(BOARDS + 1);
+    }
+  });
+
+  it.each(YARD_THINGS)("draws kind %i level over sloping ground", (kind) => {
+    const height = 0.8;
+
+    // Tops are over the highest corner, however far below the rest is.
+    for (const { y, up } of drawn(kind, height, 1.15)) {
+      if (up < 0.5) continue;
+      expect(y).toBeGreaterThan(11 * 1.15 + height - 0.1);
+      expect(y).toBeLessThan(11 * 1.15 + height + 2);
+    }
+  });
+
+  it.each(YARD_THINGS)(
+    "faces kind %i's triangles the way they're lit",
+    (kind) => {
+      const vertices = drawn(kind, 0.8, 1);
+      let sided = 0;
+
+      for (let i = 0; i < vertices.length; i += 3) {
+        const [a, b, c] = vertices.slice(i, i + 3);
+        const up = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z);
+
+        if (a.up > 0.5) expect(up).toBeGreaterThanOrEqual(-1e-4);
+        else sided++;
+      }
+
+      expect(sided).toBeGreaterThan(0);
+    }
+  );
+
+  it("lays a deck's boards along it, and fills a pool", () => {
+    const deck = drawn(KIND.deck, 0.3, 1);
+    expect(deck.every(({ tone }) => tone > BOARDS && tone < WATER)).toBe(true);
+
+    const pool = drawn(KIND.pool, 0.1, 1).filter(({ tone }) => tone > WATER);
+    expect(pool).toHaveLength(6);
+    // Under its coping, and over the ground.
+    expect(pool.every(({ y }) => y > 11 && y < 11.1)).toBe(true);
+  });
+
+  it("keeps what's in the yards apart, to stop drawing it sooner", () => {
+    const [yard, wall] = [line(KIND.yard, 1.8), line(KIND.wall, 1.2)];
+    const pool = thing(KIND.pool, 0.1);
+    // Its net's drawn in part, like chain-link.
+    const trampoline = thing(KIND.trampoline, 0.8);
+    const cell = { cx: 3, cz: -2 };
+    const lines = [wall, yard, pool, trampoline];
+    const split = splitYards({ ...cell, lines });
+    expect(split.map(isSolid)).toEqual([true, false]);
+
+    expect(split).toEqual([
+      { ...cell, lines: [yard, pool] },
+      { ...cell, lines: [wall, trampoline] },
+    ]);
+    expect(splitYards({ ...cell, lines: [wall] })).toHaveLength(1);
+    const ranges = fenceRanges(1, 300);
+    expect(ranges[KIND.yard].keep).toBeLessThan(ranges[KIND.wall].keep);
   });
 
   it("draws post-and-wire as posts along the line, every few metres", () => {

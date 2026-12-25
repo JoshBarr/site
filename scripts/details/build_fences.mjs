@@ -1,10 +1,17 @@
 // Builds public/details/fences: the fences, walls, hedges, retaining
 // walls and guard rails OpenStreetMap has round Wellington (© OpenStreetMap
-// contributors, ODbL), each a line of points on the ground with a kind and a
-// height, cut into 256 m chunks for the scene to build and draw near the
-// camera (src/components/scene/fences).
+// contributors, ODbL), and the fences between homes that LINZ's 2025 aerial
+// photos show (CC BY 4.0, scripts/gardens/fences.py), each a line of points on
+// the ground with a kind and a height, cut into 256 m chunks for the scene to
+// build and draw near the camera (src/components/scene/fences). With them go
+// the decks, pools and trampolines the photos show in the yards
+// (scripts/gardens/yards.py), each the four corners of a square on the ground.
 //
-//   node scripts/details/build_fences.mjs [--refresh]
+//   node scripts/details/build_fences.mjs [--refresh] [--fetch]
+//
+// --fetch only gets OpenStreetMap's, which the street bake needs. That finds
+// where the ways in go through the photos' fences (.cache/gardens/yards.bin),
+// so run this again after it.
 //
 // Ground heights come from public/terrain (so run build_tiles.py first): the
 // finest published level, as the scene draws close up. The Overpass answer
@@ -47,6 +54,8 @@ const OUT_DIR = path.join(ROOT, "public/details");
 const TILE_DIR = path.join(OUT_DIR, "fences");
 const CACHE_DIR = path.join(ROOT, ".cache/details");
 const OSM = path.join(CACHE_DIR, "osm_barriers.json");
+const YARDS = path.join(ROOT, ".cache/gardens/yards.bin");
+const BUILT = path.join(ROOT, ".cache/gardens/yards-built.bin");
 const BUILDINGS = path.join(ROOT, ".cache/terrain/osm_buildings.json");
 
 /** The terrain's level-5 region and a little over: south, west, north, east. */
@@ -74,6 +83,11 @@ const KIND = {
   retaining: 5,
   hedge: 6,
   guard: 7,
+  yard: 8,
+  deck: 9,
+  pool: 10,
+  tub: 11,
+  trampoline: 12,
 };
 
 /** Heights, m, when OSM doesn't say. */
@@ -110,14 +124,22 @@ const TOWN_REACH = 40;
 /** Lines are cut into pieces no longer than this, m, to follow the ground. */
 const STEP = 4;
 
+/** A yard's fence drops points the ground's this near straight without, m:
+ * its foot's sunk deeper than that. */
+const FLAT = 0.16;
+
 /** Chunks, m. */
 const CHUNK = 256;
 
 /**
  * Points are stored across their chunk and this far round it, m: a line's
- * piece is in the chunk its middle is, so its ends reach up to STEP past.
+ * piece is in the chunk its middle is, so its ends reach up to STEP past, and
+ * a pool's or a deck's corners half its length.
  */
-const PAD = 8;
+const PAD = 12;
+
+/** A deck this far above the lowest ground under it isn't one, m. */
+const DECK_DROP = 2.5;
 
 /** Files are tiles this many chunks across. */
 const TILE = 8;
@@ -391,6 +413,30 @@ export function densify(points, step) {
 }
 
 /**
+ * `points` ([e, n, ground]) of a straight line, without those the ground runs
+ * within `slack` m of straight past.
+ */
+export function thin(points, slack) {
+  const [first, last] = [points[0], points.at(-1)];
+  let worst = 0;
+  let at = 0;
+
+  for (let i = 1; i < points.length - 1; i++) {
+    const t = i / (points.length - 1);
+    const off = Math.abs(points[i][2] - first[2] - (last[2] - first[2]) * t);
+
+    if (off > worst) [worst, at] = [off, i];
+  }
+
+  if (worst <= slack) return [first, last];
+
+  return [
+    ...thin(points.slice(0, at + 1), slack),
+    ...thin(points.slice(at), slack).slice(1),
+  ];
+}
+
+/**
  * Runs of `points` whose pieces all pass `keep(a, b)`: a line broken where
  * it crosses a building, or the sea.
  */
@@ -412,8 +458,45 @@ export function runs(points, keep) {
   return out;
 }
 
+/**
+ * The corners ([e, n]) of a square `width` by `depth`, `turn` radians round
+ * from east, in order round it.
+ */
+export function corners([x, y], width, depth, turn) {
+  const [ux, uy] = [(Math.cos(turn) * width) / 2, (Math.sin(turn) * width) / 2];
+
+  const [vx, vy] = [
+    (-Math.sin(turn) * depth) / 2,
+    (Math.cos(turn) * depth) / 2,
+  ];
+
+  return [
+    [x - ux - vx, y - uy - vy],
+    [x + ux - vx, y + uy - vy],
+    [x + ux + vx, y + uy + vy],
+    [x - ux + vx, y - uy + vy],
+  ];
+}
+
+/** A file of rows of `width` float32s. */
+async function rowsOf(file, width) {
+  const bytes = await readFile(file);
+
+  const values = new Float32Array(
+    bytes.buffer,
+    bytes.byteOffset,
+    bytes.length / 4
+  );
+
+  return Array.from({ length: values.length / width }, (_, i) =>
+    values.subarray(i * width, (i + 1) * width)
+  );
+}
+
 async function main() {
   const osm = await loadOsm();
+
+  if (process.argv.includes("--fetch")) return;
   const { manifest, groundHeight } = await createGroundSampler(TERRAIN);
   const { origin, encoding } = manifest;
   // Past the terrain, as the sea: left out.
@@ -436,7 +519,30 @@ async function main() {
   /** Pieces of line, each in one chunk: { chunk, kind, height, points }. */
   const pieces = [];
   const tally = {};
-  const skipped = { building: 0, sea: 0 };
+  const skipped = { building: 0, sea: 0, steep: 0 };
+
+  /** Cuts a line into chunks, by each piece's middle; a point on a chunk's
+   * edge starts the next one too, so the line stays whole. */
+  function chunked(run, kind, height) {
+    let current = null;
+    let line = null;
+
+    for (let i = 1; i < run.length; i++) {
+      const [ae, an] = run[i - 1];
+      const [be, bn] = run[i];
+      const x = (ae + be) / 2 - origin[0];
+      const z = -((an + bn) / 2 - origin[1]);
+      const chunk = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`;
+
+      if (chunk !== current) {
+        current = chunk;
+        line = { chunk, kind: KIND[kind], height, points: [run[i - 1]] };
+        pieces.push(line);
+      }
+
+      line.points.push(run[i]);
+    }
+  }
 
   for (const way of grounded) {
     const outline = way.geometry.map(({ lat, lon }) => toNztm(lat, lon));
@@ -498,28 +604,73 @@ async function main() {
 
     tally[kind] = (tally[kind] ?? 0) + 1;
 
-    for (const run of kept) {
-      // Cut into chunks, by each piece's middle; a point on a chunk's edge
-      // starts the next one too, so the line stays whole.
-      let current = null;
-      let line = null;
+    for (const run of kept) chunked(run, kind, height);
+  }
 
-      for (let i = 1; i < run.length; i++) {
-        const [ae, an] = run[i - 1];
-        const [be, bn] = run[i];
-        const x = (ae + be) / 2 - origin[0];
-        const z = -((an + bn) / 2 - origin[1]);
-        const chunk = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`;
+  // The photos' fences, ends and height, already clear of the buildings.
+  const yards = await rowsOf(YARDS, 5);
+  tally.yard = yards.length;
 
-        if (chunk !== current) {
-          current = chunk;
-          line = { chunk, kind: KIND[kind], height, points: [run[i - 1]] };
-          pieces.push(line);
-        }
+  for (const [ax, ay, bx, by, height] of yards) {
+    const points = [];
 
-        line.points.push(run[i]);
-      }
+    for (const [x, y] of densify(
+      [
+        [ax, ay],
+        [bx, by],
+      ],
+      STEP
+    )) {
+      const at = [x + origin[0], y + origin[1]];
+      points.push([...at, await ground(...at)]);
     }
+
+    for (const run of runs(points, (a, b) => a[2] >= SEA && b[2] >= SEA)) {
+      chunked(thin(run, FLAT), "yard", height);
+    }
+  }
+
+  // What's in the yards. All of a deck's at one level, over its highest
+  // ground.
+  const names = Object.keys(KIND);
+  const placed = [];
+  const levels = new Map();
+
+  for (const row of await rowsOf(BUILT, 8)) {
+    const [kind, x, y, width, depth, turn, height, deck] = row;
+    const points = [];
+
+    for (const [px, py] of corners([x, y], width, depth, turn)) {
+      const at = [px + origin[0], py + origin[1]];
+      points.push([...at, await ground(...at)]);
+    }
+
+    const grounds = points.map((p) => p[2]);
+    const [low, top] = [Math.min(...grounds), Math.max(...grounds)];
+
+    if (low < SEA || top - low > DECK_DROP || width + depth > 2 * PAD) {
+      skipped.steep++;
+      continue;
+    }
+
+    if (kind === KIND.deck) {
+      levels.set(deck, Math.max(levels.get(deck) ?? -Infinity, top));
+    }
+
+    placed.push({ kind, x, y, height, deck, points, low, top });
+  }
+
+  for (const { kind, x, y, height, deck, points, low, top } of placed) {
+    const level = kind === KIND.deck ? levels.get(deck) : top;
+
+    if (level - low > DECK_DROP) {
+      skipped.steep++;
+      continue;
+    }
+
+    const chunk = `${Math.floor(x / CHUNK)},${Math.floor(-y / CHUNK)}`;
+    pieces.push({ chunk, kind, height: height + level - top, points });
+    tally[names[kind]] = (tally[names[kind]] ?? 0) + 1;
   }
 
   console.log("kinds:", tally, "skipped pieces:", skipped);

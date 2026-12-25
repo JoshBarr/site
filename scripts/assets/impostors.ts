@@ -2,14 +2,9 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { BufferGeometry } from "three/webgpu";
 import type { LOD } from "../../src/components/scene/assets/lod";
-import {
-  DEPTH_SHRINK,
-  FRAMES,
-  mipLevels,
-} from "../../src/components/scene/trees/impostor";
+import { FRAMES, mipLevels } from "../../src/components/scene/trees/impostor";
 import {
   bakePlant,
-  depthBytes,
   plantBytes,
   plantLevels,
   PLANT_FRAME_SIZE,
@@ -31,7 +26,6 @@ type Sheet = {
   id: string;
   species: readonly Species[];
   frame?: number;
-  compressed?: boolean;
   path: string;
 };
 
@@ -54,8 +48,6 @@ export interface AtlasReport {
   views: number;
   bytes: number;
   sha256: string;
-  /** The file's to be made from these bytes by `compress`. */
-  compressed?: boolean;
   layers: (ReturnType<typeof describeMesh> & { coverage: number })[];
 }
 
@@ -112,16 +104,7 @@ function sheet(recipe: Sheet, frame = recipe.frame ?? PLANT_FRAME_SIZE) {
 
   if (!recipe.species.length) throw new Error("Empty atlas " + recipe.id);
   const bytes = plantBytes(frame);
-  const pictures = bytes * recipe.species.length;
-
-  const data = Buffer.alloc(
-    pictures + (recipe.compressed ? depthBytes(frame) : 0)
-  );
-
-  const strip = recipe.compressed && data.subarray(pictures);
-
-  if (strip && recipe.species.length > DEPTH_SHRINK)
-    throw new Error("No room for every depth in " + recipe.id);
+  const data = Buffer.alloc(bytes * recipe.species.length);
 
   const layers = recipe.species.map((species, index) => {
     const mesh = species.geometry();
@@ -142,12 +125,7 @@ function sheet(recipe: Sheet, frame = recipe.frame ?? PLANT_FRAME_SIZE) {
           throw new Error(species.name + " extends outside its card bounds");
       }
 
-      const pixels = bakePlant(
-        mesh,
-        species,
-        frame,
-        strip ? { strip, row: index } : undefined
-      );
+      const pixels = bakePlant(mesh, species, frame);
 
       const offset = index * bytes;
       data.set(pixels, offset);
@@ -170,7 +148,6 @@ function sheet(recipe: Sheet, frame = recipe.frame ?? PLANT_FRAME_SIZE) {
     frameSize: frame,
     views: FRAMES ** 2,
     layers,
-    compressed: recipe.compressed,
     data,
   };
 }
@@ -311,11 +288,10 @@ export function indexRecipes(recipes: readonly AtlasRecipe[]) {
   return byId;
 }
 
-/** Keep ring blocks independently readable. Small RGBA sheets compress losslessly. */
+/** Keep ring blocks independently readable. Sheets go to the GPU compressed. */
 export function compress(data: Buffer, { id, ...report }: AtlasReport) {
   if (report.kind === "rings") return data;
 
-  if (!report.compressed) return gzipSync(data, { level: 9 });
   const width = report.frameSize * FRAMES;
   const levels = mipLevels(data, width, plantLevels(report.frameSize));
 

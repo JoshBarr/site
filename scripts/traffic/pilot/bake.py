@@ -76,6 +76,14 @@ class Ground:
         self.offset = (origin - ORIGIN) * [1, -1] + 32768
         self.tiles = {}
 
+    def covers(self, xy):
+        """Which points the terrain reaches."""
+        cells, at = np.unique(
+            np.floor((xy * [1, -1] + self.offset) / 2048).astype(int), axis=0, return_inverse=True
+        )
+        known = np.array([(self.root / tile_path(5, *cell)).exists() for cell in cells], bool)
+        return known[at.ravel()]
+
     def __call__(self, xy):
         xz = xy * [1, -1] + self.offset
         cells = np.floor(xz / 512).astype(int)

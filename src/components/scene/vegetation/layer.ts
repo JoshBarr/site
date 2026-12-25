@@ -132,8 +132,17 @@ function batch(
   };
 }
 
+function plantGeometry(species: Species, build = species.geometry) {
+  const geometry = build();
+
+  // The atlas shades both sides of a thin blade with the same normal.
+  if (species.thinBlades) faceUp(geometry.attributes.normal.array);
+
+  return geometry;
+}
+
 export function createPlantMesh(species: Species) {
-  const geometry = species.geometry();
+  const geometry = plantGeometry(species);
 
   const material = species.thinBlades
     ? new MeshLambertNodeMaterial()
@@ -142,12 +151,8 @@ export function createPlantMesh(species: Species) {
   material.vertexColors = true;
   material.side = DoubleSide;
 
-  // The atlas shades both sides of a thin blade with the same normal.
   // Keep Three's instance transform and skip its camera-facing reversal.
-  if (species.thinBlades) {
-    faceUp(geometry.attributes.normal.array);
-    material.normalNode = normalViewGeometry;
-  }
+  if (species.thinBlades) material.normalNode = normalViewGeometry;
 
   material.positionNode = bend(positionLocal, positionGeometry.y, species);
 
@@ -169,15 +174,20 @@ export function createModel(
   frame?: number
 ) {
   const { geometry, material } = createPlantMesh(species);
+  // The same material: only its triangles are fewer.
+  const mid = species.mid && plantGeometry(species, species.mid);
   const cards = cardMaterial(species, views, undefined, frame);
 
   return {
+    map: views.map,
     geometry,
+    mid,
     material,
     cards,
     users: 0,
     dispose() {
       geometry.dispose();
+      mid?.dispose();
       material.dispose();
       cards.dispose();
     },
@@ -197,7 +207,7 @@ function createPlanting(plan: Planting, model: ReturnType<typeof createModel>) {
   const mesh = new InstancedMesh(model.geometry, model.material, sites.length);
   mesh.name = species.name + " mesh";
   mesh.setColorAt(0, new Color());
-  const cards = plantCards(model.cards.material, sites.length, species.leans);
+  const cards = plantCards(model.cards.material, sites.length);
   cards.mesh.name = species.name + " impostors";
   const group = new Group();
   group.name = species.name;
@@ -286,11 +296,13 @@ export class VegetationLayer {
     return this.areas.values();
   }
 
-  plant(plan: Planting, baked: Uint8Array) {
+  /** The layer keeps the sheet a species was first planted with, and lets go of
+   * it with the last of them. */
+  plant(plan: Planting, views: PlantViews) {
     if (!plan.sites.length) return () => {};
 
     const { species } = plan;
-    const model = this.models.get(species) ?? createModel(species, baked);
+    const model = this.models.get(species) ?? createModel(species, views);
     const area = createPlanting(plan, model);
     this.models.set(species, model);
     model.users++;
@@ -305,6 +317,7 @@ export class VegetationLayer {
       if (--model.users === 0) {
         this.models.delete(species);
         model.dispose();
+        model.map.dispose();
       }
     };
   }

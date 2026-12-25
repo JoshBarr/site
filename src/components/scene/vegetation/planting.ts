@@ -9,18 +9,25 @@ export interface Species {
   name: string;
   /** Unindexed triangles with vertex colours and normals, rooted at y=0. */
   geometry: () => BufferGeometry;
+  /** The same with fewer triangles, for a level between the mesh and card. */
+  mid?: () => BufferGeometry;
   /** Full model bounds in metres, including the buried part. */
   height: number;
   root: number;
   radius: number;
   /** Both draws share the model bounds, root, wind and site pose. */
-  lod: MetricLOD<"mesh" | "card" | "hidden">;
+  lod: MetricLOD<"mesh" | "mid" | "card" | "hidden">;
   /** Alpha cuts in the finest and coarsest atlas levels. */
   cut: [number, number];
   /** Both sides share an upward normal. Keep partial coverage at the tips. */
   thinBlades?: boolean;
-  /** Metres across, so it has to lie along the slope it stands on. */
-  leans?: boolean;
+  /** Several plants grown together, metres across. */
+  clump?: boolean;
+  /** Clumps thin out with distance. How far off those left begin to spread to
+   * cover for the rest, m, and how much wider they get. */
+  spread?: { from: number; most: number };
+  /** Its card's seen close enough to make out a spray: see AtlasLayout. */
+  crisp?: boolean;
   cardTone: number;
   /** The albedo that's white in its views, or 1. A dark plant's few steps of
    * grey don't survive compression otherwise. */

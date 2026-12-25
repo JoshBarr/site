@@ -1,4 +1,3 @@
-import { gunzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { plants, ships } from "../../scripts/assets/catalogue";
@@ -8,7 +7,7 @@ import {
   type AtlasRecipe,
 } from "../../scripts/assets/impostors";
 import { sha256 } from "../../scripts/assets/ktx2";
-import undergrowthBake from "../../src/components/scene/vegetation/undergrowthBake.json";
+import { plantSheets } from "../../src/components/scene/vegetation/plantSheets";
 import { compileLOD } from "../../src/components/scene/assets/lod";
 import { wetlandGrass } from "../../src/components/scene/vegetation/wetlandGrass";
 import { plantBytes } from "../../src/components/scene/vegetation/cards";
@@ -30,20 +29,18 @@ it("bakes every plant in the reader's order and reports the runtime cuts", async
     const file = readFileSync("public/" + report.path);
     expect(sha256(data)).toBe(report.sha256);
 
-    if (report.compressed) {
-      // Not every machine has the encoder, so hold both ends to its record.
-      expect(
-        undergrowthBake,
-        "the clumps changed: run npm run bake:impostors -- undergrowth"
-      ).toEqual({ source: report.sha256, file: sha256(file) });
+    // Not every machine has the encoder, so hold both ends to its record.
+    expect(
+      plantSheets.find(({ id }) => id === report.id)!.compressed,
+      `the plants changed: run npm run bake:impostors -- ${report.id}`
+    ).toEqual({ source: report.sha256, file: sha256(file) });
 
-      // Every grey fits under its sheet's white.
-      let white = 0;
+    // Every grey fits under its sheet's white.
+    let white = 0;
 
-      for (let i = 0; i < data.length; i += 4) white = Math.max(white, data[i]);
-      expect(white).toBeGreaterThan(150);
-      expect(white).toBeLessThan(255);
-    } else expect(data.equals(gunzipSync(file))).toBe(true);
+    for (let i = 0; i < data.length; i += 4) white = Math.max(white, data[i]);
+    expect(white).toBeGreaterThan(150);
+    expect(white).toBeLessThan(255);
     expect(report.views).toBe(64);
     paths.push(report.path);
 
@@ -61,9 +58,10 @@ it("bakes every plant in the reader's order and reports the runtime cuts", async
   }
 
   expect(paths).toEqual([
-    "trees/shrubs/atlas.bin",
-    "trees/shrubs/wetland.bin",
+    "trees/shrubs/atlas.ktx2",
+    "trees/shrubs/wetland.ktx2",
     "trees/understorey/atlas.ktx2",
+    "trees/gardens/atlas.ktx2",
   ]);
 }, 60_000);
 

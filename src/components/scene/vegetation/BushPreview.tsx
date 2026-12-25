@@ -13,7 +13,7 @@ import type { PreviewModel, Report } from "../models/preview";
 import { random2 } from "../random";
 import { FRAMES } from "../trees/impostor";
 import { undergrowth as clumpIn } from "../trees/understorey";
-import { cardMaterial, cardTriangles, plantCards } from "./cards";
+import { CARD_TRIANGLES, cardMaterial, plantCards } from "./cards";
 import { createPlantMesh } from "./layer";
 import { loadPlantSheet } from "./loadSheet";
 import { undergrowthSheet } from "./plantSheets";
@@ -59,7 +59,6 @@ function planted() {
         width: clump.radius / species.radius,
         turn: random2(i, j, 1) * Math.PI * 2,
         tone: 0.62 + random2(i, j, 2) * 0.55,
-        lean: [slope, 0],
       });
     }
   }
@@ -119,16 +118,12 @@ function cards(map: Texture) {
       CLUMP_FRAME
     );
 
-    const { mesh, sites, shapes, leans } = plantCards(
-      material,
-      poses.length,
-      true
-    );
+    const { mesh, sites, shapes } = plantCards(material, poses.length);
 
     mesh.frustumCulled = false;
     mesh.geometry.instanceCount = poses.length;
     poses.forEach((pose, i) =>
-      writeCardPose(pose, i, sites.array, shapes.array, leans!.array)
+      writeCardPose(pose, i, sites.array, shapes.array)
     );
     group.add(mesh);
 
@@ -166,7 +161,7 @@ function Cards({ report }: { report: Report }) {
 
     const status = {
       drawn: "Far",
-      triangles: COUNT * cardTriangles(true),
+      triangles: COUNT * CARD_TRIANGLES,
     } as const;
 
     report({ ...status, state: "loading" });

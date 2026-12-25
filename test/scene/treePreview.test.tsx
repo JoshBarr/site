@@ -9,6 +9,7 @@ import {
 } from "../../src/components/scene/models/preview";
 import { kanukaPreview } from "../../src/components/scene/trees/TreePreview";
 import * as atlas from "../../src/components/scene/trees/bakedAtlas";
+import { FRAME } from "../../src/components/scene/trees/impostor";
 
 import { createRenderer } from "./render";
 import * as materials from "../../src/components/scene/trees/octMaterial";
@@ -43,7 +44,7 @@ it.each([false, true])(
     const pending = Promise.withResolvers<CompressedTexture>();
 
     const load = vi
-      .spyOn(atlas, "loadBakedAtlas")
+      .spyOn(atlas, "loadTreeAtlas")
       .mockReturnValue(pending.promise);
 
     const leaves = vi.spyOn(materials, "createLeafyMaterial");
@@ -99,7 +100,7 @@ it.each([false, true])(
       expect(first).toHaveBeenLastCalledWith(
         expect.objectContaining(
           valid
-            ? { state: "ready", layers: ["Low", "Far"], frame: 64 }
+            ? { state: "ready", layers: ["Low", "Far"], frame: FRAME }
             : { state: "error", layers: ["Low"] }
         )
       );

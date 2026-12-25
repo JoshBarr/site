@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
 import { act } from "react";
 import ReactThreeTestRenderer from "@react-three/test-renderer";
-import { Mesh, TextureLoader, type Texture } from "three/webgpu";
+import {
+  CompressedTexture,
+  Mesh,
+  TextureLoader,
+  type Texture,
+} from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
 import { aircraftPreviews } from "../../src/components/scene/flights/AircraftPreview";
 import {
@@ -15,6 +19,7 @@ import {
   shipThresholds,
 } from "../../src/components/scene/vessels/models";
 import { grassPreview } from "../../src/components/scene/vegetation/PlantPreview";
+import * as sheets from "../../src/components/scene/vegetation/loadSheet";
 import { vehiclePreviews } from "../../src/components/scene/traffic/VehiclePreview";
 import { vehicleDetails } from "../../src/components/scene/traffic/vehicleDetail";
 import {
@@ -23,6 +28,7 @@ import {
   previewAngle,
   type Report,
 } from "../../src/components/scene/models/preview";
+import { createRenderer } from "./render";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -189,19 +195,25 @@ it("keeps a hull visible and reports a missing ship atlas", async () => {
   }
 });
 
-it("draws a grass mesh until its baked card arrives and rejects truncated data", async () => {
+it("draws a grass mesh until its baked card arrives, and on without one", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const fetch = vi.spyOn(globalThis, "fetch");
+  const load = vi.spyOn(sheets, "loadPlantSheet");
   const model = grassPreview.build("Far", false, 0);
 
   try {
     for (const valid of [false, true]) {
-      const response = Promise.withResolvers<Response>();
-      fetch.mockReturnValueOnce(response.promise);
+      const pending = Promise.withResolvers<CompressedTexture>();
+      load.mockReturnValueOnce(pending.promise);
+      const map = new CompressedTexture([], 1, 1);
+      const dropped = vi.spyOn(map, "dispose");
       const report = vi.fn<Report>();
 
       const root = await ReactThreeTestRenderer.create(
-        <>{model.draw(false, 24, false, report)}</>
+        <>{model.draw(false, 24, false, report)}</>,
+        {
+          gl: () =>
+            createRenderer({ canvas: document.createElement("canvas") }),
+        }
       );
 
       try {
@@ -211,11 +223,9 @@ it("draws a grass mesh until its baked card arrives and rejects truncated data",
           triangles: 36,
         });
 
-        const bytes = valid
-          ? Uint8Array.from(readFileSync("public/trees/shrubs/wetland.bin"))
-          : new Uint8Array(4);
-
-        await act(async () => response.resolve(new Response(bytes)));
+        await act(async () =>
+          valid ? pending.resolve(map) : pending.reject(Error("missing"))
+        );
         await vi.waitFor(() =>
           expect(report).toHaveBeenCalledWith(
             expect.objectContaining({ state: valid ? "ready" : "error" })
@@ -223,7 +233,7 @@ it("draws a grass mesh until its baked card arrives and rejects truncated data",
         );
         expect(report).toHaveBeenLastCalledWith(
           valid
-            ? { drawn: "Far", state: "ready", triangles: 2, frame: 32 }
+            ? { drawn: "Far", state: "ready", triangles: 2, frame: 128 }
             : { drawn: "Close", state: "error", triangles: 36 }
         );
         await root.advanceFrames(1, 0.016);
@@ -236,6 +246,8 @@ it("draws a grass mesh until its baked card arrives and rejects truncated data",
       } finally {
         await root.unmount();
       }
+
+      expect(dropped).toHaveBeenCalledTimes(valid ? 1 : 0);
     }
   } finally {
     model.dispose?.();

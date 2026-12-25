@@ -10,7 +10,7 @@ import {
 } from "./impostors";
 import { sha256 } from "./ktx2";
 
-// What a compressed sheet was baked from, and the file's own hash for its
+// What a sheet was baked from, and the file's own hash for its
 // address. basisu isn't everywhere the tests run, so they compare this.
 const stamp = (id: string, file: string) =>
   values.out === "public"
@@ -56,12 +56,13 @@ if (values.list) {
     if (values.check) {
       const saved = readFileSync(file);
 
-      const current = report.compressed
-        ? isDeepStrictEqual(
-            JSON.parse(readFileSync(stamp(report.id, file), "utf8")),
-            { source: report.sha256, file: sha256(saved) }
-          )
-        : saved.equals(await compress(data, report));
+      const current =
+        report.kind === "octahedral"
+          ? isDeepStrictEqual(
+              JSON.parse(readFileSync(stamp(report.id, file), "utf8")),
+              { source: report.sha256, file: sha256(saved) }
+            )
+          : saved.equals(await compress(data, report));
 
       if (!current) throw new Error("Outdated atlas " + file);
     } else {
@@ -69,7 +70,7 @@ if (values.list) {
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, made);
 
-      if (report.compressed)
+      if (report.kind === "octahedral")
         writeFileSync(
           stamp(report.id, file),
           JSON.stringify(

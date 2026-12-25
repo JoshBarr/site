@@ -16,7 +16,15 @@ export const FOLIAGE_SIZE = 256;
 /** Kinds of tree (species.ts SPECIES). */
 const KINDS = SPECIES.length;
 
-export const FOLIAGE_LAYERS = KINDS * 2;
+/** After the trees', a fan of strap leaves. */
+export const STRAPS = KINDS * 2;
+
+/** Then flowers, for the gardens: a spray of small ones on their stalks, and
+ * one round head of florets, filling its picture. */
+export const BLOOMS = STRAPS + 1;
+export const FLOWER_HEAD = STRAPS + 2;
+
+export const FOLIAGE_LAYERS = STRAPS + 3;
 
 /** The layer a kind's spray of leaves is in, and its bark. */
 export const sprayLayer = (kind: number) => kind;
@@ -397,6 +405,108 @@ const norfolk: Draw = (picture, random) => {
   }
 };
 
+/**
+ * Astelia, flax and the bush sedges: long blades fanning from one foot, each
+ * folded along a pale rib. The ones behind go down first, darker.
+ */
+const straps: Draw = (picture, random) => {
+  const blades = 12;
+
+  for (let i = 0; i < blades; i++) {
+    const front = i / (blades - 1);
+    const lean = (((i * 0.618) % 1) - 0.5) * 1.04;
+
+    picture.leaf(
+      0.5 + lean * 0.16,
+      0,
+      lean * 0.92,
+      (0.78 + random() * 0.2) * (1 - Math.abs(lean) * 0.25),
+      0.042 + random() * 0.018,
+      0.5 + front * 0.6 + random() * 0.3,
+      { point: 0.55, fold: 0.3, rib: -0.35 }
+    );
+  }
+};
+
+/** Petals round (x, y), and the flower's eye. */
+function flower(
+  picture: Picture,
+  random: () => number,
+  [x, y]: [x: number, y: number],
+  petals: number,
+  size: number,
+  tone: number,
+  eye: number
+) {
+  const turn = random() * 6;
+
+  for (let i = 0; i < petals; i++)
+    picture.leaf(
+      x,
+      y,
+      turn + (i / petals) * Math.PI * 2,
+      size,
+      (size * 4) / petals,
+      tone * (0.88 + random() * 0.24),
+      { point: 1.3, rib: 0.1, fold: 0.08 }
+    );
+
+  picture.line(x, y, x, y + 0.002, size * SIZE * 0.5, eye);
+}
+
+/**
+ * Daisies, salvia, catmint and the like: stalks fanning from one foot, thin
+ * leaves up them, and a flower on each. What isn't petal is a leaf's grey,
+ * a sixth of theirs.
+ */
+const blooms: Draw = (picture, random) => {
+  const stalks = 17;
+
+  for (let i = 0; i < stalks; i++) {
+    const lean = (((i * 0.618) % 1) - 0.5) * 0.92;
+    const length = 0.52 + 0.4 * random();
+    const x = 0.5 + Math.sin(lean) * length * 0.95;
+    const y = Math.cos(lean) * length;
+    picture.line(0.5 + lean * 0.12, 0, x, y, 1.8, 0.14);
+
+    for (let j = 0; j < 7; j++) {
+      const t = 0.08 + j * 0.11;
+
+      picture.leaf(
+        0.5 + lean * 0.12 + (x - 0.5 - lean * 0.12) * t,
+        y * t,
+        lean + (j % 2 ? 1 : -1) * (0.4 + random() * 0.5),
+        0.13 + random() * 0.05,
+        0.022,
+        0.12 + random() * 0.1,
+        { rib: 0.1 }
+      );
+    }
+
+    flower(picture, random, [x, y], 7, 0.05, 1, 0.4);
+  }
+};
+
+/** Hydrangea or agapanthus: florets packed in a ball, shaded to its rim. */
+const flowerHead: Draw = (picture, random) => {
+  const florets = 62;
+
+  for (let i = florets; i > 0; i--) {
+    const r = 0.41 * Math.sqrt(i / florets);
+    const turn = i * 2.39996;
+
+    flower(
+      picture,
+      random,
+      [0.5 + Math.sin(turn) * r, 0.5 + Math.cos(turn) * r],
+      4,
+      0.075,
+      1.1 - 0.75 * r + 0.25 * (random() - 0.5),
+      0.5
+    );
+  }
+};
+
 /** 0..1 from whole numbers. */
 function hash(x: number, y: number, seed: number) {
   let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263);
@@ -531,6 +641,16 @@ function layers() {
 
     base.push(out);
   });
+
+  for (const [draw, seed, bare] of [
+    [straps, 4409, 1],
+    [blooms, 5113, 0.2],
+    [flowerHead, 5227, 0.8],
+  ] as const) {
+    const picture = new Picture();
+    draw(picture, seeded(seed));
+    base.push(picture.bytes(bare));
+  }
 
   drawn = base.map((level0) => {
     const levels = [level0];

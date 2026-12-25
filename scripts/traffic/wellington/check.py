@@ -101,7 +101,9 @@ def packets():
         extra = np.frombuffer(raw, "<i2", offset=detail_offset).reshape(-1, 13)
         xyz = extra[:, :12].reshape(-1, 3)
         assert (abs(xyz[:, :2] - 12800) <= 14400).all(), (x, z)
-        assert (xyz[:, 2].view("<u2") < 52000).all(), (x, z)
+        # Hawkins Hill's road is the highest, 565 m as drawn. Below 0 wraps to
+        # more than 600.
+        assert (xyz[:, 2].view("<u2") < 60000).all(), (x, z)
         assert (extra[:, 12] > 0).all()
     print(
         offset,

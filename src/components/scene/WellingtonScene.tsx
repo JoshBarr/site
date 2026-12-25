@@ -107,6 +107,7 @@ import {
   BUILDINGS_MOBILE,
 } from "./buildings/Buildings";
 import { windowsLitAt } from "./buildings/wall";
+import { Gardens, GARDENS_DESKTOP, GARDENS_MOBILE } from "./gardens/Gardens";
 import { Shrubs, SHRUBS_DESKTOP, SHRUBS_MOBILE } from "./trees/Shrubs";
 import { Trees, TREES_DESKTOP, TREES_MOBILE } from "./trees/Trees";
 import { Fences, FENCES_DESKTOP, FENCES_MOBILE } from "./fences/Fences";
@@ -2006,6 +2007,7 @@ export const LAYERS = [
   "buildings",
   "trees",
   "shrubs",
+  "gardens",
   "vegetation",
   "tufts",
   "fences",
@@ -2288,6 +2290,12 @@ export function Scene({
         <Shrubs
           cache={cache}
           quality={mobile ? SHRUBS_MOBILE : SHRUBS_DESKTOP}
+        />
+      )}
+      {shown("gardens") && cache && (
+        <Gardens
+          cache={cache}
+          quality={mobile ? GARDENS_MOBILE : GARDENS_DESKTOP}
         />
       )}
       {shown("tufts") && cache && cover && !mobile && (

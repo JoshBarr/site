@@ -33,6 +33,12 @@ const widths = {
   living_street: 5,
 };
 
+// Kerb to kerb, m, off the aerial photos, where they show it. The class above
+// still ranks the street for traffic: who gives way, and how fast it moves.
+const measured = JSON.parse(
+  await readFile("scripts/traffic/street-widths.json", "utf8")
+);
+
 const ways = [];
 
 // Keep all suburbs in the terrain extract. Coordinates are relative to
@@ -82,6 +88,9 @@ for (const { id, tags: t, geometry } of elements) {
 
   if (ring && width) width = 5;
 
+  const drawn =
+    ring || ramp || bridge || widthTag ? width : (measured[id] ?? width);
+
   if (
     !width ||
     t.area === "yes" ||
@@ -106,7 +115,10 @@ for (const { id, tags: t, geometry } of elements) {
             ? n
             : lanesFor(t, one, width),
         ring,
-        width,
+        width: drawn,
+        // Its kerbs show in the photos, and wellington/kerbside.py draws them.
+        kerbed: !bridge && !ramp && id in measured,
+        rank: width,
         one,
         path: t.oneway === "-1" ? path.reverse() : path,
       });
@@ -392,6 +404,7 @@ for (const way of ways) {
         ramp: ramp || undefined,
         counts: a.count !== undefined ? [] : undefined,
         paint: lanes > 0,
+        kerbed: way.kerbed || undefined,
         lanes,
         rows: [],
       };

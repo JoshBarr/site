@@ -75,7 +75,8 @@ const OBJECTS = [
   ["buildings", /^buildings$/],
   ["trees", /^trees$/],
   ["shrubs", /^shrubs$/],
-  ["fences", /^fences$/],
+  ["gardens", /^gardens$/],
+  ["fences", /fences$/],
   ["power lines", /towers$|^power lines$|^Cook Strait cables$/],
   [
     "landmarks",

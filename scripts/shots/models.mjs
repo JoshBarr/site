@@ -231,7 +231,7 @@ await checkPage({ width: 1400, height: 890 }, async (page, base, webgl) => {
 
   // A fresh page drops resident bytes. Truncate the responses locally.
   const truncate = (route) => route.fulfill({ status: 200, body: "short" });
-  await page.route("**/shrubs/wetland.bin", truncate);
+  await page.route("**/shrubs/wetland.ktx2*", truncate);
   await page.route("**/ships/kaitaki-*.bin", truncate);
   await page.route("**/ships/ferries.png", truncate);
   await page.route("**/trees/impostors.ktx2*", truncate);

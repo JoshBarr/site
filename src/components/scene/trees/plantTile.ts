@@ -9,21 +9,20 @@ const CELLS = 256 * 256;
 
 type Ground = Pick<TileCache, "heightAt">;
 
-/** Metres either side the slope under a clump is measured over. */
-const FOOTING = 2;
+/** Metres over which the slope under a clump is measured. */
+const FOOTING = 2.5;
 
-/** Past this a clump would be drawn out down a cliff. */
-const STEEPEST = 1.1;
+/** How much taller a clump grows for each metre the ground rises in one. Its
+ * cell's a step up the hill there, and it has to hide the riser. */
+const CLIMB = 0.65;
 
-/** Rise of the drawn ground east or south of a point, by the metre. */
-function slope(cache: Ground, x: number, z: number, dx: number, dz: number) {
-  const up = cache.heightAt(x + dx, z + dz);
-  const down = cache.heightAt(x - dx, z - dz);
+/** The rise of the ground at a point, by the metre, up to a cliff's. */
+function grade(cache: Ground, x: number, z: number, here: number) {
+  const east = cache.heightAt(x + FOOTING, z) ?? here;
+  const south = cache.heightAt(x, z + FOOTING) ?? here;
+  const rise = Math.hypot(east - here, south - here) * VERTICAL_SCALE;
 
-  if (up === undefined || down === undefined) return 0;
-  const rise = ((up - down) * VERTICAL_SCALE) / (2 * FOOTING);
-
-  return Math.max(-STEEPEST, Math.min(STEEPEST, rise));
+  return Math.min(rise / FOOTING, 1.2);
 }
 
 /** Two 256-square byte planes. Placement and clearance are settled by the
@@ -58,7 +57,7 @@ export function plantChunk(
       : surveyed(data[cell], gx, gz);
 
     if (!plant) continue;
-    const { kind, height, radius, shaded } = plant;
+    const { kind, radius, shaded } = plant;
 
     const x = (gx + plant.x) * 4,
       z = (gz + plant.z) * 4;
@@ -67,9 +66,11 @@ export function plantChunk(
 
     if (ground === undefined) continue;
     const y = ground * VERTICAL_SCALE;
+    const species = kinds[kind];
+    const steep = species.clump ? grade(cache, x, z, ground) : 0;
+    const height = plant.height * (1 + CLIMB * steep);
     minY = Math.min(minY, y);
     maxY = Math.max(maxY, y + height);
-    const species = kinds[kind];
     let plants = found.get(kind);
 
     if (!plants) found.set(kind, (plants = []));
@@ -87,10 +88,10 @@ export function plantChunk(
       height: height / (species.height - species.root),
       width: radius / species.radius,
       turn: random2(gx, gz, 1) * 2 * Math.PI,
-      lean: species.leans
-        ? [slope(cache, x, z, FOOTING, 0), slope(cache, x, z, 0, FOOTING)]
-        : undefined,
-      tone: (0.62 + random2(gx, gz, 2) * 0.55) * (shaded ? 0.8 : 1),
+      tone:
+        (species.clump
+          ? 0.66 + random2(gx, gz, 2) * 0.4
+          : 0.62 + random2(gx, gz, 2) * 0.55) * (shaded ? 0.8 : 1),
       reach: full / Math.sqrt(random2(gx, gz, 6)),
     });
   }

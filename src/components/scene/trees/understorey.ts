@@ -1,6 +1,10 @@
 import { random2 } from "../random";
 import { shrubs } from "../vegetation/shrubs";
-import { GROUND_FERNS, undergrowth as clumps } from "../vegetation/undergrowth";
+import {
+  GROUND_FERNS,
+  STRAPPY,
+  undergrowth as clumps,
+} from "../vegetation/undergrowth";
 
 // Prepared byte = model index << 2 | height class.
 const SHADED = 1;
@@ -30,11 +34,12 @@ export function undergrowth(cell: number, gx: number, gz: number) {
     x: 0.15 + random2(gx, gz, 15) * 0.7,
     z: 0.15 + random2(gx, gz, 16) * 0.7,
     height:
-      kind === GROUND_FERNS
+      // These don't get any taller for having the light to themselves.
+      kind === GROUND_FERNS || kind === STRAPPY
         ? natural * (0.8 + size * 0.7)
         : least + (most - least) * size,
     // However tall, it fills its cell and runs into the next.
-    radius: species.radius * (0.92 + random2(gx, gz, 4) * 0.28),
+    radius: species.radius * (0.95 + random2(gx, gz, 4) * 0.25),
     shaded,
   };
 }

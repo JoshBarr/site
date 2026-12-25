@@ -6,6 +6,7 @@ const empty = {
   Trees: 0,
   Buildings: 0,
   Shrubs: 0,
+  Gardens: 0,
   Cars: 0,
   Birds: 0,
   Sheep: 0,

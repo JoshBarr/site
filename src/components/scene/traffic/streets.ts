@@ -54,6 +54,8 @@ export interface StreetFile {
     piers?: number[];
     fill?: number[];
     paint: boolean;
+    /** There's a kerb along it, so no line at the edge. */
+    kerbed?: boolean;
     lanes?: number;
     rows: number[];
   }[];
@@ -83,9 +85,13 @@ export function buildStreets(
     piers,
     fill,
     paint,
+    kerbed,
     lanes: full = 2,
     rows,
   } of roads) {
+    // Off the asphalt, a line at the edge isn't drawn.
+    const margin = kerbed ? -STREET_MARGIN : STREET_MARGIN;
+
     // The survey supplies the complete elevated surface at some crossings.
     // Keep the regional piers and shadow without drawing a second road.
     if (surveyDeck && !piers) continue;
@@ -113,7 +119,7 @@ export function buildStreets(
 
       for (let k = 0; k < 3; k++)
         marks.push(
-          paint ? (k * lanes) / 2 + (k - 1) * STREET_MARGIN : 0.5,
+          paint ? (k * lanes) / 2 + (k - 1) * margin : 0.5,
           rows[i + 7] / 10,
           lanes,
           paint ? rows[i + 8] - 1 : -1

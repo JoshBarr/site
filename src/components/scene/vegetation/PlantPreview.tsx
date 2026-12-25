@@ -3,16 +3,13 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { type Texture, Vector3, WebGPURenderer } from "three/webgpu";
 import { uniform } from "three/tsl";
 import { plantFrames, plantSheets, type PlantSheet } from "./plantSheets";
-import { loadPlantAtlas } from "../assets/atlas";
 import type { Species } from "./planting";
 import type { PreviewModel, Report } from "../models/preview";
 import { FRAMES } from "../trees/impostor";
-import { TREES_URL } from "../trees/manifest";
 import {
   cardMaterial,
-  cardTriangles,
+  CARD_TRIANGLES,
   plantCards,
-  plantBytes,
   PLANT_FRAME_SIZE,
   type PlantViews,
 } from "./cards";
@@ -35,11 +32,7 @@ function PlantCard({
     const eye = uniform(new Vector3());
     const cards = cardMaterial(species, views, eye, frame);
 
-    const { mesh, sites, shapes } = plantCards(
-      cards.material,
-      1,
-      species.leans
-    );
+    const { mesh, sites, shapes } = plantCards(cards.material, 1);
 
     mesh.frustumCulled = false;
     mesh.geometry.instanceCount = 1;
@@ -106,48 +99,28 @@ function PlantAtlas({
   children: ReactNode;
 }) {
   const gl = useThree((state) => state.gl);
-  const species = sheet.species[layer];
   const [views, setViews] = useState<PlantViews | null>();
 
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    const rows = sheet.species.length;
+    let live = true;
     let map: Texture | undefined;
 
-    async function load(): Promise<PlantViews> {
-      if (sheet.compressed) {
-        if (!(gl instanceof WebGPURenderer))
-          throw new Error("a compressed sheet needs three's WebGPURenderer");
+    async function load() {
+      if (!(gl instanceof WebGPURenderer))
+        throw new Error("a sheet needs three's WebGPURenderer");
 
-        map = await loadPlantSheet(gl, sheet, frame);
+      map = await loadPlantSheet(gl, sheet, frame);
 
-        return { map, row: layer, rows };
-      }
-
-      const size = plantBytes(frame);
-
-      const atlas = await loadPlantAtlas(
-        TREES_URL + sheet.path,
-        rows * size,
-        signal
-      );
-
-      return atlas.subarray(layer * size, (layer + 1) * size);
+      if (live) setViews({ map, row: layer, rows: sheet.species.length });
+      else map.dispose();
     }
 
-    load().then(
-      (views) => {
-        if (signal.aborted) map?.dispose();
-        else setViews(views);
-      },
-      () => {
-        if (!signal.aborted) setViews(null);
-      }
-    );
+    load().catch(() => {
+      if (live) setViews(null);
+    });
 
     return () => {
-      controller.abort();
+      live = false;
       map?.dispose();
     };
   }, [gl, sheet, layer, frame]);
@@ -158,7 +131,7 @@ function PlantAtlas({
         ? {
             drawn: "Far",
             state: "ready",
-            triangles: cardTriangles(species.leans),
+            triangles: CARD_TRIANGLES,
             frame,
           }
         : {
@@ -167,7 +140,7 @@ function PlantAtlas({
             triangles,
           }
     );
-  }, [views, report, triangles, frame, species.leans]);
+  }, [views, report, triangles, frame]);
 
   return views ? (
     <PlantCard
@@ -226,7 +199,7 @@ function plantPreview(
       const triangles = geometry.attributes.position.count / 3;
 
       return {
-        triangles: level === "Far" ? cardTriangles(species.leans) : triangles,
+        triangles: level === "Far" ? CARD_TRIANGLES : triangles,
         dispose() {
           geometry.dispose();
           material.dispose();

@@ -31,9 +31,14 @@ def build():
         if attempt == 2:
             raise ValueError(("Unresolved terrain probes", len(failures)))
         check.repair()
+    # The kerbs beyond the survey are the packed streets' own edges.
+    pack.run()
+    # What the photos show of every section, off the kerbs as they now stand.
+    for step in ("drives", "paths", "fences", "yards"):
+        subprocess.run([sys.executable, f"scripts/gardens/{step}.py"], check=True)
     frontage.run()
     edges.run()
-    pack.run()
+    pack.index()
     check.packets()
     shrubs.bake()
 

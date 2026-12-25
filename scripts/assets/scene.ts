@@ -122,9 +122,10 @@ for (const tile of trees.tiles)
 add(
   "Vegetation",
   "trees/impostors.ktx2",
+  "trees/impostors-small.ktx2",
   "trees/understorey/atlas.ktx2",
-  "trees/shrubs/atlas.bin",
-  "trees/shrubs/wetland.bin"
+  "trees/shrubs/atlas.ktx2",
+  "trees/shrubs/wetland.ktx2"
 );
 
 const placed = "trees/understorey/placed/";
@@ -136,6 +137,16 @@ const plants: { tiles: string[] } = JSON.parse(
 add("Vegetation", placed + "index.json");
 
 for (const key of plants.tiles) add("Vegetation", placed + key + ".bin");
+
+const beds = "trees/gardens/";
+
+const { tiles: planted }: { tiles: string[] } = JSON.parse(
+  readFileSync(join("public", beds, "index.json"), "utf8")
+);
+
+add("Vegetation", beds + "atlas.ktx2", beds + "index.json");
+
+for (const key of planted) add("Vegetation", beds + key + ".bin");
 
 add("Ships", "ships/ferries.png");
 

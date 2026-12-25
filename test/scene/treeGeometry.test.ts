@@ -1,18 +1,16 @@
-import { gunzipSync } from "node:zlib";
-import { readFileSync } from "node:fs";
+import { Texture } from "three/webgpu";
 import { describe, expect, it } from "vitest";
-import { shrubs } from "../../src/components/scene/vegetation/shrubs";
 import {
-  PLANT_BYTES,
-  bakePlant,
+  SHRUB_FRAME,
+  shrubs,
+} from "../../src/components/scene/vegetation/shrubs";
+import {
   cardMaterial,
   plantCards,
 } from "../../src/components/scene/vegetation/cards";
 
 describe("low canopy", () => {
-  const atlas = gunzipSync(readFileSync("public/trees/shrubs/atlas.bin"));
-
-  for (const [i, species] of shrubs.entries()) {
+  for (const [row, species] of shrubs.entries()) {
     it(
       "fits the " + species.name + " mesh inside the two-triangle impostor",
       () => {
@@ -33,9 +31,14 @@ describe("low canopy", () => {
         expect(low).toBeGreaterThanOrEqual(-species.root);
         expect(high + species.root).toBeLessThanOrEqual(species.height);
         expect(radius).toBeLessThanOrEqual(species.radius);
-        const frames = atlas.subarray(i * PLANT_BYTES, (i + 1) * PLANT_BYTES);
-        expect(frames.equals(bakePlant(geometry, species))).toBe(true);
-        const cards = cardMaterial(species, frames);
+
+        const cards = cardMaterial(
+          species,
+          { map: new Texture(), row, rows: shrubs.length },
+          undefined,
+          SHRUB_FRAME
+        );
+
         const { mesh } = plantCards(cards.material, 1);
         expect(mesh.geometry.index?.count).toBe(6);
         expect(mesh.material.maskShadowNode).toBeTruthy();
