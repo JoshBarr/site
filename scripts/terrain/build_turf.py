@@ -1,0 +1,117 @@
+"""Mown parks and playing fields for the grass renderer.
+
+Run with .venv-terrain/bin/python -I scripts/terrain/build_turf.py.
+Uses the same OpenStreetMap extract, bounds and origin as the terrain bake.
+"""
+
+import gzip
+import struct
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+from rasterio.features import rasterize
+from rasterio.transform import from_origin
+from shapely import Polygon
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_tiles import (  # noqa: E402
+    LANDCOVER_BOUNDS, ORIGIN, OSM_QUERY, ROOT_DIR, osm_elements, stitch, to_nztm,
+)
+
+CELL = 2
+LAWN, HARD = 1, -1
+FIELD_SPORTS = {
+    "american_football", "baseball", "bowls", "cricket", "croquet",
+    "multi", "rugby", "rugby_league", "rugby_union", "soccer", "softball",
+}
+
+
+def surface(tags):
+    leisure = tags.get("leisure")
+    if leisure == "pitch":
+        finish = tags.get("surface")
+        if finish == "grass":
+            return LAWN
+        if finish and finish != "artificial_turf":
+            return HARD
+        # A single pitch can host several sports, e.g. rugby;soccer at
+        # Boyd-Wilson. Keep dedicated courts and cricket nets clear.
+        sports = {s.strip() for s in tags.get("sport", "").split(";") if s.strip()}
+        if not sports or sports & FIELD_SPORTS:
+            return LAWN
+        if finish == "artificial_turf" and "field_hockey" in sports:
+            return LAWN
+        return HARD
+    if leisure in ("park", "golf_course") or tags.get("landuse") in ("recreation_ground", "grass"):
+        return LAWN
+    return 0
+
+
+def polygons(element):
+    def points(way):
+        return [(p["lon"], p["lat"]) for p in way.get("geometry", [])]
+
+    if element["type"] == "way":
+        ring = points(element)
+        if len(ring) >= 4 and ring[0] == ring[-1]:
+            return Polygon(to_nztm(ring)).buffer(0)
+    elif element.get("tags", {}).get("type") == "multipolygon":
+        rings = stitch([points(m) for m in element["members"] if m["type"] == "way"])
+        # Even-odd fill, including holes and disconnected parts.
+        shape = Polygon()
+        for ring in rings:
+            if len(ring) >= 4:
+                shape = shape.symmetric_difference(Polygon(to_nztm(ring)).buffer(0))
+        return shape
+
+
+def build():
+    # Rasterize a tile at a time. Most of the region has no sports grounds.
+    w, s, e, n = LANDCOVER_BOUNDS
+    side = 512
+    tiles = defaultdict(list)
+    for item in osm_elements("osm", OSM_QUERY):
+        kind = surface(item.get("tags", {}))
+        if not kind:
+            continue
+        shape = polygons(item)
+        if shape is None or shape.is_empty:
+            continue
+        x0, y0, x1, y1 = shape.bounds
+        for row in range(int((n - min(n, y1)) // side), int((n - max(s, y0)) // side) + 1):
+            for col in range(int((max(w, x0) - w) // side), int((min(e, x1) - w) // side) + 1):
+                tiles[row, col].append((shape, kind))
+
+    # Only store occupied 64 m squares. Each has its signed grid coordinates
+    # then two 32 x 32 bit masks, west to east from the north-west corner.
+    data = bytearray()
+    for (row, col), shapes in sorted(tiles.items()):
+        west, north = int(w + col * side), int(n - row * side)
+        # Paint the courts last, over their enclosing parks.
+        grid = rasterize(
+            sorted(shapes, key=lambda pair: -pair[1]),
+            out_shape=(side // CELL, side // CELL),
+            transform=from_origin(west, north, CELL, CELL),
+            dtype=np.int16,
+        )
+        for j in range(0, len(grid), 32):
+            for i in range(0, len(grid), 32):
+                square = grid[j:j + 32, i:i + 32]
+                if not square.any():
+                    continue
+                x = (west - ORIGIN[0] + i * CELL) // 64
+                z = (ORIGIN[1] - north + j * CELL) // 64
+                data.extend(struct.pack("<hh", x, z))
+                for value in (LAWN, HARD):
+                    data.extend(np.packbits(square == value, bitorder="little").tobytes())
+
+    out = ROOT_DIR / "public/details/turf.bin"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(gzip.compress(data, mtime=0))
+    print(f"{len(data)//260} turf squares, {out.stat().st_size} bytes")
+
+
+if __name__ == "__main__":
+    build()

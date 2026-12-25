@@ -34,6 +34,10 @@ export function computeWithFrame(
   }
 }
 
+/** Whether `work` was asked for and has yet to be sent. */
+export const awaiting = (renderer: WebGPURenderer, work: ComputeNode) =>
+  waitingFor(renderer).asked.has(work);
+
 /** Sends what's been asked for this frame. */
 export function sendCompute(renderer: WebGPURenderer) {
   const { asked, sending } = waitingFor(renderer);

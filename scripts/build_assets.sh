@@ -49,7 +49,8 @@
 #   clouds     public/clouds/noise.bin: the clouds' tiling noise, baked
 #              (scripts/clouds/noiseGen.ts). Not from data: run it when the noise
 #              changes (test/scene/cloudNoiseBake.test.ts says)
-#   landcover  public/terrain/landcover.png, with the trees' canopy folded in
+#   landcover  public/terrain/landcover.png, with the trees' canopy folded in,
+#              and public/details/turf.bin for parks and sports grounds
 #   farland    public/farland: South Island and Tararua Range meshes from
 #              NIWA's grid and the shared coast.png mask for the far sea
 #   wind-stations public/wind/stations.json: GWRC's wind stations against
@@ -192,7 +193,10 @@ wants aircraft && run aircraft npx jiti scripts/flights/liveries.ts
 wants ships && run liveries npx jiti scripts/vessels/liveries.ts
 wants ships && run ships npx jiti scripts/assets/bake.ts ships
 wants clouds && run clouds npx jiti scripts/clouds/bake_noise.ts
-wants landcover && run landcover "$PY" -I scripts/terrain/build_tiles.py landcover
+if wants landcover; then
+  run landcover "$PY" -I scripts/terrain/build_tiles.py landcover
+  run turf "$PY" -I scripts/terrain/build_turf.py
+fi
 wants farland && run farland "$PY" -I scripts/farland/build_farland.py
 wants wind-stations && run wind-stations "$PY" -I scripts/wind/build_stations.py
 wants wind && run wind "$PY" -I scripts/wind/build_wind.py

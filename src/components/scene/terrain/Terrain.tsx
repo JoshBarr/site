@@ -27,6 +27,7 @@ import {
   Vector3,
 } from "three/webgpu";
 import {
+  cameraPosition,
   attribute,
   clamp,
   dot,
@@ -71,6 +72,7 @@ import {
 import { REFLECTION_LAYER, SHADOW_LAYER } from "../environment";
 import { scheduleFor } from "../stagger";
 import {
+  GRASS_SIZE,
   DETAIL_SIZE,
   SurfaceMaps,
   createLandcoverBounds,
@@ -89,6 +91,8 @@ import {
 import { marks, quakeGlow } from "../quakes/glow";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
+import { thatchAt } from "../grass/standing";
+import { createTurfMap } from "../grass/turfMap";
 
 /** Must match ROAD_ZERO and ROAD_UNIT in build_tiles.py. */
 const ROAD_ZERO = 128;
@@ -559,6 +563,11 @@ function createMaterial(
 
     const painted = footprints(ground.y);
 
+    // ?off=grass leaves open land one smooth tone.
+    const away = switchedOff("grass")
+      ? float(1e6)
+      : point.distance(cameraPosition);
+
     const shaded = shadeSurface(surface, {
       world: point.xz,
       height,
@@ -567,6 +576,8 @@ function createMaterial(
       building: painted,
       kerb: roadCode.mul(255).sub(ROAD_ZERO).div(ROAD_UNIT),
       cell,
+      away,
+      thatch: thatchAt(away),
     });
 
     // Combine relief with last frame's screen-space occlusion on land. Where
@@ -784,7 +795,14 @@ function useSurfaceMaps(index: TileIndex) {
       RedFormat
     );
 
-    for (const map of [detail, tone]) {
+    const sward = new DataTexture(
+      new Uint8Array(GRASS_SIZE * GRASS_SIZE * 4).fill(128),
+      GRASS_SIZE,
+      GRASS_SIZE,
+      RGBAFormat
+    );
+
+    for (const map of [detail, tone, sward]) {
       map.wrapS = map.wrapT = RepeatWrapping;
       map.minFilter = LinearMipmapLinearFilter;
       map.magFilter = LinearFilter;
@@ -793,12 +811,15 @@ function useSurfaceMaps(index: TileIndex) {
     }
 
     detail.anisotropy = 8;
+    sward.anisotropy = 4;
 
     const airfield = city.airfield
       ? createAirfieldMaps(index.manifest)
       : undefined;
 
-    return { landcover, landcoverBounds, detail, tone, airfield };
+    const turf = createTurfMap();
+
+    return { landcover, landcoverBounds, detail, tone, sward, airfield, turf };
   }, [index]);
 
   useEffect(() => {
@@ -808,16 +829,20 @@ function useSurfaceMaps(index: TileIndex) {
       maps.detail.needsUpdate = true;
       maps.tone.image.data = data.tone;
       maps.tone.needsUpdate = true;
+      maps.sward.image.data = data.sward;
+      maps.sward.needsUpdate = true;
       worker.terminate();
     };
 
-    worker.postMessage({ size: DETAIL_SIZE });
+    worker.postMessage({ size: DETAIL_SIZE, grass: GRASS_SIZE });
 
     return () => {
       worker.terminate();
       maps.landcover.dispose();
       maps.detail.dispose();
       maps.tone.dispose();
+      maps.sward.dispose();
+      maps.turf.map.dispose();
 
       if (maps.airfield) disposeAirfieldMaps(maps.airfield);
     };
@@ -838,8 +863,9 @@ export function Terrain({
   index: TileIndex;
   quality: TerrainQuality;
   onHeightQuery?: (query: HeightQuery | null) => void;
-  /** The tiles' heights, for others to draw on the ground with. */
-  onCache?: (cache: TileCache | null) => void;
+  /** The tiles' heights, and the maps of what grows there, for others to
+   * draw on the ground with. */
+  onCache?: (cache: TileCache | null, maps: SurfaceMaps | null) => void;
 }) {
   const camera = useThree((state) => state.camera);
   const schedule = scheduleFor(camera);
@@ -995,10 +1021,10 @@ export function Terrain({
   }, [cache, onHeightQuery]);
 
   useEffect(() => {
-    onCache?.(cache);
+    onCache?.(cache, surface);
 
-    return () => onCache?.(null);
-  }, [cache, onCache]);
+    return () => onCache?.(null, null);
+  }, [cache, surface, onCache]);
 
   useEffect(
     () =>

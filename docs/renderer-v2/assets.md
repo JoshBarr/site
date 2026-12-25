@@ -49,6 +49,16 @@ The [bush floor](../../src/components/scene/trees/understorey.ts) shares those b
 
 A clump is 6 m or more across. Both the mesh and its card follow the slope. The baker samples whole sprays at the mesh cutoff and keeps one leaf’s grey and normal per texel, with all four samples contributing to coverage. Each card has four corners and a centre vertex. The vertex shader reads the depth strip under the atlas to place those five points and line up the three views. The vertex shader blends all three depths and ranks the views. The fragment shader reads the strongest view and blends in a neighbour only when its weight exceeds 80% of the strongest. That keeps the silhouette moving smoothly through a turn while most pixels need one colour sample. This lets the ground and neighbouring clumps intersect the rounded card using ordinary depth testing. The shadow still uses one quad. Compare the mesh and card in the Bush floor preview at `/models?slope=35`.
 
+## Grass
+
+The [terrain shader](../../src/components/scene/terrain/surface.ts) paints grass out to 900 m. [The detail worker](../../src/components/scene/terrain/grassDetail.ts) draws a repeating 6 m patch of blades with their tone, slope and exposure to the sky. On mown fields, the shader blends in a coarser view of the same texture as individual blades shrink below a pixel.
+
+On desktop WebGPU, [tufts](../../src/components/scene/grass/tufts.ts) have 13 blades each. They thin out from 9 m to 48 m. Two-triangle [grass cards](../../src/components/scene/grass/clump.ts) overlap the blades and fade out by 152 m. Each layer plants at most four chunks per frame. The ground samples keep the grass clear of roads, buildings and water.
+
+The [turf map](../../scripts/terrain/build_turf.py) distinguishes mown parks and playing fields from hard courts at 2 m intervals. It includes synthetic turf and shared pitches. Both layers and the terrain use those boundaries, even where the coarser land cover map shows town. Rebuild `public/details/turf.bin` with `.venv-terrain/bin/python -I scripts/terrain/build_turf.py` or as part of the `landcover` asset build.
+
+Use `?off=tufts` to hide both layers, `?off=grass` to disable the painted detail or `?off=dof` to inspect the grass without lens blur.
+
 ## Vehicles and infrastructure
 
 [Road vehicles](../../src/components/scene/traffic/vehicleDetail.ts) use `selectExtent(length, metresPerPixel)` in the scene. This compares the real length against the pixel cut multiplied by the footprint. Dividing first can round an exact boundary onto the wrong side. The browser uses `selectPixels` and displays the same table's `thresholds` in ascending order.

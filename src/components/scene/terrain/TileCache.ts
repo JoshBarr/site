@@ -206,11 +206,15 @@ export class TileCache {
   }
 
   /**
-   * Building cover (0..1) and the kerb code (0..1, as the terrain shader
-   * reads it) at a world x/z, from the finest loaded tile, bilinear as the
+   * Building cover (0..1), the kerb code (0..1, as the terrain shader reads
+   * it) and the relief (0..1, 0.5 level) at a world x/z, from the finest loaded tile, bilinear as the
    * GPU filters them. False if nothing covering it is loaded.
    */
-  surfaceAt(x: number, z: number, out: { building: number; kerb: number }) {
+  surfaceAt(
+    x: number,
+    z: number,
+    out: { building: number; kerb: number; relief?: number }
+  ) {
     const { manifest, samples } = this.index;
     const { rootSize, tileCells, apron } = manifest;
     const last = samples - 1;
@@ -253,6 +257,7 @@ export class TileCache {
         return (top * (1 - fv) + bottom * fv) / 255;
       };
 
+      out.relief = bilinear((s) => this.grounds[s * 2]);
       out.building = bilinear((s) => this.grounds[s * 2 + 1]);
       out.kerb = bilinear((s) => this.roadFields[s]);
 

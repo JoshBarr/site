@@ -85,7 +85,9 @@ import { useMeasuredWind } from "./wind/stations";
 import type { SeenClouds } from "./clouds/cloudField";
 import { useSeenClouds } from "./clouds/seenClouds";
 import { Wind, WIND_DESKTOP, WIND_MOBILE } from "./wind/Wind";
+import type { SurfaceMaps } from "./terrain/surface";
 import type { TileCache } from "./terrain/TileCache";
+import { Grass } from "./grass/Grass";
 import { CLOUDS_DESKTOP, CLOUDS_MOBILE } from "./clouds/cloudNode";
 import { DistantBackdrop, useBackdrops } from "./farland/FarLand";
 import { VegetationLayer } from "./vegetation/layer";
@@ -2005,6 +2007,7 @@ export const LAYERS = [
   "trees",
   "shrubs",
   "vegetation",
+  "tufts",
   "fences",
   "landmarks",
   "details",
@@ -2078,6 +2081,16 @@ export function Scene({
 }) {
   const heightAt = useRef<HeightQuery | null>(null);
   const [cache, setCache] = useState<TileCache | null>(null);
+  const [cover, setCover] = useState<SurfaceMaps | null>(null);
+
+  const onCache = useCallback(
+    (tiles: TileCache | null, maps: SurfaceMaps | null) => {
+      setCache(tiles);
+      setCover(maps);
+    },
+    []
+  );
+
   // Switched off, the wind stays until its trails have faded.
   const [windShown, setWindShown] = useState(wind);
   const windFaded = useCallback(() => setWindShown(false), []);
@@ -2215,7 +2228,7 @@ export function Scene({
       {!switchedOff("terrain") && (
         <Terrain
           onHeightQuery={setHeightQuery}
-          onCache={setCache}
+          onCache={onCache}
           index={index}
           quality={mobile ? TERRAIN_MOBILE : TERRAIN_DESKTOP}
         />
@@ -2276,6 +2289,9 @@ export function Scene({
           cache={cache}
           quality={mobile ? SHRUBS_MOBILE : SHRUBS_DESKTOP}
         />
+      )}
+      {shown("tufts") && cache && cover && !mobile && (
+        <Grass cache={cache} maps={cover} />
       )}
       {shown("fences") && (
         <Fences

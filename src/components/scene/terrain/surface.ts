@@ -1,6 +1,8 @@
 import { DataTexture, Texture, Vector4 } from "three/webgpu";
 import {
   clamp,
+  Fn,
+  If,
   float,
   fwidth,
   length,
@@ -10,10 +12,19 @@ import {
   smoothstep,
   texture,
   uniform,
+  varying,
   vec2,
   vec3,
+  vec4,
 } from "three/tsl";
 import { AirfieldMaps, shadeAirfield } from "../airport/surface";
+import { type createTurfMap, TURF_SPAN } from "../grass/turfMap";
+import {
+  GRASS_PERIOD,
+  GRASS_SKY,
+  GRASS_SLOPE,
+  GRASS_TONE,
+} from "./grassDetail";
 
 // Ground cover for the terrain, in greys: what grows there from the land
 // cover map, its texture from a tiling detail map, ridges lit and gullies
@@ -24,6 +35,9 @@ import { AirfieldMaps, shadeAirfield } from "../airport/surface";
 const DETAIL_SLOPE_SCALE = 4;
 export const DETAIL_SIZE = 256;
 
+/** The long grass's picture, texels a side: a blade's two across. */
+export const GRASS_SIZE = 512;
+
 /** Metres per repeat of the detail map for shrubs; trees are larger. */
 const SHRUB_PERIOD = 80;
 const TREE_PERIOD = 190;
@@ -31,6 +45,26 @@ const TREE_PERIOD = 190;
 /** Crown heights the bumps are lit as, in metres. */
 const SHRUB_HEIGHT = 1.5;
 const TREE_HEIGHT = 5;
+
+/** How much fine detail remains on a mown field between short blades. */
+const LAWN = 0.57;
+
+const PATCH_PERIOD = 47;
+
+/** The thatch under real tufts: a flat tone, in their shade. */
+const THATCH_TONE = 0.5;
+const THATCH_SKY = 0.6;
+
+/** Drawn this close, m, and gone by the second: past there it's one tone. */
+const GRASS_SEEN = [350, 900] as const;
+
+/** The level of the land cover map that's a few streets to a texel, and the
+ * share of it built on between a paddock left long and a mown park. */
+const ROUND_ABOUT = 4;
+const MOWN = [0.12, 0.45] as const;
+
+/** Metres up a bank between the tracks stock leave along it. */
+const TERRACE = 1.3;
 
 /** Albedos. Dense vegetation is dark; grass, rock and sand are paler. */
 const GRASS = 0.15;
@@ -57,6 +91,9 @@ export interface SurfaceMaps {
   detail: DataTexture;
   /** Its blotches (the alpha) alone, in red, filtered plainly. */
   tone: DataTexture;
+  /** Long grass from above (grassDetail.ts). */
+  sward: DataTexture;
+  turf?: ReturnType<typeof createTurfMap>;
   airfield?: AirfieldMaps;
 }
 
@@ -72,23 +109,18 @@ function canopySlope(sample, period: number, height: number) {
 }
 
 /**
- * Colour, normal and ambient occlusion for ground at world x/z `world`.
- * `height` is in metres (unscaled), `normal` the world-space terrain normal,
- * `relief` 0..1 with 0.5 for level ground, `building` 0..1 cover by
- * building footprints, `kerb` metres from the nearest street's kerb
- * (negative on it) and `cell` the metres between the tile's samples.
+ * What grows at world x/z, from the maps alone: no slopes across the screen,
+ * so a compute shader can ask it for what stands on the ground (../grass).
+ * `open` is 0 on the aerodrome; the rest are as shadeSurface's.
  */
-export function shadeSurface(
-  { landcover, landcoverBounds, detail, tone, airfield }: SurfaceMaps,
-  { world, height, normal, relief, building, kerb, cell }
+export function landCover(
+  {
+    landcover,
+    landcoverBounds,
+    tone,
+  }: Pick<SurfaceMaps, "landcover" | "landcoverBounds" | "tone">,
+  { world, height, normal, relief, open }
 ) {
-  // The aerodrome is grass and paving, whatever the land cover map says.
-  const airport = airfield
-    ? shadeAirfield(airfield, { world, tone })
-    : { field: float(0), paved: float(0), albedo: float(0), mowing: float(1) };
-
-  const open = float(1).sub(airport.field);
-
   // Blotches at two scales: break up edges and vary the tone. Each blends
   // two samples at unrelated scales and angles so the tiling doesn't show.
   const blotches = (period: number) =>
@@ -134,6 +166,104 @@ export function shadeSurface(
 
   const shore = smoothstep(1.5, 0.5, height).mul(float(1).sub(urban));
 
+  return { broad, fine, uv, forest, urban, scrub, steep, shore };
+}
+
+/** How long the grass is let grow, 0..1: parks among houses are mown, where
+ * paddocks aren't, nor steep banks. */
+export function grassLength(landcover: Texture, uv, normal) {
+  const built = texture(landcover, uv).level(float(ROUND_ABOUT)).b;
+
+  return max(
+    smoothstep(MOWN[1], MOWN[0], built),
+    smoothstep(0.92, 0.84, normal.y)
+  );
+}
+
+/** Patches of ranker and thinner growth, about 0.5. */
+export const growth = (tone: Texture, world) =>
+  texture(tone, world.div(PATCH_PERIOD)).r;
+
+/** What the grass's tone is multiplied by for it. */
+export const growthTone = (patches) => mix(0.7, 1.3, patches);
+
+/** Open ground's albedo: grass, with scrub over it. */
+export function openGround({ broad, fine, scrub }, shrubs) {
+  const grass = float(GRASS)
+    .mul(mix(0.82, 1.12, broad))
+    .mul(mix(0.78, 1.22, smoothstep(0.36, 0.64, fine)));
+
+  return mix(
+    grass,
+    float(SCRUB)
+      .mul(mix(0.55, 1.2, shrubs.r))
+      .mul(mix(0.8, 1.2, fine)),
+    scrub
+  );
+}
+
+/** Ridges catch the light; gullies sit in shade. */
+export const reliefTone = (relief) => mix(0.45, 1.5, clamp(relief, 0, 1));
+
+/** Where shrubs' crowns are looked up. */
+export const shrubMap = (detail: Texture, world) =>
+  texture(detail, world.div(SHRUB_PERIOD));
+
+/**
+ * Colour, normal and ambient occlusion for ground at world x/z `world`.
+ * `height` is in metres (unscaled), `normal` the world-space terrain normal,
+ * `relief` 0..1 with 0.5 for level ground, `building` 0..1 cover by
+ * building footprints, `kerb` metres from the nearest street's kerb
+ * (negative on it), `cell` the metres between the tile's samples, `away` metres from the
+ * eye, and `thatch` how far long grass is what's under it (1).
+ */
+export function shadeSurface(
+  {
+    landcover,
+    landcoverBounds,
+    detail,
+    tone,
+    sward,
+    airfield,
+    turf,
+  }: SurfaceMaps,
+  { world, height, normal, relief, building, kerb, cell, away, thatch }
+) {
+  // The aerodrome is grass and paving, whatever the land cover map says.
+  const airport = airfield
+    ? shadeAirfield(airfield, { world, tone })
+    : { field: float(0), paved: float(0), albedo: float(0), mowing: float(1) };
+
+  const open = float(1).sub(airport.field);
+
+  const {
+    broad,
+    fine,
+    uv,
+    forest,
+    urban: town,
+    scrub,
+    steep,
+    shore,
+  } = landCover(
+    { landcover, landcoverBounds, tone },
+    { world, height, normal, relief, open }
+  );
+
+  // Small pitches can disappear in the 23 m town map. Read the same
+  // survey as the blades at terrain vertices. The lit airport material
+  // already uses all 16 fragment textures.
+  const lawn = turf
+    ? varying(
+        texture(turf.map, world.sub(turf.centre).div(TURF_SPAN).add(0.5)).r,
+        "vTurf"
+      )
+        .mul(smoothstep(384, 280, away))
+        .mul(smoothstep(0.84, 0.94, normal.y))
+    : float(0);
+
+  const urban = town.mul(lawn.oneMinus());
+
   // Streets. The kerb distance is exact only at the samples, so edges are
   // softened by the sample spacing as well as the pixel's footprint: far
   // off, a street thinner than either fades rather than breaking up.
@@ -152,7 +282,7 @@ export function shadeSurface(
   const paved = road.add(footpath);
 
   // Crowns: small shrubs, and trees on a larger, turned grid.
-  const shrubs = texture(detail, world.div(SHRUB_PERIOD));
+  const shrubs = shrubMap(detail, world);
   const treeUV = vec2(world.y, world.x.negate()).div(TREE_PERIOD);
   const trees = texture(detail, treeUV);
   const treeSlope = canopySlope(trees, TREE_PERIOD, TREE_HEIGHT);
@@ -168,22 +298,95 @@ export function shadeSurface(
     .mul(float(1).sub(airport.paved))
     .mul(float(1).sub(paved));
 
+  // What's left is grass, and there's more of it between the scrub's bushes.
+  const grassy = [forest, urban, steep, shore, building, paved].reduce(
+    (left: any, other) => left.mul(float(1).sub(other)),
+    open
+  );
+
+  const climb = fwidth(height);
+
+  const grass = Fn(() => {
+    // Tone, slope, and how much of the sky it sees.
+    const out = vec4(1, 0, 0, 1).toVar();
+    const near = smoothstep(GRASS_SEEN[1], GRASS_SEEN[0], away).mul(grassy);
+
+    If(near.greaterThan(0), () => {
+      const rank = grassLength(landcover, uv, normal).mul(lawn.oneMinus());
+      const patches = growth(tone, world);
+      // Warp the repeat gently with the terrain's broad variations. A
+      // continuous lookup keeps the mip footprint smooth across patches.
+      const drift = vec2(broad, fine).sub(0.5).mul(2.5);
+      const bladeUV = world.add(drift).div(GRASS_PERIOD);
+      const blades = texture(sward, bladeUV).toVar();
+
+      // Once cut blades are subpixel, show the grain of bunches of
+      // stems. Both scales stay anchored to the ground as the eye moves.
+      const bunches = lawn.mul(smoothstep(20, 85, away));
+
+      If(bunches.greaterThan(0), () => {
+        blades.assign(mix(blades, texture(sward, bladeUV.mul(0.36)), bunches));
+      });
+
+      // Keep individual blades as fine grain. Strong normals on the flat
+      // map break up the lighting of the hill at grazing angles.
+      const grain = mix(
+        mix(LAWN, 1, rank).mul(mix(0.19, 0.4, smoothstep(240, 25, away))),
+        0.36,
+        bunches
+      );
+
+      const slopes = blades.gb
+        .sub(0.5)
+        .mul(GRASS_SLOPE * 0.45)
+        .mul(grain);
+
+      const long = blades.r.div(GRASS_TONE);
+
+      // Stock wear level tracks round a steep paddock, a step above each
+      // other, that come and go.
+      const step = height.add(patches.mul(1.2)).div(TERRACE).fract();
+      const tread = smoothstep(0.5, 0.9, step.sub(0.5).abs().mul(2));
+
+      const worn = smoothstep(0.95, 0.88, normal.y)
+        .mul(smoothstep(0.7, 0.78, normal.y))
+        .mul(smoothstep(0.42, 0.58, fine))
+        .mul(smoothstep(TERRACE * 0.4, TERRACE * 0.15, climb))
+        .mul(rank);
+
+      const shade = mix(1, long, grain)
+        .mul(mix(1, growthTone(patches), rank))
+        .mul(mix(1, mix(0.95, 1.07, tread), worn));
+
+      const sky = mix(1, blades.a.div(GRASS_SKY).min(1), grain.mul(rank));
+
+      const painted = vec4(shade, slopes, sky);
+
+      const under = vec4(
+        shade.mul(0.45).add(0.55).mul(THATCH_TONE),
+        0,
+        0,
+        THATCH_SKY
+      );
+
+      const drawn = mix(painted, under, thatch.mul(rank));
+
+      out.assign(mix(out, drawn, near));
+    });
+
+    return out;
+  })();
+
   const slope = shrubSlope
     .mul(bushiness)
-    .add(treeWorld.mul(forest).mul(float(1).sub(paved)));
+    .add(treeWorld.mul(forest).mul(float(1).sub(paved)))
+    .add(grass.yz);
 
   const detailed = normalize(vec3(normal).sub(vec3(slope.x, 0, slope.y)));
 
   // Tone: grass, overgrown by scrub and forest, built over, bared on cliffs
   // and at the shore.
-  let albedo: any = float(GRASS).mul(mix(0.82, 1.12, broad));
-  albedo = mix(
-    albedo,
-    float(SCRUB)
-      .mul(mix(0.55, 1.2, shrubs.r))
-      .mul(mix(0.8, 1.2, fine)),
-    scrub
-  );
+  let albedo: any = openGround({ broad, fine, scrub }, shrubs).mul(grass.x);
   // Canopy over the town: the lidar finds bush and back-yard trees inside
   // land OpenStreetMap calls residential.
   albedo = mix(albedo, float(URBAN).mul(mix(0.8, 1.2, fine)), urban);
@@ -204,10 +407,13 @@ export function shadeSurface(
     float(1).sub(building.mul(float(1).sub(building)).mul(1.6))
   );
 
-  // Ridges catch the light; gullies sit in shade.
-  const lift = clamp(relief, 0, 1);
-  albedo = albedo.mul(mix(0.45, 1.5, lift));
-  const occlusion = mix(0.3, 1, smoothstep(0.1, 0.6, lift));
+  albedo = albedo.mul(reliefTone(relief));
+
+  const occlusion: any = mix(
+    0.3,
+    1,
+    smoothstep(0.1, 0.6, clamp(relief, 0, 1))
+  ).mul(grass.w);
 
   return { color: vec3(albedo), normal: detailed, occlusion };
 }
