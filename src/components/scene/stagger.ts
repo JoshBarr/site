@@ -98,8 +98,11 @@ export function createStagger({ on = staggered() }: { on?: boolean } = {}) {
       };
     },
 
-    /** Oldest request first. JOBS breaks ties independently of hook order. */
-    begin() {
+    /**
+     * Oldest request first. JOBS breaks ties independently of hook order.
+     * `held`, they all wait for another frame.
+     */
+    begin(held = false) {
       granted = null;
 
       for (const job of JOBS) {
@@ -110,6 +113,8 @@ export function createStagger({ on = staggered() }: { on?: boolean } = {}) {
         if (slot.pending && (!granted || slot.since < state[granted].since))
           granted = job;
       }
+
+      if (held) granted = null;
 
       frame++;
       going = granted;

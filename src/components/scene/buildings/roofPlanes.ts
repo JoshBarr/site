@@ -41,7 +41,13 @@ export function markRoofPlanes(
   // 1 once it has a triangle, 2 if there's a wall or a sharp fold in it.
   const kinds = new Uint8Array(count);
 
-  const normalOf = (i: number) => {
+  // The triangle's, as long as twice its area.
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  let size = 0;
+
+  const face = (i: number) => {
     const a = index[i] * 3;
     const b = index[i + 1] * 3;
     const c = index[i + 2] * 3;
@@ -52,13 +58,15 @@ export function markRoofPlanes(
     const vy = position[c + 1] - position[a + 1];
     const vz = position[c + 2] - position[a + 2];
 
-    return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    x = uy * vz - uz * vy;
+    y = uz * vx - ux * vz;
+    z = ux * vy - uy * vx;
+    size = Math.sqrt(x * x + y * y + z * z);
   };
 
   for (let i = 0; i < index.length; i += 3) {
-    const [x, y, z] = normalOf(i);
     const r = root(index[i]);
-    const size = Math.hypot(x, y, z);
+    face(i);
 
     // One a few centimetres wide says nothing of the plane it's in.
     if (size < 0.02) continue;
@@ -72,17 +80,12 @@ export function markRoofPlanes(
     const r = root(index[i]);
 
     if (kinds[r] !== 1) continue;
-    const [x, y, z] = normalOf(i);
-    const size = Math.hypot(x, y, z);
-
-    const whole = Math.hypot(
-      normals[3 * r],
-      normals[3 * r + 1],
-      normals[3 * r + 2]
-    );
-
-    const along =
-      x * normals[3 * r] + y * normals[3 * r + 1] + z * normals[3 * r + 2];
+    face(i);
+    const nx = normals[3 * r];
+    const ny = normals[3 * r + 1];
+    const nz = normals[3 * r + 2];
+    const whole = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    const along = x * nx + y * ny + z * nz;
 
     // The coarser levels share corners across a ridge.
     if (size >= 0.02 && along < ROOF_NORMAL.flat * size * whole) kinds[r] = 2;
@@ -95,14 +98,12 @@ export function markRoofPlanes(
 
     if (kinds[r] !== 1) continue;
 
-    const whole = Math.hypot(
-      normals[3 * r],
-      normals[3 * r + 1],
-      normals[3 * r + 2]
-    );
+    const nx = normals[3 * r];
+    const ny = normals[3 * r + 1];
+    const nz = normals[3 * r + 2];
+    const whole = Math.sqrt(nx * nx + ny * ny + nz * nz);
 
-    extra[v * stride] = Math.round((normals[3 * r] / whole / 2 + 0.5) * 65535);
-    extra[v * stride + 2] =
-      from + Math.round((normals[3 * r + 2] / whole / 2 + 0.5) * steps);
+    extra[v * stride] = Math.round((nx / whole / 2 + 0.5) * 65535);
+    extra[v * stride + 2] = from + Math.round((nz / whole / 2 + 0.5) * steps);
   }
 }

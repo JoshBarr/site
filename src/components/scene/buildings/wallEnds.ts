@@ -35,8 +35,58 @@ type End = {
   goesOn: boolean;
 };
 
-const cell = (x: number, z: number) =>
-  (Math.round(x / SAME) + 2 ** 20) * 2 ** 21 + Math.round(z / SAME) + 2 ** 20;
+const cell = (at: number) => Math.round(at / SAME);
+
+const hash = (x: number, z: number) =>
+  Math.imul(Math.imul(x, 0x9e3779b1) ^ z, 0x85ebca6b) >>> 8;
+
+/**
+ * Which ends are at a place, to within a cell each way. Flat arrays: a big
+ * tile has thousands of ends, and tens of thousands of triangles to look for.
+ */
+function placed(ends: End[], position: ArrayLike<number>, corners: number[]) {
+  const size = 2 ** Math.ceil(Math.log2(18 * ends.length + 1));
+  const heads = new Int32Array(size).fill(-1);
+  const next = new Int32Array(9 * ends.length);
+  const xs = new Int32Array(next.length);
+  const zs = new Int32Array(next.length);
+  let count = 0;
+
+  for (const v of corners)
+    for (let j = -1; j < 2; j++)
+      for (let k = -1; k < 2; k++) {
+        const x = cell(position[v] + j * SAME);
+        const z = cell(position[v + 2] + k * SAME);
+        const bucket = hash(x, z) & (size - 1);
+
+        xs[count] = x;
+        zs[count] = z;
+        next[count] = heads[bucket];
+        heads[bucket] = count++;
+      }
+
+  return {
+    /** The first entry at a place, -1 for none. */
+    first: (x: number, z: number) => {
+      let at = heads[hash(x, z) & (size - 1)];
+
+      while (at >= 0 && (xs[at] !== x || zs[at] !== z)) at = next[at];
+
+      return at;
+    },
+    /** The next there after one. */
+    after: (at: number) => {
+      const x = xs[at];
+      const z = zs[at];
+
+      do at = next[at];
+      while (at >= 0 && (xs[at] !== x || zs[at] !== z));
+
+      return at;
+    },
+    end: (at: number) => ends[Math.floor(at / 9)],
+  };
+}
 
 export function wallEnds(
   { walls, boxes, starts }: Layout,
@@ -45,7 +95,7 @@ export function wallEnds(
   index: ArrayLike<number>
 ) {
   const ends: End[] = [];
-  const cells = new Map<number, End[]>();
+  const corners: number[] = [];
 
   for (let i = 0; i < starts.length; i++) {
     if (!walls[6 * i + 4]) continue;
@@ -67,21 +117,16 @@ export function wallEnds(
       };
 
       ends.push(end);
-
-      for (let j = -1; j < 2; j++)
-        for (let k = -1; k < 2; k++) {
-          const key = cell(position[v] + j * SAME, position[v + 2] + k * SAME);
-
-          const there = cells.get(key);
-
-          if (there) there.push(end);
-          else cells.set(key, [end]);
-        }
+      corners.push(v);
     }
   }
 
+  const places = placed(ends, position, corners);
+
   for (let i = 0; i < index.length; i += 3) {
-    const [a, b, c] = [3 * index[i], 3 * index[i + 1], 3 * index[i + 2]];
+    const a = 3 * index[i];
+    const b = 3 * index[i + 1];
+    const c = 3 * index[i + 2];
 
     const rows = extra[4 * index[i] + 3] & 255;
 
@@ -94,7 +139,7 @@ export function wallEnds(
     const vz = position[c + 2] - position[a + 2];
     const nx = uy * vz - uz * vy;
     const nz = ux * vy - uy * vx;
-    const size = Math.hypot(nx, nz);
+    const size = Math.sqrt(nx * nx + nz * nz);
 
     // Roofs, and slivers.
     if (size < 0.02 || Math.abs(uz * vx - ux * vz) > 0.05 * size) continue;
@@ -117,7 +162,13 @@ export function wallEnds(
     // Another wall's left end meets the right end of ours, and its right
     // our left.
     for (const v of [left, right])
-      for (const end of cells.get(cell(position[v], position[v + 2])) ?? []) {
+      for (
+        let at = places.first(cell(position[v]), cell(position[v + 2]));
+        at >= 0;
+        at = places.after(at)
+      ) {
+        const end = places.end(at);
+
         if (end.right !== (v === left)) continue;
 
         if (Math.min(high, end.high) - Math.max(low, end.low) < SHARED)

@@ -62,28 +62,34 @@ export async function addFarIndex(
   // Just the corners in use: to the simplifier any other in the same place is
   // a seam, and stays put.
   const used = new Int32Array(vertices).fill(-1);
-  const corners: number[] = [];
+  const corners = new Uint32Array(vertices);
+  const spots = new Float32Array(3 * vertices);
+  const fixed = new Uint8Array(vertices);
+  let count = 0;
 
   for (let i = 0; i < shared.length; i++) {
     const v = shared[i];
 
-    if (used[v] < 0) used[v] = corners.push(v) - 1;
+    if (used[v] < 0) {
+      used[v] = count;
+      corners[count] = v;
+      fixed[count] = locked[v];
+
+      for (let k = 0; k < 3; k++) spots[3 * count + k] = position[3 * v + k];
+      count++;
+    }
+
     shared[i] = used[v];
   }
 
-  const spots = new Float32Array(3 * corners.length);
-
-  for (const [i, v] of corners.entries())
-    spots.set(position.subarray(3 * v, 3 * v + 3), 3 * i);
-
   const [plain] = MeshoptSimplifier.simplifyWithAttributes(
     shared,
-    spots,
+    spots.subarray(0, 3 * count),
     3,
-    new Float32Array(corners.length),
+    new Float32Array(count),
     1,
     [0],
-    Uint8Array.from(corners, (v) => locked[v]),
+    fixed.subarray(0, count),
     0,
     COARSE,
     ["ErrorAbsolute", "Prune"]
@@ -121,7 +127,7 @@ export async function addFarIndex(
     to.set(from);
 
     for (const [v, at] of added)
-      to.set(from.subarray(v * size, (v + 1) * size), at * size);
+      for (let k = 0; k < size; k++) to[at * size + k] = from[v * size + k];
 
     return to;
   };
@@ -130,7 +136,7 @@ export async function addFarIndex(
   data.extra = grown(extra, 4);
 
   for (const [v, at] of added)
-    data.extra.set(heights.subarray(4 * v, 4 * v + 4), 4 * at);
+    for (let k = 0; k < 4; k++) data.extra[4 * at + k] = heights[4 * v + k];
 
   const start = Math.ceil(index.length / BLOCK_INDICES) * BLOCK_INDICES;
 
@@ -195,7 +201,11 @@ function weld(
         first[v] = find(v);
     }
 
-  return Uint32Array.from(index, (v) => first[v]);
+  const welded = new Uint32Array(index.length);
+
+  for (let i = 0; i < welded.length; i++) welded[i] = first[index[i]];
+
+  return welded;
 }
 
 /**
@@ -265,16 +275,17 @@ function share(
   };
 
   for (let i = 0; i < far.length; i += 3) {
-    const three = [far[i], far[i + 1], far[i + 2]];
+    const a = far[i];
+    const b = far[i + 1];
+    const c = far[i + 2];
 
     // A wall with windows is given corners of its own (./windowAtlas.ts).
-    if (three.every((v) => locked[v]) || !three.every(shares)) continue;
+    if (locked[a] && locked[b] && locked[c]) continue;
+
+    if (!shares(a) || !shares(b) || !shares(c)) continue;
     triangles.push(i);
 
-    for (const v of three) {
-      if (!uses[v]) place(v);
-      uses[v]++;
-    }
+    for (let k = i; k < i + 3; k++) if (!uses[far[k]]++) place(far[k]);
   }
 
   // The only one in its place is needed whatever happens.
@@ -286,28 +297,37 @@ function share(
   // Then the fewest more that leave every triangle one with its word: those
   // with none so far take their most used.
   for (const i of triangles) {
-    const three = [far[i], far[i + 1], far[i + 2]];
-    let first = three.findIndex((v) => kept[v]);
+    const a = far[i];
+    const b = far[i + 1];
+    const c = far[i + 2];
+    let first = kept[a] ? 0 : kept[b] ? 1 : kept[c] ? 2 : -1;
 
     if (first < 0) {
-      const most = Math.max(...three.map((v) => uses[v]));
-      first = three.findIndex((v) => uses[v] === most);
-      kept[three[first]] = 1;
+      const most = Math.max(uses[a], uses[b], uses[c]);
+      first = uses[a] === most ? 0 : uses[b] === most ? 1 : 2;
+      kept[far[i + first]] = 1;
     }
 
-    for (let k = 0; k < 3; k++) far[i + k] = three[(first + k) % 3];
+    if (first === 0) continue;
+    far[i] = first === 1 ? b : c;
+    far[i + 1] = first === 1 ? c : a;
+    far[i + 2] = first === 1 ? a : b;
   }
 
   for (const i of triangles) {
-    const [a, b, c] = [3 * far[i], 3 * far[i + 1], 3 * far[i + 2]];
+    const a = 3 * far[i];
+    const b = 3 * far[i + 1];
+    const c = 3 * far[i + 2];
     const ux = p[b] - p[a];
     const uy = p[b + 1] - p[a + 1];
     const uz = p[b + 2] - p[a + 2];
     const vx = p[c] - p[a];
     const vy = p[c + 1] - p[a + 1];
     const vz = p[c + 2] - p[a + 2];
+    const nx = uy * vz - uz * vy;
     const up = uz * vx - ux * vz;
-    const area = Math.hypot(uy * vz - uz * vy, up, ux * vy - uy * vx);
+    const nz = ux * vy - uy * vx;
+    const area = Math.sqrt(nx * nx + up * up + nz * nz);
     const wall = Math.abs(up) < 0.5 * area;
 
     for (let k = i + 1; k < i + 3; k++) {
@@ -338,25 +358,31 @@ function seen(
   let kept = 0;
 
   for (let i = 0; i < far.length; i += 3) {
-    const [a, b, c] = [3 * far[i], 3 * far[i + 1], 3 * far[i + 2]];
+    const a = 3 * far[i];
+    const b = 3 * far[i + 1];
+    const c = 3 * far[i + 2];
     const ux = p[b] - p[a];
     const uy = p[b + 1] - p[a + 1];
     const uz = p[b + 2] - p[a + 2];
     const vx = p[c] - p[a];
     const vy = p[c + 1] - p[a + 1];
     const vz = p[c + 2] - p[a + 2];
+    const nx = uy * vz - uz * vy;
     const up = uz * vx - ux * vz;
-    const area = Math.hypot(uy * vz - uz * vy, up, ux * vy - uy * vx);
+    const nz = ux * vy - uy * vx;
+    const area = Math.sqrt(nx * nx + up * up + nz * nz);
 
-    const long = Math.max(
-      Math.hypot(ux, uy, uz),
-      Math.hypot(vx, vy, vz),
-      Math.hypot(vx - ux, vy - uy, vz - uz)
+    const long = Math.sqrt(
+      Math.max(
+        ux * ux + uy * uy + uz * uz,
+        vx * vx + vy * vy + vz * vz,
+        (vx - ux) ** 2 + (vy - uy) ** 2 + (vz - uz) ** 2
+      )
     );
 
     if (!locked[far[i]] && (up < -0.3 * area || area < THIN * long)) continue;
-    far.copyWithin(kept, i, i + 3);
-    kept += 3;
+
+    for (let k = i; k < i + 3; k++) far[kept++] = far[k];
   }
 
   return kept;

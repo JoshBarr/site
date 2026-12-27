@@ -21,20 +21,20 @@ export function trimLast(
   index: Uint16Array | Uint32Array,
   stride: number
 ) {
-  const all = index.slice();
+  const boards = new (index instanceof Uint32Array ? Uint32Array : Uint16Array)(
+    index.length
+  );
+
   let trims = 0;
 
-  for (let i = 0; i < index.length; i += 3)
-    if ((extra[index[i] * stride + 3] & 255) === TRIM_ROWS) {
-      all.copyWithin(trims, i, i + 3);
-      trims += 3;
-    }
+  for (let i = 0; i < index.length; i += 3) {
+    if ((extra[index[i] * stride + 3] & 255) !== TRIM_ROWS) continue;
+    boards[trims++] = index[i];
+    boards[trims++] = index[i + 1];
+    boards[trims++] = index[i + 2];
+  }
 
-  markCaps(position, extra, all.subarray(0, trims), stride);
-
-  const boards = new (index instanceof Uint32Array ? Uint32Array : Uint16Array)(
-    trims
-  );
+  markCaps(position, extra, boards.subarray(0, trims), stride);
 
   let core = 0;
   let rest = 0;
@@ -44,8 +44,8 @@ export function trimLast(
     let board = rows === TRIM_ROWS || rows === CAP_ROWS;
 
     if (board) {
-      const { up, wide } = faceOf(position, index, i);
-      board = up < UNDER || wide < BOARD;
+      faceOf(position, index, i);
+      board = face.up < UNDER || face.wide < BOARD;
     }
 
     for (let k = i; k < i + 3; k++) {
@@ -59,22 +59,38 @@ export function trimLast(
   return core;
 }
 
-/** How far up a triangle faces, and how wide it is across its longest side. */
+/**
+ * How far up a triangle faces, and how wide it is across its longest side:
+ * into `face`, as there's one for each of a tile's thousands.
+ */
 function faceOf(p: ArrayLike<number>, index: ArrayLike<number>, i: number) {
-  const [a, b, c] = [3 * index[i], 3 * index[i + 1], 3 * index[i + 2]];
-  const [ux, uy, uz] = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]];
-  const [vx, vy, vz] = [p[c] - p[a], p[c + 1] - p[a + 1], p[c + 2] - p[a + 2]];
+  const a = 3 * index[i];
+  const b = 3 * index[i + 1];
+  const c = 3 * index[i + 2];
+  const ux = p[b] - p[a];
+  const uy = p[b + 1] - p[a + 1];
+  const uz = p[b + 2] - p[a + 2];
+  const vx = p[c] - p[a];
+  const vy = p[c + 1] - p[a + 1];
+  const vz = p[c + 2] - p[a + 2];
+  const nx = uy * vz - uz * vy;
   const up = uz * vx - ux * vz;
-  const area = Math.hypot(uy * vz - uz * vy, up, ux * vy - uy * vx);
+  const nz = ux * vy - uy * vx;
+  const area = Math.sqrt(nx * nx + up * up + nz * nz);
 
-  const long = Math.max(
-    Math.hypot(ux, uy, uz),
-    Math.hypot(vx, vy, vz),
-    Math.hypot(vx - ux, vy - uy, vz - uz)
+  const long = Math.sqrt(
+    Math.max(
+      ux * ux + uy * uy + uz * uz,
+      vx * vx + vy * vy + vz * vz,
+      (vx - ux) ** 2 + (vy - uy) ** 2 + (vz - uz) ** 2
+    )
   );
 
-  return area ? { up: up / area, wide: area / long } : { up: 0, wide: 0 };
+  face.up = area ? up / area : 0;
+  face.wide = area ? area / long : 0;
 }
+
+const face = { up: 0, wide: 0 };
 
 /** Only where every face at each of its corners is one too: they share rows. */
 function markCaps(
@@ -83,33 +99,35 @@ function markCaps(
   trim: Uint16Array | Uint32Array,
   stride: number
 ) {
-  const count = trim.length / 3;
-  const caps = new Uint8Array(count);
+  const caps = new Uint8Array(trim.length / 3);
   const shared = new Uint8Array(extra.length / stride);
 
-  for (let t = 0; t < count; t++)
-    if (faceOf(p, trim, 3 * t).up > 0.3) caps[t] = 1;
+  for (let t = 0; t < caps.length; t++) {
+    faceOf(p, trim, 3 * t);
+
+    if (face.up > 0.3) caps[t] = 1;
+  }
 
   for (let changed = true; changed;) {
     changed = false;
 
-    for (let t = 0; t < count; t++) {
-      const corners = trim.subarray(3 * t, 3 * t + 3);
+    for (let t = 0, i = 0; t < caps.length; t++, i += 3) {
+      const a = trim[i];
+      const b = trim[i + 1];
+      const c = trim[i + 2];
+      const known = shared[a] + shared[b] + shared[c];
 
-      if (caps[t] && corners.some((v) => shared[v])) caps[t] = 0;
+      if (known) caps[t] = 0;
 
-      if (caps[t]) continue;
-
-      for (const v of corners)
-        if (!shared[v]) {
-          shared[v] = 1;
-          changed = true;
-        }
+      if (caps[t] || known === 3) continue;
+      shared[a] = shared[b] = shared[c] = 1;
+      changed = true;
     }
   }
 
-  for (let t = 0; t < count; t++)
-    if (caps[t])
-      for (const v of trim.subarray(3 * t, 3 * t + 3))
-        extra[v * stride + 3] = (extra[v * stride + 3] & ~255) | CAP_ROWS;
+  for (let i = 0; i < trim.length; i++) {
+    if (!caps[Math.floor(i / 3)]) continue;
+    const at = trim[i] * stride + 3;
+    extra[at] = (extra[at] & ~255) | CAP_ROWS;
+  }
 }

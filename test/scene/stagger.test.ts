@@ -101,6 +101,19 @@ describe("the frame's staggered work", () => {
     expect(schedule.dirty("mid")).toBe(true);
   });
 
+  it("keeps every place in the queue through a held frame, but for what can't wait", () => {
+    const schedule = driven();
+    schedule.begin();
+    expect(schedule.ask("mid", "fit")).toBe(false);
+    schedule.begin(true);
+    expect(schedule.busy).toBe(false);
+    expect(schedule.ask("near", "fit")).toBe(false);
+    expect(schedule.ask("mid", "fit")).toBe(false);
+    expect(schedule.ask("picture", "size")).toBe(true);
+    schedule.begin();
+    expect(schedule.going).toBe("mid");
+  });
+
   it("admits incompatible pictures immediately without stealing another job's reservation", () => {
     const schedule = driven();
     schedule.begin();

@@ -26,23 +26,41 @@ export function boundBlocks(
   index: ArrayLike<number>,
   blocks: Float32Array
 ) {
-  for (let i = 0; i < index.length; i++) {
-    const k = Math.floor(i / BLOCK_INDICES) * 6;
-    const v = index[i] * 3;
+  for (let start = 0; start < index.length; start += BLOCK_INDICES) {
+    const end = Math.min(start + BLOCK_INDICES, index.length);
+    let west = Infinity;
+    let low = Infinity;
+    let north = Infinity;
+    let east = -Infinity;
+    let high = -Infinity;
+    let south = -Infinity;
 
-    if (i % BLOCK_INDICES === 0) {
-      blocks.set(position.subarray(v, v + 3), k);
-      blocks.set(position.subarray(v, v + 3), k + 3);
-      continue;
+    for (let i = start; i < end; i++) {
+      const v = index[i] * 3;
+      const x = position[v];
+      const y = position[v + 1];
+      const z = position[v + 2];
+
+      if (x < west) west = x;
+
+      if (x > east) east = x;
+
+      if (y < low) low = y;
+
+      if (y > high) high = y;
+
+      if (z < north) north = z;
+
+      if (z > south) south = z;
     }
 
-    for (let j = 0; j < 3; j++) {
-      const at = position[v + j];
-
-      if (at < blocks[k + j]) blocks[k + j] = at;
-
-      if (at > blocks[k + 3 + j]) blocks[k + 3 + j] = at;
-    }
+    const k = (start / BLOCK_INDICES) * 6;
+    blocks[k] = west;
+    blocks[k + 1] = low;
+    blocks[k + 2] = north;
+    blocks[k + 3] = east;
+    blocks[k + 4] = high;
+    blocks[k + 5] = south;
   }
 }
 
