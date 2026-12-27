@@ -41,8 +41,13 @@ interface CostParts {
   power?: object;
   controls?: object;
   follow?: object;
-  /** The terrain's ground cover worked out under the sea too, or not. */
-  terrain?: { coverUnderSea: (everywhere: boolean) => void };
+  /** Its tiles, its patches' triangles, and its ground cover worked out under
+   * the sea too, or not. */
+  terrain?: {
+    cache: object;
+    meshes: object | null;
+    coverUnderSea: (everywhere: boolean) => void;
+  };
   /** The buildings' ambient occlusion (ao.ts), and whether it's on. */
   ao?: { on: boolean };
   /** Inputs for the offline GPU visibility replay. */

@@ -170,6 +170,55 @@ describe("arrived tiles", () => {
     expect(put).toEqual(["huge"]);
   });
 
+  it("send one too big for a frame over several, and only then put it in", () => {
+    const { arrivals, put, arrive } = draining();
+    const parts: number[] = [];
+
+    arrive("small", 0, 1, 200 * KB);
+    arrivals.arrived({
+      rank: 1,
+      claim: { demand: Demand.Coverage, priority: 1 },
+      bytes: 2500 * KB,
+      ahead: (bytes) => {
+        parts.push(bytes / KB);
+
+        return bytes;
+      },
+      apply: () => put.push("city"),
+    });
+    arrive("trees", 2, 1, 200 * KB);
+
+    const frames = Array.from({ length: 4 }, () => {
+      arrivals.settle({ ms: 100, bytes: 1000 * KB }, () => 0);
+
+      return put.slice();
+    });
+
+    // What's left of it, 700 KB, goes as it's put in.
+    expect(parts).toEqual([800, 1000]);
+    expect(frames).toEqual([
+      ["small"],
+      ["small"],
+      ["small", "city", "trees"],
+      ["small", "city", "trees"],
+    ]);
+  });
+
+  it("put in one that has nothing to send ahead, and don't start one with scraps of room", () => {
+    const { arrivals, put, arrive } = draining();
+    const big = { ahead: () => 0, bytes: 5000 * KB };
+    const claim = { demand: Demand.Coverage, priority: 1 };
+
+    arrivals.arrived({ ...big, rank: 1, claim, apply: () => put.push("gone") });
+    arrivals.settle({ ms: 1, bytes: 100 * KB }, () => 0);
+    expect(put).toEqual(["gone"]);
+
+    arrive("small", 0, 1, 950 * KB);
+    arrivals.arrived({ ...big, rank: 1, claim, apply: () => put.push("big") });
+    arrivals.settle({ ms: 1, bytes: 1000 * KB }, () => 0);
+    expect(put).toEqual(["gone", "small"]);
+  });
+
   it("all go in with no room given, as before the first view's in", () => {
     const { arrivals, put, arrive } = draining();
 

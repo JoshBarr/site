@@ -16,7 +16,7 @@ const keep = (names) => `
 export default {
   "(nothing)": "return () => {};",
   "only sky": keep(null),
-  "only terrain": keep("^terrain$"),
+  "only terrain": keep("terrain$"),
   "only buildings": keep("^buildings$"),
   "only terrain + buildings": keep("^(terrain|buildings)$"),
   "only terrain + buildings + sea": keep(

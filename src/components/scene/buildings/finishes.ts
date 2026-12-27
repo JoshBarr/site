@@ -75,14 +75,14 @@ export function cladding(
       .ElseIf(kind.equal(CLADDING.boards), () => {
         // Each board leans back towards its top. The projecting lip
         // turns down sharply and shades the top of the next board.
-        const lap = joint(up, 0.16, 0.024, dy);
+        const lap = joint(up, 0.16, 0.017, dy);
 
         const lean = float(1)
           .sub(smoothstep(0.04, 0.08, dy))
           .mul(0.09);
 
         relief.assign(
-          vec2(0, lean.sub(lap.depth.mul(0.64)).add(lap.slope.mul(0.14)))
+          vec2(0, lean.sub(lap.depth.mul(0.42)).add(lap.slope.mul(0.12)))
         );
       })
       .ElseIf(kind.equal(CLADDING.brick), () => {
@@ -117,6 +117,100 @@ export function cladding(
 
     return relief;
   })();
+}
+
+/** Share of an eave's fascia that shows under its gutter. */
+const BELOW_GUTTER = 0.36;
+
+/**
+ * An eave's edge: how its light turns, up and down it, and its grey's share.
+ * A level one has a gutter along the top, round underneath, which shades the
+ * board below it. One up a gable has a capping. `edge` is 0 at the foot of the
+ * board to 1 at its top, and `size` how much of that a pixel covers.
+ */
+export function eaveEdge(edge: Scalar, size: Scalar, level: Node<"bool">) {
+  const near = float(1).sub(smoothstep(0.25, 0.7, size));
+  // Its lip's a line of sun on a wall in shade: a dotted one, too thin.
+  const wide = float(1).sub(smoothstep(0.06, 0.24, size));
+  const soft = size.max(0.03);
+  const up = edge.sub(BELOW_GUTTER).div(1 - BELOW_GUTTER);
+
+  const gutter = smoothstep(
+    float(BELOW_GUTTER).sub(soft),
+    float(BELOW_GUTTER).add(soft),
+    edge
+  );
+
+  // Its lip stands up at the top and catches the sky.
+  const lip = smoothstep(float(0.88).sub(soft), float(0.88).add(soft), up);
+  const round = mix(float(-1.1), 0.25, up.clamp(0, 1).sqrt());
+  const shadow = mix(0.62, 0.4, edge.div(BELOW_GUTTER).clamp(0, 1));
+  const cap = smoothstep(float(0.72).sub(soft), float(0.72).add(soft), edge);
+
+  return {
+    tilt: select(level, gutter.mul(mix(round, 0.7, lip)), cap.mul(0.3))
+      .mul(near)
+      .mul(wide),
+    shade: mix(
+      float(0.88),
+      select(level, mix(shadow, 1, gutter), mix(0.86, 1, cap)),
+      near
+    ),
+  };
+}
+
+/** Under a soffit: `edge` 1 at the wall, where least light gets in. */
+export const soffitShade = (edge: Scalar) =>
+  mix(0.82, 0.42, edge.mul(edge.oneMinus().mul(0.4).add(0.6)));
+
+/** A house stands on a concrete base this high, m. */
+const BASE = 0.26;
+
+/** Share of a wall that's its base, `aboveGround` m up. */
+export const baseOf = (aboveGround: Scalar, dy: Scalar) =>
+  float(1).sub(
+    smoothstep(
+      float(BASE).sub(dy.max(0.01)),
+      float(BASE).add(dy.max(0.01)),
+      aboveGround
+    )
+  );
+
+/** A ridge's capping: `edge` 0 at its lip, where it shades the roof, to 1. */
+export const capShade = (edge: Scalar, pixel: Scalar) =>
+  mix(
+    mix(0.5, 1.06, smoothstep(0, pixel.div(0.15).max(0.22), edge)),
+    1,
+    smoothstep(0.02, 0.07, pixel)
+  );
+
+/** A roof tile, m: how much of it shows down the slope, and across. */
+const COURSE = 0.33;
+const TILE = 0.3;
+
+/**
+ * Concrete tiles: each course steps down on to the one below it and shades
+ * its top, and each tile rolls up to the lap with the next. `up` is m up the
+ * slope. The tilt is along the roof, then up it; the shade's its grey's share.
+ */
+export function roofTiles(along: Scalar, up: Scalar, dx: Scalar, dy: Scalar) {
+  const step = joint(up, COURSE, 0.035, dy);
+  const course = floor(up.div(COURSE).add(0.5));
+  const tile = floor(along.div(TILE).add(0.5));
+
+  const roll = sin(along.mul((2 * Math.PI) / TILE)).mul(
+    float(1).sub(smoothstep(0.14 * TILE, 0.44 * TILE, dx))
+  );
+
+  const mottled = hash(tile.add(course.mul(311)).add(2e6))
+    .sub(0.5)
+    .mul(0.12)
+    .mul(float(1).sub(smoothstep(0.1, 0.28, max(dx, dy))));
+
+  return {
+    tilt: vec2(roll.mul(0.26), step.slope.mul(0.12).sub(step.depth.mul(0.55))),
+    shade: float(1).sub(step.depth.mul(0.42)).add(mottled),
+  };
 }
 
 const PITCH = 0.095;

@@ -29,12 +29,17 @@ import { chimneyFaces } from "../../scripts/buildings/roof_simplification.mjs";
 import {
   ABOVE_GROUND,
   answer,
+  type BuildingData,
   decodeTile,
 } from "../../src/components/scene/buildings/decode";
 import { openings } from "../../src/components/scene/buildings/windowSpill";
 import { roomMap } from "../../src/components/scene/buildings/roomMap";
 import { WindowAtlas } from "../../src/components/scene/buildings/windowAtlas";
-import { packWindows } from "../../src/components/scene/buildings/windowLayout";
+import {
+  type Layout,
+  mapWalls,
+  packWindows,
+} from "../../src/components/scene/buildings/windowLayout";
 import type { BuildingsManifest } from "../../src/components/scene/buildings/manifest";
 
 describe("pitched roof boundaries", () => {
@@ -247,8 +252,8 @@ it("uses the baked door and off-centre window in the shader, recess and spill", 
 
   const atlas = new WindowAtlas(1);
   // The same layout can land at a different address on a return visit.
-  const other = atlas.add(structuredClone(data), layout)!;
-  const tile = atlas.add(data, layout)!;
+  const other = add(atlas, structuredClone(data), layout)!;
+  const tile = add(atlas, data, layout)!;
   const [a] = tile.layout.walls;
   const address = data.extra[a * 4 + 2] >> 3;
   expect(address).toBe(3);
@@ -295,6 +300,13 @@ it("uses the baked door and off-centre window in the shader, recess and spill", 
   other.release();
   atlas.map.dispose();
 });
+
+/** A tile's windows into the atlas, as its worker and then the page do. */
+function add(atlas: WindowAtlas, data: BuildingData, layout: Layout) {
+  const packed = packWindows(layout, data.position);
+
+  return atlas.add(data, { ...layout, walls: mapWalls(data, layout), packed });
+}
 
 async function nearTile(x: number, y: number) {
   const root = "public/buildings";
@@ -371,7 +383,15 @@ describe("street windows on the installed Kelburn tile", () => {
   it("keeps matching corners, styles and heights in the published compact streams", async () => {
     const { shell, frame, windows, hash, data } = await nearTile(63, 64);
     const decoded = await decodeTile(await compactShell(shell), frame);
-    expect(decoded.data!.index).toEqual(data.index);
+
+    // Which of the trim goes last is by its size (trimLast.ts), and rounding
+    // can take a board either side of that.
+    const triangles = (index: ArrayLike<number>) =>
+      Array.from({ length: index.length / 3 }, (_, i) =>
+        [0, 1, 2].map((k) => index[3 * i + k]).join()
+      ).sort();
+
+    expect(triangles(decoded.data!.index!)).toEqual(triangles(data.index!));
     let error = 0;
     decoded.data!.position.forEach((v, i) => {
       error = Math.max(error, Math.abs(v - data.position[i]));

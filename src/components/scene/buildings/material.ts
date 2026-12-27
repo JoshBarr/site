@@ -38,13 +38,25 @@ import {
 import { VERTICAL_SCALE } from "../terrain/scale";
 import { rendererNode } from "../rendererResources";
 import { switchedOff } from "../stats";
+import { skylightAt } from "../environment";
 import { SKY_RANGE, vehicleSkyFor } from "../traffic/vehicleSky";
 import { interior } from "./interior";
 import { roomMap } from "./roomMap";
-import { cladding, ironSlope, weathering } from "./finishes";
+import {
+  baseOf,
+  capShade,
+  cladding,
+  eaveEdge,
+  ironSlope,
+  roofTiles,
+  soffitShade,
+  weathering,
+} from "./finishes";
 import { createFloodlights } from "./floodlights";
 import type { BuildingsManifest } from "./manifest";
 import type { Shade } from "./pool";
+import { CORNER, PIPE } from "../../../../scripts/buildings/window_mesh.mjs";
+import { DOWNPIPE, LEFT_CORNER, RIGHT_CORNER } from "./wallEnds";
 import { WALL as LAYOUT_WALL, WindowAtlas, wallOpening } from "./windowAtlas";
 import {
   OPENINGS,
@@ -53,6 +65,8 @@ import {
   LATER_ROWS,
   OCCUPANCY_OFFSET,
   STOREY,
+  CAP_ROWS,
+  TRIM_ROWS,
 } from "./seed";
 import { createBareMaterial, createDistantMaterial } from "./distant";
 import {
@@ -63,16 +77,19 @@ import {
   WALL_ROUGHNESS,
   WARM,
   WINDOW_BRIGHTNESS,
+  acrossTrim,
   band,
   bayAlong,
   createSettled,
   createWallMaterial,
+  facing,
   greyOf,
   isTower,
   lampsAt,
   occlude,
   storeyAt,
   towerOpening,
+  trimGrey,
   uprightness,
   wallOf,
   windowChance,
@@ -87,6 +104,18 @@ import {
 // iron to pale membrane like the terrain's footprints, darker toward the
 // street. Close up, weathering varies the grey beneath the profiles.
 
+/** Share of the sky's light that a pane reflects, square on and edge on. */
+const PANE_SHINE = [0.09, 0.6];
+
+/** How bright a white room is by day, for the sky's light on its window. */
+const ROOM_DAYLIGHT = 0.09;
+
+/** Past the windows' own geometry (Buildings.tsx), m. */
+const SILL_REACH = 27;
+
+/** The concrete a house stands on. */
+const BASE_GREY = 0.19;
+
 /** Distance fades in metres, in addition to the projected pixel limits. */
 const ROOM_FADE = [24, 48];
 const FINISH_FADE = [60, 95];
@@ -100,36 +129,42 @@ const TOWER_FADE = [370, 640];
  * there's one without each lot of it.
  *
  * Past the last visible frame or reflection only the night's lights need the
- * panes: it's "distant" by night and "bare" by day. Before that it's "plain",
- * or "daylit" by day, once the rooms and the cladding have faded out, and
- * once it's out of reach of the street's lights if any are `spilling`. A
- * landmark `floodlit` by night has one of its own.
+ * panes: it's "distant" with the lights on, "moonlit" from when the sun's gone
+ * and nothing glints, and "bare" by day. Before that it's "plain",
+ * or "daylit" by day, once the rooms and the cladding have faded out. By
+ * night it's "lamplit" as far as the street's lights reach if any are
+ * `spilling`: all of that is to the ones near by, and over a suburb it's most
+ * of the walls there are. A landmark `floodlit` by night has one of its own.
  */
 export function shadeFor(
   { any, towers }: { any: number; towers: number },
   {
     night,
+    moonlit = false,
     spilling,
     floodlit,
   }: {
     night: boolean;
+    /** Its light's the Moon's, the sun being well down (../environment.ts). */
+    moonlit?: boolean;
     spilling: boolean;
     floodlit: boolean;
   }
 ): Shade | undefined {
   const far = any > FRAME_FADE[1] && towers > TOWER_FADE[1];
 
-  if (
-    !far &&
-    any <= Math.max(ROOM_FADE[1], FINISH_FADE[1], spilling ? SPILL_REACH : 0)
-  )
-    return undefined;
+  if (!far && any <= Math.max(ROOM_FADE[1], FINISH_FADE[1])) return undefined;
+
+  if (!far && spilling && any <= SPILL_REACH)
+    return night && !floodlit ? "lamplit" : undefined;
 
   if (night && floodlit) return "floodlit";
 
   if (!far) return night ? "plain" : "daylit";
 
-  return night ? "distant" : "bare";
+  if (!night) return "bare";
+
+  return moonlit ? "moonlit" : "distant";
 }
 
 /**
@@ -143,8 +178,8 @@ const UPLIGHT_SPREAD = 0.35;
 /**
  * The camera's materials: everything there is to a building, and the shades
  * of it for tiles further off (see shadeFor), which leave out what comes to
- * nothing there. `floodlit` is whether a tile has a landmark in it, and so
- * needs the shade that can show one.
+ * nothing there. `floodlights` says which tiles, and what of them, need the
+ * shade that can show a landmark's.
  */
 export function createBuildingMaterials(
   { landmarks, encoding }: BuildingsManifest,
@@ -158,6 +193,7 @@ export function createBuildingMaterials(
   if (split) {
     if (!switchedOff("plainfacades")) {
       shades.plain = createBuildingMaterial("plain", null, atlas);
+      shades.lamplit = createBuildingMaterial("lamplit", null, atlas);
       shades.daylit = createBuildingMaterial("daylit", null, atlas);
 
       if (floodlights)
@@ -166,6 +202,9 @@ export function createBuildingMaterials(
 
     if (!switchedOff("distantfacades")) {
       shades.distant = createDistantMaterial(atlas);
+      shades.moonlit = switchedOff("farlight")
+        ? shades.distant
+        : createDistantMaterial(atlas, true);
       shades.bare = createBareMaterial();
     }
 
@@ -195,7 +234,7 @@ export function createBuildingMaterials(
     floodlights?.map.dispose();
   });
 
-  return { material, shades, floodlit: floodlights?.within ?? (() => false) };
+  return { material, shades, floodlights };
 }
 
 /**
@@ -205,7 +244,7 @@ export function createBuildingMaterials(
  * screen-space derivatives.
  */
 function createBuildingMaterial(
-  finish: "plain" | "daylit" | null,
+  finish: "plain" | "lamplit" | "daylit" | null,
   floodlights: ReturnType<typeof createFloodlights> | null,
   atlas?: WindowAtlas
 ) {
@@ -218,16 +257,64 @@ function createBuildingMaterial(
 
   const seed = settle("float", parts.seed);
   const windowless = settle("float", parts.windowless);
-  const grey = greyOf({ ...parts, seed }, aboveGround);
+  const profile = settle("float", packed);
+  const face = settle("float", profile.mod(256));
+  // A ridge's capping is trim, of the roof's own iron or tile.
+  const cap = settle("bool", face.equal(CAP_ROWS));
+  const trim = settle("bool", face.equal(TRIM_ROWS).or(cap));
+
+  // Once, for everything that goes by it. Where faces meet, working it out
+  // again can come to something else, and shows as a row of dots.
+  const flat = settle("vec3", normalWorldGeometry);
+  const grey = greyOf({ ...parts, seed }, aboveGround, flat);
   const { roof } = grey;
-  const albedo = settle("float", grey.albedo);
+
+  const painted = settle("float", trimGrey(seed));
+  const dy = settle("float", fwidth(positionWorld.y).max(0.001));
+
+  // Boards thinner than a pixel would glitter along every far roof.
+  const albedo = settle(
+    "float",
+    select(
+      trim.and(cap.not()),
+      mix(painted, grey.albedo, smoothstep(0.05, 0.15, dy)),
+      grey.albedo
+    )
+  );
 
   // The geometric normal determines the wall or roof even when the
   // lighting normal follows a corrugation. Snap the horizontal tangent
   // before projecting kilometres of world position onto it. A raw
   // derivative normal would make both the windows and the ribs crawl.
+  // A roof's comes with it, exact, so its ribs run straight down it.
   const p = positionWorld;
-  const normal = normalWorldGeometry;
+  // Trim has how far across it is there, which can run over at its edges.
+  const turned = facing({ aboveGround, up, flat });
+  const plane = settle("bool", turned.plane.and(trim.not()));
+
+  const distance = settle("float", cameraPosition.distance(p));
+
+  // Along a fold a pixel can have both faces in it, and then what its
+  // neighbours say of its normal is neither's: a row of bright or dark dots.
+  // Boards are upright, soffits face down and cappings up, as do the tops of
+  // the boards round a window, which are only there up close.
+  const wrong = select(
+    cap,
+    flat.y.lessThan(0.3),
+    flat.y
+      .greaterThan(0.06)
+      .and(flat.y.lessThan(0.94).or(distance.greaterThan(SILL_REACH)))
+  );
+
+  const normal = settle(
+    "vec3",
+    select(
+      trim,
+      select(wrong, vec3(0, select(cap, 1, -1), 0), flat),
+      turned.normal
+    )
+  );
+
   const across = settle("vec2", vec2(normal.z.negate(), normal.x));
 
   const axis = settle(
@@ -237,7 +324,11 @@ function createBuildingMaterial(
 
   const tangent = settle(
     "vec2",
-    axis.mul(mix(1, Math.SQRT1_2, abs(axis.x.mul(axis.y))))
+    select(
+      plane,
+      across.div(max(across.length(), 1e-4)),
+      axis.mul(mix(1, Math.SQRT1_2, abs(axis.x.mul(axis.y))))
+    )
   );
 
   const alongWall = dot(p.xz, tangent);
@@ -251,14 +342,9 @@ function createBuildingMaterial(
       .max(0.001)
   );
 
-  const distance = settle("float", cameraPosition.distance(p));
-
   const finishWeight = float(1).sub(
     smoothstep(FINISH_FADE[0], FINISH_FADE[1], distance)
   );
-
-  const profile = settle("float", packed);
-  const face = settle("float", profile.mod(256));
 
   const layoutWall = settle(
     "bool",
@@ -277,7 +363,7 @@ function createBuildingMaterial(
     face.greaterThanEqual(LATER_ROWS).and(face.lessThan(LATER_ROWS + 16))
   );
 
-  const rows = select(postwar, face.sub(LATER_ROWS), face);
+  const rows = select(trim, 0, select(postwar, face.sub(LATER_ROWS), face));
   const kind = settle("float", floor(profile.div(256)).mod(4));
   const iron = floor(profile.div(1024)).mod(2);
 
@@ -293,13 +379,73 @@ function createBuildingMaterial(
   const stucco = style.equal(OPENINGS.stucco);
   const terrace = style.equal(OPENINGS.terrace);
   const sash = style.equal(OPENINGS.sash).or(style.equal(OPENINGS.bay));
-  const dy = settle("float", fwidth(up).max(0.001));
 
   const upright = settle("float", uprightness(normal));
 
   const finishes = !finish && !switchedOff("finishes");
   const weathered = finishes && !switchedOff("weathering");
+
+  // Gutters, soffits, corner boards, downpipes and concrete bases.
+  const dressed = finishes && !switchedOff("dressing");
+
+  // An eave's level where its board's edge and its height run together.
+  const edge = settle("float", acrossTrim(up));
+
+  const rise = settle(
+    "vec4",
+    vec4(dFdx(edge), dFdy(edge), dFdx(p.y), dFdy(p.y))
+  );
+
+  const eave = eaveEdge(
+    edge,
+    rise.xy.length(),
+    abs(rise.x.mul(rise.w).sub(rise.y.mul(rise.z))).lessThan(
+      rise.xy.length().mul(rise.zw.length()).mul(0.045)
+    )
+  );
+
+  // Posts are trim too, with nothing across them.
+  const board = settle(
+    "bool",
+    trim.and(upright.greaterThan(0)).and(rise.xy.length().greaterThan(1e-4))
+  );
+
+  const base = settle(
+    "float",
+    select(
+      upright
+        .greaterThan(0)
+        .and(trim.or(tower).not())
+        .and(kind.notEqual(CLADDING.panels)),
+      baseOf(aboveGround, dy),
+      0
+    )
+  );
+
   const pitched = normal.y.greaterThan(0.6).and(normal.y.lessThan(0.995));
+
+  const office = tower
+    .or(kind.equal(CLADDING.panels))
+    .or(face.greaterThanEqual(4).and(face.lessThan(LATER_ROWS)));
+
+  // What isn't iron, on a house, is concrete tiles.
+  const tiled = settle(
+    "bool",
+    pitched
+      .and(normal.y.lessThan(0.985))
+      .and(trim.not())
+      .and(iron.lessThan(1))
+      .and(office.not())
+      .and(distance.lessThan(FINISH_FADE[1]))
+  );
+
+  // How far up the slope, from how high.
+  const steep = settle(
+    "float",
+    float(1).sub(normal.y.mul(normal.y)).max(1e-4).sqrt()
+  );
+
+  const tiles = roofTiles(alongWall, p.y.div(steep), dx, dy.div(steep));
 
   // A miss on a layout wall is solid cladding, never a second procedural
   // grid.
@@ -377,12 +523,17 @@ function createBuildingMaterial(
   // street mesh repack, whereas a mapped wall no longer carries row count.
   const roomFade = smoothstep(ROOM_FADE[0], ROOM_FADE[1], distance);
 
-  const office = tower
-    .or(kind.equal(CLADDING.panels))
-    .or(face.greaterThanEqual(4).and(face.lessThan(LATER_ROWS)));
-
   // Repetition on large façades is visible from across the harbour.
   const near = distance.lessThan(select(tower, TOWER_FADE[1], FRAME_FADE[1]));
+
+  // How wide a wall in the atlas is, m, from how fast each goes by.
+  const wallWidth =
+    opening &&
+    !finish &&
+    settle(
+      "float",
+      dx.div(vec2(dFdx(ends.x), dFdy(ends.x)).length().max(1e-6))
+    );
 
   const facade = Fn(() => {
     const result = vec4(albedo, 0, 0, 0).toVar();
@@ -463,7 +614,7 @@ function createBuildingMaterial(
             select(crossbar.equal(0), 0, 1)
           );
 
-          const painted = band(u, [0.033, 0.967], uvWidth.x)
+          const unbarred = band(u, [0.033, 0.967], uvWidth.x)
             .mul(band(v, [0.034, 0.966], uvWidth.y))
             .mul(bars)
             .mul(float(1).sub(horizontal));
@@ -473,7 +624,7 @@ function createBuildingMaterial(
             select(code.equal(244), 1, 0),
             select(
               planned,
-              painted,
+              unbarred,
               inset.mul(float(1).sub(max(mullion, rail)))
             )
           );
@@ -484,7 +635,11 @@ function createBuildingMaterial(
             const shade = select(
               door,
               mix(0.32, 0.065, inset),
-              mix(0.36, mix(0.032, 0.079, v), clear)
+              mix(
+                select(planned.and(kind.equal(CLADDING.boards)), painted, 0.36),
+                mix(0.032, 0.079, v),
+                clear
+              )
             );
 
             result.w.assign(detail);
@@ -594,6 +749,68 @@ function createBuildingMaterial(
         }
       );
 
+    // Corner boards and downpipes. Up close they're geometry, just the same
+    // (window_mesh.mjs).
+    if (dressed && wallWidth)
+      If(
+        layoutWall
+          .and(code.equal(0))
+          .and(panel.x.greaterThan(0))
+          .and(distance.lessThan(FINISH_FADE[1])),
+        () => {
+          const has = (bit: number) => panel.x.div(bit).floor().mod(2);
+          const left = panel.y.mul(wallWidth);
+          const right = wallWidth.sub(left);
+          const soft = dx.max(0.004);
+
+          const near = (from: Node<"float">) =>
+            float(1).sub(
+              smoothstep(float(CORNER).sub(soft), float(CORNER).add(soft), from)
+            );
+
+          const boards = max(
+            near(left).mul(has(LEFT_CORNER)),
+            near(right).mul(has(RIGHT_CORNER))
+          ).mul(select(kind.equal(CLADDING.boards), 1, 0));
+
+          const pipe = band(
+            right,
+            [PIPE.in - PIPE.radius, PIPE.in + PIPE.radius],
+            soft
+          ).mul(has(DOWNPIPE));
+
+          const paint = max(boards, pipe).mul(finishWeight);
+          result.x.assign(mix(result.x, painted, paint));
+          result.w.assign(paint);
+        }
+      );
+
+    if (dressed) {
+      If(distance.lessThan(FINISH_FADE[1]), () => {
+        If(board, () => {
+          result.x.mulAssign(mix(1, eave.shade, finishWeight));
+        })
+          .ElseIf(cap, () => {
+            result.x.mulAssign(mix(1, capShade(edge, dx), finishWeight));
+          })
+          .ElseIf(trim.and(normal.y.lessThan(-0.5)), () => {
+            result.x.mulAssign(mix(1, soffitShade(edge), finishWeight));
+          })
+          .ElseIf(tiled, () => {
+            result.x.mulAssign(mix(1, tiles.shade, finishWeight));
+          })
+          .ElseIf(base.greaterThan(0).and(result.w.lessThan(1)), () => {
+            result.x.assign(
+              mix(
+                result.x,
+                BASE_GREY,
+                base.mul(finishWeight).mul(float(1).sub(result.w))
+              )
+            );
+          });
+      });
+    }
+
     if (weathered) {
       const wall = upright.greaterThan(0);
 
@@ -641,20 +858,32 @@ function createBuildingMaterial(
 
   if (finishes) {
     material.normalNode = Fn(() => {
-      const n = normalViewGeometry.toVar();
+      const n = normal.transformNormalByViewMatrix(cameraViewMatrix).toVar();
       const width = dx.toVar();
       const height = dy.toVar();
 
       If(distance.lessThan(FINISH_FADE[1]), () => {
         const tilt = vec2(0).toVar();
 
-        If(upright.greaterThan(0).and(tower.not()), () => {
+        If(upright.greaterThan(0).and(tower.or(trim).not()), () => {
           const profile = cladding(seed, kind, alongWall, up, width, height);
 
-          tilt.assign(profile.mul(upright).mul(float(1).sub(surface.w)));
-        }).ElseIf(pitched.and(iron.greaterThan(0)), () => {
-          tilt.x.assign(ironSlope(alongWall, width));
-        });
+          tilt.assign(
+            profile
+              .mul(upright)
+              .mul(float(1).sub(surface.w))
+              .mul(dressed ? float(1).sub(base) : 1)
+          );
+        })
+          .ElseIf(dressed ? board : bool(false), () => {
+            tilt.y.assign(eave.tilt);
+          })
+          .ElseIf(pitched.and(trim.not()).and(iron.greaterThan(0)), () => {
+            tilt.x.assign(ironSlope(alongWall, width));
+          })
+          .ElseIf(dressed ? tiled : bool(false), () => {
+            tilt.assign(tiles.tilt);
+          });
 
         // The snapped profile direction can be slightly off the ridge.
         // Project the tilt onto the actual face before lighting it.
@@ -739,7 +968,7 @@ function createBuildingMaterial(
           .sub(normalViewGeometry.dot(positionViewDirection).saturate())
           .pow(4);
 
-        const strength = mix(0.16, 0.42, grazing)
+        const strength = mix(PANE_SHINE[0], PANE_SHINE[1], grazing)
           .mul(surface.z)
           .mul(float(1).sub(windowLights));
 
@@ -762,12 +991,14 @@ function createBuildingMaterial(
         const privacy = windowLights.mul(mix(0.75, 1, late));
         const shade = interior(rooms, uv, id, office, privacy, pixel).toVar();
         const weight = float(1).sub(roomFade);
-        // Reflected daylight over dim rooms. Keep unoccupied rooms dark
-        // at night and fade to the city's near-white lights at distance.
+        // By day a room has what comes in at its window: some of the sky's
+        // light on that wall, so it's dimmer than the wall is. Keep unoccupied
+        // rooms dark at night and fade to the city's near-white lights at
+        // distance.
         emitted.addAssign(
           vec3(
             shade
-              .mul(0.065)
+              .mul(skylightAt(normal).mul(ROOM_DAYLIGHT))
               .mul(surface.z)
               .mul(weight)
               .mul(float(1).sub(windowLights))
@@ -824,7 +1055,8 @@ function createBuildingMaterial(
         );
     });
 
-    return finish ? emitted : emitted.add(spill());
+    // The street's lights, on what's near enough for them to show.
+    return !finish || finish === "lamplit" ? emitted.add(spill()) : emitted;
   })();
 
   return occlude(material);

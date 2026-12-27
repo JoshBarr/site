@@ -23,12 +23,36 @@ export function emitsLight(seed: number, wall: number) {
 /** Storey height in metres. Shared by the worker, window shader and lights. */
 export const STOREY = 3.4;
 
+/**
+ * A roof's normal stands in for its corners' heights (roofPlanes.ts): x over
+ * the first word, z over the last `steps` of the third, which are higher
+ * than anything in the city. Triangles whose cosine to their plane is under
+ * `flat` aren't of one.
+ */
+export const ROOF_NORMAL = { from: 49152, steps: 16383, flat: 0.985 } as const;
+
 export const CLADDING = { boards: 0, brick: 1, plaster: 2, panels: 3 } as const;
 
 // The packed word describes openings and finishes directly. Its low
 // byte gives the row count or a reserved code for mapped geometry.
 export const LATER_ROWS = 192;
 export const TOWER_ROWS = 240;
+
+/** Fascias, soffits, ceilings and posts: painted timber, with no cladding. */
+export const TRIM_ROWS = 250;
+
+/** The capping along a ridge, which is trim that faces up (./trimLast.ts). */
+export const CAP_ROWS = 251;
+
+/**
+ * What marks one in the tiles, above the ground's height under it, and its
+ * corners at a fascia's top or a soffit's back.
+ */
+export const TRIM_BIT = 0x8000;
+export const TRIM_END_BIT = 0x4000;
+
+/** And that corner's third word as decoded, from 0 at the board's others. */
+export const TRIM_END_WORD = 32768;
 
 export const OPENINGS = {
   plain: 0,

@@ -22,7 +22,10 @@ import {
   shelterMaterials,
   shelterPage,
 } from "../../src/components/scene/traffic/busShelters";
-import { clearStreetObstructions } from "../../scripts/cities/wellington/roadClearance";
+import {
+  blocked,
+  clearStreetObstructions,
+} from "../../scripts/cities/wellington/roadClearance";
 import { Asphalt } from "../../src/components/scene/traffic/surface";
 import { buildStreets } from "../../src/components/scene/traffic/streets";
 import { readLamps } from "../../src/components/scene/traffic/StreetLights";
@@ -520,6 +523,29 @@ it("clears the surveyed Brooklyn carriageway only for the matching tile and loca
   expect(Array.from(data.index)).toEqual([1, 1, 1, 2, 2, 2]);
 });
 
+it("hides a bus shelter's own model but not the house that shares its number", () => {
+  const [seed, x, z, reach] = blocked["7/73/47"].find(
+    ([, u, v, r]) => r && Math.hypot(u - 4667.6, v + 8628.5) < 1
+  )!;
+
+  const data = {
+    position: new Float32Array(
+      [
+        [x, z],
+        [x + reach / 2, z],
+        [x, z + reach / 2],
+        [x + reach + 3, z],
+      ].flatMap(([u, v]) => [u, 180, v])
+    ),
+    extra: new Uint16Array([0, 1, 2, 3].flatMap(() => [0, seed, 0, 0])),
+    // The second is a wall that starts beside the shelter and runs past it.
+    index: new Uint16Array([0, 1, 2, 0, 1, 3]),
+  };
+
+  clearStreetObstructions("7/73/47", data);
+  expect(Array.from(data.index)).toEqual([0, 1, 3]);
+});
+
 it("keeps Broadway's zebra on the same asphalt through the footpath transition", () => {
   const surface = new Asphalt();
   const { geo } = decodeStreet(unpack("streets/4_4"), "4_4");
@@ -589,6 +615,29 @@ it("assigns each surveyed bus shelter to one published footpath page", () => {
   // canopies attached to the larger building stay in the building mesh.
   expect(rows.find(([id]) => id === 91)?.[7]).toBe("glass");
   expect(rows.some(([id]) => id === 90 || id === 92)).toBe(false);
+});
+
+it("stands bus shelters where the council's model and the photos have them", () => {
+  const rows: NonNullable<StreetSurveyIndex["shelters"]> = JSON.parse(
+    readFileSync(root + "/manifest.json", "utf8")
+  ).survey.shelters;
+
+  const at = (id: number) => rows.find((row) => row[0] === id)!;
+
+  const off = (id: number, east: number, north: number) =>
+    Math.hypot(at(id)[1] - east, at(id)[3] + north);
+
+  // Beside a front path the register has it across, and in a bus bay 11 m on.
+  expect(off(313, 4667.61, 8628.51)).toBeLessThan(0.5);
+  expect(off(591, 736.9, -851.6)).toBeLessThan(0.5);
+  // Two the register has as one, 6 m apart.
+  expect(off(-9023, at(9023)[1], -at(9023)[3])).toBeGreaterThan(5);
+
+  for (const [i, a] of rows.entries())
+    for (const b of rows.slice(i + 1))
+      expect(Math.hypot(a[1] - b[1], a[3] - b[3])).toBeGreaterThan(
+        (a[6] + b[6]) / 2
+      );
 });
 
 it("batches greyscale shelters and retains reflective glass at both distances", () => {

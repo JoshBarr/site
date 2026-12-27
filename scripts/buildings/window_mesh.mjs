@@ -6,11 +6,20 @@ export const RECESS = 0.14;
 export const TRIM = 0.065;
 export const BAR = 0.045;
 
+/** Boards round a weatherboard house's windows and at its corners, m. */
+export const FACING = 0.07;
+export const CORNER = 0.095;
+const PROUD = 0.022;
+
+/** A downpipe: how far in from the corner, how thick, how far off, m. */
+export const PIPE = { in: 0.2, radius: 0.04, off: 0.055 };
+
 export function windowMesh(
   { a, b, bottom },
   { boxes, details },
   close,
-  panels = false
+  panels = false,
+  { boards = false, left = false, right = false, pipe = false } = {}
 ) {
   const width = Math.hypot(b[0] - a[0], b[1] - a[1]);
   const verts = [];
@@ -49,7 +58,57 @@ export function windowMesh(
   for (const f of ShapeUtils.triangulateShape(xy.slice(0, 4), holes))
     for (const i of f) verts.push([...points[i], 0, -1]);
 
-  for (const [i, [kind, l, r, s, h]] of boxes.entries()) {
+  // Painted timber standing off the wall, along a line in plan with the
+  // street on its left.
+  const upright = (line) => {
+    const top = (u) => a[2] + ((b[2] - a[2]) * u) / width;
+
+    for (let k = 0; k + 1 < line.length; k++) {
+      const [[u, d], [v, e]] = [line[k], line[k + 1]];
+      quad(
+        [
+          [u, bottom, d],
+          [v, bottom, e],
+          [v, top(v), e],
+          [u, top(u), d],
+        ],
+        5,
+        -1
+      );
+    }
+  };
+
+  if (close && boards && left)
+    upright([
+      [0, -CORNER],
+      [-PROUD, -CORNER],
+      [-PROUD, PROUD],
+      [CORNER, PROUD],
+      [CORNER, 0],
+    ]);
+
+  if (close && boards && right)
+    upright([
+      [width - CORNER, 0],
+      [width - CORNER, PROUD],
+      [width + PROUD, PROUD],
+      [width + PROUD, -CORNER],
+      [width, -CORNER],
+    ]);
+
+  if (close && pipe)
+    upright(
+      Array.from({ length: 7 }, (_, k) => {
+        const turn = Math.PI * (1.1 - (1.2 * k) / 6);
+
+        return [
+          width - PIPE.in + PIPE.radius * Math.cos(turn),
+          PIPE.off + PIPE.radius * Math.sin(turn),
+        ];
+      })
+    );
+
+  for (let [i, [kind, l, r, s, h]] of boxes.entries()) {
     const { panes, rail } = details[i];
     const z = -RECESS;
 
@@ -66,11 +125,20 @@ export function windowMesh(
       join(rect(x, y, u, v, z), front, material);
     }
 
-    const outer = rect(l, r, s, h, 0);
+    let outer = rect(l, r, s, h, 0);
 
     if (!close) {
       quad(outer, kind === "door" ? 4 : 1, i);
       continue;
+    }
+
+    // The facing's outside is the opening's, so it's the same size from afar.
+    if (boards && r - l > 0.5 && h - s > 0.5) {
+      const edge = rect(l, r, s, h, PROUD);
+      join(outer, edge, 5);
+      outer = rect(l + FACING, r - FACING, s, h - FACING, PROUD);
+      join(edge, outer, 5);
+      [l, r, h] = [l + FACING, r - FACING, h - FACING];
     }
 
     const surround = rect(l, r, s, h, z + 0.04);

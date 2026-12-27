@@ -12,7 +12,9 @@ import {
   diffuseContribution,
   F_Schlick,
   float,
+  If,
   normalView,
+  normalWorld,
   positionViewDirection,
   roughness,
   V_GGX_SmithCorrelated,
@@ -54,6 +56,9 @@ const FITS = [
   [0.0148, 0.091, -0.3785, 0.5722, -0.216, 1.057, -0.0357, -0.0185],
   [0.0119, 0.0882, -0.3556, 0.5244, -0.1921, 1.0771, -0.064, -0.0099],
 ];
+
+/** What a rough surface keeps of the sky's light, over most ways it's turned. */
+export const PLAIN_KEPT = 0.97;
 
 /** The smoothest surface they're used for. Below it, the table's read. */
 export const SMOOTHEST = 0.5;
@@ -129,33 +134,45 @@ class MatteLighting extends LightingModel {
     const specular = typed<"vec3">(reflectedLight.directSpecular);
 
     const dotNL = clamp(normalView.dot(toLight), 0, 1).toVar();
-    const arriving = dotNL.mul(typed<"vec3">(lightColor)).toVar();
-    const half = toLight.add(positionViewDirection).normalize().toVar();
-    const alpha = roughness.mul(roughness).toVar();
 
-    const mirrored = float(
-      typed<"float">(
-        F_Schlick({
-          f0: float(F0),
-          f90: float(1),
-          dotVH: positionViewDirection.dot(half).clamp(),
-        })
-      )
-    ).toVar();
+    // A flat-shaded normal's a derivative, and the shadow's lookups are
+    // offset along it: work it out before pixels part ways.
+    normalWorld.toStack();
 
-    const shape = typed<"float">(
-      V_GGX_SmithCorrelated({ alpha, dotNL, dotNV: this.facing })
-    ).mul(
-      typed<"float">(D_GGX({ alpha, dotNH: normalView.dot(half).clamp() }))
-    );
+    // Nothing reaches a surface turned from the light, so its shadows aren't
+    // looked up, and one that's in shadow has no highlight to work out.
+    If(dotNL.greaterThan(0), () => {
+      const arriving = dotNL.mul(typed<"vec3">(lightColor)).toVar();
 
-    diffuse.addAssign(
-      arriving
-        .mul(diffuseContribution)
-        .mul(mirrored.oneMinus().mul(1 / Math.PI))
-    );
+      If(arriving.x.greaterThan(0), () => {
+        const half = toLight.add(positionViewDirection).normalize().toVar();
+        const alpha = roughness.mul(roughness).toVar();
 
-    specular.addAssign(arriving.mul(mirrored.mul(shape).mul(this.raised)));
+        const mirrored = float(
+          typed<"float">(
+            F_Schlick({
+              f0: float(F0),
+              f90: float(1),
+              dotVH: positionViewDirection.dot(half).clamp(),
+            })
+          )
+        ).toVar();
+
+        const shape = typed<"float">(
+          V_GGX_SmithCorrelated({ alpha, dotNL, dotNV: this.facing })
+        ).mul(
+          typed<"float">(D_GGX({ alpha, dotNH: normalView.dot(half).clamp() }))
+        );
+
+        diffuse.addAssign(
+          arriving
+            .mul(diffuseContribution)
+            .mul(mirrored.oneMinus().mul(1 / Math.PI))
+        );
+
+        specular.addAssign(arriving.mul(mirrored.mul(shape).mul(this.raised)));
+      });
+    });
   }
 
   indirect(builder: NodeBuilder) {
@@ -191,6 +208,63 @@ class MatteLighting extends LightingModel {
       );
     }
   }
+}
+
+/**
+ * The same for what's too far off for a highlight to show, by a light as
+ * faint as the Moon: none, and what it would take from the light under it
+ * evened out over every way a surface can be turned.
+ */
+class PlainLighting extends LightingModel {
+  direct({
+    lightDirection,
+    lightColor,
+    reflectedLight,
+  }: LightingModelDirectInput) {
+    const diffuse = typed<"vec3">(reflectedLight.directDiffuse);
+
+    const dotNL = clamp(
+      normalView.dot(typed<"vec3">(lightDirection)),
+      0,
+      1
+    ).toVar();
+
+    // As in MatteLighting.
+    normalWorld.toStack();
+
+    If(dotNL.greaterThan(0), () => {
+      diffuse.addAssign(
+        typed<"vec3">(lightColor)
+          .mul(dotNL)
+          .mul(diffuseContribution)
+          .mul(1 / Math.PI)
+      );
+    });
+  }
+
+  indirect(builder: NodeBuilder) {
+    // SAFETY: as in MatteLighting.
+    const { irradiance, ambientOcclusion, reflectedLight } =
+      builder.context as {
+        irradiance: Node<"vec3">;
+        ambientOcclusion: Node<"float">;
+        reflectedLight: { indirectDiffuse: Node<"vec3"> };
+      };
+
+    reflectedLight.indirectDiffuse.addAssign(
+      irradiance
+        .mul(diffuseContribution)
+        .mul(ambientOcclusion.mul(PLAIN_KEPT / Math.PI))
+    );
+  }
+}
+
+/** Has a material lit by PlainLighting. */
+export function lightPlainly(material: MeshStandardNodeMaterial) {
+  const model = (): LightingModel => new PlainLighting();
+
+  // SAFETY: a sibling of the model it's typed to give, as in lightMattePlainly.
+  material.setupLightingModel = model as typeof material.setupLightingModel;
 }
 
 /** Whether three's model would add nothing to MatteLighting's for this one. */

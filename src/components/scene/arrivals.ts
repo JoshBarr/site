@@ -8,7 +8,9 @@ import { type Claim, Demand } from "./world/residency";
 // of whatever the next frame holds: a stutter as tiles stream in. So what's
 // arrived waits here, and a frame puts in as much as it has room for: what's
 // most wanted first, until its time or the bytes it sends are spent. One a
-// budgeted frame at least, apart from one selection on a camera cut.
+// budgeted frame at least, apart from one selection on a camera cut. One too
+// big for a frame goes in over several, if it can (`ahead`): the close-up
+// tiles of buildings run to 5 MB, and all of one at once dropped a frame.
 //
 // ?off=arrivals: each is put in as it lands, as it was. ?arrivalms= and
 // ?arrivalkb= try other budgets. ?off=residency keeps layer-first uploads.
@@ -21,6 +23,12 @@ export interface Arrival {
   claim: Claim;
   /** What putting it in sends to the GPU. */
   bytes: number;
+  /**
+   * Sends about so many bytes of it before its turn to be put in, and says
+   * how many it was: none, and it's put in at once. Nothing shows until
+   * `apply`, which sends what's left.
+   */
+  ahead?: (bytes: number) => number;
   apply: () => void;
 }
 
@@ -41,16 +49,21 @@ function given(name: string) {
 }
 
 const MS = given("arrivalms") ?? 2;
-const BYTES = (given("arrivalkb") ?? 1024) * 1024;
+const BYTES = (given("arrivalkb") ?? 768) * 1024;
 
 /**
  * A frame's room, and half of it for a frame that renders a shadow map or
- * the mirror's land as well (see ./stagger.ts). Guesses, not yet measured:
- * the time is the main thread's, which has 8 ms or more to spare of an M1's
- * frame, and a terrain tile is a third of a megabyte.
+ * the mirror's land as well (see ./stagger.ts). The time is a guess: the main
+ * thread's, which has 8 ms or more to spare of an M1's frame. The bytes were
+ * measured flying over the city at night: with 1 MB a frame, the frames that
+ * sent it all were late five times as often as the rest. With 768 KB none
+ * were, and 95% as much went in. With 640 KB only 70% did.
  */
 export const ROOM: Room = { ms: MS, bytes: BYTES };
 export const TIGHT: Room = { ms: MS / 2, bytes: BYTES / 2 };
+
+/** Less room than this isn't worth starting on a big one with. */
+const PART = 128 * 1024;
 
 const queued = () =>
   typeof location === "undefined" || !switchedOff("arrivals");
@@ -77,7 +90,7 @@ export function createArrivals({
   function fitting(bytes: number) {
     const first = waiting[0];
 
-    if (first.bytes <= bytes) return 0;
+    if (first.bytes <= bytes || (first.ahead && bytes >= PART)) return 0;
 
     if (byLayer || first.claim.demand !== Demand.Detail) return -1;
     let rank = first.rank;
@@ -167,10 +180,21 @@ export function createArrivals({
       let count = 0;
 
       while (waiting.length) {
-        const index = count ? fitting(room.bytes - sent) : 0;
+        const left = room.bytes - sent;
+        const index = count ? fitting(left) : 0;
 
         if (index < 0) break;
         const next = waiting[index];
+
+        if (next.ahead && next.bytes > left) {
+          const part = next.ahead(left);
+
+          if (part > 0) {
+            next.bytes = Math.max(0, next.bytes - part);
+            sent += part;
+            break;
+          }
+        }
 
         if (index) waiting.splice(index, 1);
         else waiting.shift();

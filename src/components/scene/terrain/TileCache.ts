@@ -277,6 +277,11 @@ export class TileCache {
     );
   }
 
+  /** The tile a layer holds (tileKey), or null. */
+  keyAt(slot: number) {
+    return this.keyBySlot[slot];
+  }
+
   /** Snapshot a layer for a worker without transferring the live cache. */
   copyHeights(slot: number) {
     const bytes = this.index.samples ** 2 * 2;

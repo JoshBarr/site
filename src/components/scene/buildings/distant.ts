@@ -21,6 +21,8 @@ import {
   vec2,
   vec3,
 } from "three/tsl";
+import { withFarShadows } from "../environment";
+import { lightPlainly } from "../lighting/matte";
 import type { WindowAtlas } from "./windowAtlas";
 import { WALL as LAYOUT_WALL, wallOpening } from "./windowAtlas";
 import {
@@ -103,8 +105,13 @@ export function createBareMaterial() {
  * read of it from the `atlas`. Most don't, and this has 0.4–0.5 ms less to do
  * than the full shader with its frames and its glass left out (an M1 at
  * 2880x1408).
+ *
+ * `moonlit` is without the light's highlight, and in shadow by the maps of the
+ * hills and the buildings alone: 0.3 to 0.5 ms less of a night's frame there
+ * (2026-12-27), and the picture is under a tenth of a level different. Not while the sun's
+ * up, which glints off far walls until it sets.
  */
-export function createDistantMaterial(atlas?: WindowAtlas) {
+export function createDistantMaterial(atlas?: WindowAtlas, moonlit = false) {
   const { material, seed, windowless, aboveGround, up, profile, ends } =
     createGreyWalls();
 
@@ -281,6 +288,11 @@ export function createDistantMaterial(atlas?: WindowAtlas) {
 
     return emitted;
   })();
+
+  if (moonlit) {
+    lightPlainly(material);
+    material.contextNode = withFarShadows();
+  }
 
   return occlude(material);
 }

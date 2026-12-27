@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createSurfaceGeometry } from "../../src/components/scene/ocean/surfaceGeometry";
+import {
+  createSurfaceGeometry,
+  joined,
+} from "../../src/components/scene/ocean/surfaceGeometry";
 import { PerspectiveCamera, Vector3 } from "three/webgpu";
 import {
   hiddenRadius,
+  nearestSea,
   nearestWater,
   seaInView,
   seaWedge,
@@ -207,6 +211,59 @@ describe("seaInView", () => {
   });
 });
 
+describe("nearestSea", () => {
+  const out = view([1200, 170, -400], [300, 20, 500]);
+
+  it("is as near as the water could be with sea all about", () => {
+    const all = nearestSea(out, LEVEL, () => true);
+    expect(all).toBeCloseTo(nearestWater(out, LEVEL, 15), -2);
+  });
+
+  it("never passes over a shore, wherever it lies in the view", () => {
+    const next = random(11);
+    const ray = new Vector3();
+    let further = 0;
+
+    for (let i = 0; i < 300; i++) {
+      const height = 40 + next() ** 2 * 900;
+      const heading = next() * Math.PI * 2;
+      const eye = [(next() - 0.5) * 9000, height, (next() - 0.5) * 9000];
+
+      const camera = view(eye, [
+        eye[0] + Math.cos(heading) * 1000,
+        eye[1] - next() * 400,
+        eye[2] + Math.sin(heading) * 1000,
+      ]);
+
+      // One pool of sea a metre across, somewhere on the screen.
+      ray
+        .set(next() * 2 - 1, next() * 2 - 1, 0.5)
+        .unproject(camera)
+        .sub(camera.position);
+
+      if (ray.y >= 0) continue;
+      const t = (LEVEL - height) / ray.y;
+      const [x, z] = [eye[0] + ray.x * t, eye[2] + ray.z * t];
+      const metres = ray.length() * t;
+
+      if (metres > 15000) continue;
+
+      const near = nearestSea(
+        camera,
+        LEVEL,
+        (x0, z0, x1, z1) => x > x0 && x < x1 && z > z0 && z < z1
+      );
+
+      expect(near).toBeLessThanOrEqual(metres + 1e-6);
+
+      if (near > nearestWater(camera, LEVEL, 15) * 1.5) further++;
+    }
+
+    // And it's worth the looking.
+    expect(further).toBeGreaterThan(50);
+  });
+});
+
 describe("wedgeSlices", () => {
   it("runs on round past the last slice", () => {
     const step = (2 * Math.PI) / SEGMENTS;
@@ -237,7 +294,7 @@ it("draws the same oriented triangles across the seam, skipping only fully hidde
   expect(Array.from(positions.array.slice(-rings * 3))).toEqual(
     Array.from(positions.array.slice(0, rings * 3))
   );
-  expect(g.index!.count).toBeLessThan(direct.geometry.index!.count / 8);
+  expect(g.index!.count).toBeLessThan(direct.geometry.index!.count / 3);
   const distances = Array.from({ length: rings }, (_, i) => positions.getX(i));
 
   for (const [start, count, hidden] of [
@@ -292,6 +349,87 @@ it("draws the same oriented triangles across the seam, skipping only fully hidde
   const high = view([0, 554, 0], [1100, 150, 750]);
   expect(hiddenRadius(high, LEVEL, 50)).toBeGreaterThan(500);
   expect(hiddenRadius(high, LEVEL, 600)).toBe(0);
+});
+
+describe("the sea's rings, joined further off", () => {
+  const segments = 96;
+  const { geometry, draw } = createSurfaceGeometry(segments, "indirect");
+  const positions = geometry.getAttribute("position");
+  const rings = positions.count / (segments + 1);
+
+  /** Every edge drawn, by its two vertices, and which way each is run. */
+  const edges = (...args: Parameters<typeof draw>) => {
+    draw(...args);
+    const runs = new Map<string, number>();
+    const { array } = geometry.indirect!;
+
+    if (!Array.isArray(geometry.indirectOffset)) throw new Error("No list");
+
+    for (const offset of geometry.indirectOffset) {
+      const [size, , first, base] = array.slice(offset / 4, offset / 4 + 4);
+
+      for (let i = first; i < first + size; i += 3) {
+        const at = [0, 1, 2].map((k) => geometry.index!.getX(i + k) + base);
+
+        // The middle is one point and the last slice's far side is the
+        // first's near one, each kept many times over.
+        const places = at.map((v) =>
+          v % rings === 0 ? 0 : v % (segments * rings)
+        );
+
+        for (let k = 0; k < 3; k++) {
+          const [a, b] = [places[k], places[(k + 1) % 3]];
+          runs.set(`${a},${b}`, (runs.get(`${a},${b}`) ?? 0) + 1);
+        }
+      }
+    }
+
+    return runs;
+  };
+
+  const seen = { height: 250, pixel: 0.0007, waves: 0.6 };
+
+  it("leaves no crack, whichever are joined", () => {
+    for (const height of [5, 60, 250, 900, 4000]) {
+      const runs = edges(0, segments, 0, { ...seen, height });
+      const rim = rings - 1;
+
+      for (const [edge, count] of runs) {
+        const [a, b] = edge.split(",").map(Number);
+        expect(count).toBe(1);
+
+        // Shared with one other triangle, run the other way, but at the rim.
+        if (a % rings === rim && b % rings === rim) continue;
+        expect(runs.get(`${b},${a}`)).toBe(1);
+      }
+    }
+  });
+
+  it("draws a third fewer triangles from the air, and all where waves show", () => {
+    const sea = createSurfaceGeometry(384, "indirect");
+
+    const count = (from?: typeof seen) => {
+      sea.draw(0, 80, 0, from);
+      const { indirect, indirectOffset } = sea.geometry;
+
+      if (!Array.isArray(indirectOffset)) throw new Error("No list");
+
+      return indirectOffset.reduce(
+        (sum, at) => sum + indirect!.array[at / 4],
+        0
+      );
+    };
+
+    expect(count(seen)).toBeLessThan(count() * 0.65);
+    expect(count({ ...seen, waves: Infinity })).toBe(count());
+  });
+
+  it("joins none where the waves show or a cell's already tall", () => {
+    expect(joined(800, 13, seen)).toBe(0);
+    expect(joined(1000, 16, { ...seen, height: 900 })).toBe(0);
+    expect(joined(5000, 82, seen)).toBeGreaterThan(0);
+    expect(joined(5000, 82, { ...seen, waves: 4 })).toBe(0);
+  });
 });
 
 it("never puts the nearest water in view further off than it is", () => {

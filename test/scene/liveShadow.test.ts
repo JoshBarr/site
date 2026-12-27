@@ -1,16 +1,24 @@
 import { rendererKey } from "./rendererKey";
 import {
   BufferGeometry,
+  DepthTexture,
+  FloatType,
   InstancedMesh,
   Matrix4,
   MeshStandardNodeMaterial,
+  OrthographicCamera,
+  UnsignedShortType,
+  Vector2,
   Vector3,
 } from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { shadow, vec3 } from "three/tsl";
+import { describe, expect, it, vi } from "vitest";
 import {
   lightsFor,
   LIVE_SHADOW_LAYER,
   NEAR_SHADOW_LAYER,
+  SHADOW_MAP_SIZE,
+  slimMap,
 } from "../../src/components/scene/environment";
 import {
   LiveRegion,
@@ -49,6 +57,49 @@ it("finds a place in every sun's map with no w to divide by", () => {
     const e = light.shadow.matrix.elements;
     expect([e[3], e[7], e[11], e[15]]).toEqual([0, 0, 0, 1]);
   }
+});
+
+it("keeps the big maps' depths in 16 bits, and a small one's in 32", () => {
+  const camera = new OrthographicCamera();
+
+  const depthOf = (size: number) => {
+    const depthTexture = new DepthTexture(size, size, FloatType);
+
+    const node = slimMap(
+      { setupRenderTarget: () => ({ depthTexture }) },
+      { camera, mapSize: new Vector2(size, size) }
+    );
+
+    return node.setupRenderTarget().depthTexture.type;
+  };
+
+  expect(depthOf(SHADOW_MAP_SIZE)).toBe(UnsignedShortType);
+  expect(depthOf(SHADOW_MAP_SIZE / 4)).toBe(FloatType);
+  // What it's put over: three's own, by its own name.
+  expect(shadow(lightsFor(rendererKey()).sunLight)).toHaveProperty(
+    "setupRenderTarget"
+  );
+});
+
+it("reads a map without asking if it's inside, only where it always is", () => {
+  const camera = new OrthographicCamera();
+  const mapSize = new Vector2(1, 1);
+  const three = vi.fn<(..._: unknown[]) => string>(() => "three's own");
+  const read = { filterFn: () => "the map", shadowCoord: vec3(0.5) };
+
+  const answer = (inside: boolean) =>
+    slimMap(
+      { setupShadowFilter: three },
+      { camera, mapSize },
+      inside
+    ).setupShadowFilter(null, read);
+
+  expect(answer(true)).toBe("the map");
+  expect(three).not.toHaveBeenCalled();
+  expect(answer(false)).toBe("three's own");
+  expect(shadow(lightsFor(rendererKey()).sunLight)).toHaveProperty(
+    "setupShadowFilter"
+  );
 });
 
 describe("live foreground shadows", () => {

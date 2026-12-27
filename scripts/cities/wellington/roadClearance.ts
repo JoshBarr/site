@@ -18,18 +18,18 @@ export function clearStreetObstructions(key: string, data: BuildingData) {
   for (let i = 0; i < index.length; i += 3) {
     const v = index[i];
     const seed = extra[v * EXTRA_SIZE + 1];
-    let skip = false;
 
-    for (const [id, x, z] of exclusions) {
-      if (
+    // Every corner has to be there: a shelter's model can share its number
+    // with the house behind it, and a wall of that can start beside it.
+    const skip = exclusions.some(
+      ([id, x, z, reach = 4.1]) =>
         seed === id &&
-        Math.abs(position[v * 3] - x) < 4.1 &&
-        Math.abs(position[v * 3 + 2] - z) < 4.1
-      ) {
-        skip = true;
-        break;
-      }
-    }
+        [v, index[i + 1], index[i + 2]].every(
+          (corner) =>
+            Math.abs(position[corner * 3] - x) < reach &&
+            Math.abs(position[corner * 3 + 2] - z) < reach
+        )
+    );
 
     if (skip) continue;
     index[to++] = v;

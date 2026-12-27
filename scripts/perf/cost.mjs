@@ -69,7 +69,7 @@ const extra = process.env.EXTRA
  */
 const OBJECTS = [
   ["sea", /^(ocean|kept mirror|deep sea depth)$/],
-  ["terrain", /^terrain$/],
+  ["terrain", /terrain$/],
   ["lakes, rivers", /^(lakes|rivers)$/],
   ["far land", /^South Island$/],
   ["buildings", /^buildings$/],

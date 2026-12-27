@@ -101,8 +101,8 @@ export function wallPairs({ positions: p, triangles: t, tags }) {
       )
         continue;
       walls.push({
-        a: p.slice(3 * a, 3 * a + 3),
-        b: p.slice(3 * b, 3 * b + 3),
+        a: Array.from(p.slice(3 * a, 3 * a + 3)),
+        b: Array.from(p.slice(3 * b, 3 * b + 3)),
         bottom: p[3 * footA + 2],
         faces: [other, i],
         corners: [a, b, footA, footB],
@@ -148,7 +148,7 @@ export async function captureWalls(
 
     for (const w of walls) {
       w.shopfront =
-        w.faces[0] >= mesh.supportsFrom &&
+        mesh.shopfronts.has(w.corners.join()) &&
         Math.hypot(w.a[0] - w.b[0], w.a[1] - w.b[1]) > 2;
       w.grade = await Promise.all(
         [w.a, w.b].map(
@@ -175,7 +175,7 @@ export async function captureWalls(
       ground: ground - shift,
       top,
       walls,
-      positions: mesh.positions,
+      positions: Array.from(mesh.positions),
       triangles: mesh.triangles,
     });
   }

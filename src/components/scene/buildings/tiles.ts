@@ -162,6 +162,14 @@ interface Resident extends TileObjects {
   lastUsed: number;
 }
 
+/** What there is of a tile in the pool before it's placed. */
+interface Started {
+  windows?: TileObjects["windows"];
+  range?: PoolRange;
+  /** Bytes of its buildings there. */
+  sent: number;
+}
+
 /**
  * Streams building tiles into meshes under one group. Callers say which
  * tiles they want each frame; the cache fetches the most important ones and
@@ -529,34 +537,41 @@ export class BuildingCache {
       const bytes = decoded.data ? PooledBuildings.bytes(decoded.data) : 0;
       const layout = decoded.windows;
 
+      const texels = layout?.packed.texels.byteLength ?? 0;
+
       const layoutBytes = layout
         ? layout.walls.byteLength +
           layout.starts.byteLength +
           layout.boxes.byteLength +
-          layout.packed.offsets.byteLength +
-          layout.packed.texels.byteLength
+          layout.packed.offsets.byteLength
         : 0;
 
       const lights = decoded.lights;
 
       const upload =
         bytes +
-        layoutBytes +
+        texels +
         (lights ? lights.position.byteLength + lights.info.byteLength : 0);
 
       const release = memory?.hold(
         Layer.Buildings,
-        upload + (decoded.data?.blocks?.byteLength ?? 0),
+        upload + layoutBytes + (decoded.data?.blocks?.byteLength ?? 0),
         decoded.times?.scratch
       );
+
+      const started: Started = { sent: 0 };
 
       arrivals.arrived({
         rank: Layer.Buildings,
         claim,
         bytes: upload,
+        ahead:
+          this.pool && decoded.data
+            ? (bytes) => this.send(decoded, started, bytes)
+            : undefined,
         apply: () => {
           release?.();
-          this.place(tile, decoded, existing);
+          this.place(tile, decoded, existing, started);
           sample?.installed();
         },
       });
@@ -579,13 +594,50 @@ export class BuildingCache {
     this.skippedLights.delete(tile);
   }
 
+  /**
+   * Some of a decoded tile's windows and buildings to the pool, about `bytes`
+   * of them from where it's got to, and how many it was. Nothing draws them
+   * until it's placed.
+   */
+  private send({ data, windows }: Decoded, started: Started, bytes = Infinity) {
+    if (this.disposed || !this.pool || !data || !("frame" in data)) return 0;
+    let sent = 0;
+
+    // The windows write to the buildings' corners, so they're first.
+    if (!started.range) {
+      if (windows && this.atlas) {
+        started.windows = this.atlas.add(data, windows);
+        sent = windows.packed.texels.byteLength;
+      }
+
+      started.range = this.pool.reserve(data);
+    }
+
+    const filled = this.pool.fill(
+      started.range,
+      data,
+      started.sent,
+      bytes - sent
+    );
+
+    started.sent += filled;
+
+    return sent + filled;
+  }
+
   /** A decoded tile into the scene: its buildings and its lights. */
   private place(
     tile: BuildingTile,
-    { buildingCount, data: buildings, lights: data, windows: layout }: Decoded,
-    existing?: Resident
+    decoded: Decoded,
+    existing: Resident | undefined,
+    started: Started
   ) {
-    let windows: TileObjects["windows"];
+    const {
+      buildingCount,
+      data: buildings,
+      lights: data,
+      windows: layout,
+    } = decoded;
 
     try {
       if (this.disposed) return;
@@ -597,21 +649,18 @@ export class BuildingCache {
         throw Error("Invalid skyline lights");
 
       let mesh: Mesh | undefined;
-      let range: PoolRange | undefined;
-
-      windows =
-        buildings && layout
-          ? this.atlas?.add(buildings, layout, layout.packed)
-          : undefined;
 
       if (buildings && this.pool) {
         if (!("frame" in buildings)) throw Error("Missing building tile frame");
-        range = this.pool.add(buildings);
+        this.send(decoded, started);
       } else if (buildings) {
         if ("frame" in buildings)
           throw Error("Unexpected packed building positions");
+        started.windows = layout && this.atlas?.add(buildings, layout);
         mesh = createTileMesh(buildings, this.material);
       }
+
+      const { windows, range } = started;
 
       const lightRange = data ? this.lightPool?.add(data) : undefined;
 
@@ -673,7 +722,9 @@ export class BuildingCache {
       this.residentTriangles += tile.triangles;
       this.version++;
     } catch (e) {
-      windows?.release();
+      started.windows?.release();
+
+      if (started.range) this.pool?.remove(started.range);
       this.fail(tile, String(e), existing);
     } finally {
       this.landed(tile);
@@ -749,6 +800,8 @@ export class BuildingCache {
         storage.retain(windows.layout.walls, false);
         storage.retain(windows.layout.boxes, false);
         storage.retain(windows.layout.starts, false);
+
+        if (windows.layout.ends) storage.retain(windows.layout.ends, false);
       }
 
       if (mesh) {

@@ -24,15 +24,23 @@ interface Views {
 // nearer detail. All are ahead of the cache's general background preload.
 const SECONDARY = 1e8;
 
-function changed(before: Set<Tile>, after: Set<Tile>) {
-  if (before.size !== after.size) return true;
-
-  for (const tile of before) {
-    if (!after.has(tile)) return true;
+function gained(before: Set<Tile>, after: Set<Tile>) {
+  for (const tile of after) {
+    if (!before.has(tile)) return true;
   }
 
   return false;
 }
+
+function changed(before: Set<Tile>, after: Set<Tile>) {
+  return before.size !== after.size || gained(before, after);
+}
+
+/**
+ * How far out of view a shadow can fall and still be in the near map, m: the
+ * map's kept for a tenth of a second or so, and a turn mustn't outrun it.
+ */
+const TURN_ROOM = 100;
 
 // Shadow and mirror cameras are mutated in place. Compare the actual
 // clipping planes, including the transition to or from an inactive view.
@@ -56,7 +64,7 @@ function rememberView() {
 // find when the caster box, translated away from the sun, could be inside.
 // Disjoint intervals prove that even an infinitely long shadow misses the view.
 // Keep a margin for filtering and small offsets in the prepared geometry.
-function reachesView(box: Box3, sun: Vector3, view: Frustum) {
+export function reachesView(box: Box3, sun: Vector3, view: Frustum, room = 5) {
   let enter = 0,
     exit = Infinity;
 
@@ -65,7 +73,7 @@ function reachesView(box: Box3, sun: Vector3, view: Frustum) {
 
     const distance =
       plane.constant +
-      5 +
+      room +
       n.x * (n.x >= 0 ? box.max.x : box.min.x) +
       n.y * (n.y >= 0 ? box.max.y : box.min.y) +
       n.z * (n.z >= 0 ? box.max.z : box.min.z);
@@ -230,6 +238,21 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
         need,
         select(tile) {
           if (shadow && !tile.triangles) return;
+
+          // Behind the camera it's kept to hand, but most of what's there
+          // casts nothing that's seen: over a city, half of what the map
+          // would draw, and that's what costs (an M1's 3 ms at the most).
+          if (
+            draws === near &&
+            !reachesView(
+              tileBounds(tile, bounds),
+              frustum.planes[4].normal,
+              camera,
+              TURN_ROOM
+            )
+          )
+            return;
+
           draws.add(tile);
           all.add(tile);
         },
@@ -271,7 +294,7 @@ export function createBuildingViews(index: BuildingIndex, limits: Limits) {
       fallback,
       missing,
       cameraMissing,
-      nearChanged: changed(oldNear, near),
+      nearChanged: gained(oldNear, near),
       midChanged: changed(oldMid, mid),
     };
   }

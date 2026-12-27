@@ -241,7 +241,7 @@ it("holds settled building AO, retaining depth and yielding one moving frame to 
     camera.updateMatrixWorld();
     frame();
     expect(shade).toHaveBeenCalledTimes(8);
-    ao.aoFor(renderer).nearest = 200;
+    ao.aoFor(renderer).nearest = 80;
     camera.translateX(25);
     camera.updateMatrixWorld();
     frame();

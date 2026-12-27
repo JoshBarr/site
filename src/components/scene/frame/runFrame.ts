@@ -52,10 +52,13 @@ const HAZE_DEGREES = 1.5;
 const AO_HELD = switchedOff("stillao") ? 1 : 4;
 const REPROJECT_AO = !switchedOff("orbitao");
 
-// A twenty-metre dolly above the harbour can shift the nearest building
-// less than a step at street level. Bound parallax by one degree using the
-// closest visible building tile, with the five-metre allowance on busy frames.
-const PARALLAX = Math.sin(Math.PI / 180);
+// While the camera moves it's worked out every other frame, and found by where
+// a wall is in the world, so all that's wrong between is what the step has
+// brought out from behind something. It's always a frame behind that way.
+// Bound the second frame's by how far the closest visible building shifts:
+// a step that size is a fast flight, with a new view each frame anyway.
+const PARALLAX = Math.sin((15 * Math.PI) / 180);
+const AO_DEGREES = 3;
 
 function occlusionStep(nearest: number, busy: boolean) {
   if (!REPROJECT_AO) return 0;
@@ -102,7 +105,10 @@ export function createFrameRunner(
   const backing = new Vector2();
 
   const occlusion = AO
-    ? createStillView(camera, AO_HELD, 3, { movingTurn: HAZE_TURN + 1 })
+    ? createStillView(camera, AO_HELD, 3, {
+        movingTurn: HAZE_TURN + 1,
+        degrees: AO_DEGREES,
+      })
     : null;
 
   const haze = {

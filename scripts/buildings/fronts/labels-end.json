@@ -1,0 +1,528 @@
+[
+  {
+    "block": "newtown-end",
+    "tile": "66/70",
+    "corners": [1507, 1508, 1509, 1510],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/70",
+    "corners": [1527, 1523, 1529, 1531],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/70",
+    "corners": [1536, 1555, 1535, 1537],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/70",
+    "corners": [8668, 8669, 8671, 8670],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/70",
+    "corners": [8675, 8676, 8680, 8679],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/70",
+    "corners": [8862, 8867, 8864, 8868],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/70",
+    "corners": [8870, 8871, 8873, 8872],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/70",
+    "corners": [8869, 8880, 8882, 8881],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [281, 279, 287, 286],
+    "items": [
+      { "kind": "v", "left": 0.0, "right": 2.7, "head": 45.25, "sill": 42.15 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [421, 423, 419, 422],
+    "items": [
+      { "kind": "v", "left": 2.9, "right": 5.4, "head": 45.36, "sill": 43.06 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [489, 490, 498, 497],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [791, 796, 799, 800],
+    "items": [
+      { "kind": "v", "left": 1.2, "right": 4.8, "head": 45.58, "sill": 42.88 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [858, 855, 866, 865],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [873, 868, 874, 872],
+    "items": [
+      { "kind": "v", "left": 0.4, "right": 2.6, "head": 45.14, "sill": 41.84 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [901, 902, 905, 904],
+    "items": [
+      { "kind": "v", "left": 0.5, "right": 2.0, "head": 45.26, "sill": 41.96 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [1106, 1103, 1108, 1110],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [1112, 1114, 1111, 1113],
+    "items": [
+      { "kind": "v", "left": 3.8, "right": 5.5, "head": 46.13, "sill": 43.03 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [1116, 1118, 1115, 1119],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [1362, 1355, 1353, 1356],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [1490, 1488, 1493, 1492],
+    "items": [
+      { "kind": "v", "left": 1.4, "right": 3.0, "head": 44.3, "sill": 42.1 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [1496, 1501, 1506, 1505],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [1754, 1753, 1755, 1756],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [1762, 1761, 1763, 1764],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [2712, 2713, 2737, 2745],
+    "items": [
+      { "kind": "v", "left": 1.0, "right": 3.08, "head": 59.24, "sill": 56.24 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [4392, 4388, 4393, 4391],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [4412, 4422, 4425, 4424],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [4533, 4528, 4534, 4537],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [4570, 4568, 4572, 4571],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [4602, 4606, 4609, 4608],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [4677, 4678, 4683, 4682],
+    "items": [
+      { "kind": "v", "left": 0.0, "right": 5.6, "head": 74.36, "sill": 70.46 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [4766, 4767, 4769, 4768],
+    "items": [
+      { "kind": "v", "left": 2.7, "right": 5.0, "head": 73.61, "sill": 70.21 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [4851, 4849, 4854, 4853],
+    "items": [
+      { "kind": "v", "left": 0.0, "right": 5.6, "head": 74.41, "sill": 70.41 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [5149, 5154, 5151, 5153],
+    "items": [
+      { "kind": "v", "left": 2.2, "right": 5.3, "head": 63.59, "sill": 60.79 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [5368, 5370, 5359, 5369],
+    "items": [
+      { "kind": "v", "left": 3.5, "right": 7.9, "head": 58.31, "sill": 55.71 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [5374, 5378, 5375, 5377],
+    "items": [
+      { "kind": "v", "left": 4.0, "right": 8.5, "head": 58.32, "sill": 55.92 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [9702, 9706, 9704, 9705],
+    "items": [
+      { "kind": "v", "left": 0.2, "right": 3.1, "head": 44.4, "sill": 42.0 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [9709, 9711, 9707, 9710],
+    "items": [
+      { "kind": "v", "left": 3.2, "right": 6.0, "head": 44.36, "sill": 41.56 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [9754, 9759, 9756, 9758],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [10153, 10152, 10154, 10155],
+    "items": [
+      { "kind": "v", "left": 0.3, "right": 3.4, "head": 43.01, "sill": 41.51 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [10277, 10275, 10279, 10278],
+    "items": [
+      { "kind": "v", "left": 4.0, "right": 9.5, "head": 46.03, "sill": 41.83 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [10319, 10324, 10327, 10326],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [6375, 6368, 6376, 6374],
+    "items": [
+      { "kind": "v", "left": 1.3, "right": 5.2, "head": 67.06, "sill": 65.16 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [6401, 6408, 6402, 6409],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [6540, 6541, 6547, 6543],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [6582, 6579, 6583, 6581],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [6592, 6595, 6601, 6600],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7214, 7213, 7215, 7220],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7230, 7232, 7229, 7231],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7312, 7317, 7314, 7316],
+    "items": [
+      { "kind": "v", "left": 3.1, "right": 5.5, "head": 56.93, "sill": 54.03 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7512, 7511, 7517, 7518],
+    "items": [
+      { "kind": "v", "left": 0.4, "right": 17.4, "head": 49.49, "sill": 46.79 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7541, 7539, 7544, 7547],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7634, 7629, 7635, 7633],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7767, 7766, 7774, 7775],
+    "items": [
+      { "kind": "v", "left": 0.5, "right": 15.0, "head": 53.19, "sill": 50.69 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7786, 7784, 7795, 7787],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7816, 7813, 7818, 7815],
+    "items": [
+      { "kind": "v", "left": 1.4, "right": 5.9, "head": 52.85, "sill": 50.35 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [7995, 7997, 7994, 7996],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8015, 8014, 8016, 8020],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8059, 8057, 8060, 8058],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8067, 8065, 8068, 8066],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8209, 8207, 8212, 8211],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8306, 8305, 8311, 8312],
+    "items": [
+      { "kind": "v", "left": 2.3, "right": 7.2, "head": 51.64, "sill": 49.14 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8318, 8320, 8317, 8319],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8342, 8340, 8345, 8344],
+    "items": [
+      { "kind": "v", "left": 0.0, "right": 2.2, "head": 50.23, "sill": 47.03 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8350, 8348, 8353, 8352],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8409, 8406, 8410, 8408],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8429, 8427, 8432, 8431],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8560, 8562, 8566, 8565],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8581, 8584, 8582, 8583],
+    "items": [
+      { "kind": "v", "left": 0.5, "right": 5.3, "head": 46.55, "sill": 43.75 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8688, 8691, 8689, 8690],
+    "items": [
+      { "kind": "v", "left": 0.0, "right": 3.0, "head": 50.89, "sill": 48.39 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8864, 8862, 8867, 8866],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8905, 8903, 8908, 8907],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [8912, 8913, 8914, 8916],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [9051, 9048, 9054, 9050],
+    "items": [
+      { "kind": "v", "left": 0.0, "right": 2.4, "head": 46.32, "sill": 43.22 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [9380, 9377, 9381, 9379],
+    "items": [
+      { "kind": "v", "left": 0.0, "right": 8.8, "head": 47.79, "sill": 43.39 }
+    ]
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [9457, 9461, 9458, 9463],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [9586, 9547, 9588, 9587],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [9671, 9668, 9673, 9670],
+    "items": []
+  },
+  {
+    "block": "newtown-end",
+    "tile": "66/71",
+    "corners": [9693, 9687, 9692, 9694],
+    "items": []
+  }
+]

@@ -8,6 +8,8 @@ import {
 import {
   emitsLight,
   TOWER_ROWS,
+  TRIM_BIT,
+  TRIM_ROWS,
 } from "../../src/components/scene/buildings/seed";
 import { decodeWindows } from "../../src/components/scene/buildings/windowLayout";
 import { facade } from "../cities/wellington/facade";
@@ -107,7 +109,9 @@ export async function prepareBuildingTile(
         record >> 16
       );
 
-      if (mode) word = (word & ~255) | (mode === 1 ? 0 : 252 + mode);
+      if (mode === 1)
+        word = (word & ~255) | (vertices[q + 3] & TRIM_BIT ? TRIM_ROWS : 0);
+      else if (mode) word = (word & ~255) | (252 + mode);
     }
 
     const last = runs.length - 2;

@@ -15,7 +15,9 @@ import {
   clamp,
   float,
   floor,
+  Fn,
   fwidth,
+  If,
   max,
   min,
   mix,
@@ -214,7 +216,9 @@ function line(distance, halfWidth: number) {
 
 /**
  * One end's markings. `t` runs from its threshold down the runway, `s` to
- * the right of a pilot landing there; `wt`, `ws` are their footprints.
+ * the right of a pilot landing there; `wt`, `ws` are their footprints. All
+ * settled: what's about the threshold and what's further down are each
+ * worked out only for the pixels that reach them.
  */
 function endMarkings({ t, s, wt, ws, cell }, designators: Texture) {
   const {
@@ -222,242 +226,313 @@ function endMarkings({ t, s, wt, ws, cell }, designators: Texture) {
     markings: { thresholdPairs, aiming: AIMING_POINT, touchdown: TOUCHDOWN },
   } = airport();
 
-  const side = abs(s);
+  const side = abs(s).toVar();
   const halfWidth = RUNWAY.width / 2;
-
-  const unit = (halfWidth - THRESHOLD_EDGE_CLEAR) / (thresholdPairs * 2);
-
-  const threshold = box(
-    t,
-    THRESHOLD_STRIPES.from,
-    THRESHOLD_STRIPES.from + THRESHOLD_STRIPES.length,
-    wt
-  ).mul(stripes(side, unit * 2, unit, unit * 2, thresholdPairs, ws));
-
-  const bar = box(t, -THRESHOLD_BAR, 0, wt).mul(
-    box(side, 0, halfWidth - SIDE_STRIPE, ws)
-  );
-
-  const aiming = box(
-    t,
-    AIMING_POINT.from,
-    AIMING_POINT.from + AIMING_POINT.length,
-    wt
-  ).mul(
-    box(side, AIMING_POINT.inner, AIMING_POINT.inner + AIMING_POINT.width, ws)
-  );
-
-  const { length, width, gap } = TOUCHDOWN_STRIPE;
-  let touchdown: any = float(0);
-
-  for (const [from, count] of TOUCHDOWN) {
-    touchdown = touchdown.add(
-      box(t, from, from + length, wt).mul(
-        stripes(side.sub(AIMING_POINT.inner), width + gap, 0, width, count, ws)
-      )
-    );
-  }
+  const painted = float(0).toVar();
 
   // The number, upright to a pilot on the approach.
   const top = DESIGNATOR.from + DESIGNATOR.height;
-  const u = s.div(DESIGNATOR.width).add(0.5);
-  const v = float(top).sub(t).div(DESIGNATOR.height);
-  const inCell = box(u, 0, 1, float(0.001)).mul(box(v, 0, 1, float(0.001)));
 
-  const number = texture(designators, vec2(u.add(cell).mul(0.5), v)).r.mul(
-    inCell
-  );
+  If(t.sub(wt).lessThan(top + 1), () => {
+    const unit = (halfWidth - THRESHOLD_EDGE_CLEAR) / (thresholdPairs * 2);
 
-  // Arrows down the displaced length, each a shaft and a head.
-  const first = RUNWAY.thresholds[0];
-  const second = RUNWAY.length - RUNWAY.thresholds[1];
-  let arrows: any = float(0);
+    const threshold = box(
+      t,
+      THRESHOLD_STRIPES.from,
+      THRESHOLD_STRIPES.from + THRESHOLD_STRIPES.length,
+      wt
+    ).mul(stripes(side, unit * 2, unit, unit * 2, thresholdPairs, ws));
 
-  for (
-    let tip = -ARROW.tip;
-    tip - ARROW.head - ARROW.shaft > -Math.max(first, second);
-    tip -= ARROW.spacing
-  ) {
-    const back = tip - ARROW.head;
-
-    const headHalf = float(tip)
-      .sub(t)
-      .div(ARROW.head)
-      .mul(ARROW.headWidth / 2);
-
-    const head = box(t, back, tip, wt).mul(
-      clamp(headHalf.sub(side).div(ws).add(0.5), 0, 1)
+    const bar = box(t, -THRESHOLD_BAR, 0, wt).mul(
+      box(side, 0, halfWidth - SIDE_STRIPE, ws)
     );
 
-    const shaft = box(t, back - ARROW.shaft, back, wt).mul(
-      box(s, -CENTRELINE.width, CENTRELINE.width, ws)
+    const u = s.div(DESIGNATOR.width).add(0.5);
+    const v = float(top).sub(t).div(DESIGNATOR.height);
+    const inCell = box(u, 0, 1, float(0.001)).mul(box(v, 0, 1, float(0.001)));
+
+    const number = texture(designators, vec2(u.add(cell).mul(0.5), v)).r.mul(
+      inCell
     );
 
-    const start = back - ARROW.shaft;
+    painted.assign(max(max(threshold, bar), number));
+  });
 
-    if (start > -Math.min(first, second)) {
-      arrows = arrows.add(head).add(shaft);
-    } else {
-      const longer = second > first ? cell : float(1).sub(cell);
+  If(t.sub(wt).lessThan(0), () => {
+    // Arrows down the displaced length, each a shaft and a head.
+    const first = RUNWAY.thresholds[0];
+    const second = RUNWAY.length - RUNWAY.thresholds[1];
+    let arrows: any = float(0);
 
-      arrows = arrows.add(head.add(shaft).mul(longer));
+    for (
+      let tip = -ARROW.tip;
+      tip - ARROW.head - ARROW.shaft > -Math.max(first, second);
+      tip -= ARROW.spacing
+    ) {
+      const back = tip - ARROW.head;
+
+      const headHalf = float(tip)
+        .sub(t)
+        .div(ARROW.head)
+        .mul(ARROW.headWidth / 2);
+
+      const head = box(t, back, tip, wt).mul(
+        clamp(headHalf.sub(side).div(ws).add(0.5), 0, 1)
+      );
+
+      const shaft = box(t, back - ARROW.shaft, back, wt).mul(
+        box(s, -CENTRELINE.width, CENTRELINE.width, ws)
+      );
+
+      const start = back - ARROW.shaft;
+
+      if (start > -Math.min(first, second)) {
+        arrows = arrows.add(head).add(shaft);
+      } else {
+        const longer = second > first ? cell : float(1).sub(cell);
+
+        arrows = arrows.add(head.add(shaft).mul(longer));
+      }
     }
-  }
 
-  return max(
-    max(max(threshold, bar), max(aiming, touchdown)),
-    max(number, arrows)
+    painted.assign(max(painted, arrows));
+  });
+
+  const { length, width, gap } = TOUCHDOWN_STRIPE;
+  const firstDown = Math.min(AIMING_POINT.from, ...TOUCHDOWN.map(([t]) => t));
+
+  const lastDown = Math.max(
+    AIMING_POINT.from + AIMING_POINT.length,
+    ...TOUCHDOWN.map(([t]) => t + length)
   );
+
+  If(t.add(wt).greaterThan(firstDown).and(t.sub(wt).lessThan(lastDown)), () => {
+    const aiming = box(
+      t,
+      AIMING_POINT.from,
+      AIMING_POINT.from + AIMING_POINT.length,
+      wt
+    ).mul(
+      box(side, AIMING_POINT.inner, AIMING_POINT.inner + AIMING_POINT.width, ws)
+    );
+
+    let touchdown: any = float(0);
+
+    for (const [from, count] of TOUCHDOWN) {
+      touchdown = touchdown.add(
+        box(t, from, from + length, wt).mul(
+          stripes(
+            side.sub(AIMING_POINT.inner),
+            width + gap,
+            0,
+            width,
+            count,
+            ws
+          )
+        )
+      );
+    }
+
+    painted.assign(max(painted, max(aiming, touchdown)));
+  });
+
+  return painted;
 }
 
 /**
  * The airfield at world x/z `world`: how much of it is within the aerodrome
  * (grass, unless paved), how much is paved, the paving's albedo with its
  * markings, and a tone for the grass (mowing stripes).
+ *
+ * In branches, each for the pixels it shows on: it was 1.9 ms of a frame at
+ * the runway (M1, 2880 × 1408) with every pixel of the patches it's on, out
+ * to the hills behind, working out the runway's paint.
  */
 export function shadeAirfield(
   maps: AirfieldMaps,
   { world, tone }: { world: any; tone: Texture }
 ) {
   const [x0, z0, width, height] = maps.bounds;
-  const uv = world.sub(vec2(x0, z0)).div(vec2(width, height));
-  const ground = texture(maps.ground, uv);
-  const lines = texture(maps.lines, uv);
   const { runway: RUNWAY, textures } = airport();
   const { lineRange, paveRange, holdingDepth } = textures;
-
-  // Runway frame: along from the reference end, across positive to the right.
   const [ax, an] = RUNWAY.axis;
-  const offset = world.sub(vec2(...maps.runwayStart));
-  const a = offset.x.mul(ax).sub(offset.y.mul(an));
-  const c = offset.x.mul(an).add(offset.y.mul(ax));
-  const wa = max(fwidth(a), 0.0001);
-  const wc = max(fwidth(c), 0.0001);
   const halfWidth = RUNWAY.width / 2;
   const [stopSouth, stopNorth] = RUNWAY.stopway;
 
-  const runway = box(a, -stopSouth, RUNWAY.length + stopNorth, wa).mul(
-    box(c, -halfWidth, halfWidth, wc)
-  );
+  /** The runway's paving and paint; `a` along it and `c` across, settled. */
+  const paintRunway = ({ a, c, wa, wc, runway, albedo }) => {
+    // Tyre rubber where wheels touch down, in streaks along the runway.
+    const streaks = texture(tone, vec2(c.div(5), a.div(170))).r;
 
-  const depth = ground.r.sub(0.5).mul(2 * paveRange);
-  const taxi = clamp(depth.div(max(fwidth(depth), 0.0001)).add(0.5), 0, 1);
-  const paved = max(runway, taxi);
-  const field = max(ground.g, runway);
+    const touchdownZone = (t) =>
+      smoothstep(60, 250, t).mul(smoothstep(950, 400, t));
 
-  // Asphalt, concrete aprons, weathered in patches.
-  const weathering = texture(tone, world.div(61)).r;
-  let albedo: any = mix(ASPHALT, CONCRETE, ground.b.mul(float(1).sub(runway)));
-  albedo = albedo.mul(mix(0.8, 1.25, weathering));
+    const tracks = smoothstep(9, 2, abs(c))
+      .mul(
+        max(
+          touchdownZone(a.sub(RUNWAY.thresholds[0])),
+          touchdownZone(float(RUNWAY.thresholds[1]).sub(a))
+        )
+      )
+      .toVar();
 
-  // Tyre rubber where wheels touch down, in streaks along the runway.
-  const streaks = texture(tone, vec2(c.div(5), a.div(170))).r;
+    const rubbed = mix(
+      albedo,
+      float(RUBBER),
+      tracks
+        .mul(smoothstep(0.3, 0.7, streaks))
+        .mul(runway)
+        .mul(0.85)
+    );
 
-  const touchdownZone = (t) =>
-    smoothstep(60, 250, t).mul(smoothstep(950, 400, t));
+    // Runway paint.
+    const sideStripes = box(a, 0, RUNWAY.length, wa).mul(
+      box(abs(c), halfWidth - SIDE_STRIPE, halfWidth, wc)
+    );
 
-  const tracks = smoothstep(9, 2, abs(c)).mul(
-    max(
-      touchdownZone(a.sub(RUNWAY.thresholds[0])),
-      touchdownZone(float(RUNWAY.thresholds[1]).sub(a))
-    )
-  );
+    // Whole dashes, centred between the numbers.
+    const period = CENTRELINE.dash + CENTRELINE.gap;
 
-  albedo = mix(
-    albedo,
-    float(RUBBER),
-    tracks
-      .mul(smoothstep(0.3, 0.7, streaks))
-      .mul(runway)
-      .mul(0.85)
-  );
+    const span =
+      RUNWAY.thresholds[1] - RUNWAY.thresholds[0] - 2 * CENTRELINE.from;
 
-  // Runway paint.
-  const sideStripes = box(a, 0, RUNWAY.length, wa).mul(
-    box(abs(c), halfWidth - SIDE_STRIPE, halfWidth, wc)
-  );
+    const dashes = Math.floor((span + CENTRELINE.gap) / period);
 
-  // Whole dashes, centred between the numbers.
-  const period = CENTRELINE.dash + CENTRELINE.gap;
+    const firstDash =
+      RUNWAY.thresholds[0] +
+      CENTRELINE.from +
+      (span - (dashes * period - CENTRELINE.gap)) / 2;
 
-  const span =
-    RUNWAY.thresholds[1] - RUNWAY.thresholds[0] - 2 * CENTRELINE.from;
+    const centreline = box(
+      c,
+      -CENTRELINE.width / 2,
+      CENTRELINE.width / 2,
+      wc
+    ).mul(stripes(a.sub(firstDash), period, 0, CENTRELINE.dash, dashes, wa));
 
-  const dashes = Math.floor((span + CENTRELINE.gap) / period);
+    // Fold at the midpoint and face the markings towards each approach.
+    const first = a.sub(RUNWAY.thresholds[0]);
+    const second = float(RUNWAY.thresholds[1]).sub(a);
+    const cell = step(second, first).toVar();
 
-  const firstDash =
-    RUNWAY.thresholds[0] +
-    CENTRELINE.from +
-    (span - (dashes * period - CENTRELINE.gap)) / 2;
+    const ends = endMarkings(
+      {
+        t: min(first, second).toVar(),
+        s: mix(c, c.negate(), cell).toVar(),
+        wt: wa,
+        ws: wc,
+        cell,
+      },
+      maps.designators
+    );
 
-  const centreline = box(
-    c,
-    -CENTRELINE.width / 2,
-    CENTRELINE.width / 2,
-    wc
-  ).mul(stripes(a.sub(firstDash), period, 0, CENTRELINE.dash, dashes, wa));
+    // Worn where the tyres run.
+    const paint = max(max(sideStripes, centreline), ends).mul(
+      float(1).sub(tracks.mul(0.4))
+    );
 
-  // Fold at the midpoint and face the markings towards each approach.
-  const first = a.sub(RUNWAY.thresholds[0]);
-  const second = float(RUNWAY.thresholds[1]).sub(a);
-  const cell = step(second, first);
+    albedo.assign(mix(rubbed, float(PAINT), clamp(paint, 0, 1).mul(runway)));
 
-  const ends = endMarkings(
-    {
-      t: min(first, second),
-      s: mix(c, c.negate(), cell),
-      wt: wa,
-      ws: wc,
-      cell,
-    },
-    maps.designators
-  );
+    // Chevrons on the stopways, pointing at the runway.
+    const beyond = max(a.negate(), a.sub(RUNWAY.length));
 
-  // Worn where the tyres run.
-  const paint = max(max(sideStripes, centreline), ends).mul(
-    float(1).sub(tracks.mul(0.4))
-  );
+    const chevrons = stripes(
+      beyond.sub(abs(c).mul(0.5)).add(CHEVRON.spacing * 4),
+      CHEVRON.spacing,
+      0,
+      CHEVRON.width,
+      8,
+      max(wa, wc)
+    ).mul(smoothstep(0, 0.5, beyond));
 
-  albedo = mix(albedo, float(PAINT), clamp(paint, 0, 1).mul(runway));
+    return chevrons.mul(runway);
+  };
 
-  // Chevrons on the stopways, pointing at the runway.
-  const beyond = max(a.negate(), a.sub(RUNWAY.length));
+  const shaded = Fn(() => {
+    // Off the field, unless it's found to be on it.
+    const out = vec4(0, 0, 0, 1).toVar();
+    const uv = world.sub(vec2(x0, z0)).div(vec2(width, height)).toVar();
 
-  const chevrons = stripes(
-    beyond.sub(abs(c).mul(0.5)).add(CHEVRON.spacing * 4),
-    CHEVRON.spacing,
-    0,
-    CHEVRON.width,
-    8,
-    max(wa, wc)
-  ).mul(smoothstep(0, 0.5, beyond));
+    // Runway frame: along from the reference end, across positive to the
+    // right. The slopes across the screen are taken out here, where every
+    // pixel of a quad has them.
+    const offset = world.sub(vec2(...maps.runwayStart));
+    const a = offset.x.mul(ax).sub(offset.y.mul(an)).toVar();
+    const c = offset.x.mul(an).add(offset.y.mul(ax)).toVar();
+    const wa = max(fwidth(a), 0.0001).toVar();
+    const wc = max(fwidth(c), 0.0001).toVar();
 
-  // Taxiway centrelines and runway-holding bars, off the runway.
-  const toLine = lines.rg
-    .sub(0.5)
-    .mul(2 * lineRange)
-    .length();
+    // The maps have a margin of nothing round them.
+    const within = max(abs(uv.x.sub(0.5)), abs(uv.y.sub(0.5)));
 
-  const taxiMarks = max(
-    line(toLine, TAXI_LINE / 2),
-    line(lines.b.mul(lineRange), holdingDepth / 2)
-  ).mul(taxi);
+    If(within.lessThan(0.5), () => {
+      const ground = texture(maps.ground, uv).toVar();
 
-  albedo = mix(
-    albedo,
-    float(TAXI_PAINT),
-    max(chevrons.mul(runway), taxiMarks.mul(float(1).sub(runway)))
-  );
+      const runway = box(a, -stopSouth, RUNWAY.length + stopNorth, wa)
+        .mul(box(c, -halfWidth, halfWidth, wc))
+        .toVar();
 
-  // Mowing stripes, parallel to the runway, fading before they'd alias.
-  const mowing = sin(c.mul((2 * Math.PI) / MOWING))
-    .mul(MOWING_CONTRAST)
-    .mul(smoothstep(MOWING / 4, MOWING / 12, wc))
-    .add(1);
+      const depth = ground.r
+        .sub(0.5)
+        .mul(2 * paveRange)
+        .toVar();
 
-  // Finish the runway before the ground cover starts sampling, so those
-  // samples needn't stay live through all the marking calculations.
-  const shaded = vec4(field, paved, albedo, mowing).toVar();
+      const taxi = clamp(
+        depth.div(max(fwidth(depth), 0.0001)).add(0.5),
+        0,
+        1
+      ).toVar();
+
+      const paved = max(runway, taxi).toVar();
+      const albedo = float(0).toVar();
+
+      If(paved.greaterThan(0), () => {
+        // Asphalt, concrete aprons, weathered in patches.
+        const weathering = texture(tone, world.div(61)).r;
+
+        albedo.assign(
+          mix(ASPHALT, CONCRETE, ground.b.mul(float(1).sub(runway))).mul(
+            mix(0.8, 1.25, weathering)
+          )
+        );
+
+        const marks = float(0).toVar();
+
+        If(runway.greaterThan(0), () => {
+          marks.assign(paintRunway({ a, c, wa, wc, runway, albedo }));
+        });
+
+        // Taxiway centrelines and runway-holding bars, off the runway.
+        If(taxi.mul(runway.oneMinus()).greaterThan(0), () => {
+          const lines = texture(maps.lines, uv).toVar();
+
+          const toLine = lines.rg
+            .sub(0.5)
+            .mul(2 * lineRange)
+            .length();
+
+          const taxiMarks = max(
+            line(toLine, TAXI_LINE / 2),
+            line(lines.b.mul(lineRange), holdingDepth / 2)
+          ).mul(taxi);
+
+          marks.assign(max(marks, taxiMarks.mul(runway.oneMinus())));
+        });
+
+        albedo.assign(mix(albedo, float(TAXI_PAINT), marks));
+      });
+
+      // Mowing stripes, parallel to the runway, fading before they'd alias.
+      const mowing = sin(c.mul((2 * Math.PI) / MOWING))
+        .mul(MOWING_CONTRAST)
+        .mul(smoothstep(MOWING / 4, MOWING / 12, wc))
+        .add(1);
+
+      out.assign(vec4(max(ground.g, runway), paved, albedo, mowing));
+    });
+
+    return out;
+  })().toVar();
 
   return {
     field: shaded.x,

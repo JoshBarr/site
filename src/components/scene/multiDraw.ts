@@ -53,6 +53,17 @@ export function canMultiDraw(renderer: Renderer) {
 export const POOLED_ORDER = -1;
 
 /**
+ * And where trees go: after everything else that's solid. A tile-based GPU
+ * shades only what's in front once a tile's solid surfaces are all in, but
+ * a card's pixel has to be shaded to say whether it's there at all, along
+ * with whatever's behind it so far. Drawn among the rest where three sorts
+ * them, they had ground and plants shaded that were hidden by the end: 0.4
+ * ms of a night frame in the bush at Zealandia on an M1, and nothing either
+ * way over Brooklyn and Mt Victoria (meter.mjs, 2026-12-27).
+ */
+export const TREES_ORDER = 0.5;
+
+/**
  * An opaque pool is culled by piece and sorted as a unit at the world
  * origin. Three otherwise scans every position twice on the first draw of
  * each pass, including hundreds of thousands of unused slots. The result

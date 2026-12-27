@@ -20,10 +20,14 @@ import {
 import { PooledLights } from "../../src/components/scene/buildings/lights";
 import {
   blockBounds,
+  boundBlocks,
   BLOCK_INDICES,
-  peaksOf,
 } from "../../src/components/scene/buildings/peaks";
-import { PooledBuildings } from "../../src/components/scene/buildings/pool";
+import {
+  PooledBuildings,
+  type TileDraw,
+} from "../../src/components/scene/buildings/pool";
+import { POOLED_ORDER } from "../../src/components/scene/multiDraw";
 import { TileStorage } from "../../src/components/scene/world/memory";
 
 // Every building tile in shared buffers, drawn as one object a pass: each
@@ -74,13 +78,15 @@ function draws(mesh: Mesh<InstancedBufferGeometry>) {
   return offsets.map((offset) => [args[offset / 4 + 2], args[offset / 4]]);
 }
 
-const attribute = (mesh: Mesh, name: string) => {
+const buffer = (mesh: Mesh, name: string) => {
   const found = mesh.geometry.getAttribute(name);
 
   if (!(found instanceof BufferAttribute)) throw new Error(name);
 
-  return found.array;
+  return found;
 };
+
+const attribute = (mesh: Mesh, name: string) => buffer(mesh, name).array;
 
 describe("pooled buildings", () => {
   it("skips only offscreen runs, leaving the mirror and shadow lists whole", () => {
@@ -104,13 +110,7 @@ describe("pooled buildings", () => {
 
     world[6] = 0.5;
     data.blocks = blockBounds(data.index.length);
-    peaksOf(
-      world,
-      data.extra,
-      data.index,
-      { minX: 0, minZ: -1, maxX: 8, maxZ: 1 },
-      data.blocks
-    );
+    boundBlocks(world, data.index, data.blocks!);
     const range = pool.add(data);
     const camera = new Frustum().setFromProjectionMatrix(new Matrix4());
     const all = { seen: true, mirrored: true, near: true, mid: true };
@@ -132,6 +132,71 @@ describe("pooled buildings", () => {
     pool.end();
     expect(pool.selected(range, 0)).toBe(false);
     expect(pool.selected(range, MID_SHADOW_LAYER)).toBe(true);
+    pool.dispose();
+    material.dispose();
+  });
+
+  it("fills a tile's place a part at a time, sending each part once", () => {
+    const material = new MeshBasicNodeMaterial();
+    const whole = new PooledBuildings(material, false);
+    const pool = new PooledBuildings(material, false);
+    const data = tile(101, 3);
+
+    whole.add(tile(5));
+    whole.add(data);
+    pool.add(tile(5));
+    sent(on(pool, 0).geometry);
+
+    const range = pool.reserve(data);
+    const mesh = on(pool, 0);
+    const { index } = mesh.geometry;
+    const buffers = [buffer(mesh, "position"), buffer(mesh, "extra"), index!];
+
+    const waiting = () =>
+      buffers.reduce(
+        (sum, { array, updateRanges }) =>
+          sum +
+          updateRanges.reduce((n, { count }) => n + count, 0) *
+            array.BYTES_PER_ELEMENT,
+        0
+      );
+
+    let from = 0;
+
+    for (let frame = 0; frame < 20; frame++) {
+      const part = pool.fill(range, data, from, 300);
+      expect(part).toBeLessThanOrEqual(300);
+      expect(waiting()).toBe(part);
+      from += part;
+      sent(on(pool, 0).geometry);
+    }
+
+    expect(from).toBe(PooledBuildings.bytes(data));
+
+    for (const name of ["position", "extra", "buildingFrame"])
+      expect(attribute(on(pool, 0), name)).toEqual(
+        attribute(on(whole, 0), name)
+      );
+    expect(index!.array).toEqual(on(whole, 0).geometry.index!.array);
+    whole.dispose();
+    pool.dispose();
+    material.dispose();
+  });
+
+  it("sends what a set of buffers has waiting with none of its tiles in view", () => {
+    const material = new MeshBasicNodeMaterial();
+    const pool = new PooledBuildings(material, false);
+
+    pool.add(tile(5));
+    pool.begin();
+    pool.end();
+    expect(on(pool, 0).visible).toBe(true);
+    expect(draws(on(pool, 0))).toEqual([[0, 0]]);
+
+    sent(on(pool, 0).geometry);
+    pool.begin();
+    pool.end();
+    expect(on(pool, 0).visible).toBe(false);
     pool.dispose();
     material.dispose();
   });
@@ -188,12 +253,130 @@ describe("pooled buildings", () => {
     distant.dispose();
   });
 
+  it("draws only the blocks a landmark lights with the shade for that", () => {
+    const [full, distant, floodlit] = [1, 2, 3].map(
+      () => new MeshBasicNodeMaterial()
+    );
+
+    const pool = new PooledBuildings(full, true, { distant, floodlit });
+    const data = tile(7);
+    const n = BLOCK_INDICES;
+    data.index = new Uint16Array(4 * n + 3);
+
+    // The last block but one is out of the view.
+    for (let j = 3 * n; j < 4 * n; j++) data.index[j] = 6;
+    const world = new Float32Array(21);
+    world[18] = 6;
+    data.blocks = blockBounds(data.index.length);
+    boundBlocks(world, data.index, data.blocks!);
+    const range = pool.add(data);
+    const floods = Uint8Array.from([0, 1, 1, 0, 1]);
+
+    const lit: TileDraw = {
+      seen: true,
+      mirrored: true,
+      near: true,
+      mid: true,
+      shade: "distant",
+      floods,
+      floodShade: "floodlit",
+    };
+
+    const views = meshes(pool).filter((mesh) => mesh.layers.mask === 1);
+
+    const drawn = (material: MeshBasicNodeMaterial) =>
+      draws(views.find((mesh) => mesh.material === material)!);
+
+    pool.begin();
+    pool.draw(range, lit);
+    pool.end();
+    expect(drawn(distant)).toEqual([
+      [0, n],
+      [3 * n, n],
+    ]);
+    expect(drawn(floodlit)).toEqual([
+      [n, 2 * n],
+      [4 * n, 3],
+    ]);
+
+    // The mirror and the shadows take it whole.
+    for (const layer of [NEAR_SHADOW_LAYER, MID_SHADOW_LAYER, REFLECTION_LAYER])
+      expect(draws(on(pool, layer))).toEqual([[0, 4 * n + 3]]);
+
+    pool.begin();
+    pool.draw(range, lit, new Frustum().setFromProjectionMatrix(new Matrix4()));
+    pool.end();
+    expect(drawn(distant)).toEqual([[0, n]]);
+    expect(drawn(floodlit)).toEqual([
+      [n, 2 * n],
+      [4 * n, 3],
+    ]);
+
+    // So near that both want the same shader, it's one draw.
+    pool.begin();
+    pool.draw(range, { ...lit, shade: undefined, floodShade: undefined });
+    pool.end();
+    expect(drawn(full)).toEqual([[0, 4 * n + 3]]);
+    pool.dispose();
+
+    for (const material of [full, distant, floodlit]) material.dispose();
+  });
+
+  it("casts what's drawn, and mirrors no more than shows in the sea", () => {
+    const full = new MeshBasicNodeMaterial();
+    const bare = new MeshBasicNodeMaterial();
+    const pool = new PooledBuildings(full, true, { bare });
+    // Two triangles, one of them the eaves', and one for far off.
+    const range = pool.add({ ...tile(5), core: 3, near: 6, far: 6 });
+    const all = { seen: true, mirrored: true, near: true, mid: true };
+
+    const [mirror, plainMirror] = [0, 1].map((k) =>
+      on(pool, REFLECTION_LAYER, k)
+    );
+
+    const drawn = (tile: Partial<TileDraw>) => {
+      pool.begin();
+      pool.draw(range, { ...all, ...tile });
+      pool.end();
+
+      return {
+        near: draws(on(pool, NEAR_SHADOW_LAYER)),
+        mid: draws(on(pool, MID_SHADOW_LAYER)),
+        mirror: mirror.visible ? draws(mirror) : null,
+        plainMirror: plainMirror.visible ? draws(plainMirror) : null,
+      };
+    };
+
+    expect(plainMirror.material).toBe(bare);
+    expect(drawn({ castWhole: true })).toEqual({
+      near: [[0, 3]],
+      mid: [[6, 3]],
+      mirror: [[0, 6]],
+      plainMirror: null,
+    });
+    expect(drawn({ mirrorBare: true })).toEqual({
+      near: [[6, 3]],
+      mid: [[6, 3]],
+      mirror: [[6, 3]],
+      plainMirror: null,
+    });
+    expect(drawn({ bare: true, mirrorBare: true, shade: "bare" })).toEqual({
+      near: [[6, 3]],
+      mid: [[6, 3]],
+      mirror: null,
+      plainMirror: [[6, 3]],
+    });
+    pool.dispose();
+    full.dispose();
+    bare.dispose();
+  });
+
   it("puts each tile in its own ranges, its indices from its first vertex", () => {
     const pool = new PooledBuildings(new MeshBasicNodeMaterial(), true);
     const a = pool.add(tile(4, 1));
     const b = pool.add(tile(5, 2));
 
-    expect(a).toEqual({
+    expect(a).toMatchObject({
       chunk: 0,
       instance: 0,
       vertex: 0,
@@ -201,7 +384,7 @@ describe("pooled buildings", () => {
       index: 0,
       indices: 6,
     });
-    expect(b).toEqual({
+    expect(b).toMatchObject({
       chunk: 0,
       instance: 1,
       vertex: 4,
@@ -357,6 +540,27 @@ describe("pooled buildings", () => {
     expect(on(pool, 0).visible).toBe(true);
   });
 
+  it("draws the buffers with the nearest tiles first, ahead of other pools", () => {
+    const pool = new PooledBuildings(new MeshBasicNodeMaterial(), false);
+    const first = pool.add(tile(400_000));
+    const second = pool.add(tile(400_000));
+    const view = { seen: true, mirrored: false, near: false, mid: false };
+    const orders = () => [0, 1].map((k) => on(pool, 0, k).renderOrder);
+
+    for (const [near, far, chunk] of [
+      [first, second, 0],
+      [second, first, 1],
+    ] as const) {
+      pool.begin();
+      pool.draw(near, view);
+      pool.draw(far, view);
+      pool.end();
+      expect(near.chunk).toBe(chunk);
+      expect(orders()[chunk]).toBeLessThan(orders()[1 - chunk]);
+      expect(Math.max(...orders())).toBeLessThan(POOLED_ORDER);
+    }
+  });
+
   it("has no mirror where reflections are off", () => {
     const pool = new PooledBuildings(new MeshBasicNodeMaterial(), false);
 
@@ -373,7 +577,7 @@ describe("pooled buildings", () => {
     pool.add(tile(4));
     pool.remove(a);
 
-    expect(pool.add(tile(3))).toEqual({
+    expect(pool.add(tile(3))).toMatchObject({
       chunk: 0,
       instance: 0,
       vertex: 0,
@@ -387,9 +591,9 @@ describe("pooled buildings", () => {
     const pool = new PooledBuildings(new MeshBasicNodeMaterial(), false);
     const first = pool.add(tile(4, 7));
     const before = on(pool, 0).geometry.getAttribute("position");
-    // Most of the quarter million vertices a set of buffers holds, twice.
-    const a = pool.add(tile(200_000, 8));
-    const b = pool.add(tile(200_000, 9));
+    // Most of the half a million vertices a set of buffers holds, twice.
+    const a = pool.add(tile(400_000, 8));
+    const b = pool.add(tile(400_000, 9));
 
     expect([first.chunk, a.chunk, b.chunk]).toEqual([0, 0, 1]);
     expect(b.vertex).toBe(0);
@@ -425,10 +629,10 @@ describe("pooled buildings", () => {
 
   it("fits a tile bigger than a set of buffers", () => {
     const pool = new PooledBuildings(new MeshBasicNodeMaterial(), false);
-    const big = pool.add(tile(300_000, 9));
+    const big = pool.add(tile(600_000, 9));
 
-    expect(big).toMatchObject({ chunk: 1, vertex: 0, vertices: 300_000 });
-    expect(attribute(on(pool, 0, 1), "position")).toHaveLength(300_000 * 4);
+    expect(big).toMatchObject({ chunk: 1, vertex: 0, vertices: 600_000 });
+    expect(attribute(on(pool, 0, 1), "position")).toHaveLength(600_000 * 4);
   });
 });
 

@@ -27,6 +27,9 @@ export function clearBushFloor() {
   floor.reach.value.copy(NONE);
 }
 
+/** How far out any of the litter shows, m. */
+export const bushFloorEnds = () => floor.reach.value.y;
+
 /** 1 where the ground under the bush is its floor, 0 where it's the canopy. */
 export function bushFloorAt(point) {
   const { from, reach } = floor;

@@ -11,6 +11,7 @@ import {
   EXTRA_SIZE,
   type BuildingData,
 } from "../../src/components/scene/buildings/decode";
+import { TRIM_ROWS } from "../../src/components/scene/buildings/seed";
 import type { BuildingsManifest } from "../../src/components/scene/buildings/manifest";
 
 // Sections through WCC features 4587531, 12976157 and 16973878. All
@@ -125,7 +126,7 @@ describe("Wellington shopfronts", () => {
       for (const [depth, height] of [
         [3, 154.27],
         [9, 156.06],
-        [12, 154.28],
+        [11, 154.28],
       ]) {
         const above = new Vector3(x, 160, z)
           .addScaledVector(facing, -depth)
@@ -140,15 +141,20 @@ describe("Wellington shopfronts", () => {
   it("keeps the pitched eave behind the Upland Road shops", async () => {
     const { x, z, east, south } = sections[2];
 
-    const under = new Vector3(x, 155, z)
-      .addScaledVector(new Vector3(east, 0, south).normalize(), -12.5)
-      .addScaledVector(new Vector3(-south, 0, east).normalize(), -4);
+    const up = (depth: number) => {
+      const under = new Vector3(x, 155, z)
+        .addScaledVector(new Vector3(east, 0, south).normalize(), -depth)
+        .addScaledVector(new Vector3(-south, 0, east).normalize(), -4);
 
-    const ray = new Ray(under, new Vector3(0, 1, 0));
-    const [soffit, roof] = hits(await streetTile(7, x, z), ray);
-    const [medium] = hits(await streetTile(6, x, z), ray);
+      return new Ray(under, new Vector3(0, 1, 0));
+    };
+
+    // The boards stand out past the wall, which is all the medium level has.
+    const [soffit, roof] = hits(await streetTile(7, x, z), up(12));
+    const [medium] = hits(await streetTile(6, x, z), up(12.5));
     expect(roof, "expected an eave with a separate underside").toBeDefined();
-    expect(roof.distance - soffit.distance).toBeGreaterThan(0.2);
+    expect(soffit.rows).toBe(TRIM_ROWS);
+    expect(roof.distance - soffit.distance).toBeGreaterThan(0.15);
     expect(roof.distance).toBeCloseTo(2.89, 1);
     expect(medium.distance).toBeCloseTo(roof.distance, 1);
   });

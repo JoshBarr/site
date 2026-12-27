@@ -35,7 +35,7 @@ const shadow = (name) => `
 export default {
   "(nothing)": "return () => {};",
   "o: sea": hide("^(ocean|kept mirror|deep sea depth)$"),
-  "o: terrain": hide("^terrain$"),
+  "o: terrain": hide("terrain$"),
   "o: buildings": hide("^buildings$"),
   "o: trees": hide("^trees$"),
   "o: shrubs": hide("^shrubs$"),

@@ -3,7 +3,6 @@ import { FrontSide, MeshStandardNodeMaterial, type Node } from "three/webgpu";
 import {
   abs,
   attribute,
-  context,
   dot,
   float,
   floor,
@@ -33,9 +32,13 @@ import {
   DARK_BUILDINGS,
   LATER_ROWS,
   OCCUPANCY_OFFSET,
+  ROOF_NORMAL,
   SEED_RANDOM,
   STOREY,
   TOWER_ROWS,
+  TRIM_END_WORD,
+  CAP_ROWS,
+  TRIM_ROWS,
   WINDOWLESS_SEED,
 } from "./seed";
 
@@ -236,19 +239,14 @@ export function createSettled() {
 }
 
 /**
- * Both direct lobes multiply by max(N·L, 0). On faces turned away from the
- * sun, skip the cloud, terrain and local shadow lookups (../environment.ts).
- */
-const shadowsFacingLight = () => context({ shadowsFacingSun: true });
-
-/**
  * A building's grey, roof or wall by how the face is turned, `aboveGround` m
  * up. The roof's is from the aerial photos where they gave one
  * (?off=rooftone: hashed, as it was).
  */
 export function greyOf(
   { seed, roofTone: photo }: { seed: any; roofTone: any },
-  aboveGround: any
+  aboveGround: any,
+  flat: Node<"vec3"> = normalWorldGeometry
 ) {
   const hashedRoof = hash(seed.add(7919));
 
@@ -256,7 +254,7 @@ export function greyOf(
     ? hashedRoof
     : select(photo.lessThan(0), hashedRoof, photo);
 
-  const roof = smoothstep(0.3, 0.6, abs(normalWorldGeometry.y));
+  const roof = smoothstep(0.3, 0.6, abs(flat.y));
 
   let albedo: any = mix(
     mix(WALL[0], WALL[1], hash(seed)),
@@ -281,6 +279,24 @@ export function greyOf(
   return { albedo, roof };
 }
 
+/** Painted timber: mostly pale, and dark on about one house in four. */
+export function trimGrey(seed: Node<"float">) {
+  const chance = hash(seed.add(9173));
+
+  return select(
+    chance.lessThan(0.25),
+    mix(0.07, 0.14, chance.mul(4)),
+    mix(0.32, 0.46, chance)
+  );
+}
+
+/** How far up a fascia it is, or in under a soffit, 0..1 (decode.ts). */
+export const acrossTrim = (up: Node<"float">) =>
+  up
+    .sub(ABOVE_GROUND.min)
+    .mul(65535 / ABOVE_GROUND.range / TRIM_END_WORD)
+    .clamp(0, 1);
+
 /** What every shade of a building starts from. */
 export function createWallMaterial() {
   const material = new MeshStandardNodeMaterial({
@@ -288,8 +304,6 @@ export function createWallMaterial() {
     metalness: 0,
     side: FrontSide,
   });
-
-  material.contextNode = shadowsFacingLight();
 
   return material;
 }
@@ -372,7 +386,10 @@ export function wallOf() {
     BAY
   );
 
-  const panels = rows.greaterThanEqual(208);
+  // A board has where it is across it there.
+  const panels = rows
+    .greaterThanEqual(208)
+    .and(rows.lessThan(TRIM_ROWS).or(rows.greaterThan(CAP_ROWS)));
 
   return {
     aboveGround: varying(height),
@@ -383,10 +400,20 @@ export function wallOf() {
         extra.z.mul(ABOVE_GROUND.range).add(ABOVE_GROUND.min)
       )
     ),
-    /** The same for every vertex of a building. */
-    parts: splitSeed(varying(extra.y).mul(65535)),
-    /** One constant per face, unpacked after interpolation. */
-    profile: varying(extra.w).mul(65535).round(),
+    /**
+     * The same for every vertex of a building. Flat, though it needn't be:
+     * with nothing flat to tell them apart, the M1 shades a pixel where two
+     * faces share an edge as if they were one, and gets which way it's turned
+     * wrong. It shows as black specks along the hips of far roofs.
+     */
+    parts: splitSeed(
+      varying(extra.y).setInterpolation("flat", "first").mul(65535)
+    ),
+    /** One constant per face: its first corner's (./farIndex.ts). */
+    profile: varying(extra.w)
+      .setInterpolation("flat", "first")
+      .mul(65535)
+      .round(),
     ends: varying(
       select(
         tower,
@@ -411,6 +438,42 @@ export function wallOf() {
         )
       )
     ),
+  };
+}
+
+/**
+ * Which way a face is turned: a roof's plane by its corners, which have it
+ * in place of their heights (roofPlanes.ts), and anything else by itself.
+ */
+export function facing({
+  aboveGround,
+  up,
+  flat,
+}: {
+  aboveGround: Node<"float">;
+  up: Node<"float">;
+  flat: Node<"vec3">;
+}) {
+  const word = (height: Node<"float">) =>
+    height.sub(ABOVE_GROUND.min).mul(65535 / ABOVE_GROUND.range);
+
+  const last = word(up);
+  const plane = last.greaterThan(ROOF_NORMAL.from - 0.5);
+
+  const x = word(aboveGround)
+    .mul(2 / 65535)
+    .sub(1);
+
+  const z = last
+    .sub(ROOF_NORMAL.from)
+    .mul(2 / ROOF_NORMAL.steps)
+    .sub(1);
+
+  const y = max(float(1).sub(x.mul(x)).sub(z.mul(z)), 0).sqrt();
+
+  return {
+    plane,
+    normal: select(plane, vec3(x, y, z), flat),
   };
 }
 

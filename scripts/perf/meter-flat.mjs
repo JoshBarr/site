@@ -30,7 +30,7 @@ export default {
   "m: buildings, emissive": drop("^buildings$", ["emissiveNode"]),
   "m: buildings, ao": drop("^buildings$", ["aoNode"]),
   "m: buildings, normal": drop("^buildings$", ["normalNode"]),
-  "m: terrain, all": drop("^terrain$", all),
-  "m: terrain, emissive": drop("^terrain$", ["emissiveNode"]),
-  "m: terrain, ao": drop("^terrain$", ["aoNode"]),
+  "m: terrain, all": drop("terrain$", all),
+  "m: terrain, emissive": drop("terrain$", ["emissiveNode"]),
+  "m: terrain, ao": drop("terrain$", ["aoNode"]),
 };

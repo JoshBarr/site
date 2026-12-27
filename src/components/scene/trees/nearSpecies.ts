@@ -14,6 +14,7 @@ import type { Casters } from "../landmarks/liveShadow";
 import { SWAY_RANGE } from "../landmarks/cascades";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
+import { TREES_ORDER } from "../multiDraw";
 import { drawOnce, precompileHidden } from "../pipelines";
 import { switchedOff } from "../stats";
 import { VERTICAL_SCALE } from "../terrain/scale";
@@ -127,6 +128,7 @@ class Bucket {
     this.range = treeLOD.ranges[detail];
     this.model = model;
     this.mesh = new Mesh(this.allocate(32), material);
+    this.mesh.renderOrder = TREES_ORDER;
     this.mesh.matrixAutoUpdate = false;
     // Placed in the shader: the model's bounds aren't the trees'.
     this.mesh.frustumCulled = false;

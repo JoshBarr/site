@@ -14,7 +14,8 @@ export function windowRows(mesh, b, seed, first, deltas, streets, size) {
   for (const w of walls) {
     w.grade = [grade(w.a), grade(w.b)];
     w.shopfront =
-      w.faces[0] >= mesh.supportsFrom &&
+      b.awnings?.street &&
+      mesh.shopfronts?.has(w.corners.join()) &&
       Math.hypot(w.a[0] - w.b[0], w.a[1] - w.b[1]) > 2;
   }
 

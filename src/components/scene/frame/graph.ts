@@ -26,6 +26,7 @@ import { airDiagnostic } from "../air/diagnostic";
 import { nightGlow } from "../glow";
 import { depthOfField, readForLens } from "../lens";
 import { createPresenter } from "./present";
+import { runAhead } from "./ahead";
 import { dithered } from "../dither";
 
 import { quakeWarp, waves } from "../quakes/glow";
@@ -111,6 +112,12 @@ export function createFrameGraph({
 
   const scenePass = pass(scene, camera, { samples });
   keep({ dispose: () => disposeSwept(scenePass) });
+
+  const drawScene = scenePass.updateBefore.bind(scenePass);
+  scenePass.updateBefore = (frame) => {
+    runAhead(renderer, scene, camera);
+    drawScene(frame);
+  };
 
   // The pass's four samples of colour aren't kept once they're resolved
   // to the one the rest of the frame reads: three then asks for a

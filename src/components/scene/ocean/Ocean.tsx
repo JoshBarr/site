@@ -100,7 +100,7 @@ import {
   MIRROR_WIDE,
   placeMirror,
 } from "./keptMirror";
-import { drawInMirrorFog } from "./mirrorFog";
+import { drawInMirrorFog, drawMirrorAhead } from "./mirrorFog";
 import { OceanSimulation } from "./OceanSimulation";
 import { quakeGlow } from "../quakes/glow";
 import { hazeGlowAtNight } from "../skyglow";
@@ -195,6 +195,7 @@ const OPEN_OVER = 0.1;
 const seaView = {
   wedge: !switchedOff("seawedge"),
   skip: !switchedOff("seaskip"),
+  rings: !switchedOff("searings"),
 };
 
 /**
@@ -1022,7 +1023,16 @@ export function Ocean({
           count,
           indirect && seaView.wedge
             ? hiddenRadius(viewer, seaLevel.value, travel())
-            : 0
+            : 0,
+          // Fewer rings where they're finer than the screen (?off=searings).
+          seaView.rings
+            ? {
+                height: viewer.matrixWorld.elements[13] - seaLevel.value,
+                pixel: devicePixelAngle.value,
+                waves:
+                  (simulation?.swell ?? 0) * MAX_WAVE_GAIN * VERTICAL_SCALE,
+              }
+            : undefined
         );
       };
 
@@ -1032,7 +1042,7 @@ export function Ocean({
       // it drawn every frame).
       const kept =
         MIRROR_KEEP && supported && !switchedOff("reflection")
-          ? keepMirror(mirror, camera, quality.reflectionScale)
+          ? keepMirror(mirror, camera, quality.reflectionScale, seaWithin)
           : null;
 
       drawInMirrorFog(mirror.reflector);
@@ -1092,6 +1102,11 @@ export function Ocean({
       loadSeaWind().catch((e) => console.error("[sea wind]", e));
     }
   }, [supported]);
+
+  useEffect(
+    () => drawMirrorAhead(mirror.reflector, camera, mesh),
+    [mirror, camera, mesh]
+  );
 
   useEffect(
     () => () => {

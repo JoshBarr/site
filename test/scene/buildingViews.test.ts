@@ -1,10 +1,18 @@
-import { OrthographicCamera, WebGPUCoordinateSystem } from "three/webgpu";
+import {
+  Box3,
+  OrthographicCamera,
+  Vector3,
+  WebGPUCoordinateSystem,
+} from "three/webgpu";
 import { expect, it, vi } from "vitest";
 import {
   BuildingIndex,
   type BuildingTile,
 } from "../../src/components/scene/buildings/manifest";
-import { createBuildingViews } from "../../src/components/scene/buildings/views";
+import {
+  createBuildingViews,
+  reachesView,
+} from "../../src/components/scene/buildings/views";
 import { viewFrustum } from "../../src/components/scene/world/coverage";
 import { Demand } from "../../src/components/scene/world/residency";
 
@@ -240,4 +248,37 @@ it("invalidates stationary coverage on any changed frustum or light policy", () 
   const mainOnly = { ...views, mirror: null, near: null, mid: null };
   expect(plan(cache, mainOnly).near.size).toBe(0);
   expect(plan(cache, views).near.size).toBeGreaterThan(0);
+});
+
+it("finds what can throw a shadow into view, by the way the light goes", () => {
+  // 16 m across at the origin, looking down -z.
+  const view = viewFrustum()(new OrthographicCamera(-8, 8, 10, -10, 1, 200));
+  const beside = new Box3(new Vector3(40, -5, -60), new Vector3(50, 5, -50));
+  const away = new Vector3(-1, 0, 0);
+  // The normal points at the light.
+  expect(reachesView(beside, away, view)).toBe(false);
+  expect(reachesView(beside, away.negate(), view)).toBe(true);
+  // Near enough to come into view with a turn.
+  const up = new Vector3(0, 1, 0);
+  expect(reachesView(beside, up, view)).toBe(false);
+  expect(reachesView(beside, up, view, 40)).toBe(true);
+});
+
+it("has the near map draw only what could shade the view, and keeps the rest to hand", () => {
+  const { plan, views, left, right, reader, loaded } = setup();
+  loaded.add(right);
+  const both = plan(reader, { ...views, mirror: null });
+  expect([...both.near]).toEqual([left, right]);
+  // Off to the left, with the light straight down the view: one is within a
+  // turn of being seen, and the other further.
+  views.camera.position.x = -130;
+  const aside = plan(reader, { ...views, mirror: null });
+  expect([...aside.near]).toEqual([left]);
+  expect(aside.demand.has(right)).toBe(true);
+  // The map as it was has all it needs, and more.
+  expect(aside.nearChanged).toBe(false);
+  views.camera.position.x = -20;
+  const back = plan(reader, { ...views, mirror: null });
+  expect([...back.near]).toEqual([left, right]);
+  expect(back.nearChanged).toBe(true);
 });

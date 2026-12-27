@@ -113,7 +113,11 @@ export class BuildingIndex {
   readonly roots: BuildingTile[];
   readonly maxLevel: number;
 
-  constructor(manifest: BuildingsManifest) {
+  constructor(
+    manifest: BuildingsManifest,
+    /** Tiles to have from TRIAL_URL instead, by key (?realfronts). */
+    private readonly trial: ReadonlySet<string> = new Set()
+  ) {
     this.manifest = manifest;
     const levels = [...manifest.levels].sort((a, b) => a.level - b.level);
     this.maxLevel = levels[levels.length - 1].level;
@@ -170,7 +174,11 @@ export class BuildingIndex {
   }
 
   windowsUrl({ key, windows }: BuildingTile) {
-    return BUILDINGS_URL + "/" + key + ".win?v=" + windows!.toString(36);
+    return this.root(key) + "/" + key + ".win?v=" + windows!.toString(36);
+  }
+
+  private root(key: string) {
+    return this.trial.has(key) ? TRIAL_URL : BUILDINGS_URL;
   }
 
   tileSize(level: number) {
@@ -191,7 +199,7 @@ export class BuildingIndex {
 
     const { level, x, y, triangles, bytes, lights, hash } = tile;
 
-    return `${BUILDINGS_URL}/${level}/${x}/${y}.bin?v=${triangles}.${bytes}.${lights}.${hash.toString(36)}`;
+    return `${this.root(tile.key)}/${level}/${x}/${y}.bin?v=${triangles}.${bytes}.${lights}.${hash.toString(36)}`;
   }
 }
 
@@ -292,5 +300,32 @@ async function readIndex(): Promise<BuildingIndex> {
       "Expected prepared buildings. Publish the output of npm run bake:buildings."
     );
 
+  if (new URLSearchParams(location.search).has("realfronts"))
+    return withTrial(manifest);
+
   return new BuildingIndex(manifest);
+}
+
+/**
+ * A trial (?realfronts): Wellington City with the windows, doors, garages and
+ * verandahs its walls really have (scripts/buildings/fronts/bake.mjs), in
+ * place of the same finest tiles. It began in Newtown.
+ */
+const TRIAL_URL = "/buildings-newtown";
+
+async function withTrial(manifest: BuildingsManifest) {
+  const response = await fetch(TRIAL_URL + "/tiles.json");
+
+  if (!response.ok) throw Error("trial tiles: " + response.status);
+  const rows: number[][] = await response.json();
+  const own = new Map(rows.map((row) => [`7/${row[0]}/${row[1]}`, row]));
+
+  const levels = manifest.levels.map((l) => ({
+    ...l,
+    tiles: l.tiles.map(
+      (row) => own.get(`${l.level}/${row[0]}/${row[1]}`) ?? row
+    ),
+  }));
+
+  return new BuildingIndex({ ...manifest, levels }, new Set(own.keys()));
 }

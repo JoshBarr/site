@@ -2,8 +2,18 @@ import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import type { BuildingTile } from "./manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import type { DecodeTimes } from "../world/readTrace";
-import { blockBounds, peaksOf } from "./peaks";
-import { decodeWindows, packWindows, type Layout } from "./windowLayout";
+import { addFarIndex } from "./farIndex";
+import { blockBounds, boundBlocks, peaksOf } from "./peaks";
+import { markRoofPlanes } from "./roofPlanes";
+import { trimLast } from "./trimLast";
+import { TRIM_BIT, TRIM_END_BIT, TRIM_END_WORD } from "./seed";
+import { wallEnds } from "./wallEnds";
+import {
+  decodeWindows,
+  mapWalls,
+  packWindows,
+  type PackedLayout,
+} from "./windowLayout";
 
 // A building tile's file into what the scene draws. Run in a worker
 // (./tileWorker.ts), which fetches the file too: unpacking the largest tile
@@ -25,7 +35,9 @@ const padded = (bytes: number) => Math.ceil(bytes / 4) * 4;
  * Four u16s per vertex. Height above local ground, building seed, height
  * above the building's ground and the packed façade (seed.ts).
  * Heights use ABOVE_GROUND. On mapped panels the third word holds
- * panel ID and corner coordinates instead of the second height.
+ * panel ID and corner coordinates instead of the second height. On a roof
+ * of its own corners the two heights hold its normal (./roofPlanes.ts), and
+ * on trim the second is how far across the board it is.
  */
 export const EXTRA_SIZE = 4;
 
@@ -44,6 +56,12 @@ export interface BuildingData {
   /** EXTRA_SIZE numbers a vertex. */
   extra: Uint16Array;
   index: Uint16Array | Uint32Array;
+  /** How many of the indices come before the eaves (./trimLast.ts). */
+  core?: number;
+  /** How many there are of those for up close, where there are more. */
+  near?: number;
+  /** Where the ones for far off start (./farIndex.ts). */
+  far?: number;
   /** How high they stand across the tile (./peaks.ts). */
   peaks?: Float32Array;
   /** World bounds of consecutive index blocks, for the main view. */
@@ -67,7 +85,7 @@ export interface PackedBuildingData extends Omit<BuildingData, "position"> {
 }
 
 export interface Decoded<T = BuildingData | PackedBuildingData> {
-  windows?: Layout & { packed: ReturnType<typeof packWindows> };
+  windows?: PackedLayout;
   times?: DecodeTimes;
   buildingCount: number;
   data: T | null;
@@ -103,7 +121,9 @@ export interface TileFrame {
 export async function decodeTile(
   buffer: ArrayBuffer,
   tile: TileFrame
-): Promise<Decoded<BuildingData> & { local?: Uint16Array }> {
+): Promise<
+  Decoded<BuildingData> & { local?: Uint16Array; heights?: Uint16Array }
+> {
   await MeshoptDecoder.ready;
 
   const { encoding } = tile;
@@ -269,29 +289,50 @@ export async function decodeTile(
       continue;
     }
 
-    const drop = mode >= 2 ? 0 : vertices[q + 3] * rel + encoding.rel.min;
+    const under = vertices[q + 3];
+    const trim = mode === 1 && (under & TRIM_BIT) !== 0;
+
+    const drop =
+      mode >= 2
+        ? 0
+        : (trim ? under & (TRIM_END_BIT - 1) : under) * rel + encoding.rel.min;
 
     // Above the drawn ground here, and above the building's own ground: its
     // storeys are level from that, where the ground under it slopes.
     extra[v * EXTRA_SIZE] = kept(height - drop * scale);
     extra[v * EXTRA_SIZE + 1] = vertices[q + 5];
-    extra[v * EXTRA_SIZE + 2] = mode >= 2 ? vertices[q + 3] : kept(height);
+    extra[v * EXTRA_SIZE + 2] =
+      mode >= 2
+        ? under
+        : // How far up a fascia, or in under a soffit.
+          trim
+          ? Number((under & TRIM_END_BIT) !== 0) * TRIM_END_WORD
+          : kept(height);
   }
 
   if (end !== vertexCount || run !== runs.length)
     throw Error("Invalid façade coverage");
 
+  // What the roofs' planes are written over, for ./farIndex.ts.
+  const heights = local && extra.slice();
+  markRoofPlanes(position, extra, indices, EXTRA_SIZE);
+
+  const core = trimLast(position, extra, indices, EXTRA_SIZE);
   const blocks = blockBounds(indices.length);
+
+  if (blocks) boundBlocks(position, indices, blocks);
 
   return {
     buildingCount,
     local,
+    heights,
     data: {
       position,
       extra,
       index: indices,
+      core,
       blocks,
-      peaks: peaksOf(position, extra, indices, tile, blocks),
+      peaks: peaksOf(position, extra, indices, tile),
     },
     lights,
   };
@@ -335,30 +376,50 @@ export async function fetchTile(
         return undefined;
       });
 
-  const { local, ...result } = await fetchBuildings(url, tile, trace, pages);
+  const { local, heights, ...built } = await fetchBuildings(
+    url,
+    tile,
+    trace,
+    pages
+  );
 
-  if (windows && result.data) {
+  const result: Decoded = built;
+
+  if (windows && built.data) {
     const decoded = await windows;
 
-    if (decoded)
-      result.windows = {
+    if (decoded) {
+      const { position, extra, index } = built.data;
+
+      const layout = {
         ...decoded,
-        packed: packWindows(decoded, result.data.position),
+        ends: wallEnds(decoded, position, extra, index),
       };
+
+      result.windows = { ...layout, packed: packWindows(layout, position) };
+    }
   }
 
-  if (local && result.data) {
+  if (local && heights && built.data) {
+    const packed = await addFarIndex(
+      built.data,
+      local,
+      heights,
+      result.windows
+    );
+
     const { minX, minZ, maxX, maxZ } = tile;
 
-    return {
-      ...result,
-      data: {
-        ...result.data,
-        position: local,
-        frame: [minX, minZ, maxX - minX, maxZ - minZ],
-      },
+    result.data = {
+      ...built.data,
+      position: packed,
+      frame: [minX, minZ, maxX - minX, maxZ - minZ],
     };
   }
+
+  // Last, as the rest reads its walls where the file has them.
+  if (result.windows && result.data)
+    result.windows.walls = mapWalls(result.data, result.windows);
 
   return result;
 }
@@ -448,6 +509,7 @@ export async function answer(
       decoded.windows?.walls,
       decoded.windows?.boxes,
       decoded.windows?.starts,
+      decoded.windows?.ends,
       decoded.windows?.packed.offsets,
       decoded.windows?.packed.texels,
     ];

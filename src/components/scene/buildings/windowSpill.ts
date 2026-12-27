@@ -12,6 +12,8 @@ import {
   STOREY,
   LATER_ROWS,
   TOWER_ROWS,
+  CAP_ROWS,
+  TRIM_ROWS,
   WINDOWLESS_SEED,
 } from "./seed";
 import { BAY, STREET_BUSIER } from "./wall";
@@ -95,7 +97,14 @@ export function openings(
 
     const code = profile & 255;
 
-    if (!code || raw >= WINDOWLESS_SEED || code === 255 || code === LATER_ROWS)
+    if (
+      !code ||
+      raw >= WINDOWLESS_SEED ||
+      code === 255 ||
+      code === LATER_ROWS ||
+      code === TRIM_ROWS ||
+      code === CAP_ROWS
+    )
       continue;
     const seed = raw % SEED_RANDOM;
     const occupied = hash(seed + OCCUPANCY_OFFSET);

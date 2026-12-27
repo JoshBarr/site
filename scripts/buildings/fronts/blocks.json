@@ -1,0 +1,242 @@
+{
+  "newtown": {
+    "centre": [1749440, 5425070],
+    "radius": 200
+  },
+  "newtown-south": {
+    "centre": [1749440, 5424670],
+    "radius": 200
+  },
+  "newtown-rest": {
+    "box": [1748440, 5423770, 1749900, 5426230],
+    "without": ["newtown", "newtown-south"]
+  },
+  "berhampore": {
+    "service": "Berhampore",
+    "box": [1748128, 5423061, 1749416, 5424708]
+  },
+  "mount-cook": {
+    "service": "Mount_Cook_3D_Buildings",
+    "box": [1748078, 5425538, 1749135, 5426780]
+  },
+  "island-bay": {
+    "service": "Island_Bay_3D_Buildings",
+    "box": [1747283, 5421031, 1749133, 5423328]
+  },
+  "mount-victoria": {
+    "service": "Mount_Victoria_3D_Buildings",
+    "box": [1749036, 5425844, 1750035, 5427338]
+  },
+  "aro-valley": {
+    "service": "Aro_Valley",
+    "box": [1746827, 5426581, 1748296, 5427659]
+  },
+  "hataitai": {
+    "service": "Hataitai_3D_Buildings",
+    "box": [1749815, 5425023, 1751208, 5426828]
+  },
+  "vogeltown": {
+    "service": "Vogeltown_3D_Buildings",
+    "box": [1747831, 5424597, 1748333, 5425314]
+  },
+  "mornington": {
+    "service": "Mornington_3D_Buildings",
+    "box": [1747496, 5423983, 1748109, 5424725]
+  },
+  "melrose": {
+    "service": "Melrose_3D_Buildings",
+    "box": [1749392, 5422821, 1750097, 5424228]
+  },
+  "brooklyn": {
+    "service": "Brooklyn",
+    "box": [1744069, 5422923, 1748179, 5426764]
+  },
+  "kilbirnie": {
+    "service": "Kilbirnie_3D_Buildings",
+    "box": [1749720, 5423797, 1750980, 5425077]
+  },
+  "lyall-bay": {
+    "service": "Lyall_Bay_3D_Buildings",
+    "box": [1749624, 5421676, 1750675, 5423982]
+  },
+  "thorndon": {
+    "service": "Thorndon_3D_Buildings",
+    "box": [1747866, 5428559, 1749343, 5430140]
+  },
+  "kelburn": {
+    "service": "Kelburn_3D_Buildings",
+    "box": [1746853, 5427075, 1748513, 5428718]
+  },
+  "northland": {
+    "service": "Northland_3D_Buildings",
+    "box": [1746840, 5427821, 1747948, 5429601]
+  },
+  "houghton-bay": {
+    "service": "Houghton_Bay_3D_Buildings",
+    "box": [1748792, 5421379, 1749907, 5423092]
+  },
+  "southgate": {
+    "service": "Southgate_3D_Buildings",
+    "box": [1748615, 5421437, 1749344, 5423099]
+  },
+  "kingston": {
+    "service": "Kingston_3D_Buildings",
+    "box": [1747271, 5423252, 1748044, 5424283]
+  },
+  "owhiro-bay": {
+    "service": "Owhiro_Bay_3D_Buildings",
+    "box": [1745334, 5421054, 1747797, 5423912]
+  },
+  "roseneath": {
+    "service": "Roseneath_3D_Buildings",
+    "box": [1750332, 5426701, 1751119, 5427942]
+  },
+  "oriental-bay": {
+    "service": "Oriental_Bay_3D_Buildings",
+    "box": [1749377, 5427050, 1750773, 5427694]
+  },
+  "highbury": {
+    "service": "Highbury_3D_Buildings",
+    "box": [1746710, 5426824, 1747344, 5427505]
+  },
+  "wilton": {
+    "service": "Wilton_3D_Buildings",
+    "box": [1746885, 5429195, 1748204, 5430528]
+  },
+  "wadestown": {
+    "service": "Wadestown_3D_Buildings",
+    "box": [1747777, 5430021, 1749739, 5431109]
+  },
+  "crofton-downs": {
+    "service": "Crofton_Downs",
+    "box": [1746961, 5430478, 1748263, 5431928]
+  },
+  "ngaio": {
+    "service": "Ngaio_3D_Buildings",
+    "box": [1747653, 5431062, 1749427, 5433088]
+  },
+  "rongotai": {
+    "service": "Rongotai_3D_Buildings",
+    "box": [1750553, 5422334, 1751740, 5424445]
+  },
+  "strathmore-park": {
+    "service": "Strathmore_Park_3D_Buildings",
+    "box": [1751657, 5422003, 1753224, 5423707]
+  },
+  "maupuia": {
+    "service": "Maupuia_3D_Buildings",
+    "box": [1751653, 5424971, 1753752, 5428008]
+  },
+  "kaiwharawhara": {
+    "service": "Kaiwharawhara_3D_Buildings",
+    "box": [1749346, 5430496, 1750787, 5431632]
+  },
+  "ngauranga": {
+    "service": "Ngauranga_3D_Buildings",
+    "box": [1750987, 5431926, 1752323, 5433865]
+  },
+  "karaka-bays": {
+    "service": "Karaka_Bays_3D_Buildings",
+    "box": [1752959, 5424977, 1753488, 5426721]
+  },
+  "breaker-bay": {
+    "service": "Breaker_Bay",
+    "box": [1752450, 5421664, 1753534, 5423104]
+  },
+  "moa-point": {
+    "service": "Moa_Point_3D_Buildings",
+    "box": [1751432, 5421738, 1751669, 5422489]
+  },
+  "seatoun": {
+    "service": "Seatoun_3D_Buildings",
+    "box": [1752619, 5423047, 1753850, 5425154]
+  },
+  "miramar": {
+    "service": "Miramar_3D_Buildings",
+    "box": [1751386, 5423455, 1753181, 5426243]
+  },
+  "pipitea": {
+    "service": "Pipitea_3D_Buildings",
+    "box": [1748458, 5428457, 1750191, 5430688]
+  },
+  "wellington-central": {
+    "service": "Wellington_Central_3D_Buildings",
+    "box": [1748263, 5427350, 1749081, 5428818]
+  },
+  "te-aro": {
+    "service": "Te_Aro_3D_Buildings",
+    "box": [1748014, 5426499, 1749597, 5427695]
+  },
+  "khandallah": {
+    "service": "Khandallah_3D_Buildings",
+    "box": [1748804, 5431048, 1751593, 5433318]
+  },
+  "broadmeadows": {
+    "service": "Broadmeadows",
+    "box": [1750018, 5433079, 1750718, 5434366]
+  },
+  "karori-west": {
+    "service": "Karori_3D_Buildings",
+    "box": [1742279, 5425404, 1745388, 5429499]
+  },
+  "karori-east": {
+    "service": "Karori_3D_Buildings",
+    "box": [1745388, 5425404, 1746964, 5429499]
+  },
+  "johnsonville": {
+    "service": "Johnsonville_3D_Buildings",
+    "box": [1749960, 5433346, 1752065, 5436059]
+  },
+  "newlands": {
+    "service": "Newlands_3D_Buildings",
+    "box": [1751441, 5433184, 1754214, 5435323]
+  },
+  "paparangi": {
+    "service": "Paparangi_3D_Buildings",
+    "box": [1751755, 5434963, 1753021, 5436287]
+  },
+  "woodridge": {
+    "service": "Woodridge_3D_Buildings",
+    "box": [1753218, 5435073, 1754383, 5436084]
+  },
+  "grenada-village": {
+    "service": "Grenada_Village_3D_Buildings",
+    "box": [1752271, 5436149, 1753944, 5437941]
+  },
+  "grenada-north": {
+    "service": "Grenada_North_3D_Buildings",
+    "box": [1753647, 5438515, 1754677, 5439640]
+  },
+  "glenside": {
+    "service": "Glenside_3D_Buildings",
+    "box": [1751843, 5436526, 1753497, 5438588]
+  },
+  "churton-park": {
+    "service": "Churton_Park",
+    "box": [1750569, 5435508, 1752192, 5438869]
+  },
+  "horokiwi": {
+    "service": "Horokiwi_3D_Buildings",
+    "box": [1753640, 5433536, 1755549, 5438079]
+  },
+  "takapu-valley": {
+    "service": "Takapu_Valley_3D_Buildings",
+    "box": [1753611, 5438966, 1755897, 5441311]
+  },
+  "ohariu": {
+    "service": "Ohariu_3D_Buildings",
+    "box": [1747041, 5433746, 1751298, 5441216]
+  },
+  "makara": {
+    "service": "Makara_3D_Buildings",
+    "box": [1742115, 5427718, 1743805, 5430505]
+  },
+  "tawa-south": {
+    "service": "Tawa_3D",
+    "box": [1751753, 5438577, 1755063, 5440921]
+  },
+  "tawa-north": {
+    "service": "Tawa_3D",
+    "box": [1751753, 5440921, 1755063, 5443209]
+  }
+}

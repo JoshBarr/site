@@ -61,8 +61,11 @@ const PATCH_PERIOD = 47;
 const THATCH_TONE = 0.5;
 const THATCH_SKY = 0.6;
 
+/** Past here, m, no ground has blades of grass, a lawn or thatch to show. */
+export const CLOSE_UP = 900;
+
 /** Drawn this close, m, and gone by the second: past there it's one tone. */
-const GRASS_SEEN = [350, 900] as const;
+const GRASS_SEEN = [350, CLOSE_UP] as const;
 
 /** The level of the land cover map that's a few streets to a texel, and the
  * share of it built on between a paddock left long and a mown park. */
@@ -223,9 +226,12 @@ export const shrubMap = (detail: Texture, world) =>
  * `height` is in metres (unscaled), `normal` the world-space terrain normal,
  * `relief` 0..1 with 0.5 for level ground, `building` 0..1 cover by
  * building footprints, `kerb` metres from the nearest street's kerb
- * (negative on it), `cell` the metres between the tile's samples, `floor`
- * how far forest is its floor (1) or its canopy (0), `away` metres from the
- * eye, and `thatch` how far long grass is what's under it (1).
+ * (negative on it) and `cell` the metres between the tile's samples.
+ *
+ * `close` is what's only seen from close by, left out of a shader for ground
+ * that's all past CLOSE_UP and the bush's litter: `floor` how far forest is
+ * its floor (1) or its canopy (0), `away` metres from the eye, and `thatch`
+ * how far long grass is what's under it (1).
  */
 export function shadeSurface(
   {
@@ -237,7 +243,7 @@ export function shadeSurface(
     airfield,
     turf,
   }: SurfaceMaps,
-  { world, height, normal, relief, building, kerb, cell, floor, away, thatch }
+  { world, height, normal, relief, building, kerb, cell, close }
 ) {
   // The aerodrome is grass and paving, whatever the land cover map says.
   const airport = airfield
@@ -263,14 +269,15 @@ export function shadeSurface(
   // Small pitches can disappear in the 23 m town map. Read the same
   // survey as the blades at terrain vertices. The lit airport material
   // already uses all 16 fragment textures.
-  const lawn = turf
-    ? varying(
-        texture(turf.map, world.sub(turf.centre).div(TURF_SPAN).add(0.5)).r,
-        "vTurf"
-      )
-        .mul(smoothstep(384, 280, away))
-        .mul(smoothstep(0.84, 0.94, normal.y))
-    : float(0);
+  const lawn =
+    turf && close
+      ? varying(
+          texture(turf.map, world.sub(turf.centre).div(TURF_SPAN).add(0.5)).r,
+          "vTurf"
+        )
+          .mul(smoothstep(384, 280, close.away))
+          .mul(smoothstep(0.84, 0.94, normal.y))
+      : float(0);
 
   const urban = town.mul(lawn.oneMinus());
 
@@ -291,15 +298,6 @@ export function shadeSurface(
 
   const paved = road.add(footpath);
 
-  // Crowns: small shrubs, and trees on a larger, turned grid.
-  const shrubs = shrubMap(detail, world);
-  const treeUV = vec2(world.y, world.x.negate()).div(TREE_PERIOD);
-  const trees = texture(detail, treeUV);
-  const treeSlope = canopySlope(trees, TREE_PERIOD, TREE_HEIGHT);
-  // Turn the tree map's slope back into world axes.
-  const treeWorld = vec2(treeSlope.y.negate(), treeSlope.x);
-  const shrubSlope = canopySlope(shrubs, SHRUB_PERIOD, SHRUB_HEIGHT);
-
   const bushiness = scrub
     .add(float(1).sub(scrub).mul(0.15))
     .mul(float(1).sub(forest))
@@ -308,11 +306,50 @@ export function shadeSurface(
     .mul(float(1).sub(airport.paved))
     .mul(float(1).sub(paved));
 
-  // The canopy, or among the plants what's under it: only looked up there.
+  // Small shrubs' crowns, and the open ground they're on: nothing of either
+  // shows under forest, paving or a roof. Tone and slope.
+  const uncovered = [forest, building, airport.paved, road, footpath].reduce(
+    (left: any, other) => left.mul(float(1).sub(other)),
+    float(1)
+  );
+
+  const ground = Fn(() => {
+    const out = vec3(0).toVar();
+
+    If(uncovered.greaterThan(0), () => {
+      const shrubs = shrubMap(detail, world).toVar();
+
+      out.assign(
+        vec3(
+          openGround({ broad, fine, scrub }, shrubs),
+          canopySlope(shrubs, SHRUB_PERIOD, SHRUB_HEIGHT)
+        )
+      );
+    });
+
+    return out;
+  })();
+
+  // The canopy, trees' crowns on a larger, turned grid, or among the plants
+  // what's under it: only looked up where there's forest.
   const wooded = Fn(() => {
     // Tone, slope, and how much of the sky it sees.
-    const out = vec4(mix(0.45, 1.25, trees.r).mul(FOREST), treeWorld, 1);
-    const seen = out.toVar();
+    const seen = vec4(0, 0, 0, 1).toVar();
+    const canopy = close ? forest.mul(close.floor.oneMinus()) : forest;
+
+    If(canopy.greaterThan(0), () => {
+      const treeUV = vec2(world.y, world.x.negate()).div(TREE_PERIOD);
+      const trees = texture(detail, treeUV);
+      const slope = canopySlope(trees, TREE_PERIOD, TREE_HEIGHT);
+
+      seen.assign(
+        // Turn the tree map's slope back into world axes.
+        vec4(mix(0.45, 1.25, trees.r).mul(FOREST), slope.y.negate(), slope.x, 1)
+      );
+    });
+
+    if (!close) return seen;
+    const { floor } = close;
 
     If(forest.mul(floor).greaterThan(0), () => {
       const drifts = texture(detail, world.div(DRIFT_PERIOD));
@@ -328,7 +365,7 @@ export function shadeSurface(
       const sky = mix(0.15, 0.7, leaf);
 
       const bumps = canopySlope(drifts, DRIFT_PERIOD, DRIFT_HEIGHT);
-      seen.assign(mix(out, vec4(tone, bumps, sky), floor));
+      seen.assign(mix(seen, vec4(tone, bumps, sky), floor));
     });
 
     return seen;
@@ -346,7 +383,11 @@ export function shadeSurface(
 
   const grass = Fn(() => {
     // Tone, slope, and how much of the sky it sees.
-    const out = vec4(1, 0, 0, 1).toVar();
+    const plain = vec4(1, 0, 0, 1);
+
+    if (!close) return plain;
+    const { away, thatch } = close;
+    const out = plain.toVar();
     const near = smoothstep(GRASS_SEEN[1], GRASS_SEEN[0], away).mul(grassy);
 
     If(near.greaterThan(0), () => {
@@ -415,16 +456,13 @@ export function shadeSurface(
     return out;
   })();
 
-  const slope = shrubSlope
-    .mul(bushiness)
-    .add(wooded.yz.mul(wood))
-    .add(grass.yz);
+  const slope = ground.yz.mul(bushiness).add(wooded.yz.mul(wood)).add(grass.yz);
 
   const detailed = normalize(vec3(normal).sub(vec3(slope.x, 0, slope.y)));
 
   // Tone: grass, overgrown by scrub and forest, built over, bared on cliffs
   // and at the shore.
-  let albedo: any = openGround({ broad, fine, scrub }, shrubs).mul(grass.x);
+  let albedo: any = ground.x.mul(grass.x);
   // Canopy over the town: the lidar finds bush and back-yard trees inside
   // land OpenStreetMap calls residential.
   albedo = mix(albedo, float(URBAN).mul(mix(0.8, 1.2, fine)), urban);
@@ -438,7 +476,15 @@ export function shadeSurface(
 
   // Roofs, each its own shade (near enough: the blotches are roof-sized),
   // outlined where the footprint's edge is filtered.
-  const roof = float(ROOF).mul(mix(0.35, 1.9, texture(tone, world.div(37)).r));
+  const roof = Fn(() => {
+    const out = float(0).toVar();
+
+    If(building.greaterThan(0), () => {
+      out.assign(mix(0.35, 1.9, texture(tone, world.div(37)).r).mul(ROOF));
+    });
+
+    return out;
+  })();
 
   albedo = mix(albedo, roof, building);
   albedo = albedo.mul(

@@ -12,6 +12,8 @@ import {
   fitFor,
   isMatte,
   lightMattePlainly,
+  lightPlainly,
+  PLAIN_KEPT,
   SMOOTHEST,
 } from "../../src/components/scene/lighting/matte";
 
@@ -154,4 +156,33 @@ it.each([
   } finally {
     prototype.setupLightingModel = own;
   }
+});
+
+it("lights what's plainly lit as brightly as the rest, on average", () => {
+  const material = new MeshStandardNodeMaterial({ roughness: 0.9 });
+  lightPlainly(material);
+  const added = vi.fn();
+
+  // SAFETY: what the model reads of a builder, and no more.
+  const builder = {
+    context: {
+      irradiance: vec3(1),
+      ambientOcclusion: float(1),
+      reflectedLight: { indirectDiffuse: { addAssign: added } },
+    },
+  } as any;
+
+  material.setupLightingModel().indirect(builder);
+  expect(added).toHaveBeenCalledOnce();
+
+  // What the full model keeps of the sky's light, by how far it's turned.
+  const { reflected } = fitFor(0.9);
+
+  const kept = Array.from(
+    { length: 10 },
+    (_, i) => 1 - polynomial(reflected, i / 10)
+  );
+
+  const mean = kept.reduce((sum, each) => sum + each, 0) / kept.length;
+  expect(Math.abs(mean - PLAIN_KEPT)).toBeLessThan(0.01);
 });

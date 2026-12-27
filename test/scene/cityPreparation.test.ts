@@ -70,9 +70,16 @@ it("bakes a street variant without disturbing the original material and vertex o
   const { data: original } = await decodeTile(base, frame);
   const { data: city } = await decodeTile(variant!, frame);
   expect(city!.index.length).toBeLessThan(original!.index.length);
-  expect(
-    Buffer.from(city!.extra.buffer).equals(Buffer.from(original!.extra.buffer))
-  ).toBe(true);
+
+  // A corner nothing's drawn with any more keeps its height, where a roof's
+  // has the roof's normal.
+  const changed = [...new Set(city!.index)].filter((v) =>
+    [0, 1, 2, 3].some(
+      (k) => city!.extra[4 * v + k] !== original!.extra[4 * v + k]
+    )
+  );
+
+  expect(changed).toEqual([]);
   expect(
     Buffer.from(city!.position.buffer).equals(
       Buffer.from(original!.position.buffer)

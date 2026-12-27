@@ -20,6 +20,32 @@ export function blockBounds(indices: number) {
   return new Float32Array(Math.ceil(indices / BLOCK_INDICES) * 6);
 }
 
+/** Fills them in: each run's least x, y and z, then its most. */
+export function boundBlocks(
+  position: Float32Array,
+  index: ArrayLike<number>,
+  blocks: Float32Array
+) {
+  for (let i = 0; i < index.length; i++) {
+    const k = Math.floor(i / BLOCK_INDICES) * 6;
+    const v = index[i] * 3;
+
+    if (i % BLOCK_INDICES === 0) {
+      blocks.set(position.subarray(v, v + 3), k);
+      blocks.set(position.subarray(v, v + 3), k + 3);
+      continue;
+    }
+
+    for (let j = 0; j < 3; j++) {
+      const at = position[v + j];
+
+      if (at < blocks[k + j]) blocks[k + j] = at;
+
+      if (at > blocks[k + 3 + j]) blocks[k + 3 + j] = at;
+    }
+  }
+}
+
 /** Where a tile's buildings reach, m (BuildingTile and TileFrame are these). */
 interface Extent {
   minX: number;
@@ -37,8 +63,7 @@ export function peaksOf(
   position: Float32Array,
   extra: Uint16Array,
   index: ArrayLike<number>,
-  { minX, minZ, maxX, maxZ }: Extent,
-  blocks?: Float32Array
+  { minX, minZ, maxX, maxZ }: Extent
 ) {
   const peaks = new Float32Array(SQUARES * 2).fill(-Infinity);
   const across = SIDE / Math.max(maxX - minX, 1e-3);
@@ -59,24 +84,6 @@ export function peaksOf(
     const east = Math.max(position[a], position[b], position[c]);
     const north = Math.min(position[a + 2], position[b + 2], position[c + 2]);
     const south = Math.max(position[a + 2], position[b + 2], position[c + 2]);
-
-    if (blocks) {
-      const k = Math.floor(i / BLOCK_INDICES) * 6;
-      const first = i % BLOCK_INDICES === 0;
-
-      const bottom = Math.min(
-        position[a + 1],
-        position[b + 1],
-        position[c + 1]
-      );
-
-      blocks[k] = first ? west : Math.min(blocks[k], west);
-      blocks[k + 1] = first ? bottom : Math.min(blocks[k + 1], bottom);
-      blocks[k + 2] = first ? north : Math.min(blocks[k + 2], north);
-      blocks[k + 3] = first ? east : Math.max(blocks[k + 3], east);
-      blocks[k + 4] = first ? top : Math.max(blocks[k + 4], top);
-      blocks[k + 5] = first ? south : Math.max(blocks[k + 5], south);
-    }
 
     const lastX = square((east - minX) * across);
     const lastZ = square((south - minZ) * down);

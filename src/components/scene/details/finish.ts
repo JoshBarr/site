@@ -1,8 +1,12 @@
 import {
+  type BufferAttribute,
   DoubleSide,
+  Group,
+  InstancedBufferAttribute,
+  InstancedMesh,
   MeshStandardNodeMaterial,
   SRGBColorSpace,
-  TextureLoader,
+  Texture,
 } from "three/webgpu";
 import {
   attribute,
@@ -18,33 +22,30 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
+import { NEAR_SHADOW_LAYER } from "../environment";
 import { obstructionLights, pixelAngle, rotateY } from "../landmarks/common";
+import { track } from "../loading";
+import { blank, drawOnce, standIn } from "../pipelines";
 import type { Detail } from "./types";
+
+type Finish = Detail["finish"];
 
 /** Members are drawn at least this many pixels thick. */
 const MIN_PIXELS = 1;
 
 /**
  * Steelwork: members fattened to stay at least MIN_PIXELS thick far off,
- * as craneGeometry's `spread` and `thickness` attributes allow.
+ * as craneGeometry's `spread` and `thickness` attributes allow. One graph
+ * for every crane: three builds a shader for each it's given.
  */
-function steel(colour: string) {
-  const material = new MeshStandardNodeMaterial({
-    color: colour,
-    roughness: 0.6,
-    metalness: 0,
-  });
-
+function fattened() {
   const spread = attribute("spread", "vec3");
   const thickness = attribute("thickness", "float");
   const world = modelWorldMatrix.mul(vec4(positionGeometry, 1)).xyz;
   const pixel = cameraPosition.distance(world).mul(pixelAngle);
   const widen = max(float(1), pixel.mul(MIN_PIXELS).div(thickness));
-  material.positionNode = positionGeometry.add(spread.mul(widen.sub(1)));
-  // The shadow pass sees the crane from the sun: true size.
-  material.castShadowPositionNode = positionGeometry;
 
-  return material;
+  return positionGeometry.add(spread.mul(widen.sub(1)));
 }
 
 /** The equipment's material: each part's colour as its grey, like the scene. */
@@ -61,86 +62,242 @@ function createEquipmentMaterial() {
   return material;
 }
 
-export function finishFor(finish: Detail["finish"], root: string) {
+/** A picture for the ground, empty until something's drawn with it. */
+function groundMap(anisotropy: number) {
+  const map = new Texture();
+  map.colorSpace = SRGBColorSpace;
+  map.anisotropy = anisotropy;
+
+  return map;
+}
+
+/** What a finish has of its own: the rest is the detail's. */
+function keyOf(finish: Finish) {
   switch (finish.type) {
     case "steel":
-      return steel(finish.colour);
-    case "tint":
-      return createEquipmentMaterial();
-    case "paint": {
-      const material = new MeshStandardNodeMaterial({
-        vertexColors: true,
-        roughness: finish.roughness,
-      });
+      return finish.type + finish.colour;
+    case "paint":
+      return [finish.type, finish.roughness, !!finish.doubleSided].join();
+    case "decal":
+    case "paving":
+      return finish.type + finish.map;
+    default:
+      return finish.type;
+  }
+}
 
-      if (finish.doubleSided) material.side = DoubleSide;
+const instances = (size: number) =>
+  new InstancedBufferAttribute(new Float32Array(size), size);
 
-      return material;
+const surface = () => ({ position: blank(3), normal: blank(3) });
+
+/**
+ * One of each shader the prepared details have, and its attributes. The
+ * container yard isn't here: three builds an instanced Mesh its own.
+ */
+const SHADERS: [Finish, () => Record<string, BufferAttribute>][] = [
+  [
+    { type: "boxes" },
+    () => ({ ...surface(), uv: blank(2), lamp: instances(1) }),
+  ],
+  [
+    { type: "steel", colour: "#d4d6d4" },
+    () => ({ ...surface(), spread: blank(3), thickness: blank(1) }),
+  ],
+  [
+    { type: "paint", roughness: 0.95, doubleSided: true },
+    () => ({ ...surface(), color: blank(3), glow: blank(3) }),
+  ],
+  [{ type: "tint" }, () => ({ ...surface(), tint: blank(3) })],
+  [
+    { type: "decal", map: "rubber.png" },
+    () => ({ ...surface(), uv: blank(2) }),
+  ],
+  [
+    { type: "paving", map: "garden.png" },
+    () => ({ ...surface(), uv: blank(2) }),
+  ],
+];
+
+const liesFlat = ({ type }: Finish) => type === "decal" || type === "paving";
+
+/**
+ * The details' materials, one for each finish, kept while the layer's there.
+ * Pages of details come and go as the camera moves. A material that goes
+ * with its page takes its shader along, and the next to come had to be built
+ * again: 4 to 8 ms each on the M1 and up to five in a row, every time the
+ * waterfront came back into range.
+ */
+export class Finishes {
+  private readonly made = new Map<string, MeshStandardNodeMaterial>();
+  /** Pictures still to be fetched, and where from. */
+  private readonly maps = new Map<Texture, string>();
+  private readonly steel = fattened();
+
+  /** For the scene: has each shader built behind the loading screen. */
+  readonly standIns = new Group();
+
+  constructor(private readonly root: string) {
+    for (const [finish, attributes] of SHADERS) {
+      const material = this.material(finish);
+
+      const make = () => {
+        const mesh = standIn(material, attributes(), finish.type === "boxes");
+
+        if (mesh instanceof InstancedMesh) mesh.instanceColor = instances(3);
+        this.standIns.add(mesh);
+
+        return mesh;
+      };
+
+      make();
+
+      if (liesFlat(finish)) continue;
+      const caster = drawOnce(make());
+      caster.castShadow = true;
+      caster.layers.set(NEAR_SHADOW_LAYER);
+    }
+  }
+
+  private material(finish: Finish) {
+    const key = keyOf(finish);
+    let material = this.made.get(key);
+
+    if (!material) this.made.set(key, (material = this.make(finish)));
+
+    return material;
+  }
+
+  /** The material for a detail that's to be drawn. */
+  for(finish: Finish) {
+    const material = this.material(finish);
+
+    if ("map" in finish) {
+      for (const [map, url] of this.maps) {
+        if (url === finish.map) this.fill(map, url);
+      }
     }
 
-    case "boxes": {
-      const material = new MeshStandardNodeMaterial({ roughness: 0.86 });
-      material.emissiveNode = attribute<"float">("lamp", "float").mul(
-        obstructionLights
-      );
+    return material;
+  }
 
-      return material;
+  /** Fetches a map the first time something's drawn with it, for good. */
+  private fill(map: Texture, url: string) {
+    const image = new Image();
+    image.src = this.root + "/" + url;
+    this.maps.delete(map);
+
+    // Decoded off the main thread, which three's first upload would block.
+    track(image.decode()).then(
+      () => {
+        map.image = image;
+        map.needsUpdate = true;
+      },
+      (error) => console.error("[details]", error)
+    );
+  }
+
+  dispose() {
+    for (const child of this.standIns.children) {
+      if (child instanceof InstancedMesh) child.dispose();
     }
 
-    case "cargo": {
-      const p = attribute("place", "vec4");
-      const b = attribute("box", "vec4");
-      const material = new MeshStandardNodeMaterial({ roughness: 0.7 });
-      material.positionNode = rotateY(
-        positionGeometry.mul(vec3(b.x, b.y, b.w)),
-        p.w
-      ).add(p.xyz);
-      material.normalNode = transformNormalToView(rotateY(normalGeometry, p.w));
-      material.colorNode = vec3(b.z);
+    for (const material of this.made.values()) material.dispose();
+  }
 
-      return material;
-    }
+  private make(finish: Finish) {
+    switch (finish.type) {
+      case "steel": {
+        const material = new MeshStandardNodeMaterial({
+          color: finish.colour,
+          roughness: 0.6,
+          metalness: 0,
+        });
 
-    case "paving": {
-      const map = new TextureLoader().load(root + "/" + finish.map);
-      map.colorSpace = SRGBColorSpace;
-      map.anisotropy = 4;
+        material.positionNode = this.steel;
+        // The shadow pass sees the crane from the sun: true size.
+        material.castShadowPositionNode = positionGeometry;
 
-      const material = new MeshStandardNodeMaterial({
-        map,
-        alphaTest: 0.45,
-        roughness: 0.94,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -2,
-      });
+        return material;
+      }
 
-      material.addEventListener("dispose", () => map.dispose());
+      case "tint":
+        return createEquipmentMaterial();
+      case "paint": {
+        const material = new MeshStandardNodeMaterial({
+          vertexColors: true,
+          roughness: finish.roughness,
+        });
 
-      return material;
-    }
+        if (finish.doubleSided) material.side = DoubleSide;
 
-    case "decal": {
-      const map = new TextureLoader().load(root + "/" + finish.map);
-      map.colorSpace = SRGBColorSpace;
-      map.anisotropy = 8;
+        return material;
+      }
 
-      const material = new MeshStandardNodeMaterial({
-        roughness: 0.9,
-        metalness: 0,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -4,
-      });
+      case "boxes": {
+        const material = new MeshStandardNodeMaterial({ roughness: 0.86 });
+        material.emissiveNode = attribute<"float">("lamp", "float").mul(
+          obstructionLights
+        );
 
-      const paint = texture(map);
-      material.colorNode = vec3(luminance(paint.rgb));
-      material.opacityNode = paint.a;
-      material.alphaTest = 0.5;
+        return material;
+      }
 
-      material.addEventListener("dispose", () => map.dispose());
+      case "cargo": {
+        const p = attribute("place", "vec4");
+        const b = attribute("box", "vec4");
+        const material = new MeshStandardNodeMaterial({ roughness: 0.7 });
+        material.positionNode = rotateY(
+          positionGeometry.mul(vec3(b.x, b.y, b.w)),
+          p.w
+        ).add(p.xyz);
+        material.normalNode = transformNormalToView(
+          rotateY(normalGeometry, p.w)
+        );
+        material.colorNode = vec3(b.z);
 
-      return material;
+        return material;
+      }
+
+      case "paving": {
+        const map = groundMap(4);
+        this.maps.set(map, finish.map);
+
+        const material = new MeshStandardNodeMaterial({
+          map,
+          alphaTest: 0.45,
+          roughness: 0.94,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -2,
+        });
+
+        material.addEventListener("dispose", () => map.dispose());
+
+        return material;
+      }
+
+      case "decal": {
+        const map = groundMap(8);
+        this.maps.set(map, finish.map);
+
+        const material = new MeshStandardNodeMaterial({
+          roughness: 0.9,
+          metalness: 0,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -4,
+        });
+
+        const paint = texture(map);
+        material.colorNode = vec3(luminance(paint.rgb));
+        material.opacityNode = paint.a;
+        material.alphaTest = 0.5;
+
+        material.addEventListener("dispose", () => map.dispose());
+
+        return material;
+      }
     }
   }
 }

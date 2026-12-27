@@ -1,4 +1,5 @@
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import type { BuildingData, PackedBuildingData } from "./decode";
 
 // WIN1 is the survey layout, WIN2 the compact published layout. Its hash must match the prepared shell because wall
 // indices depend on meshoptimizer's vertex order.
@@ -62,6 +63,13 @@ export interface Layout {
   walls: Uint16Array | Uint32Array;
   boxes: Uint16Array;
   starts: Uint32Array;
+  /** What's at each wall's ends (wallEnds.ts). */
+  ends?: Uint8Array;
+}
+
+/** Ready for WindowAtlas.add: packed, and its walls' corners their own. */
+export interface PackedLayout extends Layout {
+  packed: ReturnType<typeof packWindows>;
 }
 
 // Recover the actual triangles by their corners. The roads step can have
@@ -99,12 +107,91 @@ export function faceLookup(index: ArrayLike<number>, vertices: number) {
   };
 }
 
+/**
+ * Gives each wall with openings corners of its own, without changing its
+ * triangles: adjacent walls share theirs with each other and the roof. The
+ * new corners are copies, after the rest, and what's returned is the walls
+ * with theirs, for WindowAtlas.add to say on them which wall it is. One that
+ * isn't there keeps the corners it had. Run in the tile's worker: it's a few
+ * ms for a big tile.
+ */
+export function mapWalls(
+  data: BuildingData | PackedBuildingData,
+  { walls, starts }: Layout
+) {
+  const { position: p, extra: e, index } = data;
+  const stride = "frame" in data ? 4 : 3;
+  const { near = index.length, far = index.length } = data;
+
+  // Near and far off they're triangles of their own.
+  const parts = [index.subarray(0, near), index.subarray(far)].map((part) =>
+    faceLookup(part, p.length / stride)
+  );
+
+  const vertices = p.length / stride + 4 * starts.length;
+
+  const position =
+    stride === 4
+      ? new Uint16Array(vertices * 4)
+      : new Float32Array(vertices * 3);
+
+  const extra = new Uint16Array(vertices * 4);
+  const indices = vertices > 65535 ? new Uint32Array(index) : index;
+  const mapped = new Uint32Array(walls);
+  position.set(p);
+  extra.set(e);
+
+  for (let i = 0; i < starts.length; i++) {
+    const j = 6 * i;
+    const [a, b, c, d, count] = walls.subarray(j, j + 5);
+    const [close, distant] = parts.map((look) => look(a, b, c, d));
+
+    if (close.length !== 2) continue;
+    const faces = [...close, ...distant.map((k) => k + far)];
+
+    if (!count) {
+      // Lower copy of a coincident wall. Leave the covering face.
+      for (const k of faces) indices.fill(indices[k], k, k + 3);
+      continue;
+    }
+
+    const first = p.length / stride + 4 * i;
+    mapped[j + 5] = e[c * 4 + 2];
+
+    for (let k = 0; k < 4; k++) {
+      const v = walls[j + k];
+      mapped[j + k] = first + k;
+      position.set(
+        p.subarray(stride * v, stride * (v + 1)),
+        stride * (first + k)
+      );
+      extra.set(e.subarray(4 * v, 4 * v + 4), 4 * (first + k));
+    }
+
+    for (const k of faces) {
+      for (let n = k; n < k + 3; n++) {
+        const v = indices[n];
+        indices[n] = first + (v === a ? 0 : v === b ? 1 : v === c ? 2 : 3);
+      }
+    }
+  }
+
+  data.position = position;
+  data.extra = extra;
+  data.index = indices;
+
+  return mapped;
+}
+
 // Index larger walls in roughly 3 m cells. Each cell holds up to four
 // one-based opening numbers, in file order. A pane spanning a boundary
 // belongs to both cells. Exact bounds still come from the original box.
 export const CELL_HEIGHT = 285; // centimetres
 
-export function packWindows({ walls, starts, boxes }: Layout, p: Float32Array) {
+export function packWindows(
+  { walls, starts, boxes, ends }: Layout,
+  p: Float32Array
+) {
   const offsets = new Uint32Array(starts.length);
   const columns = new Uint8Array(starts.length);
   let size = 0;
@@ -148,7 +235,7 @@ export function packWindows({ walls, starts, boxes }: Layout, p: Float32Array) {
     texels[offset] = count;
     texels[offset + 1] = topA;
     texels[offset + 2] = topB;
-    texels[offset + 3] = starts[i] & 8191;
+    texels[offset + 3] = (starts[i] & 8191) | ((ends?.[i] ?? 0) << 13);
     texels.set(
       boxes.subarray(starts[i] * 4, (starts[i] + count) * 4),
       offset + 4

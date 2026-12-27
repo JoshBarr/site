@@ -133,7 +133,11 @@ import {
 } from "./roof_simplification.mjs";
 import { windowRows, encodeWindows } from "./window_tiles.mjs";
 import { recoveryFor, sourceShell } from "./roof_recovery.mjs";
+import { everyWall, withWalls } from "./open_roof.mjs";
 import { mappedWall, towerWall } from "./openings.mjs";
+import { closeMesh, createNeighbours } from "./close_mesh.mjs";
+import { TRIM, TRIM_END } from "./shell.mjs";
+import { closeMeshes } from "./close_pool.mjs";
 import {
   STYLE,
   houseCode,
@@ -405,6 +409,10 @@ const MAX_VERTICAL_SCALE = 1.3;
 const WINDOWLESS_ASPECT = 0.3;
 const WINDOWLESS_MIN_AREA = 1000;
 const WINDOWLESS_BIT = 0x8000;
+
+/** With the ground's height under a corner that's trim: as in seed.ts. */
+const TRIM_BIT = 0x8000;
+const TRIM_END_BIT = 0x4000;
 
 /**
  * The seed's other bits: SEED_RANDOM values of chance per building, and
@@ -986,8 +994,10 @@ function lodMesh(
 
   const outline = [...edges.values()].filter(({ count }) => count === 1);
 
+  const every = everyWall(building);
+
   for (const edge of outline) {
-    edge.hidden = hidden(out, triangles, roofCount, edge.a, edge.b);
+    edge.hidden = !every && hidden(out, triangles, roofCount, edge.a, edge.b);
   }
 
   const chimney =
@@ -1241,7 +1251,16 @@ function nearMesh(b, lod, bottom, plain) {
   const recovery = recoveryFor(b);
 
   if (recovery === "shell") return sourceShell(b, bottom);
+  const drawn = slabbedMesh(b, lod, bottom, plain, recovery);
+  const { mesh, restored, walled } = withWalls(b, drawn, plain, bottom);
+  b.restored = restored;
+  b.walled = walled;
 
+  return mesh;
+}
+
+/** The building with its verandahs' slabs taken off the roof and put back. */
+function slabbedMesh(b, lod, bottom, plain, recovery) {
   const mesh =
     plain && !b.awnings && !recovery
       ? plain
@@ -1495,6 +1514,21 @@ async function loadFootprints(modelled) {
 }
 
 /**
+ * Whether a building centred there could be on the track: with 9 tenths of its
+ * roof beside it, its middle's in the track's bounds and some way round.
+ */
+function nearTrack([e, n], track) {
+  const reach = 200;
+
+  return (
+    track.some(([ae, , be]) => Math.min(ae, be) - reach < e) &&
+    track.some(([ae, , be]) => Math.max(ae, be) + reach > e) &&
+    track.some(([, an, , bn]) => Math.min(an, bn) - reach < n) &&
+    track.some(([, an, , bn]) => Math.max(an, bn) + reach > n)
+  );
+}
+
+/**
  * Whether `b` is the cable car's: nearly all its roof (by plan area, at
  * each triangle's centre) within ON_TRACK of the track, as segments in
  * NZTM.
@@ -1502,6 +1536,8 @@ async function loadFootprints(modelled) {
 function onTrack(b, track) {
   const { positions: p, roof } = b;
   let on = 0;
+
+  if (!nearTrack(b.centre, track)) return false;
 
   // Distance from (e, n) to the segment.
   const distance = (e, n, [ae, an, be, bn]) => {
@@ -1671,33 +1707,51 @@ async function loadHighways() {
   return grid;
 }
 
+/** The segments starting in e, n's square or those round it, kept by square. */
+const squares = new WeakMap();
+
+function segmentsRound(highways, e, n) {
+  const ce = Math.floor(e / HIGHWAY_CELL);
+  const cn = Math.floor(n / HIGHWAY_CELL);
+
+  if (!squares.has(highways)) squares.set(highways, new Map());
+  const known = squares.get(highways);
+  const key = ce * 1e6 + cn;
+  let round = known.get(key);
+
+  if (!round) {
+    round = [];
+
+    for (let x = ce - 1; x <= ce + 1; x++)
+      for (let y = cn - 1; y <= cn + 1; y++)
+        round.push(...(highways.get(`${x},${y}`) ?? []));
+    known.set(key, round);
+  }
+
+  return round;
+}
+
 /**
  * The highway lane nearest e, n: how far outside its lanes that is (m,
  * negative over them), and the road's height there.
  */
 function nearestLane(highways, e, n) {
-  const ce = Math.floor(e / HIGHWAY_CELL);
-  const cn = Math.floor(n / HIGHWAY_CELL);
   let beside = Infinity;
   let road = 0;
 
-  for (let x = ce - 1; x <= ce + 1; x++) {
-    for (let y = cn - 1; y <= cn + 1; y++) {
-      for (const s of highways.get(`${x},${y}`) ?? []) {
-        const de = s.b[0] - s.a[0];
-        const dn = s.b[1] - s.a[1];
+  for (const s of segmentsRound(highways, e, n)) {
+    const de = s.b[0] - s.a[0];
+    const dn = s.b[1] - s.a[1];
 
-        const along =
-          ((e - s.a[0]) * de + (n - s.a[1]) * dn) / (de * de + dn * dn || 1);
+    const along =
+      ((e - s.a[0]) * de + (n - s.a[1]) * dn) / (de * de + dn * dn || 1);
 
-        const u = Math.min(Math.max(along, 0), 1);
-        const off = Math.hypot(e - s.a[0] - u * de, n - s.a[1] - u * dn);
+    const u = Math.min(Math.max(along, 0), 1);
+    const off = Math.hypot(e - s.a[0] - u * de, n - s.a[1] - u * dn);
 
-        if (off - s.half < beside) {
-          beside = off - s.half;
-          road = s.a[2] + (s.b[2] - s.a[2]) * u;
-        }
-      }
+    if (off - s.half < beside) {
+      beside = off - s.half;
+      road = s.a[2] + (s.b[2] - s.a[2]) * u;
     }
   }
 
@@ -2875,30 +2929,66 @@ async function main() {
     );
   }
 
+  const neighboursOf = createNeighbours(buildings);
+
   // The offline window study only reads the finished near meshes. Exit
   // before touching the installed tiles or their manifest.
   if (process.argv.includes("--window-study")) {
     const { captureWalls } = await import("./window_study.mjs");
-    const near = LODS.find((lod) => lod.level === 7);
     await captureWalls(
       buildings,
       streets,
       STREET_CELL,
       seedOf,
       async (b) => {
-        const bottom = await wallBottom(b);
-
-        const awnings = await extractAwnings(b, groundHeight, (x, y) =>
-          besideStreet(streets, x, y)
-        );
-
         // Collect the wall before any previous detector trial cuts panels.
-        const body = { ...b, openings: undefined, awnings };
+        const body = { ...b, openings: undefined, windowless: windowless(b) };
 
-        return nearMesh(body, near, bottom);
+        return closeMesh(body, await wallBottom(b), neighboursOf(b));
       },
       groundHeight
     );
+
+    return;
+  }
+
+  // Which finished near meshes stand open underneath, for review. This
+  // stops before the installed tiles too.
+  if (process.argv.includes("--audit-walls")) {
+    const { auditWalls } = await import("./audit_walls.mjs");
+    const near = LODS.find((lod) => lod.level === 7);
+    await auditWalls(
+      buildings,
+      async (b) => {
+        const bottom = await wallBottom(b);
+        const eaves = b.top - b.base < EAVE_MAX_HEIGHT;
+
+        const mesh = b.deckAt
+          ? lodMesh(b, near, bottom, b.deckAt, eaves)
+          : closeMesh(b, bottom, neighboursOf(b));
+
+        return { mesh, bottom };
+      },
+      path.join(ROOT, ".cache/wall-audit"),
+      groundHeight
+    );
+
+    return;
+  }
+
+  // Everything the close mesh is made from, for working on it without a bake.
+  if (process.env.SHELL_DUMP) {
+    const { dumpShells } = await import("./shell_dump.mjs");
+    await dumpShells(buildings, process.env.SHELL_DUMP, async (b) => {
+      const awnings =
+        b.source && !b.deckAt
+          ? await extractAwnings(b, groundHeight, (x, y) =>
+              besideStreet(streets, x, y)
+            )
+          : undefined;
+
+      return { bottom: await wallBottom(b), awnings, seed: seedOf(b) };
+    });
 
     return;
   }
@@ -2911,6 +3001,35 @@ async function main() {
   // size the coarser levels' lights.
   const finest = Math.max(...LODS.map((lod) => lod.level));
   const close = LODS.find((l) => l.level === finest);
+
+  const closed = buildings.filter((b) => !b.deckAt);
+
+  const drawn = await closeMeshes(
+    (async function* () {
+      for (const b of closed) {
+        const { positions, source, roof, area, top, base, patterns } = b;
+        const { openings } = b;
+
+        yield [
+          {
+            positions,
+            source,
+            roof,
+            area,
+            top,
+            base,
+            patterns,
+            openings,
+            windowless: windowless(b),
+          },
+          await wallBottom(b),
+          neighboursOf(b),
+        ];
+      }
+    })()
+  );
+
+  const closeMeshOf = new Map(closed.map((b, i) => [b, drawn[i]]));
 
   for (const lod of [...LODS].sort((a, b) => b.level - a.level)) {
     const size = rootSize / 2 ** lod.level;
@@ -2947,7 +3066,9 @@ async function main() {
       };
 
       const near = lod.level === finest;
-      const veranda = lod.level === 6 && b.awnings?.street;
+      // One that lost its walls to the slab has them back up close, and is
+      // drawn from its roof here.
+      const veranda = lod.level === 6 && b.awnings?.street && !b.walled;
 
       if (!veranda && b.area < (b.suburban ? lod.suburbMinArea : lod.minArea)) {
         light();
@@ -2985,16 +3106,19 @@ async function main() {
         // Preserve the original eligibility and wall area used by distant lights.
         b.wall = mesh.wallLength * (b.top - b.base);
 
+        // The middle level still needs to know its verandahs.
         if (b.source && !b.deckAt) {
           b.awnings = await extractAwnings(b, groundHeight, (x, y) =>
             besideStreet(streets, x, y)
           );
 
-          mesh = nearMesh(b, lod, bottom, mesh);
+          if (b.awnings) nearMesh(b, lod, bottom, mesh);
 
           if (b.awnings?.street) canopies++;
         }
       }
+
+      if (near) mesh = closeMeshOf.get(b) ?? mesh;
 
       if (veranda) {
         mesh = attachAwnings(mesh, b, bottom, false);
@@ -3073,6 +3197,27 @@ async function main() {
     })
   );
   console.log(`total ${(totalBytes / 1e6).toFixed(2)} MB`);
+}
+
+/**
+ * The window file can't name a corner past 65,535: in a tile with more, those
+ * it names come first.
+ */
+function nameFirst(openings, remap, indices, count) {
+  const named = new Uint8Array(count);
+
+  for (const { corners } of openings)
+    for (const v of corners) named[remap[v]] = 1;
+
+  const order = [...named.keys()].sort((a, b) => named[b] - named[a] || a - b);
+  const now = new Uint32Array(count);
+
+  for (const [i, v] of order.entries()) now[v] = i;
+
+  for (let k = 0; k < remap.length; k++)
+    if (remap[k] !== 0xffffffff) remap[k] = now[remap[k]];
+
+  for (let k = 0; k < indices.length; k++) indices[k] = now[indices[k]];
 }
 
 /** Encodes one tile's buildings and writes it; returns its manifest entry. */
@@ -3162,6 +3307,10 @@ async function writeTile(
       vertices[o + 1] = Math.round(((world[k * 2 + 1] - minZ) / spanZ) * 65535);
       vertices[o + 2] = quantise(rel, ENCODING.rel);
 
+      // The bake keeps every fourth step of height. Down to one of those, both
+      // of a wall's feet stay level with each other.
+      if (mesh.feet?.has(k)) vertices[o + 2] &= ~3;
+
       // At Wellington elevations (<769 m), the upper three bits are free.
       if (ground >= 8192) throw new Error("Building ground exceeds BLD3 range");
       const tag = mesh.tags?.get(k) ?? 0;
@@ -3176,9 +3325,16 @@ async function writeTile(
         continue;
       }
 
-      const mode = tag === 1 ? 1 : tag >>> 16;
+      const trim = tag === TRIM || tag === TRIM_END;
+      const mode = tag === 1 || trim ? 1 : tag >>> 16;
       vertices[o + 3] =
         mode >= 2 ? tag & 65535 : quantise(deltas.get(spot), ENCODING.rel);
+
+      if (trim)
+        vertices[o + 3] =
+          TRIM_BIT |
+          (tag === TRIM_END ? TRIM_END_BIT : 0) |
+          Math.min(vertices[o + 3], TRIM_END_BIT - 16);
       vertices[o + 4] = ground | (mode << 14);
       vertices[o + 5] = seed;
       v++;
@@ -3247,6 +3403,8 @@ async function writeTile(
   const [remap, unique] = indices.length
     ? MeshoptEncoder.reorderMesh(indices, true, true)
     : [new Uint32Array(0), 0];
+
+  if (unique > 65536) nameFirst(openings, remap, indices, unique);
 
   const reordered = new Uint16Array(unique * 6);
 

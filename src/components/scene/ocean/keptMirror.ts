@@ -48,6 +48,7 @@ import { scheduleFor } from "../stagger";
 import { compilingDraw } from "../pipelines";
 import { watchView } from "../frame/viewHistory";
 import { createStillView } from "../stillView";
+import { nearestSea } from "./seaWedge";
 
 /**
  * What the sea mirrors is the sky, which costs nothing to draw, and the land and the
@@ -95,8 +96,9 @@ const FINER = numberOf("mirrorfine", 1.25);
 
 /**
  * Drawn again once the camera's gone this far from where it was drawn, of
- * the camera's height over the sea: the nearest the mirror can show is that
- * far off, so what was hidden then is out by no more than this, in radians.
+ * how far off the nearest sea in the view is: the nearest the mirror can show
+ * is further than that, so what was hidden then is out by no more than this,
+ * in radians.
  */
 const MOVED = numberOf("mirrormove", 0.05);
 
@@ -129,8 +131,11 @@ const MIRROR_TURN = 2;
 const STEPS = 3;
 
 declare global {
-  /** Set by the measuring scripts: keep the picture, whatever the camera does. */
-  var __mirrorHold: boolean | undefined;
+  /**
+   * Set by the measuring scripts: keep the picture, whatever the camera does,
+   * or draw it every frame.
+   */
+  var __mirrorHold: boolean | "never" | undefined;
 
   /** Read by the measuring scripts: kept pictures drawn, of frames, and why. */
   var __mirrorKept:
@@ -219,14 +224,16 @@ export function placeMirror(
 
 /**
  * Keeps the land and buildings of `mirror` in a picture of their own, and
- * has the mirror draw the sky and that picture. Returns the sheet that lays
+ * has the mirror draw the sky and that picture. `within` says whether there's
+ * sea in a box of the map (./shelterMap.ts). Returns the sheet that lays
  * the picture into the mirror, to go in the scene. WebGPU only: the depths
  * are WebGPU's, 0 to 1.
  */
 export function keepMirror(
   mirror: ReturnType<typeof reflector>,
   camera: Camera,
-  resolutionScale: number
+  resolutionScale: number,
+  within: Parameters<typeof nearestSea>[2] = () => true
 ) {
   const node = mirror.reflector;
 
@@ -382,6 +389,8 @@ export function keepMirror(
     height: number,
     now: number
   ) {
+    if (globalThis.__mirrorHold === "never") return "first";
+
     // The comparison harness can hold an existing picture through a cut.
     if (globalThis.__mirrorHold && then.width > 0) return null;
     const jump = view.change();
@@ -412,9 +421,15 @@ export function keepMirror(
 
     main.getWorldPosition(position);
 
+    const moved = position.distanceTo(then.position);
     const over = Math.max(Math.abs(position.y - then.level), 5);
 
-    if (position.distanceTo(then.position) > MOVED * over) return "moved";
+    // The sea's only looked for once it matters.
+    if (
+      moved > MOVED * over &&
+      moved > MOVED * nearestSea(main, then.level, within)
+    )
+      return "moved";
 
     // The view's edges, the way they look now, in the lens it was drawn by.
     main.getWorldQuaternion(turn);

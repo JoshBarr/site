@@ -91,6 +91,8 @@ export class OceanSimulation {
   readonly choppiness = uniform(1);
   /** Maximum excursion if every mode in every cascade peaks together. */
   excursion = 0;
+  /** How high it stands, three deviations: a wave in several hundred's over. */
+  swell = 0;
   /**
    * The spread of each cascade's jacobian about 1, as the spectrum has it
    * (./spectrum.ts `folding`).
@@ -143,10 +145,15 @@ export class OceanSimulation {
     // displacement uses the same amplitudes along unit wave directions.
     const { h0 } = spectrum;
     let sum = 0;
+    let squares = 0;
 
-    for (let i = 0; i < h0.length; i += 4)
+    for (let i = 0; i < h0.length; i += 4) {
       sum += Math.abs(h0[i]) + Math.abs(h0[i + 1]);
+      squares += h0[i] ** 2 + h0[i + 1] ** 2;
+    }
+
     this.excursion = 2 * sum;
+    this.swell = 3 * Math.sqrt(2 * squares);
 
     this.folding.value.fromArray(spectrum.folding);
 

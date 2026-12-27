@@ -21,13 +21,8 @@ import {
   vec4,
 } from "three/tsl";
 import { RangePool } from "../multiDraw";
-import type { BuildingData, PackedBuildingData } from "./decode";
-import {
-  CELL_HEIGHT,
-  faceLookup,
-  packWindows,
-  type Layout,
-} from "./windowLayout";
+import type { BuildingData } from "./decode";
+import { CELL_HEIGHT, type PackedLayout } from "./windowLayout";
 
 const WIDTH = 256;
 const HEIGHT = 64;
@@ -59,103 +54,55 @@ export class WindowAtlas {
     this.map = map;
   }
 
+  /**
+   * A tile's walls, their corners told where each one's openings are: `extra`
+   * is written to, for the walls mapWalls() has given corners of their own.
+   * Nothing, and nothing written, if there's no room.
+   */
   add(
-    data: BuildingData | PackedBuildingData,
-    layout: Layout,
-    packed?: ReturnType<typeof packWindows>
+    { extra }: Pick<BuildingData, "extra">,
+    { walls, boxes, starts, ends, packed }: PackedLayout
   ) {
-    if (!packed) {
-      if ("frame" in data) throw Error("Missing prepared window atlas");
-      packed = packWindows(layout, data.position);
-    }
-
-    const { walls, boxes, starts } = layout;
     const size = packed.texels.length / 4;
     const base = this.free.allocate(size);
 
     if (base === null) return;
 
     this.words.set(packed.texels, base * 4);
-    const { position: p, extra: e, index } = data;
-    const stride = "frame" in data ? 4 : 3;
-    const find = faceLookup(index, p.length / stride);
-    // Adjacent walls share corners with each other and the roof. Give
-    // each wall its own coordinates without changing its two triangles.
-    const vertices = p.length / stride + 4 * starts.length;
 
-    const position =
-      stride === 4
-        ? new Uint16Array(vertices * 4)
-        : new Float32Array(vertices * 3);
-
-    const extra = new Uint16Array(vertices * 4);
-    const indices = vertices > 65535 ? new Uint32Array(index) : index;
-    const mapped = new Uint32Array(walls);
-    position.set(p);
-    extra.set(e);
+    // Where the walls' own corners start.
+    const own = extra.length / 4 - 4 * starts.length;
 
     for (let i = 0; i < starts.length; i++) {
-      const j = 6 * i;
+      const first = walls[6 * i];
 
-      const a = walls[j],
-        b = walls[j + 1],
-        c = walls[j + 2],
-        d = walls[j + 3];
-
-      const count = walls[j + 4];
-      const faces = find(a, b, c, d);
-
-      if (faces.length !== 2) continue;
-
-      if (!count) {
-        // Lower copy of a coincident wall. Leave the covering face.
-        for (const k of faces) indices.fill(indices[k], k, k + 3);
-        continue;
-      }
-
+      // One with no triangles left to it.
+      if (first < own) continue;
       const address = base + packed.offsets[i];
-      const first = p.length / stride + 4 * i;
-      mapped[j + 5] = e[c * 4 + 2];
 
       // ends.x is the horizontal fraction, ends.yw weight the sloping
       // top corners and ends.z holds the low 13 address bits.
       const high = address >>> 13;
 
       const profile =
-        (e[a * 4 + 3] & 768) | ((high >>> 3) << 10) | (WALL + (high & 7));
+        (extra[first * 4 + 3] & 768) |
+        ((high >>> 3) << 10) |
+        (WALL + (high & 7));
 
       for (let k = 0; k < 4; k++) {
-        const v = walls[j + k];
-        const dst = first + k;
-        mapped[j + k] = dst;
-
-        for (let j = 0; j < stride; j++)
-          position[stride * dst + j] = p[stride * v + j];
-        extra[4 * dst] = e[4 * v];
-        extra[4 * dst + 1] = e[4 * v + 1];
         const corner = k === 0 ? 2 : k === 1 ? 5 : k - 2;
-        extra[4 * dst + 2] = ((address & 8191) << 3) | corner;
-        extra[4 * dst + 3] = profile;
-      }
-
-      for (const k of faces) {
-        for (let n = k; n < k + 3; n++) {
-          const v = indices[n];
-          indices[n] = first + (v === a ? 0 : v === b ? 1 : v === c ? 2 : 3);
-        }
+        extra[4 * (first + k) + 2] = ((address & 8191) << 3) | corner;
+        extra[4 * (first + k) + 3] = profile;
       }
     }
 
     for (let i = Math.floor(base / LAYER); i * LAYER < base + size; i++)
       this.map.addLayerUpdate(i);
     this.map.needsUpdate = true;
-    data.position = position;
-    data.extra = extra;
-    data.index = indices;
 
     return {
-      layout: { walls: mapped, boxes, starts, painted: true },
-      bytes: mapped.byteLength + boxes.byteLength + starts.byteLength,
+      layout: { walls, boxes, starts, ends, painted: true },
+      bytes: walls.byteLength + boxes.byteLength + starts.byteLength,
       release: () => this.free.release(base, size),
     };
   }
@@ -181,7 +128,8 @@ function read(map: DataArrayTexture, address) {
 
 /**
  * The opening at a point of a mapped wall: the place in it, its number, and
- * its kind from 208, or nothing. `wanted`, if given, is asked of a window's
+ * its kind from 208. Off them all, its kind's 0 and there's what is at the
+ * wall's ends (wallEnds.ts), then where it is along the wall, from 0 to 1. `wanted`, if given, is asked of a window's
  * number before its box is read, and those it's false for aren't there.
  */
 export function wallOpening(
@@ -251,6 +199,10 @@ export function wallOpening(
           else look();
         }
       );
+      If(result.w.equal(0), () => {
+        result.x.assign(wall.w.div(8192).floor());
+        result.y.assign(ends.x);
+      });
     });
 
     return result;

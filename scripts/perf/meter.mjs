@@ -24,13 +24,18 @@
 // VARIANTS, or for a shader's rewrite with TWINS, a module like PATCHES. Each
 // pipeline it changes is built both ways, and swapped as it's drawn with. An
 // entry there can be { rules, label, has } for only the pipelines so labelled
-// whose pixel shader has that in it.
+// whose pixel shader has that in it, or { edit } for the body of a function of
+// the shader's code that returns it changed.
+//
+// INIT is a script run in each page before its own, to try something at the
+// WebGPU API: it can go by the page's ?off= to tell one port from another.
 //
 // PASSES=1 times each GPU pass of the frame, by leaving out what it draws.
 // What reads it then reads nothing, and may do less for it: without the depth
 // there are no clouds to march either.
 //
-// Env: SPOTS (names below, by comma), FRAMES (16), LAPS (3), ROUNDS (3), WIDTH and
+// Env: SPOTS (names below, leg:frame, or easting/northing/height/yaw/pitch to
+// fly ahead from there, by comma), FRAMES (16), LAPS (3), ROUNDS (3), WIDTH and
 // HEIGHT in CSS pixels (1440 × 704), DPR (2, capped by the scene), OFF for
 // ?off=, EXTRA for more of the query, OUT for a JSON file of every reading.
 import { execSync } from "node:child_process";
@@ -96,6 +101,26 @@ const ROUNDS = Number(env.ROUNDS ?? 3);
 const spots = (env.SPOTS ?? "miramar,tearo,johnsonville,brooklyn").split(",");
 const only = env.ONLY ? new RegExp(env.ONLY, "i") : null;
 const times = process.argv.slice(2);
+
+/** A spot by its name, or as `leg:frame`. */
+/** Where a spot is on the way from one place to the next. */
+function spotAt(spot) {
+  if (spot.includes("/")) {
+    const [x, n, h, yaw, pitch] = spot.split("/").map(Number);
+    const from = [spot, x - east, n - north, h, yaw, pitch];
+    const rad = (yaw * Math.PI) / 180;
+
+    const to = from
+      .with(1, from[1] + 100 * Math.cos(rad))
+      .with(2, from[2] + 100 * Math.sin(rad));
+
+    return { from, to, frame: 0 };
+  }
+
+  const [leg, frame] = SPOTS[spot] ?? spot.split(":").map(Number);
+
+  return { from: route[leg], to: route[(leg + 1) % route.length], frame };
+}
 
 if (!times.length) times.push("day", "night");
 
@@ -238,11 +263,13 @@ function twinShaders({ all, only }) {
     if (!own) return null;
 
     if (own.changed[name] === undefined) {
-      const { rules = all[name] } = all[name];
+      const { edit, rules = edit ? [] : all[name] } = all[name];
       let { code } = own.d;
 
       for (const [pattern, to] of rules)
         code = code.replaceAll(new RegExp(pattern, "g"), to);
+
+      if (edit) code = new Function("code", edit)(code);
 
       own.changed[name] =
         code === own.d.code
@@ -545,6 +572,8 @@ try {
 
       await page.addInitScript(takeFrames);
 
+      if (env.INIT) await page.addInitScript({ path: env.INIT });
+
       if (patch)
         await page.addInitScript(patchShaders, {
           rules: patches[patch],
@@ -559,7 +588,7 @@ try {
       if (env.LIVEAPI !== "1") await replayScene(page);
 
       const query = [
-        `cam=${camera(route[SPOTS[spots[0]][0]])}`,
+        `cam=${camera(spotAt(spots[0]).from)}`,
         `t=${TIMES[time] ?? time}`,
         "cloud=50&rain=0&wind=8,340&cost",
         off ? `off=${off.replaceAll("+", ",")}` : "",
@@ -597,12 +626,12 @@ try {
     }
 
     for (const spot of spots) {
-      const [leg, frame] = SPOTS[spot];
+      const { from, to, frame } = spotAt(spot);
 
       const run = (page, laps, frames = FRAMES) =>
         page.evaluate(fly, {
-          from: route[leg],
-          to: route[(leg + 1) % route.length],
+          from,
+          to,
           frame,
           frames,
           laps,

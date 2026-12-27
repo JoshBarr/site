@@ -8,6 +8,8 @@ import {
 } from "three/webgpu";
 import { windowMesh } from "../../../../scripts/buildings/window_mesh.mjs";
 import { ABOVE_GROUND } from "./decode";
+import { CLADDING, TRIM_ROWS } from "./seed";
+import { DOWNPIPE, LEFT_CORNER, RIGHT_CORNER } from "./wallEnds";
 import { faceLookup, type Layout } from "./windowLayout";
 import { send, sendRange } from "../upload";
 import { REFLECTION_LAYER } from "../environment";
@@ -86,12 +88,20 @@ function buildWall(
     modes.push(208 + lights + bar * 4);
   }
 
+  const ends = layout.ends?.[i] ?? 0;
+
   const vertices = count
     ? windowMesh(
         { a: [0, 0, topA - y], b: [width, 0, topB - y], bottom: 0 },
         { boxes: panes, details },
         close,
-        true
+        true,
+        {
+          boards: ((profile >> 8) & 3) === CLADDING.boards,
+          left: (ends & LEFT_CORNER) !== 0,
+          right: (ends & RIGHT_CORNER) !== 0,
+          pipe: (ends & DOWNPIPE) !== 0,
+        }
       )
     : [];
 
@@ -118,7 +128,8 @@ function buildWall(
       const corner = Number(2 * u > l + r) + 2 * Number(2 * h > s + t);
       extra[4 * j + 2] = ((starts[i] + id) & 8191) * 8 + corner;
       code = close ? (type === 1 ? 244 : 245) : modes[id];
-    } else if (type) code = type === 2 ? 246 : type === 3 ? 247 : 248;
+    } else if (type === 5) code = TRIM_ROWS;
+    else if (type) code = type === 2 ? 246 : type === 3 ? 247 : 248;
     else
       extra[4 * j + 2] = Math.round(
         (walls[i * 6 + 5] || e[foot * 4 + 2]) + unit * h

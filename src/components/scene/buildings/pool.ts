@@ -13,7 +13,7 @@ import {
   NEAR_SHADOW_LAYER,
   REFLECTION_LAYER,
 } from "../environment";
-import { standIn } from "../pipelines";
+import { drawOnce, standIn } from "../pipelines";
 import { sendRange, startsEmpty } from "../upload";
 import { longFrames } from "../longFrames";
 import type { TileStorage } from "../world/memory";
@@ -40,7 +40,7 @@ import {
 // fits in none: one set of buffers that doubled as it filled was sent to
 // the GPU whole each time it grew, in one frame, and by the 3.1M triangles
 // a turn over the suburbs loads that was 150 MB of them. A new chunk is
-// 6 MiB of nothing, and what's loaded stays where it is. So it's an object
+// 12 MiB of nothing, and what's loaded stays where it is. So it's an object
 // a pass for each chunk with a tile in that pass, not one.
 
 /** Where a tile's buildings are in the shared buffers. */
@@ -48,6 +48,8 @@ export interface PoolRange {
   /** How high they stand across the tile (./peaks.ts). */
   peaks?: Float32Array;
   blocks?: Float32Array;
+  /** Which of its blocks a landmark's lights are on (./floodlights.ts). */
+  floods?: Uint8Array;
   /** Which chunk of them. */
   chunk: number;
   instance: number;
@@ -55,31 +57,67 @@ export interface PoolRange {
   vertices: number;
   index: number;
   indices: number;
+  /** Those before its eaves (./trimLast.ts). */
+  core: number;
+  /** The first of those for far off, and how many (./farIndex.ts). */
+  far: number;
+  fars: number;
 }
 
 /** The shaders with only part of what there is to a building (./material.ts). */
-const SHADES = ["plain", "daylit", "distant", "bare", "floodlit"] as const;
+const SHADES = [
+  "plain",
+  "lamplit",
+  "daylit",
+  "distant",
+  "moonlit",
+  "bare",
+  "floodlit",
+] as const;
 
 export type Shade = (typeof SHADES)[number];
 
 /** Where a tile's drawn this frame (see PooledBuildings.draw). */
 export interface TileDraw {
   seen: boolean;
-  /** The least shader that shows all of it in the view: the full one, if none. */
+  /**
+   * The least shader that shows all of it, in the view and so in the sea,
+   * which is further off: the full one, if none.
+   */
   shade?: Shade;
+  /**
+   * Of its blocks, those a landmark's lights are on, and the shade for them.
+   * It's the dearest there is by night, and one landmark's tile can be four
+   * kilometres of other people's houses: for all of them it was 0.5 ms of a
+   * frame over Mt Victoria on an M1 (meter.mjs, 2026-12-27).
+   */
+  floods?: Uint8Array;
+  floodShade?: Shade;
+  /** Too far off for its eaves' boards to show. */
+  bare?: boolean;
   mirrored: boolean;
+  /** Too far off for those to show in the sea. */
+  mirrorBare?: boolean;
   near: boolean;
+  /**
+   * So close that the near map has its roofs as they are: a plain one's up to
+   * 0.4 m out (./farIndex.ts), about a texel of it.
+   */
+  castWhole?: boolean;
   mid: boolean;
 }
 
 /**
- * Vertices and indices a chunk holds: about 350,000 triangles, as the tiles
- * run (0.74 vertices a triangle), in 4 MiB of vertices and 2 MiB of
- * 16-bit indices. Smaller chunks spread the tiles in view over more
- * objects.
+ * Vertices and indices a chunk holds: about 700,000 triangles, as the tiles
+ * run, in 8 MiB of vertices and 4 MiB of 16-bit indices. Smaller chunks
+ * spread the tiles in view over more objects, and those are drawn one after
+ * the other, however near each one's tiles are.
  */
-const CHUNK_VERTICES = 1 << 18;
-const CHUNK_INDICES = 1 << 20;
+const CHUNK_VERTICES = 1 << 19;
+const CHUNK_INDICES = 1 << 21;
+
+/** Bytes of a corner's position, and of the rest of it. */
+const CORNER = 8;
 
 /** Tiles drawn a frame, at most, from one chunk in any one pass. */
 const MAX_DRAWS = 1024;
@@ -88,56 +126,75 @@ const MAX_DRAWS = 1024;
 interface View {
   mesh: Mesh<InstancedBufferGeometry>;
   list: DrawList;
+  /** Whether it has a tile this frame. */
+  begun: boolean;
 }
 
-function drawTile(view: View, { index, indices, vertex, instance }: PoolRange) {
-  return view.list.push(index, indices, instance, 1, undefined, vertex);
+/** Draws a tile's indices between two of them. */
+function drawTile(
+  view: View,
+  { index, vertex, instance }: PoolRange,
+  [from, to]: [number, number]
+) {
+  return view.list.push(
+    index + from,
+    to - from,
+    instance,
+    1,
+    undefined,
+    vertex
+  );
 }
 
 const box = new Box3();
 
-/** Keep adjacent visible blocks in one draw. A small margin covers
- * float32 projection roundoff on a plane shared with the viewport edge. */
-function drawVisible(view: View, range: PoolRange, frustum?: Frustum) {
-  const { blocks, index, indices, vertex, instance } = range;
+/** All a tile's indices, for near and far. */
+const lengthOf = ({ indices, far, fars }: PoolRange) =>
+  far ? far + fars : indices;
 
-  if (!blocks || !frustum) {
-    drawTile(view, range);
+/**
+ * Draws the blocks of a tile that are in view, adjacent ones as one: in
+ * `lit`, not `view`, those that `floods` has. A small margin covers float32
+ * projection roundoff on a plane shared with the viewport edge.
+ */
+function drawVisible(
+  view: View,
+  range: PoolRange,
+  [from, to]: [number, number],
+  frustum?: Frustum,
+  floods?: Uint8Array,
+  lit?: View
+) {
+  const { blocks } = range;
+
+  if (!blocks || !(frustum || (floods && lit))) {
+    drawTile(view, range, [from, to]);
 
     return;
   }
 
-  let first = -1;
+  let first = 0;
+  let open: View | null = null;
 
-  for (let i = 0; i < blocks.length; i += 6) {
-    box.min.fromArray(blocks, i);
-    box.max.fromArray(blocks, i + 3);
-    const start = (i / 6) * BLOCK_INDICES;
+  for (let i = from / BLOCK_INDICES; i * BLOCK_INDICES < to; i++) {
+    let into: View | null = floods?.[i] && lit ? lit : view;
 
-    if (frustum.intersectsBox(box.expandByScalar(0.05))) {
-      if (first < 0) first = start;
-    } else if (first >= 0) {
-      view.list.push(
-        index + first,
-        start - first,
-        instance,
-        1,
-        undefined,
-        vertex
-      );
-      first = -1;
+    if (frustum) {
+      box.min.fromArray(blocks, i * 6);
+      box.max.fromArray(blocks, i * 6 + 3);
+
+      if (!frustum.intersectsBox(box.expandByScalar(0.05))) into = null;
     }
+
+    if (into === open) continue;
+    const start = i * BLOCK_INDICES;
+
+    if (open) drawTile(open, range, [first, start]);
+    first = start;
+    open = into;
   }
 
-  if (first >= 0)
-    view.list.push(
-      index + first,
-      indices - first,
-      instance,
-      1,
-      undefined,
-      vertex
-    );
+  if (open) drawTile(open, range, [first, to]);
 }
 
 /** A pass: its layer, and how its meshes take shadows. */
@@ -196,8 +253,12 @@ export class PooledBuildings {
   readonly object = new Group();
   private readonly passes: Pass[];
   private readonly chunks: Chunk[] = [];
+  /** Objects with a tile in the camera's view so far this frame. */
+  private begun = 0;
   /** The camera's passes other than the main one. */
   private readonly shades: Partial<Record<Shade, number>> = {};
+  /** The mirror's pass for the tiles that are "bare". */
+  private readonly bareMirror: number = MIRROR;
 
   /** `mirrored`: a mesh for the sea's mirror too. */
   constructor(
@@ -242,6 +303,16 @@ export class PooledBuildings {
       if (material) this.shades[shade] = camera(material);
     }
 
+    // By day most of what the sea mirrors is too far off for windows.
+    if (mirrored && bare)
+      this.bareMirror =
+        this.passes.push({
+          layer: REFLECTION_LAYER,
+          castShadow: false,
+          receiveShadow: false,
+          material: bare,
+        }) - 1;
+
     this.addChunk(CHUNK_VERTICES, CHUNK_INDICES);
 
     // Some shades have no tile until dusk, or until the camera's somewhere
@@ -249,6 +320,16 @@ export class PooledBuildings {
     // chunk's own mesh, as three would send its buffers while they're empty.
     for (const each of [material, ...SHADES.map((shade) => shades[shade])]) {
       if (each) this.object.add(standIn(each, blankTile()));
+    }
+
+    // Built as the first tile came to be mirrored, the whole one held up its
+    // frame for 20 ms.
+    for (const each of mirrored ? [material, bare] : []) {
+      if (!each) continue;
+      const mirror = drawOnce(standIn(each, blankTile()));
+      mirror.receiveShadow = false;
+      mirror.layers.set(REFLECTION_LAYER);
+      this.object.add(mirror);
     }
   }
 
@@ -298,7 +379,7 @@ export class PooledBuildings {
         const list = new DrawList(MAX_DRAWS + extraDraws);
         list.attach(geometry);
 
-        return { mesh, list };
+        return { mesh, list, begun: false };
       }
     );
 
@@ -348,21 +429,31 @@ export class PooledBuildings {
     return { vertex, index, instance: chunk.frames.allocate(1)! };
   }
 
+  /** Puts a tile's buildings in the buffers, and says where. */
+  add(data: PackedBuildingData): PoolRange {
+    const range = this.reserve(data);
+    this.fill(range, data);
+
+    return range;
+  }
+
   /**
-   * Puts a tile's buildings in the buffers, and says where: in the first
-   * chunk with room, or a new one (as big as the tile, should one ever be
-   * bigger than a chunk).
+   * Where a tile's buildings are to go: in the first chunk with room, or a
+   * new one (as big as the tile, should one ever be bigger than a chunk).
+   * There's nothing there until it's filled.
    */
-  add({
+  reserve({
     position,
-    extra,
     index,
+    near: indices = index.length,
+    core = indices,
+    far = 0,
     peaks,
     blocks,
     frame,
   }: PackedBuildingData): PoolRange {
     const vertices = position.length / 4;
-    const indices = index.length;
+    const length = index.length;
     let at = 0;
     let taken: ReturnType<PooledBuildings["take"]> = null;
 
@@ -372,7 +463,7 @@ export class PooledBuildings {
       const chunk = this.chunks[at];
 
       if (chunk.indexArray.BYTES_PER_ELEMENT !== indexBytes) continue;
-      taken = this.take(chunk, vertices, indices);
+      taken = this.take(chunk, vertices, length);
 
       if (taken) break;
     }
@@ -380,28 +471,18 @@ export class PooledBuildings {
     if (!taken) {
       const chunk = this.addChunk(
         Math.max(CHUNK_VERTICES, vertices),
-        Math.max(CHUNK_INDICES, indices),
+        Math.max(CHUNK_INDICES, length),
         indexBytes === Uint32Array.BYTES_PER_ELEMENT
       );
 
-      taken = this.take(chunk, vertices, indices)!;
+      taken = this.take(chunk, vertices, length)!;
     }
 
     const chunk = this.chunks[at];
     const { vertex, index: first, instance } = taken;
 
     chunk.frame.array.set(frame, instance * 4);
-    chunk.positions.set(position, vertex * 4);
-    chunk.extras.set(extra, vertex * EXTRA_SIZE);
-
-    // Keep the tile's local indices. The draw adds its base vertex, so even
-    // a tile high in a quarter-million-vertex chunk can use 16-bit indices.
-    chunk.indexArray.set(index, first);
-
     sendRange(chunk.frame, instance * 4, 4);
-    sendRange(chunk.position, vertex * 4, vertices * 4);
-    sendRange(chunk.extra, vertex * EXTRA_SIZE, vertices * EXTRA_SIZE);
-    sendRange(chunk.index, first, indices);
 
     return {
       chunk: at,
@@ -410,9 +491,52 @@ export class PooledBuildings {
       vertices,
       index: first,
       indices,
+      core,
+      far,
+      fars: far ? length - far : 0,
       peaks,
       blocks,
     };
+  }
+
+  /**
+   * Copies about `bytes` of a tile to its place, from as many in, and sends
+   * them: how many it was, which is none once it's all there. A big tile's
+   * several frames' worth (see ../arrivals.ts).
+   */
+  fill(
+    { chunk: at, vertex, index: first }: PoolRange,
+    { position, extra, index }: PackedBuildingData,
+    from = 0,
+    bytes = Infinity
+  ) {
+    const chunk = this.chunks[at];
+    // Whole corners.
+    const to = from + Math.max(1, Math.floor(bytes / CORNER)) * CORNER;
+    let start = 0;
+    let sent = 0;
+
+    // Keep the tile's local indices. The draw adds its base vertex, so even
+    // a tile high in a quarter-million-vertex chunk can use 16-bit indices.
+    for (const [attribute, array, place] of [
+      [chunk.position, position, vertex * 4],
+      [chunk.extra, extra, vertex * EXTRA_SIZE],
+      [chunk.index, index, first],
+    ] as const) {
+      const size = array.BYTES_PER_ELEMENT;
+      const a = Math.max(0, from - start) / size;
+      const b = Math.min(array.length, (to - start) / size);
+
+      if (a < b) {
+        attribute.array.set(array.subarray(a, b), place + a);
+        sendRange(attribute, place + a, b - a);
+        sent += (b - a) * size;
+      }
+
+      start += array.byteLength;
+    }
+
+    return sent;
   }
 
   /** What `add` sends to the GPU for a tile, bytes. */
@@ -480,45 +604,85 @@ export class PooledBuildings {
   }
 
   /** Each range has a unique first index in the chunk. */
-  selected({ chunk, index, indices }: PoolRange, layer: number) {
+  selected(range: PoolRange, layer: number) {
+    const { chunk, index } = range;
+
     return this.chunks[chunk].views.some(
       ({ mesh, list }) =>
         mesh.visible &&
         mesh.layers.isEnabled(layer) &&
-        list.hasFirst(index, indices)
+        list.hasFirst(index, lengthOf(range))
     );
   }
 
-  remove({ chunk, vertex, vertices, index, indices, instance }: PoolRange) {
+  remove(range: PoolRange) {
+    const { chunk, vertex, vertices, index, instance } = range;
+
     this.chunks[chunk].frames.release(instance, 1);
     this.chunks[chunk].vertices.release(vertex, vertices);
-    this.chunks[chunk].indices.release(index, indices);
+    this.chunks[chunk].indices.release(index, lengthOf(range));
   }
 
   begin() {
+    this.begun = 0;
+
     for (const { views } of this.chunks) {
-      for (const { list } of views) list.begin();
+      for (const view of views) {
+        view.list.begin();
+        view.begun = false;
+      }
     }
+  }
+
+  /** A chunk's object for a shade in the view, in its turn this frame. */
+  private viewFor(views: View[], shade?: Shade) {
+    const view = views[(shade && this.shades[shade]) ?? MAIN];
+
+    if (!view.begun) {
+      view.begun = true;
+      view.mesh.renderOrder = POOLED_ORDER - 0.5 + this.begun++ / 1000;
+    }
+
+    return view;
   }
 
   /**
    * A tile this frame: in the view if `seen` (not only past the view's
    * sides, for the mirror), in the mirror if `mirrored`, and in the near
-   * and mid shadow maps if they take it in.
+   * and mid shadow maps if they take it in. The nearest come first, and the
+   * objects are drawn in the order of their nearest tiles, all ahead of the
+   * other pools.
    */
   draw(range: PoolRange, tile: TileDraw, frustum?: Frustum) {
-    const { seen, shade, mirrored, near, mid } = tile;
+    const { seen, shade, bare, mirrored, mirrorBare, near, castWhole, mid } =
+      tile;
+
+    const { floods, floodShade } = tile;
+
+    const { indices, core, far, fars } = range;
+    const whole: [number, number] = [0, indices];
+    const plain: [number, number] = far ? [far, far + fars] : [0, core];
+    const shown = bare ? plain : whole;
     const { views } = this.chunks[range.chunk];
 
-    if (seen)
-      drawVisible(views[(shade && this.shades[shade]) ?? MAIN], range, frustum);
+    if (seen) {
+      const view = this.viewFor(views, shade);
+      const lit = floods && this.viewFor(views, floodShade);
 
-    if (near) drawTile(views[SHADOW], range);
+      drawVisible(view, range, shown, frustum, floods, lit);
+    }
 
-    if (mirrored && this.mirrored) drawTile(views[MIRROR], range);
+    if (near) drawTile(views[SHADOW], range, castWhole ? [0, core] : plain);
+
+    if (mirrored && this.mirrored)
+      drawTile(
+        views[shade === "bare" ? this.bareMirror : MIRROR],
+        range,
+        mirrorBare ? plain : shown
+      );
 
     // Never mark an extra tile as cached if its list was already full.
-    return !mid || drawTile(views[MID_SHADOW], range);
+    return !mid || drawTile(views[MID_SHADOW], range, plain);
   }
 
   end() {
@@ -528,6 +692,19 @@ export class PooledBuildings {
       for (const { mesh, list } of chunk.views) {
         mesh.visible = list.end() > 0;
         shown ||= mesh.visible;
+      }
+
+      // What it's been sent only goes when it's drawn, so with none of its
+      // tiles in view it draws nothing: a new one's first tile still goes in
+      // a frame's worth at a time.
+      if (
+        !shown &&
+        chunk.index.updateRanges.length + chunk.position.updateRanges.length
+      ) {
+        const { mesh, list } = chunk.views[MAIN];
+        list.push(0, 0, 0, 1);
+        list.end();
+        mesh.visible = shown = true;
       }
 
       // The frame its buffers are made on the GPU (?longframes).

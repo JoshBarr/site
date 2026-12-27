@@ -48,6 +48,18 @@ import { createBuildingViews } from "./views";
 import { viewFrustum } from "../world/coverage";
 import { scheduleFor } from "../stagger";
 
+/**
+ * Buildings have eaves within this, m. Past it the boards are about a pixel
+ * deep, and roofs can be plainer too (./farIndex.ts).
+ */
+const EAVES_REACH = switchedOff("eavesreach") ? Infinity : 220;
+
+/** And within this in the sea, whose picture is half as fine and broken up. */
+const MIRRORED_EAVES_REACH = switchedOff("eavesreach") ? Infinity : 100;
+
+/** In view and within this, m, what casts has its roofs whole. */
+const CAST_WHOLE_REACH = switchedOff("eavesreach") ? Infinity : 100;
+
 interface BuildingViews {
   views: boolean;
   reflection: RefObject<Camera | null>;
@@ -71,10 +83,9 @@ export interface BuildingsQuality {
 
 export const BUILDINGS_DESKTOP: BuildingsQuality = {
   lodFactor: 1.65,
-  // A whole turn over Newtown or Kilbirnie needed ~1.7M before the eaves
-  // and the pitched footprints (scripts/buildings/build_tiles.mjs), which
-  // took the finest level from 6.0M triangles to 10.8M: ~3.1M now.
-  maxTriangles: 4_500_000,
+  // A whole turn anywhere needs 4.1M at most, over Newtown
+  // (scripts/buildings/shell.mjs took the finest level to 22.7M triangles).
+  maxTriangles: 5_000_000,
   reflections: true,
   // Keep the coarse skyline warm. Load level-five blocks only for active views.
   preloadLevel: 4,
@@ -83,8 +94,8 @@ export const BUILDINGS_DESKTOP: BuildingsQuality = {
 // Mobile keeps the detailed houses closer in.
 export const BUILDINGS_MOBILE: BuildingsQuality = {
   lodFactor: 1.2,
-  // As the desktop's, ×1.8 for the eaves.
-  maxTriangles: 1_800_000,
+  // As the desktop's: 2.6M at most.
+  maxTriangles: 2_800_000,
   reflections: false,
   preloadLevel: 4,
 };
@@ -227,13 +238,13 @@ function BuildingTiles({
   const renderer = useRenderer();
   const { midShadowLight, nearShadowLight } = lightsFor(renderer);
 
-  const { windowLights, windowsLit, hazeDensity, sunIntensity } =
+  const { windowLights, windowsLit, hazeDensity, sunIntensity, moonlit } =
     bindingsFor(renderer);
 
   const { grid, active } = localLightsFor(renderer);
   const spill = !switchedOff("windowspill");
 
-  const { cache, material, lightsMaterial, pool, lightPool, floodlit } =
+  const { cache, material, lightsMaterial, pool, lightPool, floodlights } =
     useMemo(() => {
       const pooled = canMultiDraw(renderer) && !switchedOff("buildingpool");
 
@@ -242,7 +253,7 @@ function BuildingTiles({
           ? undefined
           : new WindowAtlas(quality.reflections ? 256 : 128);
 
-      const { material, shades, floodlit } = createBuildingMaterials(
+      const { material, shades, floodlights } = createBuildingMaterials(
         index.manifest,
         pooled,
         atlas
@@ -286,7 +297,14 @@ function BuildingTiles({
         lightPool,
       });
 
-      return { cache, material, lightsMaterial, pool, lightPool, floodlit };
+      return {
+        cache,
+        material,
+        lightsMaterial,
+        pool,
+        lightPool,
+        floodlights,
+      };
     }, [index, quality, renderer]);
 
   useEffect(
@@ -706,28 +724,46 @@ function BuildingTiles({
         if (seen) nearest = Math.min(nearest, distance);
         const dx = (tile.minX + tile.maxX) / 2 - camera.position.x;
         const dz = (tile.minZ + tile.maxZ) / 2 - camera.position.z;
+        const { range } = objects;
+
+        // Use the closest possible point, including any projecting corners.
+        // A tile crossing a fade stays on the fuller shader.
+        const from =
+          (seen || (mirrored && reflected)) && range.peaks
+            ? nearestTo(eye, range.peaks, tile)
+            : undefined;
+
+        const by = {
+          night: lit,
+          moonlit: moonlit.value > 0,
+          spilling: grid.count > 0 || active.value > 0,
+        };
+
+        // By day there's no floodlight on. By night only what one's on needs
+        // the shade for it: all of a tile too small to have blocks.
+        const floodlit = lit && !!floodlights?.within(tile);
+        const floods = floodlit && from ? range.blocks : undefined;
+
+        if (floods) range.floods ??= floodlights?.touching(floods);
+
         order.push({
-          range: objects.range,
+          range,
           seen,
           clipped: !!(
             seen &&
-            objects.range.blocks &&
+            range.blocks &&
             frustum &&
             crossesEdge(frustum, bounds)
           ),
-          // Use the closest possible point, including any projecting
-          // corners. A tile crossing a fade stays on the fuller shader.
           shade:
-            seen && objects.range.peaks
-              ? shadeFor(nearestTo(eye, objects.range.peaks, tile), {
-                  // By day there's no floodlight on either.
-                  night: lit,
-                  spilling: grid.count > 0 || active.value > 0,
-                  floodlit: lit && floodlit(tile),
-                })
-              : undefined,
+            from && shadeFor(from, { ...by, floodlit: floodlit && !floods }),
+          floods: floods && range.floods,
+          floodShade: floods && from && shadeFor(from, { ...by, floodlit }),
+          bare: distance > EAVES_REACH,
           mirrored: mirrored && reflected,
+          mirrorBare: distance > MIRRORED_EAVES_REACH,
           near: drawNear && near,
+          castWhole: seen && distance < CAST_WHOLE_REACH,
           mid: drawMid && mid,
           far: dx * dx + dz * dz,
         });

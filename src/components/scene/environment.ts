@@ -1,7 +1,6 @@
 import { perRenderer, rendererNode } from "./rendererResources";
 import { bindingsFor } from "./lighting/bindings";
 import {
-  type Camera,
   Color,
   type DepthTexture,
   DirectionalLight,
@@ -9,8 +8,10 @@ import {
   HemisphereLight,
   Matrix4,
   type Node,
+  type LightShadow,
   type NodeBuilder,
   OrthographicCamera,
+  UnsignedShortType,
   Vector3,
 } from "three/webgpu";
 import {
@@ -18,12 +19,10 @@ import {
   Fn,
   If,
   abs,
-  dot,
+  context,
   float,
-  lightTargetDirection,
   max,
   mix,
-  normalView,
   normalWorld,
   positionWorld,
   shadow,
@@ -31,6 +30,7 @@ import {
   texture,
   uniform,
   vec2,
+  vec3,
   vec4,
 } from "three/tsl";
 import { SkyProbe } from "./lighting/skyProbe";
@@ -196,6 +196,12 @@ export const SHADOW_MAP_SIZE = globalThis.matchMedia?.("(pointer: coarse)")
   ? 2048
   : 4096;
 
+/** What three gives the reading of a shadow map (ShadowNode.js). */
+interface MapRead {
+  filterFn: (from: Omit<MapRead, "filterFn">) => Node<"float">;
+  shadowCoord: Node<"vec3">;
+}
+
 /**
  * `node`, a sun's shadow, without what three spends on what it isn't: its
  * places in the map aren't divided by their w. A sun's shadow camera is
@@ -203,14 +209,47 @@ export const SHADOW_MAP_SIZE = globalThis.matchMedia?.("(pointer: coarse)")
  * lit pixel worked it out and divided by it for each of its maps, which was
  * 0.3 ms of a night's frame at 2880x1408 on an M1 (2026-12-22), nearly all
  * the shadows cost.
+ *
+ * And its depths are 16 bits, not 32. They're even along the light, so over
+ * the near map's 8 km that's steps of 12 cm where its bias is 30 or more, and
+ * the mid map's are half a metre to its texels' four: the same picture, in 32
+ * MB a map and not 64. No quicker to draw (2026-12-27). Not the live map, a
+ * sixteenth the size and for things a few centimetres deep.
+ * ?off=shortshadows for 32.
+ *
+ * `inside` says it's only ever read for surfaces within the map's square.
  */
-function slimMap<T extends object>(node: T, { camera }: { camera: Camera }) {
+export function slimMap<T extends object>(
+  node: T,
+  { camera, mapSize }: Pick<LightShadow, "camera" | "mapSize">,
+  inside = false
+) {
   // SAFETY: ShadowNode.setupShadowCoord (ShadowNode.js) takes a surface's
   // place in the light's clip space to one in the map; three's types leave it
-  // out. A three without it leaves the divide as it was.
+  // out, and that of setupRenderTarget, which makes the map before anything's
+  // drawn to it. A three without them leaves both as they were.
   const made = node as T & {
     setupShadowCoord?: (builder: NodeBuilder, place: Node<"vec4">) => Node;
+    setupShadowFilter?: (builder: NodeBuilder, from: MapRead) => Node;
+    setupRenderTarget?: (
+      shadow: LightShadow,
+      builder: NodeBuilder
+    ) => { depthTexture: DepthTexture };
   };
+
+  const target = made.setupRenderTarget?.bind(made);
+
+  if (
+    target &&
+    mapSize.x === SHADOW_MAP_SIZE &&
+    (typeof location === "undefined" || !switchedOff("shortshadows"))
+  )
+    made.setupRenderTarget = (...from) => {
+      const drawn = target(...from);
+      drawn.depthTexture.type = UnsignedShortType;
+
+      return drawn;
+    };
 
   const coordinate = made.setupShadowCoord?.bind(made);
 
@@ -218,6 +257,18 @@ function slimMap<T extends object>(node: T, { camera }: { camera: Camera }) {
     made.setupShadowCoord = (builder, place) =>
       coordinate(builder, vec4(place.xyz, 1));
   }
+
+  // three tests that a surface is inside the map before each read. For one
+  // that's only ever read inside, that's 0.1 ms or more of a night frame on
+  // an M1 for nothing. (For the others it stays: reading them always and
+  // mixing it away outside was dearer than the branch. meter.mjs, 2026-12-27.)
+  if (inside && made.setupShadowFilter)
+    made.setupShadowFilter = (_, { filterFn, shadowCoord, ...from }) =>
+      filterFn({
+        ...from,
+        // Past its far end nothing's in the way.
+        shadowCoord: vec3(shadowCoord.xy, shadowCoord.z.min(1)),
+      });
 
   return node;
 }
@@ -243,7 +294,10 @@ function filterOnce(light: DirectionalLight) {
  * gives them their weights.
  *
  * 0 to 0.5 ms at street level at 2880x1408 on an M1 (2026-12-23), too near
- * the noise to say closer. ?off=softedges for the one tap.
+ * the noise to say closer. By moonlight it's the one tap: the shadows are a
+ * few greys deep, and under a full Moon fewer than one pixel in a thousand
+ * can be told from the tent's by more than four levels. ?off=softedges for
+ * the one tap always.
  */
 function softenEdges(light: DirectionalLight) {
   const { x: size } = light.shadow.mapSize;
@@ -256,27 +310,38 @@ function softenEdges(light: DirectionalLight) {
       depthTexture: DepthTexture;
       shadowCoord: Node<"vec3">;
     }) => {
-      const at = shadowCoord.xy.mul(size).add(0.5).toVar();
-      const corner = at.floor().toVar();
-      const across = at.sub(corner).toVar();
-      // The weight of the tap before the surface and the one after, and how
-      // far each is from the corner, in texels, on both axes at once.
-      const before = float(3).sub(across.mul(2)).toVar();
-      const after = across.mul(2).add(1).toVar();
-      const back = float(2).sub(across).div(before).sub(1.5).toVar();
-      const on = across.div(after).add(0.5).toVar();
+      const read = (place: Node<"vec2">) =>
+        texture(depthTexture, place).compare(shadowCoord.z);
 
-      const tap = (x: Node<"float">, y: Node<"float">) =>
-        texture(depthTexture, corner.add(vec2(x, y)).div(size)).compare(
-          shadowCoord.z
+      const lit = float(0).toVar();
+
+      If(moonlit.greaterThan(0), () => {
+        lit.assign(read(shadowCoord.xy));
+      }).Else(() => {
+        const at = shadowCoord.xy.mul(size).add(0.5).toVar();
+        const corner = at.floor().toVar();
+        const across = at.sub(corner).toVar();
+        // The weight of the tap before the surface and the one after, and how
+        // far each is from the corner, in texels, on both axes at once.
+        const before = float(3).sub(across.mul(2)).toVar();
+        const after = across.mul(2).add(1).toVar();
+        const back = float(2).sub(across).div(before).sub(1.5).toVar();
+        const on = across.div(after).add(0.5).toVar();
+
+        const tap = (x: Node<"float">, y: Node<"float">) =>
+          read(corner.add(vec2(x, y)).div(size));
+
+        lit.assign(
+          tap(back.x, back.y)
+            .mul(before.x.mul(before.y))
+            .add(tap(on.x, back.y).mul(after.x.mul(before.y)))
+            .add(tap(back.x, on.y).mul(before.x.mul(after.y)))
+            .add(tap(on.x, on.y).mul(after.x.mul(after.y)))
+            .div(16)
         );
+      });
 
-      return tap(back.x, back.y)
-        .mul(before.x.mul(before.y))
-        .add(tap(on.x, back.y).mul(after.x.mul(before.y)))
-        .add(tap(back.x, on.y).mul(before.x.mul(after.y)))
-        .add(tap(on.x, on.y).mul(after.x.mul(after.y)))
-        .div(16);
+      return lit;
     }
   );
 
@@ -381,7 +446,8 @@ export const lightsFor = perRenderer(
     /** The near map's shadow factor (1 lit, 0 shadowed). */
     const nearShadow = slimMap(
       shadow(nearShadowLight, nearShadowLight.shadow),
-      nearShadowLight.shadow
+      nearShadowLight.shadow,
+      true
     );
 
     /**
@@ -420,7 +486,8 @@ export const lightsFor = perRenderer(
 
     const liveShadow = slimMap(
       shadow(liveShadowLight, liveShadowLight.shadow),
-      liveShadowLight.shadow
+      liveShadowLight.shadow,
+      true
     );
 
     // SAFETY: as nearFactor.
@@ -436,7 +503,11 @@ export const lightsFor = perRenderer(
      * the mid map's coarse edges; branched, a surface looks up only the one
      * (both in the band).
      */
-    const localShadow = Fn(() => {
+    const localShadow = Fn((builder) => {
+      // SAFETY: a material's own context (see withFarShadows).
+      if ((builder.context as { farShadows?: boolean }).farShadows)
+        return midFactor;
+
       const projected = nearShadowClip.mul(vec4(positionWorld, 1)).xy;
       const across = projected.toVar();
       const edge = max(abs(across.x), abs(across.y));
@@ -487,7 +558,7 @@ export const lightsFor = perRenderer(
      */
     // A closed deck already blocks all direct light. Test the actual sample
     // so gaps, high ground and the map's edge still get the full shadow test.
-    const sunlit = Fn((builder) => {
+    const sunlit = Fn(() => {
       // The bias uses the geometric normal. On flat-shaded water that needs
       // screen derivatives, so compute it before neighbouring pixels diverge.
       normalWorld.toStack();
@@ -495,20 +566,7 @@ export const lightsFor = perRenderer(
       // SAFETY: as above.
       const ground = float(sunShadow as any).mul(localShadow);
 
-      const clouded = cloudShadow
-        .greaterThan(0)
-        .select(ground.mul(cloudShadow), 0);
-
-      // SAFETY: a material's own context, untyped. See buildings/wall.ts.
-      const { shadowsFacingSun } = builder.context as {
-        shadowsFacingSun?: boolean;
-      };
-
-      return shadowsFacingSun
-        ? dot(normalView, lightTargetDirection(sunLight))
-            .greaterThan(0)
-            .select(clouded, 0)
-        : clouded;
+      return cloudShadow.greaterThan(0).select(ground.mul(cloudShadow), 0);
     })();
 
     // SunNode already guards the whole contribution, including this lookup.
@@ -536,6 +594,12 @@ export const lightsFor = perRenderer(
   },
   (lights) => lights.dispose()
 );
+
+/**
+ * For a material only seen from far off: in shadow by the hills' map and the
+ * buildings' alone, not the near map or the vehicles' over it.
+ */
+export const withFarShadows = () => context({ farShadows: true });
 
 export const sunlit = rendererNode((renderer) => lightsFor(renderer).sunlit);
 

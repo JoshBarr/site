@@ -96,6 +96,59 @@ export function nearestWater(
     : 0;
 }
 
+/** Water's looked for in steps out from the camera, each this much further. */
+const STRIDE = 1.25;
+
+/** No further than this, m. */
+const FARTHEST = 20000;
+
+/**
+ * How near `camera`'s view comes to any sea at height `level`, m, at least:
+ * what's between isn't, by `within` (as in `seaInView`). The camera's
+ * matrices are taken as they stand.
+ */
+export function nearestSea(
+  camera: Camera,
+  level: number,
+  within: (x0: number, z0: number, x1: number, z1: number) => boolean
+) {
+  const start = nearestWater(camera, level, DRIFT);
+  const height = camera.matrixWorld.elements[13] - level;
+  const wedge = start > 0 && seaWedge(camera, level);
+
+  // All round, or at the water: there's no telling it apart by the way.
+  if (!wedge || wedge.half >= Math.PI / 2) return start;
+
+  const [x, z] = [
+    camera.matrixWorld.elements[12],
+    camera.matrixWorld.elements[14],
+  ];
+
+  const ways = [-1, -0.5, 0, 0.5, 1].map((k) => wedge.centre + k * wedge.half);
+  // Between two of the ways the arc bulges past their ends.
+  const bulge = 1 / Math.cos(wedge.half / 4);
+
+  let from = Math.sqrt(Math.max(start * start - height * height, 0));
+
+  for (from = Math.max(from, 1); from < FARTHEST; from *= STRIDE) {
+    const reach = [from, from * STRIDE * bulge];
+    const xs = ways.flatMap((way) => reach.map((r) => x + Math.cos(way) * r));
+    const zs = ways.flatMap((way) => reach.map((r) => z + Math.sin(way) * r));
+
+    if (
+      within(
+        Math.min(...xs) - DRIFT,
+        Math.min(...zs) - DRIFT,
+        Math.max(...xs) + DRIFT,
+        Math.max(...zs) + DRIFT
+      )
+    )
+      break;
+  }
+
+  return Math.max(start, Math.hypot(from, height));
+}
+
 /** How far the origin is from the segment a–b, in the plane. */
 function fromSegment(ax: number, az: number, bx: number, bz: number) {
   const dx = bx - ax;

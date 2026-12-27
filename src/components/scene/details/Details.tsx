@@ -28,7 +28,7 @@ import { track } from "../loading";
 import { switchedOff } from "../stats";
 import type { TileIndex } from "../terrain/manifest";
 
-import { finishFor } from "./finish";
+import { Finishes } from "./finish";
 import { sectionVisibility } from "./sections";
 import type { Detail, DetailManifest } from "./types";
 
@@ -49,12 +49,12 @@ export function detailLOD({
   ]);
 }
 
-function build(item: Detail, models: Models<Detail[]>, root: string) {
+function build(item: Detail, models: Models<Detail[]>, finishes: Finishes) {
   const { finish, id, position } = item;
   const geometry = models.geometry(id);
   const far = item.farFrom ? models.geometry(id + "-far") : undefined;
 
-  const material = finishFor(finish, root);
+  const material = finishes.for(finish);
   let mesh: Mesh;
   let update: ReturnType<typeof sectionVisibility> | undefined;
 
@@ -109,7 +109,6 @@ function build(item: Detail, models: Models<Detail[]>, root: string) {
     drop: finish.type === "boxes" ? finish.tidalDrop : undefined,
     dispose() {
       if (mesh instanceof InstancedMesh) mesh.dispose();
-      material.dispose();
       geometry.dispose();
       far?.dispose();
     },
@@ -192,12 +191,12 @@ function usePlanting(
 function Page({
   models,
   vegetation,
-  root,
+  finishes,
   refine,
 }: {
   vegetation: Vegetation;
   models: Models<Detail[]>;
-  root: string;
+  finishes: Finishes;
   refine?: string;
 }) {
   const extra = useModels(refine);
@@ -211,8 +210,8 @@ function Page({
   usePlanting(items, extra, vegetation);
 
   const draws = useMemo(
-    () => items.map((item) => build(item, models, root)),
-    [items, models, root]
+    () => items.map((item) => build(item, models, finishes)),
+    [items, models, finishes]
   );
 
   // Keep drawing the base tile until the close meshes arrive. A failed
@@ -306,6 +305,9 @@ function Pages({
 
   const [resident, setResident] = useState<typeof pages>([]);
 
+  const finishes = useMemo(() => new Finishes(root), [root]);
+  useEffect(() => () => finishes.dispose(), [finishes]);
+
   const lights = manifest.beacons;
   // Include nearby off-screen casters and keep a wider eviction margin on
   // the way out. Three culls individual meshes separately for each pass.
@@ -337,6 +339,7 @@ function Pages({
 
   return (
     <>
+      <primitive object={finishes.standIns} />
       {!!lights.scales.length && <ObstructionLights lights={lights} />}
       {resident.map(({ key, revision, fine, refinement }) => (
         <PreparedModels<Detail[]>
@@ -346,7 +349,7 @@ function Pages({
           {(models) => (
             <Page
               vegetation={vegetation}
-              root={root}
+              finishes={finishes}
               models={models}
               refine={
                 fine && refinement

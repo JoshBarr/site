@@ -15,7 +15,52 @@ const FAR_STEP = 0.08;
 
 // Work across neighbouring slices before advancing a ring. Their shared
 // vertices (including the wave and wind lookups) stay in the vertex cache.
-const WIDTH = 8;
+// The narrower ones make up what's left at the ends of a wedge.
+const WIDTHS = [8, 4, 2, 1];
+
+/**
+ * How many rings a step takes in, further off. The rings are as far apart as
+ * the slices are wide, which is square seen from above; seen along the water
+ * from 250 m up, a cell 25 pixels across is 4 tall 1.5 km off and one 6 km
+ * off. A pixel with an edge in it is shaded once for each triangle there, so
+ * the far sea was shaded several times over.
+ */
+const JOINS = [1, 2, 4, 8, 16];
+
+/** Joined rings are changed over only at every so many, where all of them
+ * have one: both sides share its vertices, so nothing opens between them. */
+const GROUP = JOINS[JOINS.length - 1];
+
+/** As tall as a cell of joined rings can be on the screen, in pixels. */
+const TALLEST = 8;
+
+/** What the sea's seen from, for how many of its rings to join. */
+export interface Seen {
+  /** The eye's height over the water, m. */
+  height: number;
+  /** A device pixel's angle, radians. */
+  pixel: number;
+  /** How far the waves lift it, m. Nothing's joined where that's a pixel. */
+  waves: number;
+}
+
+/** How many rings `step` m apart can be joined, `radius` m off. */
+export function joined(
+  radius: number,
+  step: number,
+  { height, pixel, waves }: Seen
+) {
+  if (radius * pixel <= waves) return 0;
+
+  const tall =
+    (step * Math.max(height, 0)) / (radius * radius + height * height) / pixel;
+
+  let join = 0;
+
+  while (join < JOINS.length - 1 && JOINS[join + 1] * tall <= TALLEST) join++;
+
+  return join;
+}
 
 /**
  * The same grid of rings for the water and depth sheet. Each radial spoke
@@ -63,77 +108,111 @@ export function createSurfaceGeometry(
   const perSlice = 3 + (rings - 2) * 6;
 
   const Index =
-    (indirect ? (WIDTH + 1) * rings : vertices) > 65535
+    (indirect ? (WIDTHS[0] + 1) * rings : vertices) > 65535
       ? Uint32Array
       : Uint16Array;
 
-  const slices = indirect ? WIDTH + 1 : segments * (wrap ? 2 : 1);
-  const indices = new Index(perSlice * slices);
-  let at = 0;
+  const indices: number[] = [];
 
-  function pattern(first: number, width: number) {
-    for (let r = 0; r < rings - 1; r++) {
+  /** Slices from `first`, every `step`th ring. Only single rings have the
+   * fan in the middle; the rest start from the first group's edge. */
+  function pattern(first: number, width: number, step = 1) {
+    for (let r = step > 1 ? GROUP : 0; r < rings - 1; r += step) {
+      const on = Math.min(step, rings - 1 - r);
+
       for (let s = first; s < first + width; s++) {
         const a = s * rings + r;
         const b = a + rings;
 
-        if (r) {
-          indices[at++] = a;
-          indices[at++] = b;
-          indices[at++] = a + 1;
-        }
+        if (r) indices.push(a, b, a + on);
 
-        indices[at++] = b;
-        indices[at++] = b + 1;
-        indices[at++] = a + 1;
+        indices.push(b, b + on, a + on);
       }
     }
   }
 
-  geometry.setIndex(new BufferAttribute(indices, 1));
-
   if (!indirect) {
     for (let s = 0; s < segments; s++) pattern(s, 1);
+    const once = new Index(indices);
+    const all = new Index(once.length * (wrap ? 2 : 1));
+    all.set(once);
 
-    if (wrap) indices.copyWithin(at, 0, at);
-    geometry.setDrawRange(0, at);
+    if (wrap) all.set(once, once.length);
+    geometry.setIndex(new BufferAttribute(all, 1));
+    geometry.setDrawRange(0, once.length);
 
     return {
       geometry,
-      draw(start: number, count: number, _hidden = 0) {
+      draw(start: number, count: number, _hidden = 0, _seen?: Seen) {
         geometry.setDrawRange(start * perSlice, count * perSlice);
       },
     };
   }
 
-  // A full block followed by a one-slice pattern for the exact remainder
-  // on each side of the seam. Neither end of the wedge is rounded.
-  pattern(0, WIDTH);
-  pattern(0, 1);
-  const list = new DrawList(Math.ceil(segments / WIDTH) + 2 * (WIDTH - 1));
+  // Where each width's pattern starts, for each step.
+  const starts = WIDTHS.map((width) =>
+    JOINS.map((step) => {
+      const start = indices.length;
+      pattern(0, width, step);
+
+      return start;
+    })
+  );
+
+  geometry.setIndex(new BufferAttribute(new Index(indices), 1));
+
+  const groups = Math.ceil((rings - 1) / GROUP);
+
+  // The wedge can be cut in two at the seam, and each part draw one run of
+  // rings after another.
+  const list = new DrawList(
+    (Math.ceil(segments / WIDTHS[0]) + 2 * (WIDTHS.length - 1)) *
+      2 *
+      JOINS.length
+  );
+
   list.attach(geometry);
   geometry.addEventListener("dispose", () => list.attribute.dispose());
 
-  function span(start: number, count: number, skip: number) {
-    while (count > 0) {
-      const full = count >= WIDTH;
-      const width = full ? WIDTH : 1;
-      list.push(
-        (full ? 0 : WIDTH * perSlice) + skip * width,
-        width * (perSlice - skip),
-        0,
-        1,
-        undefined,
-        start * rings
-      );
-      start += width;
-      count -= width;
+  /** How far into a pattern of one slice, `join`ed, ring `r` is. */
+  const into = (join: number, r: number) => {
+    const step = JOINS[join];
+
+    if (step === 1) return r ? 3 + (r - 1) * 6 : 0;
+
+    return Math.ceil((r - GROUP) / step) * 6;
+  };
+
+  /** Slices from `start`, rings `from` to `to`. */
+  function span(
+    start: number,
+    count: number,
+    join: number,
+    from: number,
+    to: number
+  ) {
+    const first = into(join, from);
+    const length = into(join, to) - first;
+
+    for (let i = 0; i < WIDTHS.length; i++) {
+      const width = WIDTHS[i];
+
+      for (; count >= width; start += width, count -= width) {
+        list.push(
+          starts[i][join] + first * width,
+          length * width,
+          0,
+          1,
+          undefined,
+          start * rings
+        );
+      }
     }
   }
 
   return {
     geometry,
-    draw(start: number, count: number, hidden = 0) {
+    draw(start: number, count: number, hidden = 0, seen?: Seen) {
       list.begin();
       // Skip only complete rings. Keep the triangles straddling the
       // boundary, including the centre fan when the eye is low.
@@ -147,12 +226,30 @@ export function createSurfaceGeometry(
         else hi = mid;
       }
 
-      const skip = lo ? 3 + (lo - 1) * 6 : 0;
       const first = Math.min(count, segments - start);
 
-      if (skip < perSlice) {
-        span(start, first, skip);
-        span(0, count - first, skip);
+      const joinOf = (group: number) => {
+        const r = group * GROUP;
+
+        return group && seen
+          ? joined(radii[r], radii[r + 1] - radii[r], seen)
+          : 0;
+      };
+
+      let group = Math.floor(lo / GROUP);
+
+      while (lo < rings - 1 && count) {
+        const join = joinOf(group);
+
+        do group++;
+        while (group < groups && joinOf(group) === join);
+
+        // Down to a ring this step has, short of the ones skipped.
+        const from = lo - (lo % JOINS[join]);
+        const to = Math.min(group * GROUP, rings - 1);
+        span(start, first, join, from, to);
+        span(0, count - first, join, from, to);
+        lo = to;
       }
 
       list.end();

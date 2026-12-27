@@ -2,7 +2,8 @@ import { city } from "../../../city";
 import { localLightsFor, spill } from "../air/localLights";
 import { VISIBILITY_PRIORITY } from "../frameOrder";
 import { useEffect, useMemo, useRef } from "react";
-import { focalPixels } from "../landmarks/common";
+import { devicePixelAngle, focalPixels } from "../landmarks/common";
+import { canMultiDraw, InstanceRuns } from "../multiDraw";
 import { useFrame, useThree } from "@react-three/fiber";
 import { addLoadingSource } from "../loading";
 import {
@@ -59,6 +60,8 @@ import {
   splitPortals,
 } from "../tunnels/portals";
 import { ALL, DARK, NEAR, splitLit } from "./lit";
+import { splitDistant } from "./distant";
+import { PATCH_MESHES, PatchMeshes, perimeterOf, SIDE } from "./patchMesh";
 import { uploadPatches } from "./patchUpload";
 import { VERTICAL_SCALE } from "./scale";
 import { decodeHeight, TileCache } from "./TileCache";
@@ -72,6 +75,7 @@ import {
 import { REFLECTION_LAYER, SHADOW_LAYER } from "../environment";
 import { scheduleFor } from "../stagger";
 import {
+  CLOSE_UP,
   GRASS_SIZE,
   DETAIL_SIZE,
   SurfaceMaps,
@@ -91,7 +95,7 @@ import {
 import { marks, quakeGlow } from "../quakes/glow";
 import { useRenderer } from "../renderer";
 import { switchedOff } from "../stats";
-import { bushFloorAt } from "../trees/floor";
+import { bushFloorAt, bushFloorEnds } from "../trees/floor";
 import { thatchAt } from "../grass/standing";
 import { createTurfMap } from "../grass/turfMap";
 
@@ -187,6 +191,10 @@ const SHADOW_CASTER = {
   gridSize: 256,
 };
 
+/** ?off=distantground draws the distance with the shader for close up. */
+const SPLIT_DISTANT =
+  typeof location === "undefined" || !switchedOff("distantground");
+
 const COMPONENTS = ["x", "y", "z", "w"] as const;
 
 /** Cubic B-spline weights for samples i-1..i+2, and their derivatives. */
@@ -258,17 +266,8 @@ function createPatchGeometry(n: number) {
     }
   }
 
-  // Walk the perimeter clockwise from above so skirts face outward.
-  const perimeter: number[] = [];
-
-  for (let i = 0; i < n; i++) perimeter.push(i);
-
-  for (let j = 0; j < n; j++) perimeter.push(j * row + n);
-
-  for (let i = n; i > 0; i--) perimeter.push(n * row + i);
-
-  for (let j = n; j > 0; j--) perimeter.push(j * row);
-  perimeter.push(0);
+  // Clockwise from above so skirts face outward.
+  const perimeter = perimeterOf(n);
 
   for (const top of perimeter) {
     positions[v++] = positions[top * 3];
@@ -306,6 +305,7 @@ function createMaterial(
     surface,
     coverUnderSea = false,
     lit = true,
+    distant = false,
   }: {
     smooth: boolean;
     gridSize: number;
@@ -315,6 +315,8 @@ function createMaterial(
     coverUnderSea?: boolean;
     /** Lamps, head lamps and earthquakes' circles can show on it. */
     lit?: boolean;
+    /** Only for ground far enough off (./distant.ts). */
+    distant?: boolean;
     /** Ground cover; stand-ins without it get flat tones. */
     surface?: SurfaceMaps & {
       ground: DataArrayTexture;
@@ -569,6 +571,12 @@ function createMaterial(
       ? float(1e6)
       : point.distance(cameraPosition);
 
+    const close = {
+      floor: switchedOff("bushfloor") ? float(0) : bushFloorAt(point),
+      away,
+      thatch: thatchAt(away),
+    };
+
     const shaded = shadeSurface(surface, {
       world: point.xz,
       height,
@@ -577,9 +585,7 @@ function createMaterial(
       building: painted,
       kerb: roadCode.mul(255).sub(ROAD_ZERO).div(ROAD_UNIT),
       cell,
-      floor: switchedOff("bushfloor") ? float(0) : bushFloorAt(point),
-      away,
-      thatch: thatchAt(away),
+      close: distant ? null : close,
     });
 
     // Combine relief with last frame's screen-space occlusion on land. Where
@@ -705,11 +711,12 @@ function createPatches(
   grid: ReturnType<typeof createPatchGeometry>,
   maxNodes: number,
   material: NodeMaterial,
-  mirrorEncoding?: TileIndex["manifest"]["encoding"]
+  mirrorEncoding?: TileIndex["manifest"]["encoding"],
+  meshes?: PatchMeshes | null
 ) {
   const geometry = new InstancedBufferGeometry();
   geometry.setAttribute("position", grid.position);
-  geometry.setIndex(grid.index);
+  geometry.setIndex(meshes?.index ?? grid.index);
   const tileA = new InstancedBufferAttribute(new Float32Array(maxNodes * 4), 4);
   const tileB = new InstancedBufferAttribute(new Float32Array(maxNodes * 4), 4);
   geometry.setAttribute("tileA", tileA);
@@ -720,10 +727,34 @@ function createPatches(
   mesh.frustumCulled = false;
   const nodes: DrawNode[] = [];
 
+  const list = meshes && new InstanceRuns(maxNodes);
+
+  if (list) {
+    list.attach(geometry);
+    geometry.addEventListener("dispose", () => list.attribute.dispose());
+  }
+
+  /** Each patch by its own triangles, those with none by the grid's. */
+  const listDraws = () => {
+    if (!list) return;
+    list.begin();
+
+    for (let i = 0; i < nodes.length; i++) {
+      const own = meshes.of(nodes[i], eye);
+
+      if (own) list.append(meshes.whole + own.start, own.count, i, 1);
+      else list.append(0, meshes.whole, i, 1);
+    }
+
+    geometry.instanceCount = list.end() ? 1 : 0;
+  };
+
   /** Upload only when the patches to draw have changed. */
   const upload = (drawn: DrawNode[]) => {
     uploadPatches(drawn, tileA, tileB);
-    geometry.instanceCount = drawn.length;
+
+    if (list) listDraws();
+    else geometry.instanceCount = drawn.length;
   };
 
   if (mirrorEncoding) {
@@ -741,9 +772,12 @@ function createPatches(
     if (!mirrorEncoding) upload(nodes);
   };
 
-  /** Draws the last selection again, keeping its tiles in the cache. */
-  const keep = (cache: TileCache) => {
+  /** Draws the last selection again, keeping its tiles in the cache, and
+   * with `refine` the triangles there weren't time for before. */
+  const keep = (cache: TileCache, refine = false) => {
     for (const node of nodes) cache.touch(node.slot);
+
+    if (refine) listDraws();
   };
 
   const dispose = () => {
@@ -873,6 +907,7 @@ export function Terrain({
   const schedule = scheduleFor(camera);
   const reads = admissionFor(camera);
 
+  const renderer = useRenderer();
   const surface = useSurfaceMaps(index);
 
   const batches = useMemo(() => {
@@ -881,7 +916,8 @@ export function Terrain({
     const shadedWith = (
       airfield: boolean,
       coverUnderSea: boolean,
-      lit: boolean
+      lit: boolean,
+      distant: boolean
     ) =>
       createMaterial(cache.texture, index, {
         smooth: true,
@@ -894,15 +930,31 @@ export function Terrain({
         },
         coverUnderSea,
         lit,
+        distant,
       });
 
     // The surface variants and reflection live and dispose together. Only
     // their instance data differs, so upload the immutable grid once.
     const grid = createPatchGeometry(quality.gridSize);
 
-    const makeBatch = (airfield: boolean, cuts: boolean, lit = true) => {
+    // Fewer triangles for each patch, where a draw can pick its own.
+    const meshes =
+      PATCH_MESHES && quality.gridSize === SIDE && canMultiDraw(renderer)
+        ? new PatchMeshes(
+            cache,
+            { apron: index.manifest.apron, ...index.manifest.encoding },
+            grid.index.array
+          )
+        : null;
+
+    const makeBatch = (
+      airfield: boolean,
+      cuts: boolean,
+      lit = true,
+      distant = false
+    ) => {
       const shade = (underSea: boolean) => {
-        const material = shadedWith(airfield, underSea, lit);
+        const material = shadedWith(airfield, underSea, lit, distant);
 
         if (cuts && !switchedOff("tunnels"))
           material.maskNode = outsidePortals();
@@ -913,7 +965,9 @@ export function Terrain({
       const batch = createPatches(
         grid,
         quality.maxNodes,
-        shade(switchedOff("coverskip"))
+        shade(switchedOff("coverskip")),
+        undefined,
+        meshes
       );
 
       batch.mesh.receiveShadow = true;
@@ -941,6 +995,8 @@ export function Terrain({
     main.mesh.renderOrder = -0.5;
     const lit = makeBatch(false, false);
     lit.mesh.renderOrder = main.mesh.renderOrder;
+    const distant = makeBatch(false, false, false, true);
+    distant.mesh.renderOrder = main.mesh.renderOrder;
     const airport = makeBatch(true, false);
     airport.mesh.renderOrder = main.mesh.renderOrder;
     // A coarse patch can cover both the airport and a tunnel mouth.
@@ -977,20 +1033,24 @@ export function Terrain({
 
     return {
       cache,
+      meshes,
       main,
       lit,
+      distant,
       airport,
       portals,
       airportPortals,
       reflection,
       caster,
     };
-  }, [index, quality, surface]);
+  }, [index, quality, surface, renderer]);
 
   const {
     cache,
+    meshes,
     main,
     lit,
+    distant,
     airport,
     portals,
     airportPortals,
@@ -998,7 +1058,7 @@ export function Terrain({
     caster,
   } = batches;
 
-  const { grid, active } = localLightsFor(useRenderer());
+  const { grid, active } = localLightsFor(renderer);
 
   useEffect(
     () =>
@@ -1042,13 +1102,24 @@ export function Terrain({
       cache.dispose();
       main.dispose();
       lit.dispose();
+      distant.dispose();
       airport.dispose();
       portals.dispose();
       airportPortals.dispose();
       reflection.dispose();
       caster.dispose();
     },
-    [cache, main, lit, airport, portals, airportPortals, reflection, caster]
+    [
+      cache,
+      main,
+      lit,
+      distant,
+      airport,
+      portals,
+      airportPortals,
+      reflection,
+      caster,
+    ]
   );
 
   // What the casters drew last: slot and uvScale per node.
@@ -1057,16 +1128,19 @@ export function Terrain({
   useEffect(() => {
     exposeForCost({
       terrain: {
+        cache,
+        meshes,
         coverUnderSea(on: boolean) {
           main.coverUnderSea(on);
           lit.coverUnderSea(on);
+          distant.coverUnderSea(on);
           airport.coverUnderSea(on);
           portals.coverUnderSea(on);
           airportPortals.coverUnderSea(on);
         },
       },
     });
-  }, [main, lit, airport, portals, airportPortals]);
+  }, [cache, meshes, main, lit, distant, airport, portals, airportPortals]);
 
   // Options for each selection.
   const mainOptions = useMemo(
@@ -1107,12 +1181,17 @@ export function Terrain({
       Math.max(1.75, focalPixels(state) / (1.5 * index.manifest.tileCells))
     );
 
+    // Before the next begins: whether any was left whole for want of time.
+    const refine = meshes?.waiting;
+    meshes?.begin(devicePixelAngle.value, lod);
+
     if (view.same(camera, version, shining, lod) && settled) {
-      main.keep(cache);
-      lit.keep(cache);
-      airport.keep(cache);
-      portals.keep(cache);
-      airportPortals.keep(cache);
+      main.keep(cache, refine);
+      lit.keep(cache, refine);
+      distant.keep(cache, refine);
+      airport.keep(cache, refine);
+      portals.keep(cache, refine);
+      airportPortals.keep(cache, refine);
     } else {
       main.update((ground) => {
         mainOptions.lodFactor = lod;
@@ -1124,6 +1203,10 @@ export function Terrain({
         });
         portals.update((out) => splitPortals(ground, out));
         lit.update((out) => splitLit(shining, eye, ground, out));
+        distant.update((out) => {
+          const reach = Math.max(CLOSE_UP, bushFloorEnds());
+          splitDistant(eye, SPLIT_DISTANT ? reach : Infinity, ground, out);
+        });
       });
     }
 
@@ -1174,6 +1257,7 @@ export function Terrain({
     <>
       <primitive object={main.mesh} name="terrain" />
       <primitive object={lit.mesh} />
+      <primitive object={distant.mesh} name="distant terrain" />
       <primitive object={airport.mesh} />
       <primitive object={portals.mesh} />
       <primitive object={airportPortals.mesh} />

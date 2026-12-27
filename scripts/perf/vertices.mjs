@@ -1,4 +1,5 @@
-// How many triangles and vertices each pass sends, by material.
+// How many triangles and vertices each pass sends, by material and by what
+// in the scene wears it.
 //
 //   PORT=3000 node scripts/perf/vertices.mjs "<view query>"
 //
@@ -144,7 +145,7 @@ try {
   );
   await page.waitForTimeout(3000);
 
-  const { rows, frames } = await page.evaluate(async () => {
+  const { rows, names, frames } = await page.evaluate(async () => {
     const tally = window.__tally;
     const frame = () => new Promise((r) => requestAnimationFrame(r));
     await frame();
@@ -153,7 +154,22 @@ try {
     for (let i = 0; i < 32; i++) await frame();
     tally.on = false;
 
-    return { rows: tally.rows, frames: 32 };
+    // Pipelines are labelled with their material's number: what in the scene
+    // wears it, by the names on the way down to it.
+    const names = {};
+    window.__cost.scene.traverse((o) => {
+      for (const m of [o.material ?? []].flat()) {
+        const path = [];
+
+        for (let up = o; up.parent; up = up.parent)
+          if (up.name) path.unshift(up.name);
+        (names[m.id] ??= new Set()).add(path.join(" / ") || "(unnamed)");
+      }
+    });
+
+    for (const id in names) names[id] = [...names[id]].slice(0, 2).join(", ");
+
+    return { rows: tally.rows, names, frames: 32 };
   });
 
   const passes = {};
@@ -166,7 +182,8 @@ try {
 
     return {
       pass,
-      material: material.replace("renderPipeline_", ""),
+      material: material.replace(/renderPipeline_|NodeMaterial/g, ""),
+      on: names[material.match(/\d+$/)] ?? "",
       draws: +(draws / frames).toFixed(1),
       "k triangles": +(verts / frames / 3000).toFixed(1),
     };

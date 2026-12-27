@@ -25,7 +25,12 @@ import type { TileStorage } from "../world/memory";
 import { focalPixels } from "../landmarks/common";
 import { NEAR_SHADOW_LAYER } from "../environment";
 import { castsNearShadow, casterFrustum } from "../landmarks/nearShadow";
-import { canMultiDraw, InstanceRuns, RangePool } from "../multiDraw";
+import {
+  canMultiDraw,
+  InstanceRuns,
+  RangePool,
+  TREES_ORDER,
+} from "../multiDraw";
 import { useRenderer } from "../renderer";
 import { exposeForCost } from "../cost";
 import { switchedOff } from "../stats";
@@ -776,6 +781,7 @@ function createTileMesh(
   geometry.instanceCount = 0;
 
   const mesh = new Mesh(geometry, material);
+  mesh.renderOrder = TREES_ORDER;
   mesh.matrixAutoUpdate = false;
   mesh.userData.tile = new Vector4(tile.minX, tile.minZ, tile.size, tile.count);
   // Culled per tile above; there's no position attribute to bound.
@@ -990,6 +996,7 @@ class PooledTiles implements TileDraws {
 
   private createMesh(material: Material) {
     const mesh = new Mesh(new InstancedBufferGeometry(), material);
+    mesh.renderOrder = TREES_ORDER;
     mesh.matrixAutoUpdate = false;
     // Culled per tile; there's no position attribute to bound.
     mesh.frustumCulled = false;

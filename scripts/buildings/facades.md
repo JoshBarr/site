@@ -8,9 +8,80 @@ The [building bake](build_tiles.mjs) checks the welded WCC meshes in all five wa
 
 The bake removes the slab from the roof before generating the walls. It pins roof corners above the attachment and clips wall runs to the underside where they cross the footpath. Downward walls along the underside boundary supply the recessed shopfront and posts. A short return needs evidence of a continuing wall below. The slab, narrow supports and shallow parapets use blank faces. All parts share the building’s terrain offset, tile and material.
 
+Many council houses have a closed ceiling just under the roof, which looks like a slab over the whole building. Taking it off left the roof with no walls. So [open_roof.mjs](open_roof.mjs) floods in from outside each finished near mesh, at ground level, and measures how much roof is open underneath. Where the council's model is closed and ours isn't, or ours has lost its posts, the bake uses the council's own shell. A roof that's open in both is a real canopy. Gaps in the walls under about 1.5 m are ignored. Away from streets, any building with a slab takes the council's shell if it's no more open, so carports, sails and parasols stand on their modelled posts. Measured towers fall back to walls straight down from the roof's edge, which keeps their window patterns. Three buildings are listed by hand because a wall is missing from the model or wrongly judged to be inside.
+
+Run `npm run audit:walls` to list what's still open or was restored. It takes about two minutes, writes `.cache/wall-audit/walls.json` with both meshes for each building, and doesn't touch the installed tiles.
+
 For buildings with a street canopy, levels 6 and 7 use the same simplified roof outline and street slab. Level 7 adds inset eaves on pitched roofs, upper balcony slabs and narrow supports. Level 6 omits those details and bypasses the suburban box and area filters for these buildings. Level 5 keeps the ordinary roof bake. Deck cuts, manually edited models and regional footprint extrusions use the existing generator. The original wall estimate still determines distant lighting.
 
 After rebuilding buildings, refresh `npm run build:assets -- shelters` against the matching Wellington street cache. Run `npm test -- test/scene/buildingVerandas.test.ts` to check the decoded medium and near tiles at Cuba Street, Riddiford Street and Upland Road. The tests check shopfront position, canopy depth and thickness, blank fascia, and the Upland Road parapet, roof and pitched eave.
+
+## Real fronts, a trial across Wellington City
+
+Add `?realfronts` to the scene to see the city with the windows, doors, garages and verandahs read off the WCC wall photos and drawn as geometry. The [blocks](fronts/blocks.json) are two 200 m circles in Newtown, `newtown-rest` for the remainder of it, and one block for each other suburb. Karori and Tawa are two each, or their photos wouldn't fit in memory. A block is baked once its `openings.json` exists.
+
+To add a suburb, `suburb.py "Island Bay"` looks up its photo service in the council's catalogue and writes the block. Then run these in order. The openings are hung by where their walls stand, so they survive a building bake:
+
+```sh
+PY=.cache/facades/venv/bin/python
+export PYTHONPATH=.cache/facades/seg-packages
+node scripts/buildings/fronts/walls.mjs island-bay
+$PY scripts/buildings/fronts/photos.py island-bay
+$PY scripts/buildings/fronts/sheets.py island-bay
+$PY scripts/buildings/fronts/find.py island-bay look
+# Have a vision model read the sheets for verandahs and front doors, then take in what it wrote:
+$PY scripts/buildings/fronts/sheets.py island-bay porches.txt
+$PY scripts/buildings/fronts/find.py island-bay
+node scripts/buildings/fronts/bake.mjs
+```
+
+[place.mjs](fronts/place.mjs) matches each wall that was read to the walls there are now by position: up to 80 cm across, facing the same way. After a building bake just run `fronts/bake.mjs` again. In the last rebuild 94% of the 516,098 openings found a wall. The rest are on walls that have gone or are now inside something. `renumber.mjs` and `renumber.py`, which did this by vertex number, are no longer needed.
+
+[photos.py](fronts/photos.py) photographs each wall square on at 12 pixels per metre. [finder.py](fronts/finder.py) trains five small networks on [labels.json](fronts/labels.json), a hand reading of 474 street-facing walls in the first block. It starts from ResNet-18 weights: download the file named beside `EYES` to `.cache/fronts/resnet18.pth` first. Training takes about 20 minutes on an M1. [find.py](fronts/find.py) applies them, and `look` runs only the networks, which can go on while the sheets are read. `find.py score` marks the result against [labels-south.json](fronts/labels-south.json), 98 walls of 60 houses in the second block that were read before the networks had seen them. Don't train on those or tune to them. The openings go to `.cache/fronts/<block>/openings.json`.
+
+The networks are poor at verandahs, so a vision model reads the street fronts as well. [sheets.py](fronts/sheets.py) lays them out with metre rulers and turns the replies into `readings-<block>.json`. Claude Sonnet 5.6 read everything outside the first block. In Newtown it read each sheet twice, for all openings and then for verandahs, with eight sheets to a reader. Elsewhere it isn't asked for windows, which added little to what the networks find, and has nine to sixteen sheets to a reader. It read the first thirty or so suburbs for verandahs alone, and from Karaka Bays on for front doors as well. `find.py` puts the readings together. Where both see an opening it takes the networks' edges, and verandahs come from the vision model alone. Without a reading, a verandah is only drawn if there's a wall behind it or a door in it, and most are missed.
+
+The prompt for all openings, less the file names. Only its windows, doors and garages are used:
+
+> Each sheet has many wall photos, each labelled with a yellow number like #25 above its top left. Red ticks along each photo's top and left edges are one metre apart. For every wall list its openings, in metres from that photo's own top left corner: w = window (a group of panes in one frame is one window; separate sashes are separate windows), d = door, g = garage door, v = verandah or porch (a covered recess at the front of a house, usually darker, with posts, a balustrade or a roof edge above; the box covers the whole open part under its roof, down to the floor; not hanging shop awnings, plain shadow or eaves). Skip anything you can't make out. Write one opening a line, exactly `id kind left,top,right,bottom`.
+
+Asked for everything, the model lists the door and windows inside a verandah and leaves the verandah out. So the verandah prompt describes the sheets the same way, then asks for one thing:
+
+> You are looking for one thing only: verandahs and porches. Often there is a front door or a window inside: list the verandah all the same, not the door or window. Not upstairs balconies of flats. Most walls have none.
+
+Asked for front doors as well, but not windows, it finds as many verandahs: 28 against 27 on the 547 street fronts of Karaka Bays. This is the prompt to use, after the same description of the sheets:
+
+> You are looking for two things, and each is listed on its own.
+>
+> v = verandah or porch. That is a covered recess at the front of a house, usually darker, with posts, a balustrade, or a roof edge above. The box covers the whole open part under its roof, down to the floor or ground. Often there is a front door or a window inside it: list the verandah all the same. Not hanging shop awnings, not plain shadow, not eaves, not upstairs balconies of flats. Most walls have none.
+>
+> d = front door. That is the door people come in by, at ground level or up some steps, sometimes glazed or with a narrow window beside it. The box is the door alone, about 0.9 m wide and 2.1 m tall, down to its step. Not ranch sliders or other wide glass doors on to a deck, not garage doors, not windows, not plain shadow. Most walls have none you can see.
+>
+> Where you can make out a door inside a verandah, write both. Never leave out a verandah because you listed its door.
+
+Few front doors show in the photos at all, about one street front in ten, because they're taken from the air and the doors are in porches, behind hedges or round the side. On those Karaka Bays fronts the networks drew 34 doors, about half of them right, and Sonnet 18, nearly all right. Seven or so of Sonnet's were new.
+
+How many of the 29 verandahs in [labels-end.json](fronts/labels-end.json) each found. They're part of `newtown-rest`, read before anything else had seen them. An overlap of 0.3 counts:
+
+| Reader                                            | Found | Right, of those drawn |
+| ------------------------------------------------- | ----- | --------------------- |
+| Networks                                          | 3     |                       |
+| Sonnet, ordinary sheets, asked for everything     | 5     | 5 of 8                |
+| Sonnet, ordinary sheets, asked for verandahs only | 12    | 12 of 15              |
+| Sonnet, three sheets of the 78 test walls alone   | 20    | 20 of 22              |
+| Haiku 5.5, the same three sheets                  | 7     | 7 of 8                |
+
+Expect the third row. In the last two, over a third of the walls on the sheets had a verandah. Three sheets to a reader instead of eight made no difference.
+
+Of the 117 windows and doors in `labels-south.json` the networks cover 100, Haiku 41, Sonnet 101 and the networks and Sonnet together 104. All the labels were read by Claude Opus, not checked on the street, so a Claude model may agree with them more readily than it should.
+
+Windows or garages that overlap by over a quarter are joined into one, and smaller overlaps are split down the middle. A verandah whose floor is over 1.6 m up, above a basement or a bank, keeps the height read off its photo and gets a parapet. Over 4.5 m it's left out as an upstairs balcony. Where one verandah stands above another, or above a garage, only the lower is drawn.
+
+The window file can't name a corner past 65,536, and one central city tile has more vertices than that. There [bake.mjs](fronts/bake.mjs) puts the corners of the walls with windows first. It writes all the tiles at the end, so a bake that fails leaves the last good set in place.
+
+An estimated opening stays only where leaves or a gap in the photo hide the spot. A wall with a clear photo and no openings is drawn blank. Buildings over 12 m are left off the sheets and keep all their estimates, apart from walls read by hand: about a fifth of the windows on tall flats are missed, and the gaps show in a regular grid.
+
+The networks learnt from houses. On shops, offices and warehouses they miss shopfronts and long strips of glass, and take some signs for windows. So on a building of over 400 m², a wall over 10 m long where they see less than half the estimated glass keeps its estimates. So does one with a "verandah" over 3.5 m tall, which is a glazed front. Smaller shops get what was seen, good or bad.
 
 ## Offline window study
 
@@ -32,15 +103,25 @@ The [viewer](window_viewer.mjs) uses a WebGL texture of rectangles for the flat 
 
 ## Close views in the city
 
-The [level 7 simplifier](roof_simplification.mjs) checks the surviving council roof triangles before rebuilding walls. A reversed triangle or one steeper than the original roof selection allows triggers a retry from the source at half the tolerance. After four retries it uses the original roof with the same island filter. A small cap can disappear under that filter. Where an inner boundary remains, the bake recovers chimney sides and caps only if the original triangles close every edge. The Newtown regression test checks the slope beside the dormer and the chimney from above on WCC model 13828193.
+[shell.mjs](shell.mjs) makes the level 7 mesh of each building from its own closed shell, so no step can leave a gap. The council’s models are watertight apart from the ground, where it adds a skirt. Triangles are gathered into flat facets that share their edges. Under a pitched roof the walls move in as whole planes to leave 45 cm eaves with a board, a soffit and a gutter. A wall that can’t move without folding something stays put, and the roof carries on past it as a strip. If the moved parts no longer meet, the building is built again without eaves. Ridges and hips get a folded capping.
 
-The bake then [checks pitched roof edges](eaves.mjs). It keeps both sides of a gable in the same plane, closes a triangular dormer above its bottom edge and fits a single flush attic pane only when both slopes clear the head. At a roof junction the wall can slide along the joint. The bake withdraws an inset if it reverses a short return, creates a crossing or disconnects previously touching sections of the footprint. For complex outlines with 200 or more edges it retains the original footprint. This preserves existing connections. It cannot infer missing wings in the source data.
+Past the council’s models a house is a set of roofed boxes that overlap. [close_mesh.mjs](close_mesh.mjs) looks up the neighbours that leave no room for eaves, and cuts away the parts of each wall that are inside another box of the same house. That was 22% of their wall area, and windows used to land on it. Levels 5 and 6 still use the [older simplifier](roof_simplification.mjs) and [eaves](eaves.mjs).
+
+Run `npm test -- test/scene/closeMesh.test.ts` after changing any of this. It looks at four Johnsonville houses and some overlapping boxes from all round, and fails if the inside of a wall shows.
 
 The bake runs the same layout rules on eligible low-rise walls after generating the roof, awnings and supports. The [WIN1 file](window_tiles.mjs) next to a level 7 tile stores four vertex references per wall and the opening boxes. Horizontal distances are fractions of wall width and heights are centimetres above the wall foot. Each file names its matching building hash. The optional fifteenth manifest field versions the layout URL. Keep both files with the manifest when copying tiles. Measured panels, towers, small outbuildings and windowless structures keep their existing treatment.
 
 The tile worker fetches the layout and shell together. The [window atlas](../../src/components/scene/buildings/windowAtlas.ts) stores each wall’s corner heights, opening count and first opening ID followed by its WIN1 rectangles. The shader draws these on the original two triangles at every level 7 distance. The [street renderer](../../src/components/scene/buildings/windowDetail.ts) replaces facing walls with recessed geometry within 22 m on the reflection-enabled preset or 14 m on the lighter preset. Both paths and the light spill use the same tile-local opening IDs, independent of where the tile lands in the atlas. Measured rectangles can replace the estimated ones in the bake without a renderer change. Coarser tiles and walls without a usable layout keep the procedural grid.
 
 For larger walls the [tile worker](../../src/components/scene/buildings/windowLayout.ts) groups the rectangles into cells about 3 m wide and 2.85 m high. Each cell lists up to four opening numbers. The shader checks the original bounds of those candidates, including any opening that overlaps two cells. Small, very sparse or densely clustered layouts keep the full list. The index lives in the atlas after each wall’s rectangles and leaves the WIN1 file unchanged.
+
+The tile worker also gets each close tile ready to be drawn cheaply:
+
+- [trimLast.ts](../../src/components/scene/buildings/trimLast.ts) puts boards, soffits, cappings and posts at the end of the index, so shadows can leave them out.
+- [farIndex.ts](../../src/components/scene/buildings/farIndex.ts) adds a second, plainer index without them, drawn past 220 m. Walls with windows are the same in both. Where walls and roofs meet they share corners in it, as each face takes its façade word from its first corner alone. `?off=eavesreach` uses the full one at any distance.
+- [wallEnds.ts](../../src/components/scene/buildings/wallEnds.ts) finds which ends of a wall are outside corners. Weatherboard houses get corner boards there, and about half of the suitable walls a downpipe.
+
+The shader draws the rest: gutters, shade under the soffit, concrete bases, corrugated iron and concrete roof tiles. `?off=dressing` switches those off. By day a room is lit by the sky’s light on its own window, so it stays darker than the wall round it.
 
 To inspect the transition with a fixed camera use `?off=windowdepth` for the shader alone or `?off=streetwindows` for the original procedural grid. Run `npm test -- test/scene/buildingWindowDetail.test.ts` to check the shared window data, Kelburn dormer, joins and restoration of pooled indices.
 

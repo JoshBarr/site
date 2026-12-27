@@ -404,43 +404,19 @@ export const aoFor = perRenderer(
         const at = was.xy.div(was.w);
         const uv = vec2(at.x.mul(0.5).add(0.5), at.y.mul(-0.5).add(0.5));
 
-        // The four half-size pixels round the point: each stands at the top
-        // left of its own of the scene's.
-        const among = uv.mul(lastDepth.size).sub(0.5).div(stride);
-        const corner = floor(among);
-        const within = among.sub(corner);
-        const here = was.w;
-        const slack = pixelWidth(here).mul(SLOPE);
-        const seen = float(1).toVar();
-
-        // Nothing's read while there's no picture, so switched off it costs
-        // the buildings a branch.
-        If(lastDepth.valid.greaterThan(0).and(aoShown.greaterThan(0)), () => {
-          // Gather at the shared corner of the four texels. Clamp-to-edge
-          // handles the picture boundary. Reorder WebGPU's lanes into rows
-          // (top left, top right, bottom left, bottom right).
-          const map = texture(blurred.texture, corner.add(1).div(size));
-          const light = map.gather(0).wzxy;
-          const depth = map.gather(1).wzxy;
-
-          // Bilinear weights, reduced for surfaces at a different depth.
-          // Retain a small contribution even when no depth matches.
-          const across = vec2(within.x.oneMinus(), within.x);
-          const down = vec2(within.y.oneMinus(), within.y);
-          const same = max(abs(depth.sub(here)).div(slack).oneMinus(), 0);
-          const weights = across.xyxy.mul(down.xxyy).mul(same.add(1e-3));
-          const sum = dot(light, weights);
-          const weight = dot(vec4(1), weights);
-
-          const onScreen = here
-            .greaterThan(0)
-            .and(abs(at.x).lessThan(1))
-            .and(abs(at.y).lessThan(1));
-
-          seen.assign(
-            mix(1, select(onScreen, sum.div(max(weight, 1e-6)), 1), aoShown)
-          );
-        });
+        // The four half-size pixels round the point, each of which stands at
+        // the top left of its own of the scene's, in one filtered read
+        // whatever depth they're at. It's blurred to a pixel or two already,
+        // and along an edge what's mixed in is as close to the light there as
+        // leaving it out. Weighed by depth it took two gathers, and 0.4 ms of
+        // a night frame on an M1 (scripts/perf/meter.mjs, 2026-12-27).
+        //
+        // It says 1 past REACH, and something just off screen gets the edge's:
+        // both are a pixel's worth of a frame, and asking first cost another
+        // 0.1 ms.
+        const pixel = uv.mul(lastDepth.size).sub(0.5).div(stride).add(0.5);
+        const sky = texture(blurred.texture, pixel.div(size), float(0)).r;
+        const seen = mix(1, sky, aoShown.mul(lastDepth.valid));
 
         return strength === 1 ? seen : seen.pow(strength);
       })();

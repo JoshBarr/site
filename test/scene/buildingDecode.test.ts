@@ -11,8 +11,10 @@ import {
   surveyCode,
 } from "../../scripts/cities/wellington/character";
 import {
+  CAP_ROWS,
   CLADDING,
   LATER_ROWS,
+  TRIM_ROWS,
   TOWER_ROWS,
   SEED_RANDOM,
   STOREY,
@@ -312,6 +314,7 @@ describe("a building tile decoded", () => {
     expect(extra).toHaveLength(vertices * EXTRA_SIZE);
     expect(Math.max(...index.subarray(0, 3000))).toBeLessThan(vertices);
     let belowRoof = 0;
+    let trim = 0;
 
     for (let v = 0; v < vertices; v++) {
       const height =
@@ -328,6 +331,8 @@ describe("a building tile decoded", () => {
       } else if (rows >= LATER_ROWS && rows < LATER_ROWS + 16) {
         expect(rows - LATER_ROWS).toBeGreaterThan(0);
         expect(rows - LATER_ROWS).toBeLessThanOrEqual(3);
+      } else if (rows === TRIM_ROWS || rows === CAP_ROWS) {
+        trim++;
       } else if (rows < 254) {
         expect(rows).toBeLessThanOrEqual(
           Math.ceil(frame.encoding.rel.range / STOREY)
@@ -343,6 +348,7 @@ describe("a building tile decoded", () => {
     }
 
     expect(belowRoof).toBeGreaterThan(0);
+    expect(trim).toBeGreaterThan(0);
     expect(belowRoof).toBeLessThan(vertices);
   });
 

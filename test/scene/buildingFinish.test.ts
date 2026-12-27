@@ -79,11 +79,24 @@ describe("the least shader that shows all of a tile", () => {
     expect(shadeFor(off(96), by)).toBe("plain");
     // Street light reaches further, when there is any.
     const lit = { ...by, spilling: true };
-    expect(shadeFor(off(96), lit)).toBeUndefined();
+    expect(shadeFor(off(94), lit)).toBeUndefined();
+    expect(shadeFor(off(96), lit)).toBe("lamplit");
+    expect(shadeFor(off(96), { ...lit, floodlit: true })).toBeUndefined();
+    expect(shadeFor(off(96), { ...lit, night: false })).toBeUndefined();
     expect(shadeFor(off(163), lit)).toBe("plain");
     expect(shadeFor(off(241), lit)).toBe("distant");
     expect(shadeFor(off(241, 500), lit)).toBe("plain");
     expect(shadeFor(off(641, 641), lit)).toBe("distant");
+  });
+
+  it("leaves a wall's shine out by moonlight, not while the sun sets", () => {
+    const moon = { ...by, moonlit: true };
+    expect(shadeFor(off(241), by)).toBe("distant");
+    expect(shadeFor(off(241), moon)).toBe("moonlit");
+    // Nearer ones have it whatever the light.
+    expect(shadeFor(off(96), moon)).toBe("plain");
+    expect(shadeFor(off(241), { ...moon, night: false })).toBe("bare");
+    expect(shadeFor(off(9000), { ...moon, floodlit: true })).toBe("floodlit");
   });
 
   it("leaves the night's lights out by day", () => {
