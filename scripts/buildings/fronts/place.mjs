@@ -1,10 +1,17 @@
 // Where the readings' walls stand in the world, so that a rebuilt city can
 // have them again whatever its walls are numbered, and wherever eaves have
-// moved them to. walls.mjs wrote both the numbers and the places.
+// moved them to.
+//
+//   node scripts/buildings/fronts/place.mjs island-bay
+//
+// Takes what find.py found on a block's walls, or on every block's, from
+// .cache/fronts into openings/, which the building bake reads.
 import { existsSync } from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 
-const at = (block, file) => `.cache/fronts/${block}/${file}.json`;
+const HERE = "scripts/buildings/fronts/";
+const PLACED = HERE + "openings/";
 
 /** A read wall is this near one that's there now, across it, m. */
 const ACROSS = 0.8;
@@ -18,51 +25,140 @@ const READ = 0.5;
 /** What's cut off the end of a verandah or a garage leaves this much of it. */
 const LEFT = 0.6;
 
-const time = async (file) =>
-  existsSync(file) ? (await stat(file)).mtimeMs : 0;
-
 /** A block's openings, each wall by its two ends: x and z, then its foot. */
-export async function placed(block) {
-  const [openings, walls, out] = ["openings", "walls", "placed"].map((file) =>
-    at(block, file)
-  );
+async function placed(block) {
+  const read = async (file) =>
+    JSON.parse(await readFile(`.cache/fronts/${block}/${file}.json`, "utf8"));
 
-  if (!existsSync(openings)) return [];
-
-  if ((await time(out)) > Math.max(await time(openings), await time(walls)))
-    return JSON.parse(await readFile(out, "utf8"));
+  const { walls } = await read("walls");
 
   const places = new Map(
-    JSON.parse(await readFile(walls, "utf8")).walls.map((wall) => [
-      `${wall.tile}/${wall.corners}`,
-      wall.triangles,
-    ])
+    walls.map((wall) => [`${wall.tile}/${wall.corners}`, wall.triangles])
   );
 
-  const round = (v) => Math.round(v * 1000) / 1000;
+  return (await read("openings")).map(({ tile, corners, items }) => {
+    const triangles = places.get(`${tile}/${corners}`);
 
-  const list = JSON.parse(await readFile(openings, "utf8")).map(
-    ({ tile, corners, items }) => {
-      const triangles = places.get(`${tile}/${corners}`);
+    if (!triangles)
+      throw Error(`${block} has readings of a wall it hasn't: ${corners}`);
+    const [[a, foot, b]] = triangles;
 
-      if (!triangles)
-        throw Error(`${block} has readings of a wall it hasn't: ${corners}`);
-      const [[a, foot, b]] = triangles;
+    return {
+      tile,
+      a: [a[0], a[2]],
+      b: [b[0], b[2]],
+      low: foot[1],
+      high: Math.max(a[1], b[1]),
+      items,
+    };
+  });
+}
 
-      return {
-        tile,
-        a: [a[0], a[2]].map(round),
-        b: [b[0], b[2]].map(round),
-        low: round(foot[1]),
-        high: round(Math.max(a[1], b[1])),
-        items,
-      };
+const cm = (v) => Math.round(v * 100);
+
+/**
+ * Walls as they're kept: a column for each number, in centimetres, and most
+ * of them from the one before, which is what makes them small.
+ */
+export function pack(walls) {
+  const tiles = [];
+  const wall = { x: [], z: [], dx: [], dz: [], low: [], tall: [], items: [] };
+  const item = { kind: [], left: [], wide: [], sill: [], tall: [], posts: [] };
+  let [x, z, low] = [0, 0, 0];
+
+  for (const { tile, a, b, low: foot, high, items } of walls) {
+    if (tiles.at(-2) === tile) tiles[tiles.length - 1]++;
+    else tiles.push(tile, 1);
+    const at = [cm(a[0]), cm(a[1]), cm(foot)];
+    wall.x.push(at[0] - x);
+    wall.z.push(at[1] - z);
+    wall.dx.push(cm(b[0]) - at[0]);
+    wall.dz.push(cm(b[1]) - at[1]);
+    wall.low.push(at[2] - low);
+    wall.tall.push(cm(high) - at[2]);
+    wall.items.push(items.length);
+    [x, z, low] = at;
+
+    for (const { kind, left, right, sill, head, posts } of items) {
+      item.kind.push(kind);
+      item.left.push(cm(left));
+      item.wide.push(cm(right) - cm(left));
+      item.sill.push(cm(sill) - low);
+      item.tall.push(cm(head) - cm(sill));
+
+      if (kind === "v") item.posts.push(posts);
     }
+  }
+
+  item.kind = item.kind.join("");
+
+  return brotliCompressSync(JSON.stringify({ tiles, wall, item }));
+}
+
+export function unpack(bytes) {
+  const { tiles, wall, item } = JSON.parse(brotliDecompressSync(bytes));
+  const walls = [];
+  let [x, z, low, i, k, v] = [0, 0, 0, 0, 0, 0];
+
+  for (let t = 0; t < tiles.length; t += 2)
+    for (let n = 0; n < tiles[t + 1]; n++, i++) {
+      x += wall.x[i];
+      z += wall.z[i];
+      low += wall.low[i];
+      const items = [];
+
+      for (const end = k + wall.items[i]; k < end; k++) {
+        const kind = item.kind[k];
+        const sill = low + item.sill[k];
+
+        items.push({
+          kind,
+          left: item.left[k] / 100,
+          right: (item.left[k] + item.wide[k]) / 100,
+          sill: sill / 100,
+          head: (sill + item.tall[k]) / 100,
+          ...(kind === "v" && { posts: item.posts[v++] }),
+        });
+      }
+
+      walls.push({
+        tile: tiles[t],
+        a: [x / 100, z / 100],
+        b: [(x + wall.dx[i]) / 100, (z + wall.dz[i]) / 100],
+        low: low / 100,
+        high: (low + wall.tall[i]) / 100,
+        items,
+      });
+    }
+
+  return walls;
+}
+
+/** The files the building bake's fronts come from. */
+export const frontFiles = async () =>
+  (await readdir(PLACED)).map((file) => PLACED + file);
+
+/** Every wall read, by the finest tile it's on: `x/y`. */
+export async function readFronts() {
+  const blocks = JSON.parse(await readFile(HERE + "blocks.json", "utf8"));
+  const walls = new Map();
+
+  // A wall on the edge of two suburbs can be in both: the first's.
+  for (const block of Object.keys(blocks)) {
+    const file = PLACED + block + ".json.br";
+
+    if (!existsSync(file)) continue;
+
+    for (const wall of unpack(await readFile(file))) {
+      const id = [wall.tile, wall.a, wall.b, wall.low].join("/");
+
+      if (!walls.has(id)) walls.set(id, wall);
+    }
+  }
+
+  return new Map(
+    Object.entries(Object.groupBy(walls.values(), ({ tile }) => tile))
   );
-
-  await writeFile(out, JSON.stringify(list));
-
-  return list;
 }
 
 const lineOf = ([ax, az], [bx, bz]) => {
@@ -154,4 +250,16 @@ export function hung(readings, walls) {
   }
 
   return { found, hung: best.size };
+}
+
+if (process.argv[1] === import.meta.filename) {
+  const blocks = process.argv.slice(2);
+  await mkdir(PLACED, { recursive: true });
+
+  for (const block of blocks.length ? blocks : await readdir(".cache/fronts")) {
+    if (!existsSync(`.cache/fronts/${block}/openings.json`)) continue;
+    const walls = await placed(block);
+    await writeFile(PLACED + block + ".json.br", pack(walls));
+    console.log(block, walls.length, "walls");
+  }
 }

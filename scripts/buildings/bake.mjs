@@ -1,5 +1,14 @@
 // Convert tracked survey intermediates to the static files the browser reads.
+//
+//   node scripts/buildings/bake.mjs
+//   node scripts/buildings/bake.mjs --plain
+//
+// Wellington City's finest tiles get the windows, doors, garages and verandahs
+// read off photos of their walls (fronts/). `--plain` leaves those out, for
+// reading more walls (fronts/walls.mjs), and writes to .cache/fronts/plain.
 import { compressTile } from "../assets/transport.mjs";
+import { drawFronts, tally } from "./fronts/draw.mjs";
+import { frontFiles, readFronts } from "./fronts/place.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createJiti } from "jiti";
@@ -22,7 +31,8 @@ const { bakeLandmarks } = load("./landmarks.ts");
 const { landmarks } = load("../cities/wellington/landmarks.ts");
 
 const src = "public/buildings";
-const out = "public/buildings-baked";
+const plain = process.argv.includes("--plain");
+const out = plain ? ".cache/fronts/plain" : "public/buildings-baked";
 const manifest = JSON.parse(await readFile(src + "/manifest.json", "utf8"));
 
 const modified = (path) =>
@@ -47,10 +57,18 @@ const inputs = [
   "src/components/scene/buildings/decode.ts",
   "src/components/scene/buildings/windowLayout.ts",
   "src/components/scene/shaderHash.ts",
+  "src/components/scene/terrain/scale.ts",
+  "scripts/buildings/window_study.mjs",
+  "scripts/buildings/window_tiles.mjs",
+  "scripts/buildings/fronts/draw.mjs",
+  "scripts/buildings/fronts/place.mjs",
+  "scripts/buildings/fronts/blocks.json",
+  ...(await frontFiles()),
   src + "/manifest.json",
 ];
 
 const coarsest = Math.min(...manifest.levels.map((l) => l.level));
+const finest = Math.max(...manifest.levels.map((l) => l.level));
 
 const jobs = manifest.levels.flatMap(({ level, tiles }) =>
   tiles.map((row) => ({ row, level, key: level + "/" + row[0] + "/" + row[1] }))
@@ -103,8 +121,9 @@ const fingerprint = (bytes) =>
   createHash("sha1").update(bytes).digest().readUInt32BE();
 
 const skyline = new Map();
+const fronts = plain ? new Map() : await readFronts();
 
-async function bake({ key, row }) {
+async function bake({ key, row, level }) {
   const file = await readFile(src + "/" + key + ".bin");
 
   let prepared = await prepareBuildingTile(
@@ -112,7 +131,9 @@ async function bake({ key, row }) {
     manifest.encoding
   );
 
-  const windows = row[14] && (await readFile(src + "/" + key + ".win"));
+  let windows = row[14] && (await readFile(src + "/" + key + ".win"));
+  const [x, y, minX, minZ, maxX, maxZ] = row;
+  const frame = { minX, minZ, maxX, maxZ, encoding: manifest.encoding };
 
   if (
     windows &&
@@ -147,18 +168,21 @@ async function bake({ key, row }) {
   }
 
   if (blocked[key]) {
-    const [, , minX, minZ, maxX, maxZ] = row;
-
-    const variant = await streetVariant(
-      prepared,
-      { minX, minZ, maxX, maxZ, encoding: manifest.encoding },
-      (data) => clearStreetObstructions(key, data)
+    const variant = await streetVariant(prepared, frame, (data) =>
+      clearStreetObstructions(key, data)
     );
 
     if (variant) prepared = variant;
   }
 
-  const compact = await compactShell(prepared);
+  let compact = await compactShell(prepared);
+  const read = level === finest && fronts.get(x + "/" + y);
+
+  if (read && windows) {
+    const drawn = await drawFronts(compact, windows, read, frame);
+    compact = await compactShell(drawn.shell, true);
+    ({ windows } = drawn);
+  }
 
   if (grouped.has(key + ".bin")) {
     const header = new Uint32Array(compact, 0, 9);
@@ -230,3 +254,5 @@ manifest.compression = "br";
 await writeFile(out + "/manifest.json", JSON.stringify(manifest));
 
 console.log(jobs.length, "building tiles ready");
+
+if (!plain) console.log("Real fronts:", tally);

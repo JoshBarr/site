@@ -209,7 +209,10 @@ export async function streetVariant(
 
 // Only quantise after all spatial edits. The wall references, light records,
 // measured UVs and facade runs still refer to the same vertices.
-export async function compactShell(tile: ArrayBuffer) {
+//
+// `exact` keeps every vertex where it is, at a byte each: for one that has
+// been compact before, with fine work added since.
+export async function compactShell(tile: ArrayBuffer, exact = false) {
   await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready]);
   const header = new Uint32Array(tile, 0, 9);
   const count = header[1];
@@ -229,7 +232,7 @@ export async function compactShell(tile: ArrayBuffer) {
   // including copies on adjacent faces and at other material boundaries.
   const corrections = new Uint8Array(count);
   const seen = new Map<number, number>();
-  const exact = new Set<number>();
+  const kept = new Set<number>();
   const column = (i: number) => vertices[i] * 32768 + vertices[i + 1];
 
   for (let i = 0; i < vertices.length; i += 6) {
@@ -246,7 +249,7 @@ export async function compactShell(tile: ArrayBuffer) {
     const key = column(i) * 32768 + vertices[i + 2];
     const prior = seen.get(key);
 
-    if (prior !== undefined && prior !== bits) exact.add(column(i));
+    if (prior !== undefined && prior !== bits) kept.add(column(i));
     seen.set(key, bits);
     const flags = vertices[i + 4];
 
@@ -254,8 +257,8 @@ export async function compactShell(tile: ArrayBuffer) {
       vertices[i + 3] = (vertices[i + 3] + 8) >> 4;
   }
 
-  for (let i = 0; i < count; i++) {
-    if (!exact.has(column(i * 6))) corrections[i] = 0;
+  for (let i = 0; i < count && !exact; i++) {
+    if (!kept.has(column(i * 6))) corrections[i] = 0;
   }
 
   const stream = MeshoptEncoder.encodeVertexBuffer(bytes, count, 12);

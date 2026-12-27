@@ -1,8 +1,9 @@
 // The plain walls of one block as the scene draws them, for photos.py.
 //
+//   node scripts/buildings/bake.mjs --plain
 //   node scripts/buildings/fronts/walls.mjs newtown
 //
-// Reads the published level 7 tiles, so run it after the building bake. A
+// Reads the finest tiles as they are before any real fronts are drawn. A
 // block is a circle, or a box less the blocks it's `without`. Their walls are
 // still written, as `elsewhere`, since they can stand in the way of others.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -16,7 +17,7 @@ const { decodeTile } = load(scene + "buildings/decode.ts");
 const { decodeWindows } = load(scene + "buildings/windowLayout.ts");
 const { VERTICAL_SCALE } = load(scene + "terrain/scale.ts");
 
-const ROOT = "public/buildings-baked";
+const ROOT = ".cache/fronts/plain";
 const block = process.argv[2];
 
 const blocks = JSON.parse(

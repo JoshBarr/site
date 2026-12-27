@@ -3,7 +3,7 @@
   PYTHONPATH=.cache/facades/seg-packages .cache/facades/venv/bin/python \
       scripts/buildings/fronts/find.py newtown-south
 
-Writes .cache/fronts/<block>/openings.json for bake.mjs: metres along each
+Writes .cache/fronts/<block>/openings.json for place.mjs: metres along each
 wall from its left, and scene heights. Walls in labels.json keep the hand
 reading. What the networks saw is kept in found.pkl next to it, so a new
 reading doesn't need them run again: `find.py <block> look` does only that.
@@ -34,7 +34,7 @@ BROAD = 400  # Shops, offices and warehouses mostly, over this on the ground, m2
 LONG = 10  # A wall of theirs over this can keep its estimates, m.
 LOFTY = 3.5  # And a porch of theirs taller than this is a glazed front, m.
 ONE = 0.25  # Windows sharing more than this of the narrower are one long one.
-MULLION = 0.12  # Between two that only touch, m: bake.mjs drops what overlaps.
+MULLION = 0.12  # Between two that only touch, m: draw.mjs drops what overlaps.
 DOUBT = 0.4  # Of the cut: with even that much of a hint, a wall isn't blank.
 
 

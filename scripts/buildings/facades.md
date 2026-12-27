@@ -16,15 +16,16 @@ For buildings with a street canopy, levels 6 and 7 use the same simplified roof 
 
 After rebuilding buildings, refresh `npm run build:assets -- shelters` against the matching Wellington street cache. Run `npm test -- test/scene/buildingVerandas.test.ts` to check the decoded medium and near tiles at Cuba Street, Riddiford Street and Upland Road. The tests check shopfront position, canopy depth and thickness, blank fascia, and the Upland Road parapet, roof and pitched eave.
 
-## Real fronts, a trial across Wellington City
+## Real fronts across Wellington City
 
-Add `?realfronts` to the scene to see the city with the windows, doors, garages and verandahs read off the WCC wall photos and drawn as geometry. The [blocks](fronts/blocks.json) are two 200 m circles in Newtown, `newtown-rest` for the remainder of it, and one block for each other suburb. Karori and Tawa are two each, or their photos wouldn't fit in memory. A block is baked once its `openings.json` exists.
+Wellington City has the windows, doors, garages and verandahs its own walls show in the WCC wall photos, drawn as geometry on the finest tiles. The [building bake](bake.mjs) [draws them](fronts/draw.mjs) as it publishes, from the readings kept in [openings](fronts/openings/). The [blocks](fronts/blocks.json) are two 200 m circles in Newtown, `newtown-rest` for the remainder of it, and one block for each other suburb. Karori and Tawa are two each, or their photos wouldn't fit in memory. A block is drawn once it has a file in `openings`.
 
 To add a suburb, `suburb.py "Island Bay"` looks up its photo service in the council's catalogue and writes the block. Then run these in order. The openings are hung by where their walls stand, so they survive a building bake:
 
 ```sh
 PY=.cache/facades/venv/bin/python
 export PYTHONPATH=.cache/facades/seg-packages
+node scripts/buildings/bake.mjs --plain
 node scripts/buildings/fronts/walls.mjs island-bay
 $PY scripts/buildings/fronts/photos.py island-bay
 $PY scripts/buildings/fronts/sheets.py island-bay
@@ -32,10 +33,11 @@ $PY scripts/buildings/fronts/find.py island-bay look
 # Have a vision model read the sheets for verandahs and front doors, then take in what it wrote:
 $PY scripts/buildings/fronts/sheets.py island-bay porches.txt
 $PY scripts/buildings/fronts/find.py island-bay
-node scripts/buildings/fronts/bake.mjs
+node scripts/buildings/fronts/place.mjs island-bay
+node scripts/buildings/bake.mjs
 ```
 
-[place.mjs](fronts/place.mjs) matches each wall that was read to the walls there are now by position: up to 80 cm across, facing the same way. After a building bake just run `fronts/bake.mjs` again. In the last rebuild 94% of the 516,098 openings found a wall. The rest are on walls that have gone or are now inside something. `renumber.mjs` and `renumber.py`, which did this by vertex number, are no longer needed.
+[place.mjs](fronts/place.mjs) matches each wall that was read to the walls there are now by position: up to 80 cm across, facing the same way. So a rebuilt city needs nothing more than the usual bake. Run as a script, it packs what `find.py` found into `openings`, to the centimetre. `--plain` bakes the city without real fronts into `.cache/fronts/plain`, which is what the walls are read from. In the last rebuild 94% of the 516,098 openings found a wall. The rest are on walls that have gone or are now inside something. `renumber.mjs` and `renumber.py`, which did this by vertex number, are no longer needed.
 
 [photos.py](fronts/photos.py) photographs each wall square on at 12 pixels per metre. [finder.py](fronts/finder.py) trains five small networks on [labels.json](fronts/labels.json), a hand reading of 474 street-facing walls in the first block. It starts from ResNet-18 weights: download the file named beside `EYES` to `.cache/fronts/resnet18.pth` first. Training takes about 20 minutes on an M1. [find.py](fronts/find.py) applies them, and `look` runs only the networks, which can go on while the sheets are read. `find.py score` marks the result against [labels-south.json](fronts/labels-south.json), 98 walls of 60 houses in the second block that were read before the networks had seen them. Don't train on those or tune to them. The openings go to `.cache/fronts/<block>/openings.json`.
 
@@ -77,7 +79,7 @@ Of the 117 windows and doors in `labels-south.json` the networks cover 100, Haik
 
 Windows or garages that overlap by over a quarter are joined into one, and smaller overlaps are split down the middle. A verandah whose floor is over 1.6 m up, above a basement or a bank, keeps the height read off its photo and gets a parapet. Over 4.5 m it's left out as an upstairs balcony. Where one verandah stands above another, or above a garage, only the lower is drawn.
 
-The window file can't name a corner past 65,536, and one central city tile has more vertices than that. There [bake.mjs](fronts/bake.mjs) puts the corners of the walls with windows first. It writes all the tiles at the end, so a bake that fails leaves the last good set in place.
+The window file can't name a corner past 65,536, and one central city tile has more vertices than that. There [draw.mjs](fronts/draw.mjs) puts the corners of the walls with windows first.
 
 An estimated opening stays only where leaves or a gap in the photo hide the spot. A wall with a clear photo and no openings is drawn blank. Buildings over 12 m are left off the sheets and keep all their estimates, apart from walls read by hand: about a fifth of the windows on tall flats are missed, and the gaps show in a regular grid.
 

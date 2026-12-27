@@ -1,7 +1,8 @@
 // After a building rebake: the readings name a wall by its corners' numbers
-// in the published tiles, which a rebuilt tile gives out afresh.
+// in the plain tiles, which a rebuilt tile gives out afresh.
 //
-//   cp -R public/buildings-baked .cache/fronts/baked      # before the rebake
+//   mv .cache/fronts/plain .cache/fronts/baked
+//   node scripts/buildings/bake.mjs --plain
 //   node scripts/buildings/fronts/renumber.mjs .cache/fronts/baked
 //   .cache/facades/venv/bin/python scripts/buildings/fronts/renumber.py
 //
@@ -19,7 +20,7 @@ const { decodeTile } = load(
   "../../../src/components/scene/buildings/decode.ts"
 );
 
-const NOW = "public/buildings-baked";
+const NOW = ".cache/fronts/plain";
 const before = process.argv[2];
 
 /** A tile's bounds can move with its buildings, and its steps are 1 cm. */

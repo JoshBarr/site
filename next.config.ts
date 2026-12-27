@@ -54,7 +54,7 @@ const config: NextConfig = {
       },
       {
         source:
-          "/:layer(terrain|terrain-baked|trees|buildings|buildings-baked|buildings-newtown)/:z/:x/:tile",
+          "/:layer(terrain|terrain-baked|trees|buildings|buildings-baked)/:z/:x/:tile",
         headers: [{ key: "Cache-Control", value: TILE_CACHE }],
       },
     ];
