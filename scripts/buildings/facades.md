@@ -85,6 +85,33 @@ An estimated opening stays only where leaves or a gap in the photo hide the spot
 
 The networks learnt from houses. On shops, offices and warehouses they miss shopfronts and long strips of glass, and take some signs for windows. So on a building of over 400 m², a wall over 10 m long where they see less than half the estimated glass keeps its estimates. So does one with a "verandah" over 3.5 m tall, which is a glazed front. Smaller shops get what was seen, good or bad.
 
+## Roof and wall greys
+
+Each building's seed holds how pale its roof and its walls are, read off photos. With the roof dump from the `rooftones` step in place, run these to make them again:
+
+```sh
+PY=.cache/facades/venv/bin/python
+$PY scripts/buildings/sample_faces.py
+$PY scripts/buildings/build_wall_tones.py check
+npm run build:assets -- walltones rooftones buildings shelters
+```
+
+The `shelters` step has to follow whenever a grey changes. `public/roads/wellington/obstacles.json` names the council’s own bus shelters, and the blocks it has standing in roads, by their whole seeds. With the old names they all come back. A test in `cityPreparation.test.ts` fails if one tile’s names are out of date.
+
+[sample_faces.py](sample_faces.py) reads points spread over every wall and roof of the council's textured models, about ten minutes for all 56 suburbs. It keeps how light and how blue they are, a side at a time, in `.cache/buildings/faces`.
+
+[build_wall_tones.py](build_wall_tones.py) turns those into a grade from 0 for black to 10 for white. A white wall in shade is darker in a photo than a brown one in the sun, so it first fits the light on walls facing each way, in 400 m blocks. Most suburbs were flown in the morning, the northern ones in the afternoon. Three small regressions then learn from [wall_grades.json](wall_grades.json), which Claude graded by eye from their photos: 232 houses drawn at random in five suburbs, and 316 buildings from all over that look dark. `check` grades each suburb by the others. On the random houses r is 0.74, and a dark house comes out below a pale one 95% of the time. The grades haven't been checked on the street.
+
+Black paint has to stay black, and the photos make that hard. In the shade a brick wall is as dark as a black one, so the regressions also go by how red a wall is beside the pale ones facing the same way. Of 35 black buildings, one comes out mid-grey. Brick still comes out somewhat dark: 3.7 on average against 4.5 by eye. `WALL` in `wall.ts` runs from 0.018 to 0.34, about as far apart as black and white paint really are.
+
+A house behind trees shows mostly shade and used to be called dark for it, so houses are only ranked against others that are seen about as well. 95,970 of the 105,259 council models have a grade. The rest are nearly all sheds and houses hidden by leaves. They get one drawn from the city's own spread, and so does everything past Wellington City, where no photos show the walls.
+
+[build_roof_tones.py](build_roof_tones.py) reads the 2025 aerial photos, then the council's own for the roofs those miss. That covers 192,458 of 204,087. The two sets were taken three years apart and agree with an r of 0.72.
+
+The council's ids repeat between wards: 78,418 of its models share one. Anything kept by building needs `keyOf` in the tile build or `key_of` here, which add the first corner. The roof greys went by id alone until December 2026, and nearly half of Wellington City had another building's.
+
+`?off=tones` hashes both again, for a comparison.
+
 ## Offline window study
 
 Run these commands from the project root with the normal building inputs cached.

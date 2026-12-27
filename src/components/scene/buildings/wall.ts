@@ -33,24 +33,33 @@ import {
   LATER_ROWS,
   OCCUPANCY_OFFSET,
   ROOF_NORMAL,
+  ROOF_TONES,
   SEED_RANDOM,
   STOREY,
   TOWER_ROWS,
   TRIM_END_WORD,
   CAP_ROWS,
   TRIM_ROWS,
+  WALL_TONES,
   WINDOWLESS_SEED,
 } from "./seed";
 
 // What every shade of a building is made from (./material.ts, ./distant.ts):
 // its greys, where it is on its wall, and the shapes of its windows.
 
-/** Wall albedo range: dark brick and glass to pale concrete. */
-const WALL = [0.12, 0.3];
+/**
+ * Wall albedo, black paint to white, as far apart as they really are: black
+ * is about a twentieth of white. Most of the city is painted pale, so this
+ * averages 0.21.
+ */
+const WALL = [0.018, 0.34];
 
-/** Roofs, as the terrain shades footprints (surface.ts ROOF). */
+/**
+ * Roofs, as the terrain shades footprints (surface.ts ROOF), and what share of
+ * that they can be: build_roof_tones.py has the same.
+ */
 const ROOF = 0.12;
-const ROOF_SPREAD = [0.35, 1.9];
+const ROOF_SPREAD = [0.12, 3.2];
 
 /** Walls are this rough. */
 export const WALL_ROUGHNESS = 0.85;
@@ -161,25 +170,24 @@ export function windowsLitAt(date: Date) {
   return v0 + ((v1 - v0) * (hour - h0)) / (h1 - h0);
 }
 
-const ROOF_TONE_LEVELS = 31;
-
 /**
  * A building's seed as stored (0..65535, whole) taken apart: its chance,
- * whether it's windowless, and its roof's tone from the aerial photos,
- * 0..1, or negative where they didn't give one.
+ * whether it's windowless, and how pale its walls and its roof are, 0..1.
  */
 export function splitSeed(stored) {
   const raw = floor(stored.add(0.5));
   const windowless = step(WINDOWLESS_SEED - 0.5, raw);
   const level = floor(raw.mod(WINDOWLESS_SEED).div(SEED_RANDOM));
   const seed = raw.sub(level.mul(SEED_RANDOM));
-  const photo = level.sub(0.5).div(ROOF_TONE_LEVELS);
 
   return {
     seed,
     windowless,
-    // Level zero already gives a negative value.
-    roofTone: photo,
+    wallTone: floor(seed.mod(SEED_RANDOM).div(SEED_RANDOM / WALL_TONES)).div(
+      WALL_TONES - 1
+    ),
+    // A tower's walls have none (decode.ts).
+    roofTone: max(level.sub(0.5), 0).div(ROOF_TONES),
   };
 }
 
@@ -238,29 +246,33 @@ export function createSettled() {
   };
 }
 
+/** Steps of tone look about even in a wall's cube root, and a roof's square. */
+const wallGrey = (tone: any) =>
+  mix(Math.cbrt(WALL[0]), Math.cbrt(WALL[1]), tone).pow3();
+
+const roofGrey = (tone: any) =>
+  mix(Math.sqrt(ROOF_SPREAD[0]), Math.sqrt(ROOF_SPREAD[1]), tone)
+    .pow2()
+    .mul(ROOF);
+
 /**
  * A building's grey, roof or wall by how the face is turned, `aboveGround` m
- * up. The roof's is from the aerial photos where they gave one
- * (?off=rooftone: hashed, as it was).
+ * up, as its photos have it (?off=tones: hashed, as it was).
  */
 export function greyOf(
-  { seed, roofTone: photo }: { seed: any; roofTone: any },
+  { seed, wallTone, roofTone }: { seed: any; wallTone: any; roofTone: any },
   aboveGround: any,
   flat: Node<"vec3"> = normalWorldGeometry
 ) {
-  const hashedRoof = hash(seed.add(7919));
-
-  const roofTone = switchedOff("rooftone")
-    ? hashedRoof
-    : select(photo.lessThan(0), hashedRoof, photo);
-
   const roof = smoothstep(0.3, 0.6, abs(flat.y));
 
-  let albedo: any = mix(
-    mix(WALL[0], WALL[1], hash(seed)),
-    float(ROOF).mul(mix(ROOF_SPREAD[0], ROOF_SPREAD[1], roofTone)),
-    roof
-  );
+  let albedo: any = switchedOff("tones")
+    ? mix(
+        mix(0.12, 0.3, hash(seed)),
+        mix(0.35, 1.9, hash(seed.add(7919))).mul(ROOF),
+        roof
+      )
+    : mix(wallGrey(wallTone), roofGrey(roofTone), roof);
 
   // The street shade: walls darker toward the ground, standing in for the
   // sky a street shuts off. The ambient occlusion works that out (../ao.ts),

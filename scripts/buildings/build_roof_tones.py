@@ -26,42 +26,51 @@ For each roof (the triangles build_tiles.mjs dumps with ROOF_DUMP=…):
   - the roof's value is the faces' median, weighted by their pixels.
 Roofs with too few clean pixels, or under too much canopy, or taller than
 TALL (the photos aren't true orthos: a tower's roof leans off its
-footprint), get none, and the scene hashes one as before.
+footprint), go by the photo on the council's own model if there is one
+(sample_faces.py, 2022), put on the aerial ones' footing a suburb at a time.
+Any still without get one drawn from everyone else's spread.
 
-The values are ranked within each survey and spread evenly over 1..LEVELS:
-the scene's roofs keep the range and the spread of greys they had (an even
-spread through material.ts ROOF_SPREAD), only now each is where its photo
-puts it among them. Ranking within a survey also takes out how differently
-each was exposed.
+Each is kept as its share of its survey's middle roof, which takes out how
+differently they were exposed, and that's spread over 1..LEVELS the way wall.ts
+reads it back. So the scene has as many pale roofs, and as pale, as there are.
+
+The council's ids repeat from ward to ward, so roofs go by where they are too.
 
 Output: .cache/buildings/roof_tones.json
-  {"levels": 31, "surveys": {...}, "tones": {"<f|w><id>": 1..31, ...}}
+  {"levels": 31, "surveys": {...}, "spread": [levels, evenly by how common],
+   "tones": {"<f|w><id>@<e>,<n>": 1..31, ...}}
 
 Usage:
   ROOF_DUMP=.cache/buildings/roofs_dump.bin node scripts/buildings/build_tiles.mjs
+  .cache/facades/venv/bin/python scripts/buildings/sample_faces.py
   .venv-terrain/bin/python -I scripts/buildings/build_roof_tones.py
   node scripts/buildings/build_tiles.mjs
 """
 
 import json
+import math
+import os
 import struct
 import sys
 import time
 import urllib.request
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 import rasterio
 from rasterio.warp import transform_bounds
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 CACHE = ROOT_DIR / ".cache" / "buildings"
 DUMP = CACHE / "roofs_dump.bin"
 ORTHO = CACHE / "ortho"
 OUT = CACHE / "roof_tones.json"
+FACES = CACHE / "faces"
 
 BUCKET = "https://nz-imagery.s3.ap-southeast-2.amazonaws.com/wellington"
 
@@ -76,6 +85,11 @@ SURVEYS = [
 ]
 
 LEVELS = 31
+# A roof's grey over ROOF in src/components/scene/buildings/wall.ts, darkest and
+# palest, as its ROOF_SPREAD; and the middle roof's, which keeps the city as
+# light all told as an even spread of 0.35 to 1.9 had it.
+SPREAD = (0.12, 3.2)
+MIDDLE = 0.93
 # Metres eaten off the roof's plan: gutters, eaves, the ground beside it.
 EDGE = 0.9
 # Less for small roofs, whose middle would be gone.
@@ -92,6 +106,10 @@ GREEN = 0.06
 SAME_FACE = 0.985
 # A face this near flat (normal z) is lit as a flat roof.
 FLAT = 0.995
+# On the council's models (sample_faces.py): which side is the roof, how many
+# points on it are enough, how much of it leaves can have, and how near their
+# plans are to the scene's, m.
+TOP, POINTS, LEAVES, MATCH = 16, 30, 0.5, 0.3
 
 ENV = dict(
     GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
@@ -116,6 +134,12 @@ def read_dump(path):
         key = f"{'f' if source else 'w'}{int(ident)}"
         out.append((key, e0, n0, height, corners.astype(np.float64)))
     return out
+
+
+def key_of(building):
+    """As build_tiles.mjs has it: ids alone repeat between wards."""
+    ident, e0, n0, *_ = building
+    return f"{ident}@{math.floor(e0)},{math.floor(n0)}"
 
 
 def fetch_json(url, tries=6):
@@ -169,13 +193,57 @@ def sheet(name, item, level):
             rgb = src.read(indexes=[1, 2, 3])
             t = src.transform
     transform = (t.c, t.f, t.a, t.e)
-    np.savez_compressed(cache, rgb=rgb, transform=np.array(transform))
+    # Whole or not at all: another worker may be after it too.
+    part = cache.with_suffix(f".{os.getpid()}.npz")
+    np.savez_compressed(part, rgb=rgb, transform=np.array(transform))
+    part.replace(cache)
     return rgb, transform
 
 
-def linear(srgb):
-    c = srgb / 255.0
+def linear():
+    c = np.arange(256) / 255.0
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+LINEAR = linear()
+
+
+@lru_cache(12)
+def held(name, index):
+    level = dict(SURVEYS)[name]
+    return sheet(name, survey(name)["items"][index], level)
+
+
+@lru_cache(None)
+def survey(name):
+    return survey_items(name)
+
+
+@lru_cache(None)
+def bounds_of(name):
+    return np.array([item["bounds"] for item in survey(name)["items"]])
+
+
+def pixels(name, index, rows, columns):
+    """A block of a sheet's pixels, with its neighbours' where it runs off."""
+    rgb, (x0, y0, rx, ry) = held(name, index)
+    (r0, r1), (c0, c1) = rows, columns
+    if r0 >= 0 and c0 >= 0 and r1 <= rgb.shape[1] and c1 <= rgb.shape[2]:
+        return rgb[:, r0:r1, c0:c1]
+    out = np.zeros((3, r1 - r0, c1 - c0), np.uint8)
+    w, s, e, n = bounds_of(name).T
+    near = np.flatnonzero((w < x0 + c1 * rx) & (e > x0 + c0 * rx)
+                          & (s < y0 + r0 * ry) & (n > y0 + r1 * ry))
+    for k in near:
+        other, (x, y, _, _) = held(name, int(k))
+        # How far this one's corner is from the first's, in pixels.
+        dc, dr = round((x - x0) / rx), round((y - y0) / ry)
+        top, bottom = max(r0, dr), min(r1, dr + other.shape[1])
+        left, right = max(c0, dc), min(c1, dc + other.shape[2])
+        if top < bottom and left < right:
+            out[:, top - r0:bottom - r0, left - c0:right - c0] = (
+                other[:, top - dr:bottom - dr, left - dc:right - dc])
+    return out
 
 
 def faces_of(corners):
@@ -201,8 +269,8 @@ def faces_of(corners):
     return face, np.array(normals)
 
 
-def roof_pixels(corners, face, e0, n0, transform, shape):
-    """Pixels inside the eaten plan, each with its face (or None if off sheet)."""
+def roof_pixels(corners, face, e0, n0, transform):
+    """Pixels inside the eaten plan, each with its face."""
     x0, y0, rx, ry = transform
     e = corners[:, :, 0] + e0
     n = corners[:, :, 1] + n0
@@ -210,8 +278,6 @@ def roof_pixels(corners, face, e0, n0, transform, shape):
     rows = (n - y0) / ry
     c0, c1 = int(np.floor(cols.min())) - 1, int(np.ceil(cols.max())) + 1
     r0, r1 = int(np.floor(rows.min())) - 1, int(np.ceil(rows.max())) + 1
-    if c0 < 0 or r0 < 0 or c1 >= shape[1] or r1 >= shape[0]:
-        return None
     cc, rr = np.meshgrid(np.arange(c0, c1) + 0.5, np.arange(r0, r1) + 0.5)
     label = np.full(cc.shape, -1)
     for t in range(len(corners)):
@@ -230,7 +296,87 @@ def roof_pixels(corners, face, e0, n0, transform, shape):
     edge = EDGE if area >= SMALL_AREA else EDGE_SMALL
     steps = max(1, int(round(edge / abs(rx))))
     eaten = ndimage.binary_erosion(plan, iterations=steps)
-    return (r0, c0), label, eaten, area
+    return (r0, c0), label, eaten
+
+
+def read_roofs(job):
+    """Each roof on one sheet: its faces' normals, values and weights, or why not."""
+    (name, index), roofs = job
+    _, transform = held(name, index)
+    out = []
+    for i, (_, e0, n0, height, corners) in roofs:
+        if height > TALL:
+            out.append((i, "tall"))
+            continue
+        face, normals = faces_of(corners)
+        if not len(normals):
+            out.append((i, "no roof"))
+            continue
+        (r0, c0), label, eaten = roof_pixels(corners, face, e0, n0, transform)
+        h, w = label.shape
+        rgb = pixels(name, index, (r0, r0 + h), (c0, c0 + w))
+        lum = np.tensordot([0.2126, 0.7152, 0.0722], LINEAR[rgb], 1)
+        whole = rgb.astype(np.float32)
+        green = (2 * whole[1] - whole[0] - whole[2]) / (whole.sum(axis=0) + 1) > GREEN
+        clean = eaten & ~green & (rgb.sum(axis=0) > 0)
+        values, weights, ns = [], [], []
+        if clean.sum() >= MIN_PIXELS and clean.sum() >= MIN_CLEAN * eaten.sum():
+            for f in range(len(normals)):
+                px = lum[clean & (label == f)]
+                if len(px) >= 3:
+                    values.append(np.median(px))
+                    weights.append(len(px))
+                    ns.append(normals[f])
+        if not values or min(values) <= 0:
+            out.append((i, "too few clean pixels"))
+        else:
+            out.append((i, (name, np.array(ns), np.array(values), np.array(weights, float))))
+    return out
+
+
+def council_roofs(buildings):
+    """How light each council roof is on its own model, and its suburb."""
+    own = [i for i, b in enumerate(buildings) if b[0][0] == "w"]
+    plans = np.array([
+        [e + c[:, :, 0].min(), n + c[:, :, 1].min(), e + c[:, :, 0].max(), n + c[:, :, 1].max()]
+        for _, e, n, _, c in (buildings[i] for i in own)])
+    tree, out = cKDTree(plans), {}
+    for file in sorted(FACES.glob("*.npz")):
+        if file.name.endswith(".partial.npz"):
+            continue
+        z = np.load(file)
+        side = dict(zip(json.loads(str(z["fields"])), z["rows"].T))
+        ok = ((side["side"] == TOP) & (side["kept"] >= POINTS)
+              & (side["leaves"] < LEAVES * side["seen"]))
+        gap, at = tree.query(z["rows"][ok][:, :4], distance_upper_bound=MATCH)
+        for g, k, light in zip(gap, at, side["p50"][ok]):
+            if np.isfinite(g) and light > 0:
+                out[own[k]] = (file.stem, math.log(light))
+    return out
+
+
+def on_footing(value, council):
+    """What the council's photos say of the roofs `value` is missing."""
+    out, suburbs = {}, defaultdict(list)
+    for i, (suburb, light) in council.items():
+        suburbs[suburb].append((i, light))
+    for roofs in suburbs.values():
+        both = np.array([(light, value[i]) for i, light in roofs if i in value])
+        if len(both) < 30:
+            continue
+        a, b = np.median(both, axis=0)
+        spread = np.median(abs(both - (a, b)), axis=0)
+        slope = np.clip(spread[1] / max(spread[0], 1e-6), 0.5, 1.5)
+        out.update((i, b + slope * (light - a)) for i, light in roofs if i not in value)
+    return out
+
+
+def level_of(share):
+    """A roof's level by its share of the middle one's light: evenly in the
+    square root, so the dark ones aren't all one."""
+    low, high = np.sqrt(SPREAD)
+    at = (np.sqrt(np.clip(share * MIDDLE, *SPREAD)) - low) / (high - low)
+    return 1 + np.minimum(at * LEVELS, LEVELS - 1e-9).astype(int)
 
 
 def sun_light(normals, sun, sky):
@@ -278,130 +424,96 @@ def main():
     # Which survey's sheet each building is on: the first survey that has one.
     owner = [None] * len(buildings)
     surveys = {}
-    for name, level in SURVEYS:
-        meta = survey_items(name)
-        surveys[name] = {k: meta[k] for k in ("title", "license", "interval")}
-        bounds = np.array([it["bounds"] for it in meta["items"]])
-        for i, (x, y) in enumerate(centres):
-            if owner[i] is not None:
-                continue
-            inside = np.nonzero(
-                (bounds[:, 0] <= x) & (x < bounds[:, 2]) & (bounds[:, 1] <= y) & (y < bounds[:, 3])
-            )[0]
-            if len(inside):
-                owner[i] = (name, level, int(inside[0]))
+    for name, _ in SURVEYS:
+        surveys[name] = {k: survey(name)[k] for k in ("title", "license", "interval")}
+        w, s, e, n = bounds_of(name).T
+        left = np.array([i for i, o in enumerate(owner) if o is None], int)
+        # A sheet at a time, by its own few roofs.
+        for k in range(len(w)):
+            x, y = centres[left].T
+            on = (w[k] <= x) & (x < e[k]) & (s[k] <= y) & (y < n[k])
+            for i in left[on]:
+                owner[i] = (name, k)
+            left = left[~on]
         print(f"  {name}: {sum(1 for o in owner if o and o[0] == name)} roofs")
 
     by_sheet = defaultdict(list)
     for i, o in enumerate(owner):
         if o is not None:
-            by_sheet[o].append(i)
-    print(f"{len(by_sheet)} sheets to read; {owner.count(None)} roofs on none")
+            by_sheet[o].append((i, buildings[i]))
+    print(f"{len(by_sheet)} sheets to read; {owner.count(None)} roofs on none", flush=True)
 
-    items = {name: survey_items(name)["items"] for name, _ in SURVEYS}
-
-    def load(key):
-        name, level, index = key
-        return key, sheet(name, items[name][index], level)
-
-    # Faces' values per building: [(normals, values, weights)], by survey.
+    # Faces' values per building: (survey, normals, values, weights).
     measured = {}
     reasons = defaultdict(int)
-    done = 0
-    with ThreadPoolExecutor(8) as pool:
-        for key, (rgb, transform) in pool.map(load, list(by_sheet)):
-            lum = None
-            for i in by_sheet[key]:
-                k, e0, n0, height, corners = buildings[i]
-                if height > TALL:
-                    reasons["tall"] += 1
-                    continue
-                face, normals = faces_of(corners)
-                if not len(normals):
-                    reasons["no roof"] += 1
-                    continue
-                got = roof_pixels(corners, face, e0, n0, transform, rgb.shape[1:])
-                if got is None:
-                    reasons["off the sheet"] += 1
-                    continue
-                if lum is None:
-                    lin = linear(rgb.astype(np.float32))
-                    lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
-                    s = rgb.astype(np.float32).sum(axis=0) + 1
-                    green = (2 * rgb[1].astype(np.float32) - rgb[0] - rgb[2]) / s > GREEN
-                    blank = rgb.sum(axis=0) == 0
-                (r0, c0), label, eaten, area = got
-                h, w = label.shape
-                window = (slice(r0, r0 + h), slice(c0, c0 + w))
-                clean = eaten & ~green[window] & ~blank[window]
-                total = eaten.sum()
-                if clean.sum() < MIN_PIXELS or total == 0 or clean.sum() < MIN_CLEAN * total:
-                    reasons["too few clean pixels"] += 1
-                    continue
-                values, weights, ns = [], [], []
-                for f in range(len(normals)):
-                    px = lum[window][clean & (label == f)]
-                    if len(px) < 3:
-                        continue
-                    values.append(np.median(px))
-                    weights.append(len(px))
-                    ns.append(normals[f])
-                if not values or min(values) <= 0:
-                    reasons["too few clean pixels"] += 1
-                    continue
-                measured[i] = (key[0], np.array(ns), np.array(values), np.array(weights, float))
-            done += 1
-            if done % 200 == 0:
-                print(f"  {done}/{len(by_sheet)} sheets, {len(measured)} roofs")
+    with ThreadPoolExecutor(8) as pool:  # Any not cached yet.
+        list(pool.map(
+            lambda o: (ORTHO / o[0] / f"{Path(survey(o[0])['items'][o[1]]['tiff']).stem}.npz")
+            .exists() or held(*o), by_sheet))
+    with ProcessPoolExecutor(max(1, (os.cpu_count() or 4) - 2)) as pool:
+        # Neighbours together, so their sheets are still to hand.
+        for out in pool.map(read_roofs, sorted(by_sheet.items()), chunksize=8):
+            for i, found in out:
+                if isinstance(found, str):
+                    reasons[found] += 1
+                else:
+                    measured[i] = found
 
-    # The sun, per survey, from buildings with two or more sloping faces.
-    suns = {}
-    for name, _ in SURVEYS:
-        samples = [
-            (ns, v, w) for (s, ns, v, w) in measured.values()
-            if s == name and len(v) >= 2 and (ns[:, 2] < FLAT).sum() >= 2
-        ]
-        if len(samples) < 50:
-            suns[name] = None
-            continue
-        rng = np.random.default_rng(1)
-        pick = rng.choice(len(samples), size=min(3000, len(samples)), replace=False)
-        fitted, sun = fit_sun([samples[j] for j in pick])
-        suns[name] = sun
-        surveys[name]["sun"] = fitted
-        print(f"  {name}: sun {fitted} from {len(samples)} roofs")
+        # The sun, per survey, from buildings with two or more sloping faces.
+        rng, picked = np.random.default_rng(1), {}
+        for name, _ in SURVEYS:
+            samples = [
+                (ns, v, w) for (s, ns, v, w) in measured.values()
+                if s == name and len(v) >= 2 and (ns[:, 2] < FLAT).sum() >= 2
+            ]
+            if len(samples) >= 50:
+                pick = rng.choice(len(samples), size=min(3000, len(samples)), replace=False)
+                picked[name] = [samples[j] for j in pick]
+        suns = {}
+        for name, (fitted, sun) in zip(picked, pool.map(fit_sun, picked.values())):
+            suns[name] = sun
+            surveys[name]["sun"] = fitted
+            print(f"  {name}: sun {fitted}")
 
-    # Each roof's value, then ranked within its survey into 1..LEVELS.
+    # Each roof's log light over its survey's middle one's.
     value = {}
     for i, (s, ns, v, w) in measured.items():
-        sun = suns.get(s)
-        if sun is not None:
-            v = v / sun_light(ns, sun, surveys[s]["sun"]["sky"])
+        if s in suns:
+            v = v / sun_light(ns, suns[s], surveys[s]["sun"]["sky"])
         order = np.argsort(v)
         cumulative = np.cumsum(w[order]) / w.sum()
-        value[i] = (s, v[order][np.searchsorted(cumulative, 0.5)])
-
-    tones = {}
+        value[i] = math.log(v[order][np.searchsorted(cumulative, 0.5)])
     for name, _ in SURVEYS:
-        ids = [i for i, (s, _) in value.items() if s == name]
+        ids = [i for i in value if measured[i][0] == name]
         if not ids:
             continue
-        vals = np.array([value[i][1] for i in ids])
-        ranks = np.argsort(np.argsort(vals))
-        levels = 1 + np.minimum((ranks + 0.5) / len(ids) * LEVELS, LEVELS - 1e-9).astype(int)
-        for i, level in zip(ids, levels):
-            tones[buildings[i][0]] = int(level)
+        middle = np.median([value[i] for i in ids])
         surveys[name]["roofs"] = len(ids)
-        q = np.percentile(vals, [10, 50, 90])
-        surveys[name]["luminance p10/50/90"] = [round(float(x), 4) for x in q]
+        surveys[name]["luminance p10/50/90"] = [
+            round(float(x), 4) for x in np.exp(np.percentile([value[i] for i in ids], [10, 50, 90]))]
+        for i in ids:
+            value[i] -= middle
 
-    reasons["on no survey"] = owner.count(None)
-    print(f"{len(tones)} of {len(buildings)} roofs toned; none for: {dict(reasons)}")
+    council = council_roofs(buildings)
+    both = np.array([(light, value[i]) for i, (_, light) in council.items() if i in value])
+    if len(both):
+        print(f"the council's photos agree with the aerial ones: r {np.corrcoef(both.T)[0, 1]:.2f}")
+    more = on_footing(value, council)
+    value.update(more)
+
+    ids = list(value)
+    level = level_of(np.exp([value[i] for i in ids]))
+    grey = np.square(np.interp((level - 0.5) / LEVELS, [0, 1], np.sqrt(SPREAD)))
+    print(f"{len(ids)} of {len(buildings)} roofs toned, {len(more)} by the council's photos;"
+          f" not by the aerial ones: {dict(reasons)}")
+    print(f"mean grey {grey.mean():.3f} of ROOF, p5/25/50/75/95",
+          np.percentile(grey, [5, 25, 50, 75, 95]).round(2))
     OUT.write_text(json.dumps({
         "levels": LEVELS,
         "surveys": surveys,
         "fallbacks": dict(reasons),
-        "tones": tones,
+        "spread": np.quantile(level, (np.arange(256) + 0.5) / 256, method="nearest").tolist(),
+        "tones": {key_of(buildings[i]): int(v) for i, v in zip(ids, level)},
     }))
     print(f"written {OUT}")
 

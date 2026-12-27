@@ -1,7 +1,13 @@
 import { shaderHash } from "../shaderHash";
 
-/** The seed's bits (scripts/buildings/build_tiles.mjs seedOf). */
+/**
+ * The seed's bits (scripts/buildings/build_tiles.mjs seedOf): a building's own
+ * chance, then its walls' tone and its roof's, read off photos. Its chance and
+ * its walls' tone together are what everything made up about it goes by.
+ */
 export const SEED_RANDOM = 1024;
+export const WALL_TONES = 32;
+export const ROOF_TONES = 31;
 export const WINDOWLESS_SEED = 32768;
 
 /** The same buildings stay dark at every hour and level of detail. */

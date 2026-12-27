@@ -77,10 +77,11 @@
 //   ground   Low 13 bits hold the DEM height under the building's centre
 //            (encoding.ground). Bit 13 marks a measured tower. High two
 //            bits select its pattern or ordinary, surround, window, door.
-//   seed     random per building in the low 10 bits; the roof's grey from
-//            the aerial photos in the next 5 (0 for none: the client hashes
-//            one; see seedOf); the top bit marks a building with no windows
-//            to light (see windowless)
+//   seed     random per building in the low 5 bits; how pale its walls are
+//            in the next 5 and its roof in the 5 after, both from photos (see
+//            seedOf); the top bit marks a building with no windows to light
+//            (see windowless). The low 10 together are its chance: what
+//            anything the client makes up about it is hashed from.
 // The terrain is drawn exaggerated, so the client places a vertex at
 // ground * verticalScale + rel, and it's rel - delta * verticalScale above
 // the drawn ground.
@@ -161,6 +162,7 @@ const CACHE_DIR = path.join(ROOT, ".cache/buildings");
 const FOOTPRINTS = path.join(CACHE_DIR, "footprints.json");
 const CHARACTER = path.join(CACHE_DIR, "character.json");
 const ROOF_TONES = path.join(CACHE_DIR, "roof_tones.json");
+const WALL_TONES = path.join(CACHE_DIR, "wall_tones.json");
 const ROOFS = path.join(CACHE_DIR, "roofs.json");
 const CABLE_CAR = path.join(ROOT, "public/rail/cablecar.json");
 const ROADS = path.join(ROOT, "public/roads/roads.json");
@@ -415,13 +417,12 @@ const TRIM_BIT = 0x8000;
 const TRIM_END_BIT = 0x4000;
 
 /**
- * The seed's other bits: SEED_RANDOM values of chance per building, and
- * above them the roof's tone from the aerial photos, 1..ROOF_TONE_LEVELS
- * darkest to palest, or 0 where the photos didn't say.
+ * The seed's other bits: a building's own chance, then its walls' tone and
+ * its roof's from the photos, darkest to palest. A roof's are from 1.
  */
-const SEED_RANDOM = 1024;
+const CHANCES = 32;
+const WALL_TONE_SHIFT = 5;
 const ROOF_TONE_SHIFT = 10;
-const ROOF_TONE_LEVELS = 31;
 
 function windowless({ area, top, base, bridge }) {
   return (
@@ -2392,8 +2393,12 @@ function random(seed) {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
 
-/** A building's key in roof_tones.json: its source and id. */
-const toneKey = (building) => `${building.footprint ? "f" : "w"}${building.id}`;
+/**
+ * A building's key in the files made from photos of it: its source and id,
+ * and its first corner, as the council's ids repeat from ward to ward.
+ */
+const keyOf = ({ footprint, id, positions: [e, n] }) =>
+  `${footprint ? "f" : "w"}${id}@${Math.floor(e)},${Math.floor(n)}`;
 
 // Rotation-independent plan width and area-weighted roof slope. The roof
 // triangles already exist here, including fitted roofs outside the WCC mesh.
@@ -2493,8 +2498,7 @@ async function applyCharacter(buildings) {
 
   for (const b of buildings) {
     if (windowless(b)) continue;
-    const [e, n] = b.positions;
-    const key = `${toneKey(b)}@${Math.floor(e)},${Math.floor(n)}`;
+    const key = keyOf(b);
     b.openings = openings[key];
     b.patterns = towers[key];
 
@@ -2533,32 +2537,51 @@ async function applyCharacter(buildings) {
   return matched;
 }
 
-/** Roof tones by toneKey, 1..ROOF_TONE_LEVELS (see build_roof_tones.py). */
-let roofTones = new Map();
+/**
+ * Tones by keyOf (build_roof_tones.py, build_wall_tones.py), and every tone
+ * there is by how common it is, for buildings the photos don't show.
+ */
+const tones = {
+  roof: { found: {}, spread: [16] },
+  wall: { found: {}, spread: [16] },
+};
 
-async function loadRoofTones() {
-  if (!existsSync(ROOF_TONES)) {
-    console.log("no roof tones: run build_roof_tones.py for the photos' greys");
+async function loadTones() {
+  for (const [part, file] of [
+    ["roof", ROOF_TONES],
+    ["wall", WALL_TONES],
+  ]) {
+    if (!existsSync(file)) {
+      console.log(`no ${part} tones: run build_${part}_tones.py for them`);
+      continue;
+    }
 
-    return;
+    const { tones: found, spread } = JSON.parse(await readFile(file, "utf8"));
+    tones[part] = { found, spread };
+    console.log(`${part} tones: ${Object.keys(found).length}`);
   }
+}
 
-  const { tones } = JSON.parse(await readFile(ROOF_TONES, "utf8"));
-  roofTones = new Map(Object.entries(tones));
-  console.log(`roof tones: ${roofTones.size}`);
+/** Its tone, or one as likely as any other building's. */
+function toneOf(part, building, chance) {
+  const { found, spread } = tones[part];
+
+  return (
+    found[keyOf(building)] ??
+    spread[Math.floor(random(building.id + chance) * spread.length)]
+  );
 }
 
 /**
- * A building's seed for the client's shading (see the vertex format): ten
- * random bits, its roof's tone from the aerial photos above them (0 where
- * there's none), and whether it's windowless on top.
+ * A building's seed for the client's shading (see the vertex format). The
+ * street bake's obstacles.json names buildings by it: change one, and run the
+ * shelters step.
  */
 function seedOf(building) {
-  const tone = roofTones.get(toneKey(building)) ?? 0;
-
   return (
-    Math.floor(random(building.id) * SEED_RANDOM) |
-    (Math.min(Math.max(tone, 0), ROOF_TONE_LEVELS) << ROOF_TONE_SHIFT) |
+    Math.floor(random(building.id) * CHANCES) |
+    (toneOf("wall", building, 4099) << WALL_TONE_SHIFT) |
+    (toneOf("roof", building, 7919) << ROOF_TONE_SHIFT) |
     (windowless(building) ? WINDOWLESS_BIT : 0)
   );
 }
@@ -2610,6 +2633,7 @@ function percentile(sorted, p) {
 async function main() {
   await MeshoptSimplifier.ready;
   await MeshoptEncoder.ready;
+  await loadTones();
 
   const { manifest: terrain, groundHeight: dem } =
     await createGroundSampler(TERRAIN);
@@ -2901,7 +2925,6 @@ async function main() {
   }
 
   const matched = await applyCharacter(buildings);
-  await loadRoofTones();
 
   async function wallBottom(b) {
     const { shift } = b;

@@ -80,7 +80,16 @@
 #              2025 aerial photos (LINZ's open imagery; ~4 GB of sheets
 #              cached in .cache/buildings/ortho), read under the roofs the
 #              buildings step would draw (dumped by it with ROOF_DUMP), so
-#              run it after everything buildings reads, before buildings
+#              run it after everything buildings reads, before buildings.
+#              Where those don't show one, by the council's own models'
+#              photos, if walltones has read them
+#   walltones  .cache/buildings/wall_tones.json: how pale each council
+#              model's walls are, from its photos (~3 GB in .cache/facades,
+#              read into .cache/buildings/faces) and houses graded by eye
+#              (wall_grades.json). Needs the Python environment in
+#              scripts/buildings/facades.md. Run before rooftones, buildings.
+#              Run shelters after buildings when either tone has changed: it
+#              names what it hides by seed, and the tones are in that
 #   character  .cache/buildings/character.json: WCC character survey matched
 #              against the same roof dump. Run before buildings.
 #   buildings  public/buildings (WCC I3S, and the footprints past it; less
@@ -143,7 +152,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain lakes rivers traffic streets lamps parking wellington shelters trees gardens impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar rooftones character buildings heroes venues airport landmarks port berths playground models power signs tunnels fences sheep buses trains stars)
+ALL=(terrain lakes rivers traffic streets lamps parking wellington shelters trees gardens impostors ships aircraft clouds landcover farland wind-stations wind footprints roofs cablecar walltones rooftones character buildings heroes venues airport landmarks port berths playground models power signs tunnels fences sheep buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -217,10 +226,14 @@ wants wind-stations && run wind-stations "$PY" -I scripts/wind/build_stations.py
 wants wind && run wind "$PY" -I scripts/wind/build_wind.py
 wants roofs && run roofs node scripts/buildings/fit_roofs.mjs
 wants cablecar && run cablecar node scripts/trains/build_cablecar.mjs
-if wants rooftones || wants character; then
+if wants walltones || wants rooftones || wants character; then
   run roof-dump env ROOF_DUMP=.cache/buildings/roofs_dump.bin node scripts/buildings/build_tiles.mjs
 fi
 wants character && run character "$PY" -I scripts/buildings/build_character.py
+if wants walltones; then
+  run wall-photos .cache/facades/venv/bin/python scripts/buildings/sample_faces.py
+  run walltones .cache/facades/venv/bin/python scripts/buildings/build_wall_tones.py
+fi
 wants rooftones && run rooftones "$PY" -I scripts/buildings/build_roof_tones.py
 wants buildings && run buildings node scripts/buildings/build_tiles.mjs
 wants streets && run streets node scripts/traffic/build_streets.mjs

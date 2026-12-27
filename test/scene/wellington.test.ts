@@ -509,11 +509,15 @@ it("switches profile ranges without downloading or rebuilding the page", async (
 });
 
 it("clears the surveyed Brooklyn carriageway only for the matching tile and location", () => {
+  const [seed] = blocked["7/62/69"].find(
+    ([, x, z]) => x === -912 && z === 2879
+  )!;
+
   const data = {
     position: new Float32Array([
       -912, 230, 2879, -890, 230, 2860, -912, 230, 2879,
     ]),
-    extra: new Uint16Array([0, 13994, 0, 0, 0, 13994, 0, 0, 0, 1111, 0, 0]),
+    extra: new Uint16Array([0, seed, 0, 0, 0, seed, 0, 0, 0, 1111, 0, 0]),
     index: new Uint16Array([0, 0, 0, 1, 1, 1, 2, 2, 2]),
   };
 
