@@ -62,6 +62,13 @@ const meshes = (pool: PooledBuildings) =>
 const on = (pool: PooledBuildings, layer: number, chunk = 0) =>
   meshes(pool).filter((mesh) => mesh.layers.mask === 1 << layer)[chunk];
 
+/**
+ * An array's bytes. Whole buffers are millions of numbers, which toEqual
+ * goes through one by one: half a minute on Vercel's machines.
+ */
+const bytesOf = ({ buffer, byteOffset, byteLength }: ArrayBufferView) =>
+  Buffer.from(buffer, byteOffset, byteLength);
+
 /** What three does once it's drawn with a geometry. */
 function sent({ attributes, index }: InstancedBufferGeometry) {
   for (const attribute of [...Object.values(attributes), index]) {
@@ -173,11 +180,20 @@ describe("pooled buildings", () => {
 
     expect(from).toBe(PooledBuildings.bytes(data));
 
+    const filled = on(pool, 0).geometry;
+    const added = on(whole, 0).geometry;
+
     for (const name of ["position", "extra", "buildingFrame"])
-      expect(attribute(on(pool, 0), name)).toEqual(
-        attribute(on(whole, 0), name)
-      );
-    expect(index!.array).toEqual(on(whole, 0).geometry.index!.array);
+      expect(
+        bytesOf(filled.attributes[name].array).equals(
+          bytesOf(added.attributes[name].array)
+        ),
+        name
+      ).toBe(true);
+
+    expect(bytesOf(index!.array).equals(bytesOf(added.index!.array))).toBe(
+      true
+    );
     whole.dispose();
     pool.dispose();
     material.dispose();
