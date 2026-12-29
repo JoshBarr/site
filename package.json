@@ -30,7 +30,7 @@
   "scripts": {
     "predev": "node scripts/traffic/bake_terrain.mjs --if-needed && node scripts/buildings/bake.mjs --if-needed && jiti scripts/models/bake.ts && jiti scripts/trees/pack.ts && jiti scripts/trees/plant.ts && jiti scripts/traffic/bakeSurvey.ts && jiti scripts/traffic/bakeRoads.ts",
     "dev": "next dev --turbopack",
-    "prebuild": "npm run bake:terrain && npm run bake:buildings && jiti scripts/models/bake.ts && jiti scripts/trees/pack.ts && jiti scripts/trees/plant.ts && jiti scripts/traffic/bakeSurvey.ts && jiti scripts/traffic/bakeRoads.ts",
+    "prebuild": "node scripts/prebuild.mjs",
     "bake:survey": "jiti scripts/traffic/bakeSurvey.ts && jiti scripts/traffic/bakeRoads.ts",
     "bake:plants": "jiti scripts/trees/plant.ts",
     "bake:models": "node scripts/traffic/bake_terrain.mjs --if-needed && jiti scripts/models/bake.ts",

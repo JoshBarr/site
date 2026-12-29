@@ -10,6 +10,15 @@ await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready]);
 
 const pad = (n) => Math.ceil(n / 4) * 4;
 
+/** Numbers as a plain list, which can grow: far quicker than spreading them. */
+function listOf(numbers) {
+  const list = [];
+
+  for (let i = 0; i < numbers.length; i++) list.push(numbers[i]);
+
+  return list;
+}
+
 /** A tile's own words: six a vertex, its material's, and the rest. */
 export function unpack(buffer) {
   const h = new Uint32Array(buffer, 0, 9);
@@ -65,7 +74,7 @@ export function unpack(buffer) {
   for (let i = 0; i < runs.length; i += 2)
     for (let k = 0; k < runs[i]; k++) material.push(runs[i + 1]);
 
-  return { h, words: [...words], index: [...index], lights, material };
+  return { h, words: listOf(words), index: listOf(index), lights, material };
 }
 
 export function repack({ h, words, index, lights, material }) {

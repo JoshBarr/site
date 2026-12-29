@@ -133,7 +133,10 @@ function dropUnused(tile, records) {
 
   for (const [i, v] of kept.entries()) renamed[v] = i;
   const { words, material } = tile;
-  tile.words = kept.flatMap((v) => words.slice(6 * v, 6 * v + 6));
+  tile.words = [];
+
+  for (const v of kept)
+    for (let q = 6 * v; q < 6 * v + 6; q++) tile.words.push(words[q]);
   tile.material = kept.map((v) => material[v]);
   tile.index = tile.index.map((v) => renamed[v]);
 
@@ -354,7 +357,9 @@ export async function drawFronts(shell, windows, readings, frame, covered) {
 
     for (let i = 0; i < words.length / 6; i++) {
       const [X, Y, Z] = point(i);
-      flat.set([X, -Z, Y], 3 * i);
+      flat[3 * i] = X;
+      flat[3 * i + 1] = -Z;
+      flat[3 * i + 2] = Y;
     }
 
     for (const { corners, faces } of wallPairs({

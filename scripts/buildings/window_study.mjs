@@ -46,6 +46,9 @@ export function nearestStreet([x, y], streets, size) {
   return point;
 }
 
+/** An edge from one vertex to another as one number, quicker than a string. */
+const edge = (u, v) => u * 2 ** 26 + v;
+
 // Plain wall pairs, recessed shopfronts and upper strips all share a
 // diagonal. Ignore tagged fascia, posts, underside and roof triangles.
 export function wallPairs({ positions: p, triangles: t, tags }) {
@@ -53,16 +56,17 @@ export function wallPairs({ positions: p, triangles: t, tags }) {
     walls = [];
 
   for (let i = 0; i < t.length; i += 3) {
-    const ids = t.slice(i, i + 3);
+    const ids = [t[i], t[i + 1], t[i + 2]];
 
-    if (ids.some((v) => tags?.has(v))) continue;
+    if (tags && ids.some((v) => tags.has(v))) continue;
     const [x, y, z] = triangleNormal(p, ...ids);
     const len = Math.hypot(x, y);
 
     if (Math.abs(z) > 1e-6 || len < 1e-6) continue;
     const right = [-y / len, x / len];
     const order = (v) => p[3 * v] * right[0] + p[3 * v + 1] * right[1];
-    const across = Math.max(...ids.map(order)) - Math.min(...ids.map(order));
+    const along = ids.map(order);
+    const across = Math.max(...along) - Math.min(...along);
 
     if (across < 1.1) continue;
 
@@ -71,18 +75,16 @@ export function wallPairs({ positions: p, triangles: t, tags }) {
         v = ids[(k + 1) % 3];
 
       if (
-        Math.abs(order(u) - order(v)) < 1 ||
+        Math.abs(along[k] - along[(k + 1) % 3]) < 1 ||
         Math.abs(p[u * 3 + 2] - p[v * 3 + 2]) < 1.2
       )
         continue;
-      const key = v + "," + u;
+      const other = pairs.get(edge(v, u));
 
-      if (!pairs.has(key)) {
-        pairs.set(u + "," + v, i);
+      if (other === undefined) {
+        pairs.set(edge(u, v), i);
         continue;
       }
-
-      const other = pairs.get(key);
 
       const four = [...new Set([...ids, ...t.slice(other, other + 3)])].sort(
         (a, b) => order(a) - order(b) || p[a * 3 + 2] - p[b * 3 + 2]

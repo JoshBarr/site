@@ -190,8 +190,10 @@ async function bake(level, resolution, entry) {
 
   if (!patched && !edited) return copyFile(src + file, out + file);
 
+  // Only read back by the bakes, so quick to write matters and small doesn't:
+  // a seventh of the time, for twice the size. publishTerrain packs it well.
   const encoded = await sharp(data, { raw: info })
-    .webp({ lossless: true, quality: 100, effort: 2 })
+    .webp({ lossless: true, quality: 100, effort: 0 })
     .toBuffer();
 
   if (!(await sharp(encoded).raw().toBuffer()).equals(data))

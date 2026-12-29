@@ -38,7 +38,44 @@ const COVER = 1;
 /** The squares modelled walls are looked up by, m. */
 const CELL = 4;
 
+/** Rounding can't put a place this far on the wrong side of a box, m. */
+const SURE = 0.01;
+
+const boxes = new WeakMap();
+
+/** The least and the most of a ring's x and z. */
+function boxOf(ring) {
+  let box = boxes.get(ring);
+
+  if (!box) {
+    box = [Infinity, Infinity, -Infinity, -Infinity];
+
+    for (const [x, z] of ring) {
+      box[0] = Math.min(box[0], x);
+      box[1] = Math.min(box[1], z);
+      box[2] = Math.max(box[2], x);
+      box[3] = Math.max(box[3], z);
+    }
+
+    boxes.set(ring, box);
+  }
+
+  return box;
+}
+
 function within(ring, x, z, around = AROUND) {
+  const [west, north, east, south] = boxOf(ring);
+  const reach = around + SURE;
+
+  // Most of a tile is nowhere near most rings.
+  if (
+    x < west - reach ||
+    x > east + reach ||
+    z < north - reach ||
+    z > south + reach
+  )
+    return false;
+
   let inside = false;
 
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -93,7 +130,7 @@ export async function modelled([east, north], civic = CIVIC) {
 }
 
 /** Whether any of a ring's corners is within 50 m of a tile. */
-const beside = (ring, { minX, minZ, maxX, maxZ }) =>
+export const beside = (ring, { minX, minZ, maxX, maxZ }) =>
   ring.some(
     ([x, z]) => x > minX - 50 && x < maxX + 50 && z > minZ - 50 && z < maxZ + 50
   );
@@ -295,49 +332,114 @@ export const blockOf = (name) =>
   Math.floor(name / 65536) * 1024 + (name & 1023);
 
 /**
- * The blocks in a tile with anything on `rings`, each as blockOf has it: what
- * share of it is, and how much roof it has there, m2.
+ * A tile's triangles, for sharesOn to look through as often as it's asked: the
+ * middle of each, how much roof it is, m2, and which of `names` it's part of,
+ * the blocks as blockOf has them, with `all` that each has.
  */
-export function sharesOn({ words, index }, rings, frame) {
+export function trianglesOf({ words, index }, frame) {
   const [xAt, zAt] = placesIn(frame);
-  const near = rings.filter((ring) => beside(ring, frame));
-  const blocks = new Map();
+  const count = index.length / 3;
+  const x = new Float64Array(count);
+  const z = new Float64Array(count);
+  const roof = new Float64Array(count);
+  const block = new Uint32Array(count);
+  const known = new Map();
+  const all = [];
 
-  if (!near.length) return blocks;
+  for (let t = 0; t < count; t++) {
+    const [a, b, c] = [index[3 * t], index[3 * t + 1], index[3 * t + 2]];
 
-  for (let i = 0; i < index.length; i += 3) {
-    const corners = [index[i], index[i + 1], index[i + 2]];
-    const xs = corners.map((v) => xAt(words[6 * v]));
-    const zs = corners.map((v) => zAt(words[6 * v + 1]));
-    const [x, z] = [xs, zs].map(([a, b, c]) => (a + b + c) / 3);
-    const name = blockOf(nameOf(words, index[i]));
-    const block = blocks.get(name) ?? { all: 0, on: 0, roof: 0 };
-    block.all++;
+    const [ax, bx, cx] = [
+      xAt(words[6 * a]),
+      xAt(words[6 * b]),
+      xAt(words[6 * c]),
+    ];
 
-    if (near.some((ring) => within(ring, x, z))) {
-      block.on++;
+    const [az, bz, cz] = [
+      zAt(words[6 * a + 1]),
+      zAt(words[6 * b + 1]),
+      zAt(words[6 * c + 1]),
+    ];
 
-      block.roof +=
-        Math.max(
-          (zs[1] - zs[0]) * (xs[2] - xs[0]) - (xs[1] - xs[0]) * (zs[2] - zs[0]),
-          0
-        ) / 2;
+    x[t] = (ax + bx + cx) / 3;
+    z[t] = (az + bz + cz) / 3;
+    roof[t] = Math.max((bz - az) * (cx - ax) - (bx - ax) * (cz - az), 0) / 2;
+    const name = blockOf(nameOf(words, a));
+    let own = known.get(name);
+
+    if (own === undefined) {
+      own = all.length;
+      known.set(name, own);
+      all.push(0);
     }
 
-    blocks.set(name, block);
+    block[t] = own;
+    all[own]++;
   }
 
+  return { x, z, roof, block, names: [...known.keys()], all };
+}
+
+/**
+ * The blocks in a tile with anything on `rings`, each as blockOf has it: what
+ * share of it is, and how much roof it has there, m2. `triangles` are the
+ * tile's, if there's more than one of these to ask of it.
+ */
+export function sharesOn(tile, rings, frame, triangles) {
+  const near = rings.filter((ring) => beside(ring, frame));
+
+  if (!near.length) return new Map();
+
+  const { x, z, roof, block, names, all } =
+    triangles ?? trianglesOf(tile, frame);
+
+  const count = x.length;
+  const there = new Uint8Array(count);
+
+  for (const ring of near) {
+    const [west, north, east, south] = boxOf(ring);
+    const reach = AROUND + SURE;
+
+    const [w, n, e, s] = [
+      west - reach,
+      north - reach,
+      east + reach,
+      south + reach,
+    ];
+
+    // Turned down here first, before it's a call for every triangle.
+    for (let t = 0; t < count; t++)
+      if (
+        x[t] >= w &&
+        x[t] <= e &&
+        z[t] >= n &&
+        z[t] <= s &&
+        !there[t] &&
+        within(ring, x[t], z[t])
+      )
+        there[t] = 1;
+  }
+
+  const on = new Uint32Array(names.length);
+  const area = new Float64Array(names.length);
+
+  for (let t = 0; t < count; t++)
+    if (there[t]) {
+      on[block[t]]++;
+      area[block[t]] += roof[t];
+    }
+
   return new Map(
-    [...blocks].flatMap(([name, { all, on, roof }]) =>
-      on ? [[name, { share: on / all, roof }]] : []
+    names.flatMap((name, i) =>
+      on[i] ? [[name, { share: on[i] / all[i], roof: area[i] }]] : []
     )
   );
 }
 
 /** Those that are mostly there. */
-export const blocksOn = (tile, rings, frame) =>
+export const blocksOn = (tile, rings, frame, triangles) =>
   new Set(
-    [...sharesOn(tile, rings, frame)].flatMap(([name, { share }]) =>
+    [...sharesOn(tile, rings, frame, triangles)].flatMap(([name, { share }]) =>
       share > SHARE ? [name] : []
     )
   );

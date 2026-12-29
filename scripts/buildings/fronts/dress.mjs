@@ -5,7 +5,13 @@
 import { readFile } from "node:fs/promises";
 import { createJiti } from "jiti";
 import { MeshoptDecoder, MeshoptEncoder } from "meshoptimizer";
-import { blockOf, blocksOn, sharesOn } from "../modelled.mjs";
+import {
+  beside,
+  blockOf,
+  blocksOn,
+  sharesOn,
+  trianglesOf,
+} from "../modelled.mjs";
 import { graded, MAPPED, nameOf } from "./large.mjs";
 
 const { CLADDING, SEED_RANDOM, WALL_TONES } = createJiti(import.meta.url)(
@@ -68,12 +74,16 @@ export async function readWalls([east, north]) {
 
 /** Gives a tile's graded buildings their walls. Whether there were any. */
 export function dress(tile, walls, frame) {
+  const near = walls.filter(({ ring }) => beside(ring, frame));
+
+  if (!near.length) return false;
   const { words, material } = tile;
+  const triangles = trianglesOf(tile, frame);
   const given = new Map();
   const joined = [];
 
-  for (const own of walls) {
-    const blocks = blocksOn(tile, [own.ring], frame);
+  for (const own of near) {
+    const blocks = blocksOn(tile, [own.ring], frame, triangles);
 
     if (!blocks.size) joined.push(own);
 
@@ -83,7 +93,7 @@ export function dress(tile, walls, frame) {
   // One that's a block with its neighbours: what they're of is a guess, so it
   // may as well be this, but how pale has been read off them all.
   for (const { ring, kind } of joined) {
-    const [block] = [...sharesOn(tile, [ring], frame)].toSorted(
+    const [block] = [...sharesOn(tile, [ring], frame, triangles)].toSorted(
       ([, p], [, q]) => q.roof - p.roof
     );
 

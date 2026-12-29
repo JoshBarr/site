@@ -96,18 +96,26 @@ export async function prepareBuildingTile(
 
   const runs: number[] = [];
   const step = encoding.rel.range / 65535;
+  // One building's words are all the same.
+  const words = new Map<number, number>();
 
   for (let q = 0; q < vertices.length; q += 6) {
     const mode = vertices[q + 4] >>> 14;
     let word = TOWER_ROWS + mode;
 
     if (!(vertices[q + 4] & 8192)) {
-      const record = tops.get(keyAt(q))!;
-      word = facade(
-        vertices[q + 5],
-        (record & 65535) * step + encoding.rel.min,
-        record >> 16
-      );
+      const key = keyAt(q);
+      const known = words.get(key);
+
+      if (known === undefined) {
+        const record = tops.get(key)!;
+        word = facade(
+          vertices[q + 5],
+          (record & 65535) * step + encoding.rel.min,
+          record >> 16
+        );
+        words.set(key, word);
+      } else word = known;
 
       if (mode === 1)
         word = (word & ~255) | (vertices[q + 3] & TRIM_BIT ? TRIM_ROWS : 0);
