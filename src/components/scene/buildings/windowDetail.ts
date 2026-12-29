@@ -6,10 +6,14 @@ import {
   type Material,
   type Vector3,
 } from "three/webgpu";
-import { windowMesh } from "../../../../scripts/buildings/window_mesh.mjs";
+import {
+  FLUSH,
+  RECESS,
+  windowMesh,
+} from "../../../../scripts/buildings/window_mesh.mjs";
 import { ABOVE_GROUND } from "./decode";
 import { CLADDING, TRIM_ROWS } from "./seed";
-import { DOWNPIPE, LEFT_CORNER, RIGHT_CORNER } from "./wallEnds";
+import { DOWNPIPE, LEFT_CORNER, PANEL, RIGHT_CORNER } from "./wallEnds";
 import { faceLookup, type Layout } from "./windowLayout";
 import { send, sendRange } from "../upload";
 import { REFLECTION_LAYER } from "../environment";
@@ -101,6 +105,7 @@ function buildWall(
           left: (ends & LEFT_CORNER) !== 0,
           right: (ends & RIGHT_CORNER) !== 0,
           pipe: (ends & DOWNPIPE) !== 0,
+          recess: ends & PANEL ? FLUSH : RECESS,
         }
       )
     : [];

@@ -11,6 +11,10 @@ export const RIGHT_CORNER = 2;
 /** There's a downpipe by its right corner. */
 export const DOWNPIPE = 4;
 
+/** It's a panel in front of a wall, by the window file: its windows can't be
+ * set back into it. */
+export const PANEL = 8;
+
 /** Two walls' ends are one place when they're this near, m. */
 const SAME = 0.05;
 
@@ -190,6 +194,9 @@ export function wallEnds(
 
   for (const { wall, right, turns, goesOn } of ends)
     if (turns && !goesOn) found[wall] |= right ? RIGHT_CORNER : LEFT_CORNER;
+
+  for (let i = 0; i < starts.length; i++)
+    if (walls[6 * i + 5]) found[i] |= PANEL;
 
   for (let i = 0; i < starts.length; i++) {
     if (!(found[i] & RIGHT_CORNER)) continue;

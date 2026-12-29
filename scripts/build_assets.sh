@@ -20,7 +20,15 @@
 #              region, off LINZ's aerial photos and parcels (scripts/gardens;
 #              the first run fetches 6 GB of photos): the other cities' kerbs
 #              and footpaths, and every home's driveway, front path, patio
-#              and front wall
+#              and front wall. The photo reading takes an hour or two: when
+#              only the seal or its lines have changed, run
+#              scripts/traffic/wellington/build.py --reuse-photos instead.
+#              After it, or the streets, traffic, trains or buildings step,
+#              whatever's placed from a survey is checked against the roads,
+#              tracks and buildings as drawn: the council's models of roads
+#              and rail bridges are left out (scripts/placement/structures.ts),
+#              trees get the room there is for them (scripts/trees/fit.ts),
+#              and fences are kept off the roads (scripts/details/kerbside.ts)
 #   gardens    public/trees/gardens: what's planted in garden beds, hedges and
 #              borders, from the same photos. Keeps clear of the drawn streets,
 #              drives and walls and of the bush floor, so the wellington and
@@ -139,7 +147,9 @@
 #   buses      public/buses/routes.json (Metlink GTFS), through the tunnels
 #   trains     public/rail/network.json, public/rail/crossings.json: the
 #              level crossings on it (OSM), and public/rail/stations.json:
-#              where trains call (Metlink GTFS)
+#              where trains call (Metlink GTFS). The models step gives its
+#              bridges decks and piers (scripts/trains/piers.mjs), clear of
+#              the roads below
 #   stars      src/components/scene/sky/stars.ts (d3-celestial)
 #
 # Everything after landcover reads ground heights from public/terrain.
@@ -237,6 +247,14 @@ fi
 wants rooftones && run rooftones "$PY" -I scripts/buildings/build_roof_tones.py
 wants buildings && run buildings node scripts/buildings/build_tiles.mjs
 wants streets && run streets node scripts/traffic/build_streets.mjs
+if wants traffic && ! wants streets; then
+  run ramp-tapers node scripts/traffic/build_merges.mjs
+fi
+# The surveyed squares hold their own copy of the streets they don't replace.
+if wants streets && ! wants wellington; then
+  run survey-streets "$PY" scripts/traffic/wellington/pack.py
+  run survey-tapers node scripts/traffic/build_merges.mjs
+fi
 wants streets && run road-audit node scripts/traffic/check_roads.mjs
 if wants trees || wants streets; then
   run clearance node scripts/traffic/clearance.mjs --write
@@ -270,22 +288,29 @@ elif wants shelters; then
   run terrain-surface node scripts/traffic/bake_terrain.mjs --if-needed
   run shelters "$PY" scripts/traffic/wellington/shelters.py
 fi
-if wants fences || wants wellington; then
-  run fences node scripts/details/build_fences.mjs
-fi
 wants trains && run crossings node scripts/trains/build_crossings.mjs
 wants trains && run stations node scripts/trains/build_stations.mjs
 if wants models || wants trees || wants shelters || wants traffic || wants trains || wants tunnels || wants power || wants lakes || wants rivers || wants venues || wants berths || wants wellington || wants streets || wants airport || wants terrain || wants landmarks || wants port || wants playground || wants cablecar; then
   run models npm run bake:models
 fi
-if wants buildings || wants heroes || wants wellington || wants shelters; then
-  run prepared-buildings node scripts/buildings/bake.mjs
-fi
 if wants wellington || wants streets || wants shelters || wants traffic || wants terrain; then
   run survey-pages npm run bake:survey
 fi
-if wants trees || wants streets || wants wellington; then
+# From here on things are checked against the roads and buildings as drawn.
+if wants buildings || wants streets || wants wellington || wants traffic || wants trains; then
+  run road-structures npx jiti scripts/placement/structures.ts
+fi
+if wants buildings || wants heroes || wants wellington || wants shelters || wants streets || wants traffic || wants trains; then
+  run prepared-buildings node scripts/buildings/bake.mjs
+fi
+if wants fences || wants wellington || wants streets || wants traffic; then
+  run fences node scripts/details/build_fences.mjs
+fi
+if wants trees || wants streets || wants wellington || wants buildings || wants traffic || wants trains; then
+  run tree-fit npx jiti scripts/trees/fit.ts
   run tree-pages npx jiti scripts/trees/pack.ts
+fi
+if wants trees || wants streets || wants wellington; then
   run understorey "$PY" -I scripts/trees/build_understorey.py
 fi
 if wants gardens || wants trees || wants wellington; then

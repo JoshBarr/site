@@ -73,6 +73,27 @@ def surveyed_segments(rows, seal):
     return inside[1:] & inside[:-1]
 
 
+def landed(rows, seal, vertices, index, scale, reach):
+    """
+    Which lengths of a mapped deck lie on the survey, across their whole width
+    and within `reach` m of its level: a ramp starts out along the road it
+    leaves, and that's one surface.
+    """
+    xy = rows[:, :2] * [0.1, -0.1]
+    half = rows[:, 2:4] * [0.08, -0.08]
+    on = np.ones(len(rows), bool)
+    for p in (xy - half, xy, xy + half):
+        on &= g.contains_xy(seal, *p.T)
+    level = vertices[index.query(xy)[1], 2] - 0.19 / scale
+    on &= abs(level - rows[:, 5] / 100) < reach
+    return on[1:] & on[:-1]
+
+
+def stretches(on):
+    """The first and last of each run of lengths that are `on`."""
+    return np.flatnonzero(np.diff(np.r_[False, on, False])).reshape(-1, 2)
+
+
 def ramp_openings(roads, seal, mid, lookup):
     """Omit kerbs and parapets across unsurveyed motorway slip lanes."""
     for road in roads:

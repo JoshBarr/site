@@ -20,6 +20,7 @@ import {
   createLinings,
   createPortals,
   LAMP,
+  MOUTH,
   ROAD,
 } from "../../src/components/scene/tunnels/geometry";
 import {
@@ -275,16 +276,44 @@ describe("the portals", () => {
 
   const chunks = createPortals(bores);
 
-  it("stand at each end that has one, a dark mouth in each", () => {
+  it("stand at each end that has one, a mouth in each", () => {
     // All within one square of the map.
     expect(chunks).toHaveLength(1);
-    const mark = chunks[0].geometry.getAttribute("mark");
-    let mouths = 0;
-
-    for (let i = 0; i < mark.count; i++) mouths += mark.getX(i);
+    const mouths = partsOf(chunks[0].geometry, MOUTH);
 
     // Seven ends, eight strips across each arch, two triangles a strip.
-    expect(mouths).toBe(7 * 8 * 6);
+    expect(mouths.length).toBe(7 * 8 * 6);
+  });
+
+  it("know the whole tunnel behind them, to look in from either end", () => {
+    const { geometry } = chunks[0];
+
+    const [part, mark, shape] = ["part", "mark", "color"].map((name) =>
+      geometry.getAttribute(name)
+    );
+
+    const seen = new Set<string>();
+
+    for (let i = 0; i < part.count; i++) {
+      if (part.getX(i) !== MOUTH) continue;
+
+      const [x, up, left, right] = [
+        mark.getX(i),
+        mark.getY(i),
+        mark.getZ(i),
+        mark.getW(i),
+      ];
+
+      expect(x).toBeGreaterThanOrEqual(-left - 1e-6);
+      expect(x).toBeLessThanOrEqual(right + 1e-6);
+      expect(up).toBeLessThanOrEqual(shape.getX(i) + 1e-6);
+
+      // A pair of tracks 4 m apart is in a tunnel 9 m wide, each to its side.
+      if (shape.getY(i) === -1) seen.add([left, right].join());
+    }
+
+    expect(seen).toContain("2.5,6.5");
+    expect(seen).toContain("6.5,2.5");
   });
 
   it("have a wing only where there's a wall: two tracks share a headwall", () => {

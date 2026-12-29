@@ -16,6 +16,7 @@ import {
   createTrackChunks,
   type TrackChunk,
 } from "../../../src/components/scene/trains/geometry";
+import type { Piers } from "../../../src/components/scene/trains/bridgeDeck";
 import {
   createDeckGeometry,
   createMastGeometry,
@@ -143,11 +144,15 @@ export function cableLine(line: CableCarLine, shapes: Shapes) {
   return encodePack(shapes, data);
 }
 
-function trackPages(network: RailNetwork, files: Map<string, Buffer>) {
+function trackPages(
+  network: RailNetwork,
+  files: Map<string, Buffer>,
+  piers: Piers
+) {
   // Batch neighbouring chunks for transfer. Keep each mesh's own culling bounds.
   const groups = new Map<string, TrackChunk[]>();
 
-  for (const chunk of createTrackChunks(network)) {
+  for (const chunk of createTrackChunks(network, piers)) {
     const c = chunk.box.getCenter(new Vector3());
     const key = Math.floor(c.x / 3000) + "_" + Math.floor(c.z / 3000);
 
@@ -185,7 +190,8 @@ function trackPages(network: RailNetwork, files: Map<string, Buffer>) {
   return pages;
 }
 
-export function prepareRail(index: TileIndex) {
+/** `piers` are its bridges' (../../trains/piers.mjs). */
+export function prepareRail(index: TileIndex, piers: Piers) {
   const files = new Map<string, Buffer>();
 
   const read = (file: string) =>
@@ -207,7 +213,7 @@ export function prepareRail(index: TileIndex) {
     network: network.snapshot(),
     crossings,
     stations: stations.map(([, e, n]) => nztmToWorld(index.manifest, e, n)),
-    pages: trackPages(network, files),
+    pages: trackPages(network, files, piers),
   };
 
   files.set("rail/railway.bin", encodePack(shapes, metadata));

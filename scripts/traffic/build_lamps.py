@@ -27,6 +27,8 @@ E, N = trees.terrain.ORIGIN
 # Inferred lamps sit just beyond the kerb at roughly 38 m intervals.
 SPACING_DM = 380
 SETBACK = 0.85
+# The lit columns either side of the Petone Settlers Museum are part of its model.
+MODELLED = {str(8614539001 + i) for i in range(6)}
 STREET_TYPES = {"residential", "living_street", "primary", "secondary", "tertiary", "unclassified"}
 
 
@@ -41,6 +43,8 @@ def mapped():
         path.write_bytes(data)
     for feature in json.loads(path.read_bytes())["features"]:
         e, n = feature["geometry"]["coordinates"]
+        if feature["properties"]["osm_id"] in MODELLED:
+            continue
         if max(abs(e - E), abs(n - N)) < trees.terrain.ROOT_SIZE / 2:
             tags = dict(re.findall(r'"([^"]+)"=>"([^"]+)"', feature["properties"].get("other_tags") or ""))
             yield e - E, N - n, tags

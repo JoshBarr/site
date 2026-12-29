@@ -25,7 +25,12 @@ Each carriageway gets `ground`: [first point, height, height, …] for every
 run of points lifted, the bare earth under them, which the scene stands
 the deck's piers and abutments on.
 
-Run straight after build_roads.mjs, on what it wrote.
+A road mapped as a short tunnel under a highway is an underpass, and the map
+doesn't call the highway over it a bridge: the bare earth has the cutting, and
+the highway would follow it down. Those are flagged as bridges here first.
+
+Run straight after build_roads.mjs, on what it wrote. Run again, it does any
+bridge that hasn't been lifted yet.
 
 Usage:
   .venv-terrain/bin/python -I scripts/traffic/build_decks.py
@@ -34,15 +39,19 @@ Usage:
 import importlib.util
 import json
 import math
+import re
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import rasterio
+from rasterio.warp import transform
 from rasterio.windows import from_bounds
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 ROADS = ROOT_DIR / "public" / "roads" / "roads.json"
 CACHE = ROOT_DIR / ".cache" / "traffic" / "decks.json"
+OSM = ROOT_DIR / ".cache" / "terrain" / "osm_roads.json"
 
 _spec = importlib.util.spec_from_file_location(
     "terrain", ROOT_DIR / "scripts" / "terrain" / "build_tiles.py"
@@ -77,6 +86,11 @@ MIN_COVERAGE = 0.7
 # than this, m per m.
 MAX_STEP = 1.5
 MAX_GRADE = 0.09
+
+# As scripts/lib/underpasses.mjs has them: no longer than this, m, a tunnel's an
+# underpass; and the highway's a bridge this far each way from its middle, m.
+LONGEST = 60
+OVER = 9
 
 _datasets = {}
 
@@ -233,6 +247,83 @@ class Carriageway:
         return first, last
 
 
+def underpasses():
+    """The middle lines of the roads that go under others: east, north."""
+    def to_nztm(points):
+        lon, lat = ([p[k] for p in points] for k in ("lon", "lat"))
+        return list(zip(*transform("EPSG:4326", "EPSG:2193", lon, lat)))
+
+    driven = re.compile(
+        "(motorway|trunk|primary|secondary|tertiary|unclassified|residential)(_link)?"
+    )
+    tunnels = [
+        to_nztm(way["geometry"])
+        for way in json.loads(OSM.read_text())["elements"]
+        if way.get("geometry")
+        and way["tags"].get("tunnel") == "yes"
+        and driven.fullmatch(way["tags"]["highway"])
+    ]
+    ends = Counter(end for line in tunnels for end in (line[0], line[-1]))
+    return [
+        line
+        for line in tunnels
+        # A piece of a longer tunnel isn't one.
+        if ends[line[0]] + ends[line[-1]] == 2
+        and sum(math.dist(a, b) for a, b in zip(line, line[1:])) <= LONGEST
+    ]
+
+
+def crossing(a, b, c, d):
+    """How far from a to b the line from c to d crosses it, 0 to 1, or None."""
+    (px, py), (qx, qy) = ((b[k] - a[k] for k in (0, 1)), (d[k] - c[k] for k in (0, 1)))
+    across = px * qy - py * qx
+    if not across:
+        return None
+    t = ((c[0] - a[0]) * qy - (c[1] - a[1]) * qx) / across
+    u = ((c[0] - a[0]) * py - (c[1] - a[1]) * px) / across
+    return t if 0 <= t < 1 and 0 <= u <= 1 else None
+
+
+def span(file, bridge, off, lines):
+    """Flag a carriageway as a bridge where it goes over any of `lines`."""
+    points = [tuple(file["points"][i : i + 2]) for i in range(0, len(file["points"]), 3)]
+    s = [0.0]
+    for a, b in zip(points, points[1:]):
+        s.append(s[-1] + math.dist(a, b))
+    marks = set()
+    for line in lines:
+        for i, (a, b) in enumerate(zip(points, points[1:])):
+            if max(abs(a[0] - line[0][0]), abs(a[1] - line[0][1])) > 200:
+                continue
+            for c, d in zip(line, line[1:]):
+                t = crossing(a, b, c, d)
+                if t is None:
+                    continue
+                # Wider where they cross at a slant.
+                sine = abs(
+                    ((b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0]))
+                    / (math.dist(a, b) * math.dist(c, d))
+                )
+                at = s[i] + t * (s[i + 1] - s[i])
+                reach = OVER / max(sine, 0.4)
+                marks.update(
+                    k for k in range(len(points) - 1) if s[k + 1] > at - reach and s[k] < at + reach
+                )
+    spans = file["spans"]
+    segments = []
+    for k, (start, *rest) in enumerate(spans):
+        end = spans[k + 1][0] if k + 1 < len(spans) else len(points)
+        segments += [rest] * (end - start)
+    added = [k for k in sorted(marks) if not segments[k][2] & off]
+    for k in added:
+        lanes, total, flags, limit = segments[k]
+        segments[k] = [lanes, total, flags | bridge, limit]
+    file["spans"] = [
+        [k, *rest] for k, rest in enumerate(segments) if not k or rest != segments[k - 1]
+    ]
+    return len(added)
+
+
 def median_along(values, reach):
     out = []
     for i in range(len(values)):
@@ -324,21 +415,27 @@ def tidy(height):
 
 def main():
     roads = json.loads(ROADS.read_text())
-    if any("ground" in file for file in roads["carriageways"].values()):
-        raise SystemExit(f"{ROADS.name}'s decks are lifted already: run build_roads.mjs first")
     bridge, tunnel = roads["flags"]["bridge"], roads["flags"]["tunnel"]
     lidar = Lidar()
     lifted = 0
     left = 0
+    lines = underpasses()
+    spanned = sum(
+        span(file, bridge, bridge | tunnel, lines) for file in roads["carriageways"].values()
+    )
+    print(f"{len(lines)} underpasses, {spanned} pieces of highway over them")
 
     with rasterio.Env(**terrain.GDAL_ENV):
         for name, file in roads["carriageways"].items():
             cw = Carriageway(file, bridge, tunnel)
-            ground = []
+            ground = file.get("ground", [])
+            done = {a + k for a, *under in ground for k in range(len(under))}
             # Heights are set once every bridge is read: a bridge's
             # approach is the next one's too.
             decks = []
             for start, end in cw.bridges():
+                if start in done or end in done:
+                    continue
                 first, last = cw.reach(start, end)
                 measured = lidar.across("surface", cw, first, last)
                 found, why = deck(cw, start, end, first, measured)
@@ -371,7 +468,7 @@ def main():
                     file["points"][i * 3 + 2] = tidy(h)
                 # The sea's bed isn't ground to stand on: sea level is.
                 ground.append([a, *(tidy(max(g, 0)) for g in under)])
-            file["ground"] = ground
+            file["ground"] = sorted(ground)
 
     lidar.save()
     ROADS.write_text(json.dumps(roads, separators=(",", ":"), ensure_ascii=False))

@@ -50,6 +50,8 @@ if (process.argv.includes("--if-needed") && (await current())) process.exit(0);
 
 const { beds } = await readBeds(streets);
 
+if (council) beds.push(...council.landings());
+
 // Keep normal dev starts quick. Production always rebuilds and probes.
 async function current() {
   const done = await stat(
@@ -66,7 +68,11 @@ async function current() {
     streets,
     ...(regional
       ? []
-      : ["public/roads/wellington/cuts", "public/roads/wellington/cuts.json"]),
+      : [
+          "public/roads/wellington/cuts",
+          "public/roads/wellington/cuts.json",
+          "public/roads/wellington/landings.json",
+        ]),
     "scripts/traffic/wellington/terrain.mjs",
     "scripts/terrain/planes.ts",
     "src/components/scene/terrain/planes.ts",

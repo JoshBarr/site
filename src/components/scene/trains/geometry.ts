@@ -14,6 +14,14 @@ import {
   BALLAST_TOE,
   BALLAST_TOP,
 } from "./network";
+import {
+  DECK_HALF,
+  deckOf,
+  layDeck,
+  SOFFIT,
+  type Deck,
+  type Piers,
+} from "./bridgeDeck";
 
 /** Parts of a car, for its `part` attribute. */
 export const BODY = 0;
@@ -133,6 +141,7 @@ const SIMPLIFY_PLAIN = 0.4;
 const BALLAST = new Color(0x7e7e7e);
 const RAIL_SIDE = new Color(0x3a3a3a);
 export const RAIL_HEAD = new Color(0xb4b4b4);
+const BRIDGE = new Color(0x8f8f8f);
 const PLATFORM = new Color(0xb8b8b8);
 const PLATFORM_EDGE = new Color(0x8e8e8e);
 
@@ -184,7 +193,8 @@ const CHUNK = 1500;
 
 // The station approaches pack hundreds of parallel segments into a
 // single square. Tracks builds one mesh a frame, so cap the work even
-// there. A segment has at most ten strips (60 vertices) including rails.
+// there. A segment has at most ten strips (60 vertices) including rails, or
+// twice that on a bridge.
 const SEGMENTS_PER_MESH = 144;
 
 /** Where a run of track goes, mitred across at each point. */
@@ -195,7 +205,8 @@ interface Line {
   /** Distance along the centreline in sleeper intervals. */
   along: number[];
   detailed: boolean;
-  bridge: boolean;
+  /** What it's carried on, if it's a bridge. */
+  deck?: Deck;
 }
 
 /** A square of track: its world bounds, and its geometry when wanted. */
@@ -207,9 +218,13 @@ export interface TrackChunk {
 /**
  * The material draws sleepers on the ballast and rails where the track
  * has no raised ones. From Wellington station to the first tunnels the
- * rails are modelled in relief. Nothing's laid in tunnels.
+ * rails are modelled in relief. Nothing's laid in tunnels. `piers` hold up
+ * the bridges, by the way each is.
  */
-export function createTrackChunks(network: RailNetwork): TrackChunk[] {
+export function createTrackChunks(
+  network: RailNetwork,
+  piers: Piers = new Map()
+): TrackChunk[] {
   const { model, tunnel } = network.flags;
 
   interface Cell {
@@ -236,16 +251,18 @@ export function createTrackChunks(network: RailNetwork): TrackChunk[] {
 
   const corner = new Vector3();
 
-  for (const way of network.ways) {
+  for (const [id, way] of network.ways.entries()) {
     if (way.flags & tunnel) continue;
     const detailed = (way.flags & model) !== 0;
 
     const bridge = !!(way.flags & network.flags.bridge);
 
-    const points = simplify(
-      way.points.map((i) => network.point(i)),
-      bridge ? 0 : detailed ? SIMPLIFY : SIMPLIFY_PLAIN
-    );
+    const laid = way.points.map((i) => network.point(i));
+
+    // A bridge keeps every point: its piers are at some of them.
+    const points = bridge
+      ? laid
+      : simplify(laid, detailed ? SIMPLIFY : SIMPLIFY_PLAIN);
 
     // Across the track at each point (world x/z), mitred at bends.
     const across = points.map((p, i): [number, number] => {
@@ -285,7 +302,12 @@ export function createTrackChunks(network: RailNetwork): TrackChunk[] {
       for (let i = 1; i < along.length; i++) along[i] *= count / length;
     }
 
-    const line: Line = { points, across, along, detailed, bridge };
+    const line: Line = { points, across, along, detailed };
+
+    if (bridge) line.deck = deckOf(network, way, points, across, piers.get(id));
+
+    const half = bridge ? DECK_HALF + 1 : BALLAST_HALF_TOE;
+    const foot = Math.min(...(piers.get(id) ?? []).map(([, y]) => y));
 
     for (let i = 0; i < points.length - 1; i++) {
       const [ax, , az] = points[i];
@@ -296,13 +318,13 @@ export function createTrackChunks(network: RailNetwork): TrackChunk[] {
       for (const [x, y, z] of [points[i], points[i + 1]]) {
         cell.box.expandByPoint(
           corner.set(
-            x - BALLAST_HALF_TOE,
-            y + BALLAST_TOE,
-            z - BALLAST_HALF_TOE
+            x - half,
+            Math.min(y + (bridge ? SOFFIT : BALLAST_TOE), foot),
+            z - half
           )
         );
         cell.box.expandByPoint(
-          corner.set(x + BALLAST_HALF_TOE, y + RAIL_TOP, z + BALLAST_HALF_TOE)
+          corner.set(x + half, y + RAIL_TOP + 0.1, z + half)
         );
       }
     }
@@ -347,7 +369,7 @@ function buildTrack(
     triangle(tone, a, c, d);
   };
 
-  for (const [{ points, across, along, detailed, bridge }, i] of segments) {
+  for (const [{ points, across, along, detailed, deck }, i] of segments) {
     const j = i + 1;
 
     // A point `offset` m across from track point k, `up` above its bed.
@@ -393,15 +415,12 @@ function buildTrack(
     bed(j, BALLAST_HALF_TOP);
     bed(i, BALLAST_HALF_TOP);
 
-    // Close the underside of the ballast where a road passes below.
-    if (bridge)
-      strip(
-        BALLAST,
-        BALLAST_HALF_TOE,
-        BALLAST_TOE,
-        -BALLAST_HALF_TOE,
-        BALLAST_TOE
-      );
+    if (deck)
+      layDeck(deck, i, at, {
+        strip: ([a, A, y], [b, B, Y]) =>
+          quad(BRIDGE, at(i, a, y), at(j, A, y), at(j, B, Y), at(i, b, Y)),
+        quad: (...corners) => quad(BRIDGE, ...corners),
+      });
 
     if (!detailed) continue;
 

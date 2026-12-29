@@ -1,13 +1,8 @@
 import { vehicles, passengerModel, freightModel } from "./vehicles";
 import type { TrafficSpeeds } from "../../../lib/traffic";
 import type { TileIndex } from "../terrain/manifest";
-import {
-  AT_JUNCTION,
-  type Carriageway,
-  type OnRoad,
-  type Place,
-  type Roads,
-} from "./roads";
+import { AT_JUNCTION } from "./alignment";
+import { type Carriageway, type OnRoad, type Place, type Roads } from "./roads";
 import {
   BIN,
   Bins,

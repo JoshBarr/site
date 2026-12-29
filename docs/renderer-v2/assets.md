@@ -67,7 +67,7 @@ The [terrain shader](../../src/components/scene/terrain/surface.ts) paints grass
 
 On desktop WebGPU, [tufts](../../src/components/scene/grass/tufts.ts) have 13 blades each. They thin out from 9 m to 48 m. Two-triangle [grass cards](../../src/components/scene/grass/clump.ts) overlap the blades and fade out by 152 m. Each layer plants at most four chunks per frame. The ground samples keep the grass clear of roads, buildings and water.
 
-The [turf map](../../scripts/terrain/build_turf.py) distinguishes mown parks and playing fields from hard courts at 2 m intervals. It includes synthetic turf and shared pitches. Both layers and the terrain use those boundaries, even where the coarser land cover map shows town. Rebuild `public/details/turf.bin` with `.venv-terrain/bin/python -I scripts/terrain/build_turf.py` or as part of the `landcover` asset build.
+The [turf map](../../scripts/terrain/build_turf.py) distinguishes mown parks and playing fields from hard courts and paved squares at 2 m intervals. It includes synthetic turf and shared pitches. Both layers and the terrain use those boundaries, even where the coarser land cover map shows town. Rebuild `public/details/turf.bin` with `.venv-terrain/bin/python -I scripts/terrain/build_turf.py` or as part of the `landcover` asset build.
 
 Use `?off=tufts` to hide both layers, `?off=grass` to disable the painted detail or `?off=dof` to inspect the grass without lens blur.
 
@@ -89,6 +89,10 @@ For thin features the inverse question is useful. Given a focal length in pixels
 - [Street lamps](../../src/components/scene/traffic/StreetLights.tsx) use shaft diameter at half a device pixel, capped at 1,200 m. The light sprite has its own fade.
 - [Power lines](../../src/components/scene/power/lod.ts) use tower height and conductor thickness separately. A glowing tower bypasses the size cut. Wire cells use the same coverage values as the ribbon shader, with a margin for lens changes. Railway wires retain their 2,200 m cap.
 - [Fences](../../src/components/scene/fences/geometry.ts) use fixed distances scaled by quality. Each kind sinks over its final quarter in the shader. The longest range in a mixed chunk governs the CPU draw, build and release distances. The near shadow range can shorten that draw separately. Fences between homes, and the decks, pools and trampolines in their yards, stop at 420 m. There are far more of them, so each 256 m chunk keeps them apart from the rest, in a pool whose material can't discard pixels. Chain-link, trampoline nets and tunnel mouths need the other one, which stops the GPU skipping what a fence hides. Moving the yards out of it took them from 0.42 to 0.12 ms over Petone.
+
+## Buildings modelled by hand
+
+The [detail tiles](../../src/components/scene/details/Details.tsx) carry up to three meshes of each building, monument and umbrella in [Wellington's list](../../scripts/buildings/facades.md#buildings-modelled-by-hand). The whole one is in the tile's own `.fine.bin` and is drawn below 0.3 m a CSS pixel. The next two are in the base file and take over at 0.3 and 1.5 m a pixel. The bake drops faces about a third and a fifth of a pixel wide at those distances and repaints the rest to match, so nothing moves or changes shade at a swap. Glass has at most one simpler mesh, with panes in line joined, and umbrellas have one, as they stop at 1 m a pixel. A step that would save under a tenth of the triangles is left out, as it is for most glass. Compare with `off=detaillod`.
 
 ## Bus shelters
 

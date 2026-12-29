@@ -4,6 +4,22 @@ import { gunzipSync } from "node:zlib";
 
 const root = "public/roads/wellington/";
 const cuts = new Set(JSON.parse(await readFile(root + "cuts.json", "utf8")));
+const eased = JSON.parse(await readFile(root + "landings.json", "utf8"));
+
+/** The regional streets that landings.py moved, for the ground to clear too. */
+export const landings = () =>
+  eased.map((road) => {
+    const xs = road.rows.filter((_, i) => i % 9 === 0).map((x) => x / 10);
+    const zs = road.rows.filter((_, i) => i % 9 === 1).map((z) => z / 10);
+
+    return {
+      roads: [road],
+      box: {
+        min: { x: Math.min(...xs) - 16, z: Math.min(...zs) - 16 },
+        max: { x: Math.max(...xs) + 16, z: Math.max(...zs) + 16 },
+      },
+    };
+  });
 
 export function hasCut(level, x, y) {
   return cuts.has([level, x, y].join("_"));

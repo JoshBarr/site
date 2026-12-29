@@ -53,6 +53,8 @@ export interface StreetFile {
     surveyDeck?: boolean;
     piers?: number[];
     fill?: number[];
+    /** Rows with no parapet along an edge: 1 the first, 2 the last, 3 both. */
+    open?: number[];
     paint: boolean;
     /** There's a kerb along it, so no line at the edge. */
     kerbed?: boolean;
@@ -63,6 +65,12 @@ export interface StreetFile {
   corners: number[][];
   tracks: Track[];
 }
+
+/** A bridge's parapets, m. */
+const PARAPET = 0.8;
+
+/** A road's end is walled across where it's this far off the ground, m. */
+const END_WALL = 1 * VERTICAL_SCALE;
 
 const height = (v: number) => v * 0.01 * VERTICAL_SCALE + STREET_TOP;
 
@@ -84,6 +92,7 @@ export function buildStreets(
     surveyDeck,
     piers,
     fill,
+    open,
     paint,
     kerbed,
     lanes: full = 2,
@@ -171,6 +180,31 @@ export function buildStreets(
           else indices.push(n, n + 2, n + 1, n + 1, n + 2, n + 3);
         }
       }
+
+      // Where a high approach stops at a bridge, close it across, or its
+      // hollow inside shows from under the deck.
+      for (const k of new Set([0, rows.length / 9 - 1])) {
+        const h = depth.get(k) ?? 0;
+
+        if (h < END_WALL) continue;
+        const n = positions.length / 3;
+
+        for (const side of [0, 2]) {
+          const j = 3 * (first + 3 * k + side);
+
+          for (const y of [0, h]) {
+            positions.push(
+              positions[j],
+              positions[j + 1] - y,
+              positions[j + 2]
+            );
+            marks.push(0.5, 0, 1, -1);
+          }
+        }
+
+        if (k) indices.push(n, n + 1, n + 2, n + 1, n + 3, n + 2);
+        else indices.push(n, n + 2, n + 1, n + 1, n + 2, n + 3);
+      }
     }
 
     // Transverse concrete piers, founded below bare earth. Keep
@@ -221,6 +255,17 @@ export function buildStreets(
     // Fascias and underside where the council mesh stops short.
     // Keep the edge low where a ramp joins another carriageway.
     // The study bakes the parapets on the outer edges of the footpaths.
+    const bare = new Map<number, number>();
+
+    for (let i = 0; i < (open?.length ?? 0); i += 2)
+      bare.set(open![i], open![i + 1]);
+
+    /** How high the parapet is at a row's first level, or its last. */
+    const parapet = (i: number, level: number) =>
+      !pilotWalks && rows[i + 8] && !((bare.get(i / 9) ?? 0) & (level ? 2 : 1))
+        ? PARAPET
+        : 0;
+
     if (deck && !pilotWalks) {
       for (let i = 0; i < rows.length; i += 9) {
         const n = positions.length / 3;
@@ -228,7 +273,7 @@ export function buildStreets(
         for (const k of [0, 2]) {
           const j = 3 * (first + i / 3 + k);
 
-          for (const y of [0, rows[i + 8] ? 0.8 : 0]) {
+          for (const y of [0, parapet(i, k)]) {
             positions.push(
               positions[j],
               positions[j + 1] + y,
@@ -263,7 +308,7 @@ export function buildStreets(
         for (const k of [0, 2]) {
           const j = 3 * (first + i / 3 + k);
 
-          for (const y of [!pilotWalks && rows[i + 8] ? 0.8 : 0, -DECK_DEPTH]) {
+          for (const y of [parapet(i, k), -DECK_DEPTH]) {
             positions.push(
               positions[j],
               positions[j + 1] + y,
@@ -629,6 +674,8 @@ export interface StreetData {
   farStart: number;
   road: import("./surface").SurfaceIndex;
   seal?: import("./surface").SurfaceIndex;
+  /** How many of the seal's triangles are road: its islands come after. */
+  sealFaces?: number;
   shadow: boolean;
   controls: boolean;
 }

@@ -8,59 +8,44 @@ import {
 import type { Point } from "../trains/network";
 import { RAIL_TOP } from "../trains/network";
 import type { Bore } from "./bores";
+import {
+  ACROSS,
+  ARCH,
+  ASPHALT,
+  BALLAST,
+  BALLAST_TOP,
+  CONCRETE,
+  HALF_GAUGE,
+  LAMP_EVERY,
+  LAMP_LENGTH,
+  LAMP_ROWS,
+  LAMP_WIDTH,
+  RAIL_HALF,
+  RAIL_HEAD,
+  RISE_ACROSS,
+  RISE_UP,
+  SLEEPER_HALF,
+  SLEEPERS,
+  SOFFIT,
+} from "./section";
 
 // The tunnels' insides and their portals, low poly. A bore's lining is its
 // floor (the road with its lanes, or a track on its ballast), its walls and
 // an arched roof with lamps along it, all facing inward: seen from outside,
 // through the ground, the near side isn't in the way. A portal is a
-// concrete headwall round a dark mouth, with a hood running back from it
-// into the hill.
+// concrete headwall round its mouth, with a hood running back from it into
+// the hill.
 
-/** What a vertex of a lining is, for its `part` attribute. */
+/** What a vertex is, for its `part` attribute. */
 const LINING = 0;
 export const ROAD = 1;
 export const LAMP = 2;
+export const MOUTH = 3;
 
-/** Steps across the arch. */
-const ARCH = 8;
-
-/** Where across each arch's step falls, 0..1: closer together at the sides. */
-const ACROSS = Array.from(
-  { length: ARCH + 1 },
-  (_, k) => (1 - Math.cos((Math.PI * k) / ARCH)) / 2
-);
-
-/**
- * The arch rises this much of the way across, at most this much of the
- * bore's height: the rest of the way up is wall.
- */
-const RISE_ACROSS = 0.45;
-const RISE_UP = 0.4;
-
-const CONCRETE = new Color(0x7a7a7a);
-const SOFFIT = new Color(0x505050);
-const ASPHALT = new Color(0x464646);
 const INVERT = new Color(0x525252);
-
-/** The track, as it's laid outside (trains/geometry.ts). */
-const BALLAST = new Color(0x7e7e7e);
-const SLEEPERS = new Color(0x5e5e5e);
-const RAIL_HEAD = new Color(0xb4b4b4);
-const BALLAST_TOP = RAIL_TOP - 0.2;
+const LAMP_TONE = new Color(1, 0.96, 0.88);
 const BALLAST_HALF_TOP = 1.4;
 const BALLAST_HALF_TOE = 2.1;
-const SLEEPER_HALF = 1.05;
-const HALF_GAUGE = 0.535;
-const RAIL_HALF = 0.06;
-
-/** Lamps: this far apart along a bore, m, each this long and wide. */
-export const LAMP_EVERY = 15;
-const LAMP_LENGTH = 1.6;
-const LAMP_WIDTH = 0.4;
-const LAMP_TONE = new Color(1, 0.96, 0.88);
-
-/** Which steps of the arch the two rows of lamps hang from. */
-const LAMP_ROWS = [2, ARCH - 2];
 
 /** A portal's headwall: above the crown, out past the walls, and down, m. */
 const LINTEL = 1.3;
@@ -77,7 +62,6 @@ const PROUD = 0.5;
 const HOOD = 14;
 const HOOD_SHARE = 0.3;
 
-const MOUTH = new Color(0.004, 0.004, 0.004);
 const HOOD_TOP = new Color(0x6c6c6c);
 
 /** Portals are grouped in squares this wide, m, each drawn on its own. */
@@ -86,7 +70,7 @@ const CHUNK = 1500;
 class Builder {
   position: number[] = [];
   color: number[] = [];
-  /** Linings: across in lanes, along in m, lanes, 0. Portals: glow, 0, 0, 0. */
+  /** Linings: across in lanes, along in m, lanes, 0. Mouths: see portals. */
   mark: number[] = [];
   part: number[] = [];
 
@@ -435,13 +419,36 @@ function buildPortal(b: Builder, bore: Bore, i: number, box: Box3) {
   const above = end.above;
   const width = end.left + end.right;
 
-  const face = (tone: Color, corners: [Point, Point, Point, Point], glow = 0) =>
-    b.quad(tone, outside, corners, LINING, [
-      [glow, 0, 0, 0],
-      [glow, 0, 0, 0],
-      [glow, 0, 0, 0],
-      [glow, 0, 0, 0],
-    ]);
+  const face = (tone: Color, corners: [Point, Point, Point, Point]) =>
+    b.quad(tone, outside, corners);
+
+  // The whole tunnel's walls, past any track it shares, m left and right
+  // looking in. At its far end that's the other way round.
+  const way = i === 0 ? 1 : -1;
+  const reach = [end.left, end.right];
+
+  if (openLeft) reach[0] += width;
+
+  if (openRight) reach[1] += width;
+
+  if (way < 0) reach.reverse();
+
+  const inside = new Color(
+    bore.height,
+    bore.kind === "rail" ? -1 : bore.lanes,
+    bore.lane
+  );
+
+  const mouth = (corners: [number, number][]) => {
+    const [p, q, r, s] = corners.map(([l, u]) => at(l, u));
+    b.quad(
+      inside,
+      outside,
+      [p, q, r, s],
+      MOUTH,
+      corners.map(([l, u]) => [l * way, u, ...reach])
+    );
+  };
 
   // The mouth under the arch, and the headwall over it.
   for (let k = 0; k < ARCH; k++) {
@@ -451,7 +458,12 @@ function buildPortal(b: Builder, bore: Bore, i: number, box: Box3) {
     const u1 = end.arch[k + 1][1] - bore.points[i][1];
 
     if (!bore.openRoad)
-      face(MOUTH, [at(l0, -0.2), at(l1, -0.2), at(l1, u1), at(l0, u0)], 1);
+      mouth([
+        [l0, -0.2],
+        [l1, -0.2],
+        [l1, u1],
+        [l0, u0],
+      ]);
 
     if (bore.openRoad)
       b.quad(SOFFIT, end.inside, [
@@ -510,8 +522,10 @@ function buildPortal(b: Builder, bore: Bore, i: number, box: Box3) {
 const corner = new Vector3();
 
 /**
- * The portals of `bores`, in squares: `color` each face's own, and `mark`'s
- * x 1 on the mouths.
+ * The portals of `bores`, in squares: `color` each face's own. A MOUTH's
+ * corners have where they are looking in, m right of the line and up from the
+ * floor, and the walls either side of it as their `mark`; for a colour, the
+ * height, how many lanes (or -1 for a track) and how wide each is.
  */
 export function createPortals(bores: Bore[]): PortalChunk[] {
   const cells = new Map<string, { b: Builder; box: Box3 }>();

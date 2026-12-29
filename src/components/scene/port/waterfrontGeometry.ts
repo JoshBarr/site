@@ -612,17 +612,6 @@ export function createTePapaDeck(coarse = false) {
 
   const corner = ([e, n]: Plan, y: number): Vec => [e, y, -n];
 
-  // The museum's sloping concrete base flares out into the water.
-  wharf.use(0x606060).slab(
-    [
-      [248.4, 5.95, 465.4],
-      [283.6, 5.95, 438.6],
-      [282.3, 1.85, 435.8],
-      [247, 1.85, 461.8],
-    ],
-    [0, -3.9, 0]
-  );
-
   // Carry the paving out to the rail over the cut in the terrain.
   const plazaEdge: Plan[] = [
     [235, -442],
@@ -962,36 +951,7 @@ function taranaki(w: Wharf) {
   w.rail([82, -439, 3.65], [98, -437.5, 3.65], true);
   w.rail([82, -442, 3.65], [98, -440.5, 3.65], true);
 
-  // Beyond the roofed structure, the stair starts on the west quay
-  // about 3.5 m from the end wall. Both ledges fan out over the water.
-  const pile: Plan = [backWest[0], backWest[1] + 3.5];
-  w.post([...pile, -2], 9.1, 0.65, PILE);
-
-  const stair = (i: number, r: number, h = 0): Point => {
-    const angle = Math.PI / 2 - (i * Math.PI) / 12;
-
-    return [
-      pile[0] + Math.cos(angle) * r,
-      pile[1] + Math.sin(angle) * r,
-      3.65 + i * 0.22 + h,
-    ];
-  };
-
-  for (let i = 0; i < 24; i++) {
-    w.beam(stair(i, 0.2), stair(i, 1.55), 0.45, 0.1, IRON);
-    w.beam(stair(i, 1.55, 1.05), stair(i + 1, 1.55, 1.05), 0.065, 0.065, IRON);
-    w.beam(stair(i, 1.55), stair(i + 1, 1.55, 1.05), 0.065, 0.065, IRON);
-    w.beam(stair(i, 1.55, 1.05), stair(i + 1, 1.55), 0.065, 0.065, IRON);
-  }
-
-  for (const i of [12, 24]) {
-    const [x, n, y] = stair(i, 1.2);
-    const { at, length } = span([x, n], [x + 3.1, n + (i === 12 ? -1 : 1)]);
-    w.beam([x, n, y], at(length, 0, y), 1.45, 0.14, IRON);
-    w.beam([...pile, y - 1.3], at(length, 0, y - 0.06), 0.095, 0.095, IRON);
-
-    for (const s of [-0.65, 0.65]) w.rail(at(0, s, y), at(length, s, y), true);
-  }
+  // The jump platform itself is a monument (scripts/cities/wellington).
 }
 
 // Waitangi Stream. The seaward deck has open, braced steel sides and
@@ -1164,36 +1124,10 @@ function clyde(w: Wharf) {
     2.72,
     3.4
   );
-  // Long concrete slip in front of the two rows of boatsheds. The WCC
-  // models have the gables but no openings on the water side.
+  // Long concrete slip in front of the two rows of boat sheds, which are
+  // models of their own (scripts/cities/wellington/civic/boatSheds1.ts).
   w.walkway([578, -656], [683, -648.3], 1.68, 1.68, 4.9, false);
   w.walkway([683, -648.3], [788, -640.6], 1.68, 1.68, 6, false);
-
-  for (const [e, n, count, pitch] of [
-    [584, -658.7, 13, 3.45],
-    [631.3, -655.5, 14, 3.3],
-  ]) {
-    for (let i = 0; i < count; i++) {
-      const x = e + i * pitch,
-        y = n + i * pitch * 0.073;
-
-      w.beam(
-        [x - 1.3, y - 0.08, 2.7],
-        [x + 1.3, y + 0.11, 2.7],
-        0.18,
-        1.97,
-        i % 3 ? 0x424242 : 0x565656
-      );
-      w.post([x, y + 0.12, 1.68], 3.69, 0.08, 0xaaaaaa);
-      w.beam(
-        [x - 1.42, y - 0.08, 3.72],
-        [x + 1.42, y + 0.12, 3.72],
-        0.22,
-        0.12,
-        PAINT
-      );
-    }
-  }
 
   w.quay(
     [

@@ -1,8 +1,11 @@
 // Keep the original LiDAR tiles intact. The tree manifest lists the indices
-// whose trunks or crowns intersect a bridge, ramp, track or highway.
+// whose trunks or crowns intersect a bridge, ramp, track or highway, and of
+// the trees the LiDAR saw in a building there's a model of, or in the planes
+// and masts on the airport's paving.
 import { readFile, writeFile } from "node:fs/promises";
 import { createJiti } from "jiti";
 import { isDeepStrictEqual } from "node:util";
+import sharp from "sharp";
 
 const load = createJiti(import.meta.url);
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
@@ -21,6 +24,10 @@ const { TreeIndex, bandEnd, groundOf } = load(
 const { WATERFRONT_ORIGIN, WAITANGI_CROSSINGS } = load(
   "../../src/components/scene/port/wharfPlan.ts"
 );
+
+const { CIVIC } = load("../cities/wellington/civic/index.ts");
+const { MONUMENTS } = load("../cities/wellington/monuments/index.ts");
+const { AIRFIELD_TEXTURES } = load("../../src/city/wellington/airport.ts");
 
 const root = "public/roads/streets";
 const file = "public/trees/manifest.json";
@@ -174,12 +181,91 @@ function clips(x, z, ground, top, radius) {
   return false;
 }
 
+const [originE, originN] = terrain.manifest.origin;
+const osmIds = new Set(CIVIC.map(({ osm }) => osm));
+
+/** A monument's clear ground, as an outline with a dozen sides. */
+const cleared = MONUMENTS.flatMap(({ site: [e, n], clear }) =>
+  clear
+    ? [
+        Array.from({ length: 12 }, (_, i) => [
+          e + clear * Math.cos((i * Math.PI) / 6),
+          n + clear * Math.sin((i * Math.PI) / 6),
+        ]),
+      ]
+    : []
+);
+
+const rings = (await read("scripts/buildings/fronts/public.json")).flatMap(
+  ({ osm, ring }) => (osmIds.has(osm) ? [ring] : [])
+);
+
+/** The outlines of what there are models of, and their boxes. */
+const outlines = [...rings, ...cleared].map((ring) => {
+  const points = ring.map(([e, n]) => [e - originE, originN - n]);
+  const xs = points.map(([x]) => x);
+  const zs = points.map(([, z]) => z);
+
+  return {
+    points,
+    minX: Math.min(...xs),
+    minZ: Math.min(...zs),
+    maxX: Math.max(...xs),
+    maxZ: Math.max(...zs),
+  };
+});
+
+function inBuilding(x, z) {
+  return outlines.some(({ points, minX, minZ, maxX, maxZ }) => {
+    if (x < minX || x > maxX || z < minZ || z > maxZ) return false;
+    let inside = false;
+
+    for (const [i, [bx, bz]] of points.entries()) {
+      const [ax, az] = points.at(i - 1);
+
+      if (az > z !== bz > z && x < ((ax - bx) * (z - bz)) / (az - bz) + bx)
+        inside = !inside;
+    }
+
+    return inside;
+  });
+}
+
+// Red is the way to the paving's edge, over a half inside it.
+const [west, south, east, north] = AIRFIELD_TEXTURES.bounds;
+
+const paving = await sharp("public/airport/ground.png")
+  .raw()
+  .toBuffer({ resolveWithObject: true });
+
+function onPaving(x, z) {
+  const { width, height, channels } = paving.info;
+  const u = Math.floor(((x + originE - west) / (east - west)) * width);
+  const v = Math.floor(((north - originN + z) / (north - south)) * height);
+
+  if (u < 0 || v < 0 || u >= width || v >= height) return false;
+
+  return paving.data[(v * width + u) * channels] > 128;
+}
+
 const excluded = {};
 let total = 0;
 
 for (const tile of index.tiles) {
   const { minX, minZ, size, count } = tile;
-  let nearby = false;
+
+  let nearby =
+    outlines.some(
+      (o) =>
+        o.minX < minX + size &&
+        o.maxX > minX &&
+        o.minZ < minZ + size &&
+        o.maxZ > minZ
+    ) ||
+    (minX + originE < east &&
+      minX + size + originE > west &&
+      originN - minZ > south &&
+      originN - minZ - size < north);
 
   for (let x = cell(minX); x <= cell(minX + size) && !nearby; x++)
     for (let z = cell(minZ); z <= cell(minZ + size); z++)
@@ -206,6 +292,8 @@ for (const tile of index.tiles) {
       const y = groundOf(bytes.readUInt16LE(j + 4), encoding) * VERTICAL_SCALE;
 
       if (
+        inBuilding(x, z) ||
+        onPaving(x, z) ||
         clips(
           x,
           z,

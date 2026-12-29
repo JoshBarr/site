@@ -1,11 +1,21 @@
-"""Join local streets omitted from the seal survey before fitting the kerbs."""
+"""Join streets and slip lanes omitted from the seal survey before fitting the
+kerbs."""
 
 import json
 from collections import defaultdict
 from pathlib import Path
 
+import lanes
 import numpy as np
+import overbridges
 import shapely as g
+
+# A road leaving the survey is clear of it within this many cross-sections, or
+# it only runs along its edge.
+LEAVES = 16
+
+# This far off the bare earth, m, a road's on a bank or a bridge.
+RAISED = 0.6
 
 
 def branches(streets):
@@ -37,7 +47,48 @@ def branches(streets):
             yield rows[a : b + 1], (joins.get(s[a]), joins.get(s[b]))
 
 
-def extend(network, streets):
+def leaving(network, streets, ground):
+    """
+    Where a busier road or a slip lane leaves the survey, out to where it's
+    clear of it, or off the ground: the rest is drawn from the map, square
+    across its end.
+    """
+    pieces = defaultdict(list)
+    for file in sorted(streets.glob("*_*.json")):
+        for road in json.loads(file.read_bytes())["roads"]:
+            if road["id"] not in overbridges.SURVEYED | overbridges.CROSSING_WAYS:
+                pieces[road["id"]].append(road)
+    tags = {w["id"]: w["tags"] for w in json.loads(lanes.SOURCE.read_bytes())["elements"]}
+    for key, parts in sorted(pieces.items()):
+        kind = tags.get(key, {}).get("highway", "")
+        if kind.removesuffix("_link") not in lanes.RANK:
+            continue
+        for rows, _ in lanes.chains(parts):
+            xy = rows[:, :2] * [0.1, -0.1]
+            half = rows[:, 2:4] * [0.1, -0.1]
+            inside = g.contains_xy(network, *xy.T)
+            for step in (1, -1):
+                for i in np.flatnonzero(inside[:: step][:-1] & ~inside[:: step][1:]):
+                    at = np.arange(len(xy))[:: step][i:]
+                    across = g.linestrings(np.stack([xy[at] - half[at], xy[at] + half[at]], 1))
+                    clear = np.flatnonzero(~g.intersects(network, across))
+                    # One the survey stays beside isn't leaving it.
+                    if not len(clear) or clear[0] > LEAVES:
+                        continue
+                    at = at[: clear[0] + 1]
+                    raised = abs(rows[at, 5] / 100 - ground(xy[at])) > RAISED
+                    off = np.flatnonzero(raised)
+                    at = at[: off[0]] if len(off) else at
+                    if len(at) < 2 or (rows[at, 4:7] < 0).any():
+                        continue
+                    ring = np.vstack([xy[at] - half[at], (xy[at] + half[at])[::-1]])
+                    width = np.linalg.norm(half[at[-1]])
+                    out = half[at[-1]][::-1] * [-1, 1] / width
+                    out *= np.sign(out @ (xy[at[-1]] - xy[at[-2]]))
+                    yield g.Polygon(ring).buffer(0), xy[at[1]], [*xy[at[-1]], *out, width]
+
+
+def extend(network, streets, ground):
     g.prepare(network)
     links = defaultdict(list)
     arms = []
@@ -92,9 +143,18 @@ def extend(network, streets):
             polygon = g.Polygon(np.vstack([xy - half, (xy + half)[::-1]])).buffer(0)
             additions.append(polygon)
             junctions.extend(mouths)
-    print(len(additions), "local branches,", len(junctions), "survey connections")
+    local = len(additions)
+    # Each one's far end, where the mapped road carries on: middle, direction
+    # and half its width.
+    ends = []
+    for polygon, mouth, end in leaving(network, streets, ground):
+        additions.append(polygon)
+        junctions.append(mouth)
+        ends.append(end)
+    print(local, "local branches,", len(additions) - local, "busier roads and slips,",
+          len(junctions), "survey connections")
     if not additions:
-        return network, []
+        return network, [], []
     roads = g.simplify(g.union_all(additions), 0.12)
     # Round the two inside corners of each mouth. Restrict the closing
     # operation to the junction so it cannot fill islands elsewhere.
@@ -112,4 +172,4 @@ def extend(network, streets):
     merged = network | g.union_all([roads, *corners])
     # Remove tiny edges at tangencies. Shorter than the kerb segment
     # threshold, they would pinch the path to a point beside the corner.
-    return g.orient_polygons(merged.simplify(0.06)), junctions
+    return g.orient_polygons(merged.simplify(0.06)), junctions, ends

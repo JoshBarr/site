@@ -59,3 +59,14 @@ export const parkClearings = [
   [321, 604, 26],
   [316, 552, 24],
 ];
+
+// Shrubs the lidar made of parts of a building that's modelled by hand. NZTM
+// east and north, and a radius.
+export const modelClearings = [
+  // The Karori valve tower, and its footbridge over the reservoir.
+  [1746752.3, 5427445, 8],
+  [1746756.3, 5427436, 8],
+  [1746764.3, 5427439, 5],
+  // Under the verandah of the shops at 2 to 14 Riddiford Street.
+  [1748836, 5425540, 1],
+];

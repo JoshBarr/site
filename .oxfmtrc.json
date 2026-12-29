@@ -11,6 +11,8 @@
     "public/**",
     "tools/oxlint/anti-slop/**",
     "src/blog/**",
-    "package-lock.json"
+    "package-lock.json",
+    "scripts/buildings/fronts/glass.json",
+    "scripts/buildings/tower_patterns.json"
   ]
 }

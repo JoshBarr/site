@@ -14,10 +14,10 @@ const HERE = "scripts/buildings/fronts/";
 const PLACED = HERE + "openings/";
 
 /** A read wall is this near one that's there now, across it, m. */
-const ACROSS = 0.8;
+export const ACROSS = 0.8;
 
 /** And turned no more than this from it, by cosine. */
-const TURNED = 0.97;
+export const TURNED = 0.97;
 
 /** Over this much of its length a wall has been read, or isn't, m or share. */
 const READ = 0.5;
@@ -33,15 +33,17 @@ async function placed(block) {
   const { walls } = await read("walls");
 
   const places = new Map(
-    walls.map((wall) => [`${wall.tile}/${wall.corners}`, wall.triangles])
+    walls.map((wall) => [`${wall.tile}/${wall.corners}`, wall])
   );
 
   return (await read("openings")).map(({ tile, corners, items }) => {
-    const triangles = places.get(`${tile}/${corners}`);
+    const wall = places.get(`${tile}/${corners}`);
 
-    if (!triangles)
+    if (!wall)
       throw Error(`${block} has readings of a wall it hasn't: ${corners}`);
-    const [[a, foot, b]] = triangles;
+
+    if (wall.odd) return { tile, ...wall.odd, items, odd: true };
+    const [[a, foot, b]] = wall.triangles;
 
     return {
       tile,
@@ -64,9 +66,14 @@ export function pack(walls) {
   const tiles = [];
   const wall = { x: [], z: [], dx: [], dz: [], low: [], tall: [], items: [] };
   const item = { kind: [], left: [], wide: [], sill: [], tall: [], posts: [] };
+  const odd = [];
   let [x, z, low] = [0, 0, 0];
 
-  for (const { tile, a, b, low: foot, high, items } of walls) {
+  for (const [i, one] of walls.entries()) {
+    const { tile, a, b, low: foot, high, items } = one;
+
+    if (one.odd) odd.push(i);
+
     if (tiles.at(-2) === tile) tiles[tiles.length - 1]++;
     else tiles.push(tile, 1);
     const at = [cm(a[0]), cm(a[1]), cm(foot)];
@@ -92,11 +99,18 @@ export function pack(walls) {
 
   item.kind = item.kind.join("");
 
-  return brotliCompressSync(JSON.stringify({ tiles, wall, item }));
+  return brotliCompressSync(JSON.stringify({ tiles, wall, item, odd }));
 }
 
 export function unpack(bytes) {
-  const { tiles, wall, item } = JSON.parse(brotliDecompressSync(bytes));
+  const {
+    tiles,
+    wall,
+    item,
+    odd = [],
+  } = JSON.parse(brotliDecompressSync(bytes));
+
+  const uneven = new Set(odd);
   const walls = [];
   let [x, z, low, i, k, v] = [0, 0, 0, 0, 0, 0];
 
@@ -128,6 +142,7 @@ export function unpack(bytes) {
         low: low / 100,
         high: (low + wall.tall[i]) / 100,
         items,
+        ...(uneven.has(i) && { odd: true }),
       });
     }
 
@@ -144,7 +159,8 @@ export async function readFronts() {
   const walls = new Map();
 
   // A wall on the edge of two suburbs can be in both: the first's.
-  for (const block of Object.keys(blocks)) {
+  // Public buildings were read by eye, and what a suburb has there goes.
+  for (const [block, { sites }] of Object.entries(blocks)) {
     const file = PLACED + block + ".json.br";
 
     if (!existsSync(file)) continue;
@@ -152,13 +168,20 @@ export async function readFronts() {
     for (const wall of unpack(await readFile(file))) {
       const id = [wall.tile, wall.a, wall.b, wall.low].join("/");
 
-      if (!walls.has(id)) walls.set(id, wall);
+      if (!walls.has(id)) walls.set(id, { ...wall, sited: Boolean(sites) });
     }
   }
 
-  return new Map(
-    Object.entries(Object.groupBy(walls.values(), ({ tile }) => tile))
-  );
+  const tiles = Object.groupBy(walls.values(), ({ tile }) => tile);
+
+  for (const own of Object.values(tiles)) {
+    const seen = own.filter((wall) => wall.sited).map(withLine);
+
+    for (const wall of seen.length ? own : [])
+      if (!wall.sited) wall.items = unseen(wall, seen);
+  }
+
+  return new Map(Object.entries(tiles));
 }
 
 const lineOf = ([ax, az], [bx, bz]) => {
@@ -166,6 +189,30 @@ const lineOf = ([ax, az], [bx, bz]) => {
 
   return { width, right: [(bx - ax) / width, (bz - az) / width] };
 };
+
+const withLine = (wall) => ({ ...wall, ...lineOf(wall.a, wall.b) });
+
+/** What's on a wall, but not where any of these stand along it. */
+function unseen(wall, others) {
+  const { right } = lineOf(wall.a, wall.b);
+
+  const spans = others.flatMap((o) => {
+    if (o.right[0] * right[0] + o.right[1] * right[1] < TURNED) return [];
+    const [dx, dz] = [o.a[0] - wall.a[0], o.a[1] - wall.a[1]];
+
+    if (Math.abs(dx * right[1] - dz * right[0]) > ACROSS) return [];
+
+    if (o.high < wall.low + 0.5 || o.low > wall.high - 0.5) return [];
+    const start = dx * right[0] + dz * right[1];
+
+    return [[start, start + o.width]];
+  });
+
+  return wall.items.filter(
+    ({ left, right: end }) =>
+      !spans.some(([a, b]) => left < b - 0.1 && end > a + 0.1)
+  );
+}
 
 /**
  * The walls there are now, each `{ corners, a, b, low, roof }`, that were read

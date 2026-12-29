@@ -1,7 +1,7 @@
 import { edgeShader } from "./edgeProfile";
 import { spill } from "../air/localLights";
 import { AO, skySeenAt } from "../ao";
-import { MeshStandardNodeMaterial, DoubleSide } from "three/webgpu";
+import { MeshStandardNodeMaterial, DoubleSide, type Node } from "three/webgpu";
 import {
   abs,
   attribute,
@@ -10,12 +10,16 @@ import {
   fwidth,
   max,
   mix,
+  select,
   smoothstep,
+  step,
   vec3,
   positionWorld,
 } from "three/tsl";
 import { compileLOD } from "../assets/lod";
+import { laneLines } from "./markings";
 import {
+  LANE_M,
   facing,
   grainAt,
   levelled,
@@ -31,7 +35,14 @@ export const streetEdgeLOD = compileLOD([
   { id: "flat", kind: "mesh" },
 ]);
 
-export function streetFinish(centreLines = false, edge?: "profile" | "paint") {
+/** How far each wheel track is from its lane's middle, m. */
+const TRACK = 0.8;
+
+/**
+ * Kerbs, paths, verges and islands, or with `lanes` the council's seal: where
+ * each point of it is in its road's lanes, if it's in one's.
+ */
+export function streetFinish(lanes = false, edge?: "profile" | "paint") {
   const material = new MeshStandardNodeMaterial({
     roughness: 0.95,
     side: DoubleSide,
@@ -55,14 +66,24 @@ export function streetFinish(centreLines = false, edge?: "profile" | "paint") {
   const grain = grainAt(positionWorld.xz);
   const patch = patchAt(positionWorld.xz);
 
-  // Asphalt stores lateral distance in place of the expansion joint
-  // coordinate.
-  const track = abs(abs(abs(s).sub(1.7)).sub(0.8));
+  // Asphalt stores its distance from the street's middle in place of the
+  // expansion joint coordinate.
   const seal = float(1).sub(smoothstep(-1, 0, finish.z));
+  const lane = lanes ? attribute<"vec4">("lane", "vec4") : null;
+  let fromLane: Node<"float"> = abs(s).sub(LANE_M / 2);
+  let tracked: Node<"float"> = seal;
+
+  if (lane) {
+    const painted = lane.z.greaterThan(0.5);
+    const inside = step(0, lane.x).mul(step(lane.x, lane.z));
+
+    fromLane = select(painted, fract(lane.x).sub(0.5).mul(LANE_M), fromLane);
+    tracked = select(painted, inside, finish.z.negate().sub(1).clamp(0, 1));
+  }
 
   const wear = float(1)
-    .sub(smoothstep(0.08, 0.51, track))
-    .mul(seal)
+    .sub(smoothstep(0.08, 0.51, abs(abs(fromLane).sub(TRACK))))
+    .mul(tracked)
     .mul(float(1).sub(smoothstep(0.12, 0.5, blur)));
 
   // Water stands in the ruts and where the seal's sunk. Kerbs, paths and
@@ -85,7 +106,8 @@ export function streetFinish(centreLines = false, edge?: "profile" | "paint") {
   material.colorNode = vec3(
     finish.x
       .mul(
-        (centreLines ? float(1) : float(1).sub(line.mul(0.38)))
+        float(1)
+          .sub(line.mul(0.38))
           .add(grain.mul(0.19))
           .add(patch.mul(0.095))
           .sub(wear.mul(0.085))
@@ -93,17 +115,12 @@ export function streetFinish(centreLines = false, edge?: "profile" | "paint") {
       .mul(soaked)
   );
 
-  if (centreLines) {
-    const paint = attribute<"float">("paint", "float");
-
-    const centre = float(1)
-      .sub(smoothstep(0.045, blur.add(0.065), abs(s)))
-      .mul(float(0.105).div(blur).min(1))
-      .mul(paint)
-      .mul(paintLeft(patch, grain));
-
-    material.colorNode = mix(material.colorNode, vec3(0.65), centre);
-  }
+  if (lane)
+    material.colorNode = mix(
+      material.colorNode,
+      vec3(0.65),
+      laneLines(lane).mul(paintLeft(patch, grain))
+    );
 
   return material;
 }

@@ -8,6 +8,7 @@ import { prepareDetails } from "../cities/wellington/details";
 import { prepareWater } from "../cities/wellington/water";
 import { prepareHighways } from "../traffic/highways";
 import { prepareRail } from "../cities/wellington/rail";
+import { railPiers } from "../trains/piers.mjs";
 import { preparePower } from "../cities/wellington/power";
 import { prepareModels } from "../cities/wellington/models";
 
@@ -40,7 +41,9 @@ async function bake() {
   for (const [path, bytes] of power)
     await publish("scenery/power/" + path, bytes);
 
-  for (const [path, bytes] of prepareRail(index)) await publish(path, bytes);
+  for (const [path, bytes] of prepareRail(index, await railPiers()))
+    await publish(path, bytes);
+
   const models = await prepareModels(index);
   const details = await prepareDetails(index);
 
@@ -60,7 +63,8 @@ async function bake() {
   console.log(
     Object.keys(models).length,
     "animated model packs,",
-    [...details.keys()].filter((p) => /^\d+\/\d+\/\d+\.bin$/.test(p)).length,
+    [...details.keys()].filter((p) => /^\d+\/\d+\/\d+(-far)?\.bin$/.test(p))
+      .length,
     "detail tiles,",
     power.size - 1,
     "power tiles"

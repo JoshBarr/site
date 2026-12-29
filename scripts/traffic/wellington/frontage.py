@@ -34,6 +34,13 @@ STREET_TOP = 0.19
 DRIVE, PATH = 0.142, 0.181
 # A front boundary as tall as this, m, is a fence. Lower's a wall.
 TALL = 1.35
+# Models that draw their own terrace and steps, which a wall would cut across:
+# easting, northing and how far round it there's none, m.
+OWN_FRONTS = [
+    (1748624, 5426880.4, 11),  # Havana Bar, Wigan Street
+    (1748584.4, 5428855, 6),  # 40 and 44 Bowen Street
+    (1747952.6, 5426941.2, 3),  # Aro Fish and Chips, Aro Street
+]
 # Every other fence, for scripts/details/build_fences.mjs: both ends and how
 # tall, m east and north of ORIGIN, float32.
 YARDS = parcels.photos.CACHE / "yards.bin"
@@ -474,6 +481,9 @@ def surfaces(mesh, sections, ground, source=CACHE / "access.npz"):
     front = np.stack([base[j], base[j + 1]], axis=1)
     good = (depth[-len(pts) :][j] > 0.18) & (depth[-len(pts) :][j + 1] > 0.18)
     good &= np.abs(front[:, 0, 2] - front[:, 1, 2]) < 0.92
+    middle = front[:, :, :2].mean(axis=1) + ORIGIN
+    for east, north, reach in OWN_FRONTS:
+        good &= np.hypot(*(middle - [east, north]).T) > reach
     front = front[good]
     width = unit(front[:, 1, :2] - front[:, 0, :2])[:, ::-1] * [-0.145, 0.145]
     # Use a consistent profile over a whole run. The parcel boundary

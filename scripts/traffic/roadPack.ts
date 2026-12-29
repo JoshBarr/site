@@ -75,5 +75,6 @@ export function encodeRoadAttribute(
     return;
   }
 
-  if (name === "mark") return vertices("vertex", array, count);
+  if (name === "mark" || name === "lane")
+    return vertices("vertex", array, count);
 }

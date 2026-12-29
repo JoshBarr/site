@@ -7,6 +7,7 @@ import {
   deckLevel,
 } from "./street_decks.mjs";
 import { lowerRoutes, placePiers, constrainCrossings } from "./overpasses.mjs";
+import { forksOf, joinTwins, openEdges, openFork } from "./forks.mjs";
 import { normal, solveGrades, stripHeight } from "./grade.mjs";
 import { controlsFor, lanesFor } from "./junctions.mjs";
 import { rampMerges } from "./merges.mjs";
@@ -14,6 +15,8 @@ import { network, journeys } from "./street_routes.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createGroundSampler, toNztm } from "../lib/geo.mjs";
+import { underpasses } from "../lib/underpasses.mjs";
+import { ownedBy } from "./owned.mjs";
 
 const { elements } = JSON.parse(
   await readFile(".cache/terrain/osm_roads.json", "utf8")
@@ -25,6 +28,8 @@ const { groundHeight, manifest: terrain } =
 const { origin } = terrain;
 
 const widths = {
+  motorway: 11,
+  trunk: 11,
   primary: 11,
   secondary: 10,
   tertiary: 9,
@@ -46,31 +51,14 @@ const ways = [];
 const size = 1024;
 const tiles = new Map();
 
-// The highway simulation already owns the four Mungavin ramps.
 const highwayFile = JSON.parse(
   await readFile("public/roads/roads.json", "utf8")
 );
 
-const existing = Object.entries(highwayFile.carriageways)
-  .filter(([name]) => name.startsWith("MUNGAVIN_"))
-  .map(([, r]) => r.points);
-
-function alreadyBuilt(path) {
-  const p = path[Math.floor(path.length / 2)];
-
-  return existing.some((points) => {
-    for (let i = 0; i < points.length; i += 3)
-      if (
-        Math.hypot(
-          p[0] + origin[0] - points[i],
-          origin[1] - p[1] - points[i + 1]
-        ) < 5
-      )
-        return true;
-
-    return false;
-  });
-}
+// The highways follow one route each way. A road that has their number but
+// isn't on it, a spur or a slip, is a street like any other.
+const owned = ownedBy(highwayFile, origin);
+const under = underpasses(elements);
 
 for (const { id, tags: t, geometry } of elements) {
   const ring = t.junction === "roundabout";
@@ -86,7 +74,7 @@ for (const { id, tags: t, geometry } of elements) {
     else if (ramp || one || n >= 3) width = 3.3 * n + (ramp ? 1.1 : 0.6);
   }
 
-  if (ring && width) width = 5;
+  if (ring && width) width = n > 1 ? 3.3 * n + 0.6 : 5;
 
   const drawn =
     ring || ramp || bridge || widthTag ? width : (measured[id] ?? width);
@@ -95,19 +83,18 @@ for (const { id, tags: t, geometry } of elements) {
     !width ||
     t.area === "yes" ||
     t.access === "private" ||
-    t.tunnel === "yes" ||
-    t.ref?.startsWith("SH") ||
-    t.name === "Mungavin Interchange"
+    (t.tunnel === "yes" && !under.has(id))
   )
     continue;
   let path = [];
 
   function flush() {
-    if (path.length > 1 && !(ramp && alreadyBuilt(path)))
+    if (path.length > 1)
       ways.push({
         id,
         bridge,
         ramp,
+        under: under.has(id),
         name: t.name,
         reversed: t.oneway === "-1",
         lanes:
@@ -125,14 +112,20 @@ for (const { id, tags: t, geometry } of elements) {
     path = [];
   }
 
+  const line = [];
+
   for (const p of geometry) {
     const [e, n] = toNztm(p.lat, p.lon);
     const point = [e - origin[0], origin[1] - n];
 
-    if (!path.length || distance(path.at(-1), point) > 0.2) path.push(point);
+    if (!line.length || distance(line.at(-1), point) > 0.2) line.push(point);
   }
 
-  flush();
+  // A ramp leaves along the highway, and is trimmed to it later.
+  for (const part of owned(line, ramp || ring)) {
+    path = part;
+    flush();
+  }
 }
 
 function distance(a, b) {
@@ -222,7 +215,8 @@ for (const way of ways) {
   const gaps = [];
 
   async function sample(x, z, dx, dz, s) {
-    const levels = [];
+    const levels = [],
+      earth = [];
 
     const deck = deckLevel(way, x, z);
 
@@ -231,12 +225,16 @@ for (const way of ways) {
 
     for (const side of [-1, 0, 1]) {
       const ground = await height(x + side * dx, z + side * dz);
+      earth.push(ground);
       levels.push(
         deck === undefined ? ground : cut ? deck : Math.max(deck, ground)
       );
     }
 
-    return { x, z, dx, dz, s, levels, raised: deck !== undefined };
+    // A deck can't come down. A road in a cutting can.
+    const raised = deck !== undefined && !cut;
+
+    return { x, z, dx, dz, s, levels, earth, raised };
   }
 
   for (const [i, p] of points.entries()) {
@@ -336,10 +334,17 @@ for (const { kind, x, z, dx, dz, width, one, phase, way } of controls) {
 for (const kind of ["give_way", "stop", "traffic_signals"])
   console.log(kind, controls.filter((c) => c.kind === kind).length);
 
+const onDeck = ({ bridge, ramp, profile }) =>
+  bridge || (ramp && profile?.some((a) => a.floor > a.ground + 1));
+
+const forks = forksOf(ways, onDeck);
+
+for (const { node } of forks) node.fork = true;
+
 // Round the inside corners of intersecting strips. A quadratic fillet
 // joins the kerbs at tangents, on the fitted junction plane.
-for (const { p, arms, radius, station } of nodes.values()) {
-  if (!radius) continue;
+for (const { p, arms, radius, station, fork } of nodes.values()) {
+  if (!radius || fork) continue;
   const [u0, v0] = station.plane;
   const level = (x, z) => station.h + (x - p[0]) * u0 + (z - p[1]) * v0;
 
@@ -383,12 +388,45 @@ for (const { p, arms, radius, station } of nodes.values()) {
 
 placePiers(ways, near);
 
-for (const way of ways) {
+// What seals the gaps in the surface of a bridge, each like a way.
+const seals = [];
+
+const seal = (sections) =>
+  seals.push({
+    id: -1 - seals.length,
+    seal: true,
+    bridge: true,
+    lanes: 0,
+    sections,
+    gaps: [],
+  });
+
+for (const fork of forks) {
+  for (const [{ way, row }] of [fork.road, fork.left, fork.right])
+    way.gaps = way.gaps.filter(([at]) => Math.abs(at - row.s) > 0.01);
+  const sections = openFork(fork);
+
+  if (sections) seal(sections);
+}
+
+const split = seals.length;
+
+joinTwins(ways, onDeck).forEach(seal);
+
+console.log(
+  split,
+  "forks and",
+  seals.length - split,
+  "medians sealed on bridges,",
+  openEdges([...ways.filter(onDeck), ...seals]),
+  "edges with a road beside them"
+);
+
+for (const way of [...ways, ...seals]) {
   const { id, lanes, sections, bridge, ramp, gaps } = way;
   let last, part;
 
-  const deck =
-    bridge || (ramp && way.profile?.some((a) => a.floor > a.ground + 1));
+  const deck = onDeck(way);
 
   for (let i = 1; i < sections.length; i++) {
     const a = sections[i - 1],
@@ -424,12 +462,17 @@ for (const way of ways) {
       if (row.pier !== undefined && (k > 0 || row === sections[0]))
         (part.piers ??= []).push(k, row.pier);
 
-      if (row.node?.join) (part.joins ??= []).push(k, row.node.join);
+      if (row.node?.join)
+        (part[row.node.fork ? "forks" : "joins"] ??= []).push(k, row.node.join);
+
+      if (row.open) (part.open ??= []).push(k, row.open);
 
       if (!deck) {
+        // From the bare earth: beside a bridge, what the grade was fitted to
+        // is the deck's own height, and the road would hang in the air.
         const drop = Math.max(
-          levels[0] - row.ground[0],
-          levels[2] - row.ground[2]
+          levels[0] - Math.min(row.ground[0], row.earth[0]),
+          levels[2] - Math.min(row.ground[2], row.earth[2])
         );
 
         if (drop > 0.25)

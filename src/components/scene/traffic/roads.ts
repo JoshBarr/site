@@ -1,5 +1,6 @@
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
 import { VERTICAL_SCALE } from "../terrain/scale";
+import { alignRoads } from "./alignment";
 
 // State Highways 1, 2, 58 and 59 (and SH59's Mungavin Interchange) as
 // one-way carriageways, from public/roads/roads.json (built by
@@ -19,10 +20,6 @@ const ROAD_TOP = 0.25;
 export const HIGHWAY_DECK = 1.4;
 export const HIGHWAY_SKIRT = 1.2;
 
-/** A lane change this near an OSM join or exit belongs to the junction. */
-export const AT_JUNCTION = 40;
-const TAPER = 45;
-
 interface CarriagewayFile {
   road: string;
   points: number[];
@@ -36,7 +33,7 @@ interface CarriagewayFile {
   from?: [string, number];
 }
 
-interface RoadsFile {
+export interface RoadsFile {
   flags: { tunnel: number; bridge: number; twoWay: number };
   junction: { joins: number; leaves: number };
   links: string[];
@@ -89,8 +86,10 @@ export class Carriageway {
   readonly laneWidth: Float32Array;
   /** Physical cross section. A lane can be part-way through a taper. */
   readonly pavedLanes: Float32Array;
-  private readonly kerb: Float32Array;
-  private readonly leftTaper: Uint8Array;
+  /** Across from the road's line to the kerb edge at each point, m. */
+  readonly kerb: Float32Array;
+  /** Where the lane opening or closing at each point is the kerb one. */
+  readonly leftTaper: Uint8Array;
   /** The most lanes it has anywhere. */
   readonly maxLanes: number;
   /** Where other roads meet it: how far along, and joins/leaves bits. */
@@ -148,16 +147,6 @@ export class Carriageway {
     this.rightX = new Float32Array(count);
     this.rightZ = new Float32Array(count);
 
-    for (let i = 0; i < count; i++) {
-      const a = Math.max(i - 1, 0);
-      const b = Math.min(i + 1, count - 1);
-      const tx = this.x[b] - this.x[a];
-      const tz = this.z[b] - this.z[a];
-      const l = Math.hypot(tx, tz) || 1;
-      this.rightX[i] = -tz / l;
-      this.rightZ[i] = tx / l;
-    }
-
     this.lanes = new Uint8Array(count);
     this.total = new Uint8Array(count);
     this.flags = new Uint8Array(count);
@@ -181,95 +170,7 @@ export class Carriageway {
     this.legs = file.legs.map(([a, b, k]) => [a, b, roads.legs[k]]);
     this.pavedLanes = new Float32Array(this.lanes);
     this.leftTaper = new Uint8Array(count);
-    this.kerb = Float32Array.from(
-      this.total,
-      (n, i) => (-n * this.laneWidth[i]) / 2
-    );
-    this.transitions(roads);
-  }
-
-  private transitions({ flags, junction }: RoadsFile) {
-    const shared = (i: number) => !!(this.flags[i] & flags.twoWay);
-    const tunnel = (i: number) => !!(this.flags[i] & flags.tunnel);
-
-    for (let i = 1; i < this.count - 1; i++) {
-      const delta = this.lanes[i] - this.lanes[i - 1];
-      const split = shared(i - 1) !== shared(i);
-
-      if (tunnel(i - 1) !== tunnel(i)) {
-        // The bare DEM often drops abruptly at the mouth of a cutting.
-        // Ease the exposed approach down from the surveyed bore floor.
-        const step = tunnel(i) ? -1 : 1;
-
-        for (let k = i + step; k >= 0 && k < this.count; k += step) {
-          const d = Math.abs(this.s[k] - this.s[i]);
-
-          if (d > TAPER || tunnel(k)) break;
-          this.y[k] = Math.max(this.y[k], this.y[i] - d * 0.095);
-        }
-      }
-
-      if (!delta && !split) continue;
-      const kind = delta < 0 ? junction.leaves : junction.joins;
-
-      const left = this.junctions.some(
-        (j) => Math.abs(j.s - this.s[i]) < AT_JUNCTION && (j.kind & kind) !== 0
-      );
-
-      this.leftTaper[i] = Number(left);
-
-      if (split) {
-        // OSM collapses two centrelines into one node. Both halves
-        // must use the shared tangent and the same dividing line there.
-        const step = shared(i) ? -1 : 1;
-
-        const a = step > 0 ? i - 1 : i,
-          b = a + 1;
-
-        const d = this.s[b] - this.s[a] || 1;
-        this.rightX[i] = (this.z[a] - this.z[b]) / d;
-        this.rightZ[i] = (this.x[b] - this.x[a]) / d;
-
-        const offset =
-          (-(this.total[a] - this.lanes[a]) * this.laneWidth[a]) / 2;
-
-        for (
-          let k = step > 0 ? i : i - 1;
-          k >= 0 && k < this.count && !shared(k);
-          k += step
-        ) {
-          const t = Math.abs(this.s[k] - this.s[i]) / TAPER;
-
-          if (t >= 1) break;
-          this.kerb[k] += offset * (1 - t) * (1 - t);
-        }
-      }
-
-      if (!delta || split || shared(i)) continue;
-      // On the wider side of a lane change shrink the outside lane
-      // towards the join. Count from the right on left exits and entries.
-      const step = delta > 0 ? 1 : -1;
-      const wide = delta > 0 ? i : i - 1;
-
-      for (
-        let k = wide;
-        k >= 0 &&
-        k < this.count &&
-        this.lanes[k] === this.lanes[wide] &&
-        !shared(k);
-        k += step
-      ) {
-        const t = Math.abs(this.s[k] - this.s[i]) / TAPER;
-
-        if (t >= 1) break;
-        const lanes = this.lanes[k] - Math.abs(delta) * (1 - t);
-
-        if (lanes >= this.pavedLanes[k]) continue;
-        this.pavedLanes[k] = lanes;
-        this.kerb[k] = (-lanes * this.laneWidth[k]) / 2;
-        this.leftTaper[k] = Number(left);
-      }
-    }
+    this.kerb = new Float32Array(count);
   }
 
   /** A lane joining or leaving at the kerb renumbers continuing lanes. */
@@ -338,7 +239,14 @@ export class Carriageway {
 
   /** Left edge of the seal, including the shoulder, before any ramp. */
   leftEdge(i: number) {
-    return this.kerbAt(i) - (this.laneWidth[i] > 3.4 ? 1.2 : 0.4);
+    return this.kerbAt(i) - this.shoulder(i);
+  }
+
+  /** The seal outside the lanes, m: wide on the open road, little in town. */
+  shoulder(i: number) {
+    const open = (this.laneWidth[i] - TOWN_LANE) / (LANE - TOWN_LANE);
+
+    return 0.4 + 0.8 * Math.min(Math.max(open, 0), 1);
   }
 
   /** Across from the road's line to the middle of `lane` (0 at the kerb). */
@@ -361,6 +269,9 @@ const ITS_WAY = 0.8;
 
 /** Up or down from the road's surface, m, something's still on it: not on a bridge over or under. */
 const ON_SURFACE = 5;
+
+/** Past the end of a stretch by up to this, m, something can still be beside it. */
+const AT_CORNER = 0.75;
 
 /** Where on the roads something is: which carriageway, how far along, across. */
 export interface OnRoad {
@@ -386,6 +297,7 @@ export class Roads {
     this.carriageways = Object.entries(file.carriageways).map(
       ([name, c]) => new Carriageway(name, c, file, index)
     );
+    alignRoads(this.carriageways, file);
     const byName = new Map(this.carriageways.map((c) => [c.name, c]));
 
     for (const [name, c] of Object.entries(file.carriageways)) {
@@ -451,10 +363,12 @@ export class Roads {
       if (length < 1e-3 || (dx * tx + dz * tz) / length < ITS_WAY) continue;
       const ex = x - c.x[i];
       const ez = z - c.z[i];
-      const along = (ex * tx + ez * tz) / length;
+      const beside = (ex * tx + ez * tz) / length;
 
-      // Past either end, it's the next segment's.
-      if (along < 0 || along > length) continue;
+      // Past either end, it's the next segment's. Outside a bend it can be
+      // just past one and not yet at the next.
+      if (beside < -AT_CORNER || beside > length + AT_CORNER) continue;
+      const along = Math.min(Math.max(beside, 0), length);
       const lateral = (ez * tx - ex * tz) / length;
       const t = along / length;
       const surface = c.y[i] + (c.y[i + 1] - c.y[i]) * t;

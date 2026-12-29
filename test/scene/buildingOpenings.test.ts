@@ -45,7 +45,18 @@ describe("WCC opening placement", () => {
     expect(box.low).toBe(5.8);
   });
 
-  const front = {
+  interface Face {
+    origin: number[];
+    right: number[];
+    width: number;
+    top: number;
+    height: number;
+    across: number[] | null;
+    down: number[] | null;
+    kind: number | null;
+  }
+
+  const front: Face = {
     origin: [10, 10],
     right: [1, 0],
     width: 30,
@@ -111,6 +122,31 @@ describe("WCC opening placement", () => {
     const { tags } = elevation([40, 10, 104], [40, 25, 104], [front, side]);
     expect(tags.get(1).kind).toBe(1);
     expect(tags.get(1).coord & 2047).toBe(5 * 32);
+  });
+
+  it("leaves a plain face without windows, however large, and never copies it", () => {
+    const wing = {
+      ...front,
+      kind: null,
+      across: null,
+      down: null,
+      origin: [40, 10],
+      right: [0, 1],
+      width: 200,
+    };
+
+    const { tags, out, index } = elevation(
+      [40, 10, 104],
+      [40, 25, 103],
+      [front, wing]
+    );
+
+    expect([...tags.values()]).toEqual([1, 1, 1, 1]);
+    expect(index).toHaveLength(6);
+    expect([out[2], out[5], out[8], out[11]]).toEqual([104, 103, 0, 0]);
+
+    const unseen = elevation([40, 25, 104], [10, 25, 104], [wing, front]);
+    expect(unseen.tags.get(0).kind).toBe(front.kind);
   });
 
   it("favours the tower over a broader podium when filling an unseen side", () => {

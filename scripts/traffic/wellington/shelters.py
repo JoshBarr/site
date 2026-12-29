@@ -47,6 +47,9 @@ PHOTOGRAPHED = {
     10635: (-873.4, -5312.8, 4.1, 1.35),
     10642: (2339.0, 6451.1, 4.0, 1.3),
     13418: (5590.2, 7857.6, 4.4, 1.2),
+    # These two off the council's models, which are in JOINED.
+    263: (3291.3, 6880.7, 4.1, 1.5),
+    13419: (3287.9, 6883.4, 4.6, 1.5),
 }
 # Which way some of those face, in degrees from north, where the nearest kerb
 # is a side road's or runs at an angle.
@@ -54,6 +57,15 @@ FACING = {256: 120, 348: 219, 352: 2, 421: 195}
 # A pavilion the council's model draws better, then three the photos show
 # aren't there: on a cycle lane, on the motorway and on a car park's roof.
 LEFT_OUT = {241, 437, 540, 10626}
+# Where the council's model touches the shelter next to it, so isn't a piece of
+# its own: the middle of the part to hide, local east and north, and how far
+# from there its corners are, m. Not where it touches a building (237, 455,
+# 468, 524 and 561): they share walls, and hiding it leaves a hole. Those keep
+# the council's block.
+JOINED = {
+    263: (3291.3, 6880.74, 2.18),
+    13419: (3287.9, 6883.4, 2.37),
+}
 # Garden sheds and shade that pass for a shelter's model.
 UNLIKE = {9021}
 
@@ -95,12 +107,20 @@ def sites():
 
 
 def structures(rows):
-    """The council's own 3D models near these [x, z], by the level they draw at."""
+    """
+    The council's own 3D models near these [x, z], by the level they draw at,
+    and the parts of others in JOINED, by shelter.
+    """
     result = subprocess.check_output(
         ["node", "scripts/traffic/wellington/shelter_models.mjs"],
-        input=json.dumps(rows).encode(),
+        input=json.dumps(
+            {
+                "sites": rows,
+                "joined": [[oid, x, -y, reach] for oid, (x, y, reach) in JOINED.items()],
+            }
+        ).encode(),
     )
-    levels = {}
+    levels, joined = {}, {}
     for piece in json.loads(result):
         plan = np.array(piece["plan"]) * [1, -1]
         rect = g.MultiPoint(plan).minimum_rotated_rectangle
@@ -112,8 +132,11 @@ def structures(rows):
         piece["axis"] = unit(sides[lengths.argmax()])
         piece["size"] = max(lengths), min(lengths)
         piece["box"] = plan.min(axis=0), plan.max(axis=0)
-        levels.setdefault(piece["key"].split("/")[0], []).append(piece)
-    return levels
+        if piece.get("joined"):
+            joined.setdefault(piece["joined"], []).append(piece)
+        else:
+            levels.setdefault(piece["key"].split("/")[0], []).append(piece)
+    return levels, joined
 
 
 def modelled(piece, centre, axes, height):
@@ -188,7 +211,7 @@ def placements():
     lamps = np.fromfile(OUT / "lamps.bin", dtype="i4,i4,i2,u1,u1")
     poles = g.STRtree(g.points(np.c_[lamps["f0"], lamps["f1"]] * [0.1, -0.1]))
     register = [s for s in sites() if s[0] not in LEFT_OUT]
-    levels = structures([[s[1][0], -s[1][1]] for s in register])
+    levels, joined = structures([[s[1][0], -s[1][1]] for s in register])
 
     def kerbside(centre):
         a, b = lines[index.nearest(g.Point(centre))]
@@ -223,7 +246,7 @@ def placements():
         axis = turned(centre, axis)
         if oid in PHOTOGRAPHED:
             blocks = covering(levels["7"], centre, axis, width, ground(centre[None])[0])
-            hide[oid] = list(blocks)
+            hide[oid] = joined.get(oid) or list(blocks)
         stands.append((oid, centre, axis, width, depth, style))
     # Coarser levels draw some of the same models.
     coarser = [p for level, found in levels.items() if level != "7" for p in found]

@@ -1,5 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Vector3 } from "three/webgpu";
 import { STREET_MARGIN } from "./pavement";
+import { type Median, medians } from "./medians";
 import type { RampMerges } from "./merges";
 import {
   HIGHWAY_DECK as DECK,
@@ -20,6 +21,13 @@ export const ASPHALT = 0;
 const CONCRETE = 1;
 
 const PARAPET = 0.9;
+
+/**
+ * What the last of a `mark` says of a road with traffic coming the other way
+ * past its lanes: they're counted from the kerb, or from the centre line.
+ */
+export const TWO_WAY = 1;
+export const FROM_CENTRE = 2;
 
 /**
  * Further above the ground than its skirts reach, m, the road's on a
@@ -109,18 +117,16 @@ class Builder {
 }
 
 /** Across this carriageway's surface at point i: its edges, m from the line. */
-function edges(road: Carriageway, i: number, twoWay: number, extra = 0) {
+function edges(road: Carriageway, i: number, extra = 0, median?: Median) {
   const kerb = road.kerbAt(i);
   const lanes = road.pavedLanes[i] * road.laneWidth[i];
-  const left = road.leftEdge(i);
-  const shoulder = kerb - left;
-  const shared = (road.flags[i] & twoWay) !== 0;
+  const inside = median ? median.width[i] : road.shoulder(i);
 
   return {
     kerb,
-    left: left - extra,
-    right: kerb + lanes + (shared ? 0 : shoulder),
-    shared,
+    left: road.leftEdge(i) - extra,
+    right: kerb + lanes + inside,
+    up: median?.up[i] ?? 0,
   };
 }
 
@@ -206,6 +212,7 @@ function buildSegment(
   decks: Builder,
   roads: Roads,
   { road, i }: Segment,
+  median: Median,
   merges?: RampMerges
 ) {
   const { bridge, twoWay } = roads.flags;
@@ -221,15 +228,17 @@ function buildSegment(
   // Move the seal, fascia and parapet together. The mainline's lane
   // coordinates stay fixed on the median side as the new lane opens.
   const taper = merges?.widths.get(road)?.get(i);
-  const ei = edges(road, i, twoWay, taper?.from);
-  const ej = edges(road, j, twoWay, taper?.to);
+  const ei = edges(road, i, taper?.from, median);
+  const ej = edges(road, j, taper?.to, median);
+  const shared = (road.flags[i] & twoWay) !== 0;
+  // The other way's seal carries on from this one's inside edge.
+  const joined = median.joined[i] !== 0 && median.joined[j] !== 0;
 
   const reverse =
     !!taper ||
-    (!ei.shared &&
-      (road.pavedLanes[i] !== road.lanes[i]
-        ? road.joinsLeft(i)
-        : road.joinsLeft(j)));
+    (road.pavedLanes[i] !== road.lanes[i]
+      ? road.joinsLeft(i)
+      : road.joinsLeft(j));
 
   // Keep the dividers in place and run the outside line from the
   // highway shoulder to the narrower margin of the ramp.
@@ -251,7 +260,13 @@ function buildSegment(
       reverse ? lanes - across : across,
       road.s[k],
       edge,
-      taper ? 2 + lanes + (taper.lanes - 1) : ei.shared ? 1 : 0,
+      taper
+        ? 2 + lanes + (taper.lanes - 1)
+        : shared
+          ? reverse
+            ? FROM_CENTRE
+            : TWO_WAY
+          : 0,
     ];
   };
 
@@ -281,13 +296,13 @@ function buildSegment(
     );
 
   // The surface.
-  strip(ASPHALT, ei.left, 0, ej.left, 0, ei.right, 0, ej.right, 0);
+  strip(ASPHALT, ei.left, 0, ej.left, 0, ei.right, ei.up, ej.right, ej.up);
 
   if (structure) {
     // Parapets on the outer edges, the deck's sides and underneath.
     const sides: [number, number][] = [[ei.left, ej.left]];
 
-    if (!ei.shared) sides.push([ei.right, ej.right]);
+    if (!joined) sides.push([ei.right, ej.right]);
 
     const di = -sideDepth(road, i);
     const dj = -sideDepth(road, j);
@@ -324,13 +339,13 @@ function buildSegment(
       0
     );
 
-    if (!ei.shared) {
+    if (!joined) {
       strip(
         CONCRETE,
         ei.right,
-        0,
+        ei.up,
         ej.right,
-        0,
+        ej.up,
         ei.right + SKIRT,
         -SKIRT,
         ej.right + SKIRT,
@@ -351,8 +366,8 @@ export function rampSurface(merges: RampMerges) {
       const n = position.length / 3;
 
       // The bake only joins divided carriageways.
-      const from = edges(road, i, 0, a),
-        to = edges(road, i + 1, 0, b);
+      const from = edges(road, i, a),
+        to = edges(road, i + 1, b);
 
       position.push(
         ...at(road, i, from.left, 0),
@@ -395,6 +410,7 @@ export function createRoadChunks(
     return cell;
   };
 
+  const inside = medians(roads);
   const corner = new Vector3();
 
   const grow = (cell: { box: Box3 }, road: Carriageway, i: number) => {
@@ -434,7 +450,8 @@ export function createRoadChunks(
       const decks = new Builder();
 
       for (const segment of segments) {
-        buildSegment(ground, decks, roads, segment, merges);
+        const median = inside.get(segment.road)!;
+        buildSegment(ground, decks, roads, segment, median, merges);
       }
 
       return { ground: ground.geometry(), decks: decks.geometry() };

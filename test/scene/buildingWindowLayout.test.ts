@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { layoutBuilding } from "../../scripts/buildings/window_layout.mjs";
 import { wallPairs } from "../../scripts/buildings/window_study.mjs";
-import { RECESS, windowMesh } from "../../scripts/buildings/window_mesh.mjs";
+import {
+  FLUSH,
+  RECESS,
+  windowMesh,
+} from "../../scripts/buildings/window_mesh.mjs";
 import { wallBoxes } from "../../scripts/buildings/openings.mjs";
 
 const wall = {
@@ -132,5 +136,11 @@ describe("offline window study", () => {
 
     for (const [, l, r, s, h] of p.boxes) remaining += (r - l) * (h - s);
     expect(remaining).toBeCloseTo(9 * (14 - 8), 6);
+  });
+  it("keeps the glass in front of the wall behind a panel", () => {
+    const [p] = layoutBuilding(sample).planes;
+    const near = windowMesh(wall, p, true, true, { recess: FLUSH });
+    const deepest = Math.min(...near.map(([, , z]: number[]) => z));
+    expect(deepest).toBe(-FLUSH);
   });
 });

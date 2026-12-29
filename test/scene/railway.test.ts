@@ -4,6 +4,7 @@ import { createTrackChunks } from "../../src/components/scene/trains/geometry";
 import {
   type NetworkFile,
   type Point,
+  RAIL_TOP,
   RailNetwork,
   type Snap,
 } from "../../src/components/scene/trains/network";
@@ -19,6 +20,11 @@ import {
   type Routes,
 } from "../../src/components/scene/trains/run";
 import type { Line, Train } from "../../src/lib/trains";
+import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
+import {
+  DECK_HALF,
+  type Piers,
+} from "../../src/components/scene/trains/bridgeDeck";
 import { originIndex } from "../fixtures/terrain";
 
 // The railway as a graph, and trains followed along it from fix to fix.
@@ -192,6 +198,73 @@ describe("the railway", () => {
     expect(starts.sort((a, b) => a - b)).toEqual(
       range(0, count).map((i) => 3 * i)
     );
+  });
+
+  describe("a bridge", () => {
+    /** Two tracks north over a road, `apart` m from each other. */
+    const bridge = (apart: number) =>
+      new RailNetwork(
+        {
+          flags: file.flags,
+          nodes: [0, apart].flatMap((e) =>
+            [100, 120, 140].flatMap((n) => [e, n, 10])
+          ),
+          ways: [
+            [file.flags.bridge, 0, 1, 2],
+            [file.flags.bridge, 3, 4, 5],
+          ],
+          platforms: [],
+        },
+        index
+      );
+
+    const corners = (network: RailNetwork, piers?: Piers) =>
+      createTrackChunks(network, piers).flatMap((chunk) => {
+        const mesh = chunk.build();
+        const p = mesh.getAttribute("position");
+
+        const all = range(0, p.count).map((i) =>
+          new Vector3().fromBufferAttribute(p, i)
+        );
+
+        expect(all.every((at) => chunk.box.containsPoint(at))).toBe(true);
+        mesh.dispose();
+
+        return all;
+      });
+
+    const bed = 10 * VERTICAL_SCALE;
+
+    it("carries each track between girders, clear of a train", () => {
+      const all = corners(bridge(12));
+      const xs = all.map(({ x }) => x);
+      expect(Math.min(...xs)).toBeCloseTo(-DECK_HALF);
+      expect(Math.max(...xs)).toBeCloseTo(12 + DECK_HALF);
+
+      // Over the rails, either side of both.
+      const over = all.filter(({ y }) => y > bed + RAIL_TOP);
+
+      expect(new Set(over.map(({ x }) => Math.round(x * 4) / 4))).toEqual(
+        new Set([-2.5, -2.25, 2.25, 2.5, 9.5, 9.75, 14.25, 14.5])
+      );
+    });
+
+    it("is one deck under two tracks side by side", () => {
+      const all = corners(bridge(4));
+      const over = all.filter(({ y }) => y > bed + RAIL_TOP);
+
+      // No girder in between, where the other's trains go.
+      expect(over.every(({ x }) => x < -2 || x > 6)).toBe(true);
+    });
+
+    it("stands on the piers it's given", () => {
+      const all = corners(bridge(12), new Map([[0, [[1, 2]]]]));
+      const foot = all.filter(({ y }) => y === 2);
+      expect(foot.length).toBeGreaterThan(0);
+      expect(foot.every(({ x, z }) => Math.abs(x) < 2.5 && z < -119)).toBe(
+        true
+      );
+    });
   });
 
   describe("finding a fix's track", () => {

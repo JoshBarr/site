@@ -3,14 +3,15 @@
 // are published (../bake.mjs). What was read is in openings/, and goes to the
 // walls standing where it was read (place.mjs).
 import { createJiti } from "jiti";
-import { MeshoptDecoder, MeshoptEncoder } from "meshoptimizer";
 import { wallPairs } from "../window_study.mjs";
 import { encodeWindows } from "../window_tiles.mjs";
-import { hung } from "./place.mjs";
+import { oddFaces, panels } from "./bays.mjs";
+import { bareOf, blankLarge, largeIn, plainly } from "./large.mjs";
+import { ACROSS, hung, TURNED } from "./place.mjs";
+import { repack, unpack } from "./tile.mjs";
 
 const load = createJiti(import.meta.url);
 const scene = "../../../src/components/scene/";
-const { MAGIC } = load(scene + "buildings/decode.ts");
 
 const { decodeWindows, faceLookup } = load(scene + "buildings/windowLayout.ts");
 
@@ -32,115 +33,85 @@ const BEAM = 0.2;
 /** Openings on a wall, as windowLayout.ts allows. */
 const MOST = 192;
 
+/**
+ * A wall over this is drawn in lengths, m: the published layout has 256 places
+ * along each for a window's edge.
+ */
+const LENGTH = 24;
+
+/** Between two panes of a glass wall, as elevations.py leaves it, m. */
+const MULLION = 0.12;
+
+/** Walls that overlap by less than this are one on top of another, m. */
+const STACKED = 0.3;
+
+/** What an odd-shaped wall's panels stand in front of it, m. */
+const PROUD = 0.04;
+
+/** The least a glass wall's room goes back, and the most, m. */
+const SHALLOW = 1.2;
+const DEEP = 8;
+
+/**
+ * A wall goes on above the roof just inside it by less than this, m. Past it,
+ * what's there is something else's, or nothing.
+ */
+const PARAPET = 2.5;
+const INSIDE = 1;
+
+/** The squares that roofs are looked up by, m. */
+const CELL = 8;
+
+/** A tile's upward faces, by the squares they're over. */
+function roofsOf(index, point) {
+  const cells = new Map();
+
+  for (let i = 0; i < index.length; i += 3) {
+    const face = [index[i], index[i + 1], index[i + 2]].map(point);
+    const [a, b, c] = face;
+
+    const area = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+
+    if (area < 0.02) continue;
+
+    const [[west, east], [north, south]] = [0, 2].map((k) => {
+      const along = face.map((p) => Math.floor(p[k] / CELL));
+
+      return [Math.min(...along), Math.max(...along)];
+    });
+
+    for (let u = west; u <= east; u++)
+      for (let w = north; w <= south; w++) {
+        const key = u + "," + w;
+
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push({ a, b, c, area });
+      }
+  }
+
+  return cells;
+}
+
+/** The highest of them over a place that isn't over `top`. */
+function heightOn(cells, x, z, top) {
+  let best = -Infinity;
+  const key = Math.floor(x / CELL) + "," + Math.floor(z / CELL);
+
+  for (const { a, b, c, area } of cells.get(key) ?? []) {
+    const u = ((b[2] - z) * (c[0] - x) - (b[0] - x) * (c[2] - z)) / area;
+    const v = ((c[2] - z) * (a[0] - x) - (c[0] - x) * (a[2] - z)) / area;
+
+    if (u < 0 || v < 0 || u + v > 1) continue;
+    const y = u * a[1] + v * b[1] + (1 - u - v) * c[1];
+
+    if (y <= top && y > best) best = y;
+  }
+
+  return best;
+}
+
 /** Smooth plaster, for floors and garage doors (seed.ts CLADDING). */
 const SMOOTH = 2 << 8;
-
-await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready]);
-
-const pad = (n) => Math.ceil(n / 4) * 4;
-
-/** A tile's own words: six a vertex, its material's, and the rest. */
-function unpack(buffer) {
-  const h = new Uint32Array(buffer, 0, 9);
-  const [magic, count, indices, format, vertexBytes, indexBytes] = h;
-
-  if (magic !== MAGIC) throw Error("Expected BLD4");
-  const compact = (format & 256) !== 0;
-  const words = new Uint16Array(count * 6);
-  const encoded = compact ? vertexBytes - count : vertexBytes;
-  MeshoptDecoder.decodeVertexBuffer(
-    new Uint8Array(words.buffer),
-    count,
-    12,
-    new Uint8Array(buffer, 36, encoded)
-  );
-
-  // As decode.ts restores them.
-  if (compact) {
-    const fixes = new Uint8Array(buffer, 36 + encoded, count);
-
-    for (let i = 0; i < words.length; i += 6) {
-      let bits = fixes[i / 6];
-
-      for (let j = i; j < i + 3; j++) {
-        words[j] = Math.min(65535, words[j] * 4 + ((bits << 30) >> 30));
-        bits >>= 2;
-      }
-
-      if (!(words[i + 4] & 8192) && words[i + 4] >>> 14 < 2)
-        words[i + 3] = Math.min(65535, words[i + 3] * 16);
-    }
-  }
-
-  const wide = (format & 255) === 4;
-  const index = wide ? new Uint32Array(indices) : new Uint16Array(indices);
-  const at = 36 + pad(vertexBytes);
-  MeshoptDecoder.decodeIndexBuffer(
-    new Uint8Array(index.buffer),
-    indices,
-    format & 255,
-    new Uint8Array(buffer, at, indexBytes)
-  );
-
-  const lights = new Uint8Array(buffer, at + pad(indexBytes), pad(h[7]));
-  const runs = new Uint16Array(buffer, at + pad(indexBytes) + pad(h[7]));
-  const material = [];
-
-  for (let i = 0; i < runs.length; i += 2)
-    for (let k = 0; k < runs[i]; k++) material.push(runs[i + 1]);
-
-  return { h, words: [...words], index: [...index], lights, material };
-}
-
-function repack({ h, words, index, lights, material }) {
-  const count = words.length / 6;
-
-  const vertices = MeshoptEncoder.encodeVertexBuffer(
-    new Uint8Array(Uint16Array.from(words).buffer),
-    count,
-    12
-  );
-
-  const size = count > 65535 ? 4 : 2;
-  const typed = size === 4 ? Uint32Array.from(index) : Uint16Array.from(index);
-
-  const faces = MeshoptEncoder.encodeIndexBuffer(
-    new Uint8Array(typed.buffer),
-    index.length,
-    size
-  );
-
-  const runs = [];
-
-  for (const word of material) {
-    const last = runs.length - 2;
-
-    if (runs[last + 1] === word && runs[last] < 65535) runs[last]++;
-    else runs.push(1, word);
-  }
-
-  const a = 36 + pad(vertices.length);
-  const b = a + pad(faces.length);
-  const c = b + lights.length;
-  const out = new ArrayBuffer(c + runs.length * 2);
-  new Uint32Array(out, 0, 9).set([
-    MAGIC,
-    count,
-    index.length,
-    size,
-    vertices.length,
-    faces.length,
-    h[6],
-    h[7],
-    h[8],
-  ]);
-  new Uint8Array(out, 36).set(vertices);
-  new Uint8Array(out, a).set(faces);
-  new Uint8Array(out, b).set(lights);
-  new Uint16Array(out, c).set(runs);
-
-  return out;
-}
 
 /** The window file can't name a corner past these. */
 const NAMED = 65536;
@@ -219,9 +190,47 @@ function parapet(l, r, floor, quad, code) {
   );
 }
 
+/** Puts what touches together: panes, by their left, right, sill and head. */
+export function clusters(panes) {
+  const left = panes.map((pane) => ({ pane, of: -1 }));
+  const found = [];
+  const slack = 0.06;
+
+  for (const first of left) {
+    if (first.of >= 0) continue;
+    const queue = [first];
+    first.of = found.length;
+    const own = [];
+
+    while (queue.length) {
+      const { pane } = queue.pop();
+      own.push(pane);
+
+      for (const other of left)
+        if (
+          other.of < 0 &&
+          other.pane[0] < pane[1] + slack &&
+          other.pane[1] > pane[0] - slack &&
+          other.pane[2] < pane[3] + slack &&
+          other.pane[3] > pane[2] - slack
+        ) {
+          other.of = found.length;
+          queue.push(other);
+        }
+    }
+
+    found.push(own);
+  }
+
+  return found;
+}
+
 /** What has been drawn, on every tile so far. */
 export const tally = {
   windows: 0,
+  covered: 0,
+  panes: 0,
+  glass: 0,
   doors: 0,
   garages: 0,
   verandahs: 0,
@@ -229,23 +238,54 @@ export const tally = {
   cut: 0,
   hung: 0,
   read: 0,
+  blank: 0,
 };
+
+/** Where to divide a wall, clear of the openings in it. */
+function lengths(l, r, holes) {
+  const clear = [];
+  let at = l;
+
+  for (const { left, right } of holes.toSorted((p, q) => p.left - q.left)) {
+    if (left > at + MULLION - 0.01) clear.push((at + left) / 2);
+    at = Math.max(at, right);
+  }
+
+  const ends = [l];
+
+  for (const [i, u] of clear.entries())
+    if (
+      u - ends.at(-1) > LENGTH / 2 &&
+      (clear[i + 1] ?? r) - ends.at(-1) > LENGTH
+    )
+      ends.push(u);
+  ends.push(r);
+
+  return ends.slice(1).map((end, i) => [ends[i], end]);
+}
 
 /**
  * A compact tile (../prepare.ts) with what was read on its walls in place of
  * its estimated windows, and the windows to go with it: neither compact yet,
- * and the windows without the tile's hash.
+ * and the windows without the tile's hash. Then its large buildings that
+ * nobody's read, `blank` (large.mjs), and the holes left where walls are glass,
+ * `glass`: the scene has real panes for those, and rooms behind
+ * (../../cities/wellington/civic). `covered` says which windows have a modelled
+ * wall over them (../modelled.mjs), and those aren't drawn. Nothing, if there's
+ * nothing to change.
  */
-export async function drawFronts(shell, windows, readings, frame) {
+export async function drawFronts(shell, windows, readings, frame, covered) {
   const { minX, minZ, maxX, maxZ, encoding } = frame;
   const { rel, ground } = encoding;
   const tile = unpack(shell);
   const { words, index, material } = tile;
 
-  const layout = await decodeWindows(
-    new Uint8Array(windows).buffer,
-    windows.readUInt32LE(4)
-  );
+  const layout = windows
+    ? await decodeWindows(
+        new Uint8Array(windows).buffer,
+        windows.readUInt32LE(4)
+      )
+    : { walls: [], boxes: [], starts: [] };
 
   const { walls, boxes, starts } = layout;
 
@@ -262,12 +302,18 @@ export async function drawFronts(shell, windows, readings, frame) {
     ];
   };
 
-  const find = faceLookup(index, words.length / 6);
+  const large = largeIn(tile, point, rel);
+
+  if (!readings.length && !large.size && !covered) return;
+  const plainOf = plainly(tile);
+  const count = words.length / 6;
+  const find = faceLookup(index, count);
   const gone = new Set();
   const records = new Map();
 
   // Every wall there was, by its corners and by where it stands.
-  const cornersOf = (i) => walls.slice(6 * i, 6 * i + 4);
+  // As plain lists: mapped, the file's own would make whole numbers of heights.
+  const cornersOf = (i) => Array.from(walls.subarray(6 * i, 6 * i + 4));
   const styles = new Map();
 
   const houseOf = (v) => words[6 * v + 4] * 65536 + words[6 * v + 5];
@@ -296,6 +342,8 @@ export async function drawFronts(shell, windows, readings, frame) {
       if (panes[k + 2] >>> 13)
         styles.set(houseOf(corners[0]), panes[k + 3] >>> 13);
   }
+
+  const made = new Map(records);
 
   // And every wall quad, laid out or not, by its first triangle.
   const quads = new Map();
@@ -331,9 +379,117 @@ export async function drawFronts(shell, windows, readings, frame) {
     };
   });
 
-  const { found: fronts, hung: seen } = hung(readings, standing);
+  const { found: fronts, hung: seen } = hung(
+    readings.filter(({ odd }) => !odd),
+    standing
+  );
+
+  // What was read on walls of odd shapes, by the wall it's on now.
+  const uneven = readings.filter(({ odd }) => odd);
+
+  const odd = !uneven.length
+    ? []
+    : oddFaces(
+        index,
+        point,
+        new Set([...quadPairs].flatMap((pair) => pair))
+      ).flatMap((face) => {
+        const [X, , Z] = point(face.a);
+
+        const own = uneven.flatMap((r) => {
+          const [dx, dz] = [r.b[0] - r.a[0], r.b[1] - r.a[1]];
+          const [ox, oz] = [r.a[0] - X, r.a[1] - Z];
+          const start = ox * face.right[0] + oz * face.right[1];
+
+          return dx * face.right[0] + dz * face.right[1] <
+            TURNED * Math.hypot(dx, dz) ||
+            Math.abs(ox * face.normal[0] + oz * face.normal[1]) > ACROSS ||
+            start > face.width - 0.5 ||
+            start + Math.hypot(dx, dz) < 0.5 ||
+            r.low > face.high - 0.5 ||
+            r.high < face.low + 0.5
+            ? []
+            : [
+                r.items.map((o) => ({
+                  ...o,
+                  left: o.left + start,
+                  right: o.right + start,
+                })),
+              ];
+        });
+
+        if (!own.length) return [];
+
+        // There's no cutting a recess in one: a roller door is a plain door.
+        const items = own.flat().flatMap((o) => {
+          if (o.kind === "v") return [];
+
+          return [o.kind === "g" ? { ...o, kind: "d" } : o];
+        });
+
+        return [{ ...face, items }];
+      });
+
   tally.hung += seen;
   tally.read += readings.reduce((sum, { items }) => sum + items.length, 0);
+
+  const glass = [];
+
+  /**
+   * How far in from a wall there's room before another of the building's, at a
+   * height and by three places along it.
+   */
+  const roomBehind = (corners, wall, l, r, y) => {
+    const { A, right } = wall;
+    const house = houseOf(corners[0]);
+    let clear = 2 * DEEP;
+
+    for (const other of standing) {
+      const own = other.corners;
+
+      if (own === corners || houseOf(own[0]) !== house) continue;
+      const [dx, dz] = [other.b[0] - other.a[0], other.b[1] - other.a[1]];
+      // In is a quarter turn from along.
+      const [ix, iz] = [right[1], -right[0]];
+      const cross = ix * dz - iz * dx;
+
+      if (Math.abs(cross) < 1e-6 || y < other.low) continue;
+
+      for (const u of [l + 0.15, (l + r) / 2, r - 0.15]) {
+        const ox = other.a[0] - (A[0] + right[0] * u);
+        const oz = other.a[1] - (A[2] + right[1] * u);
+        const far = (ox * dz - oz * dx) / cross;
+        const t = (ox * iz - oz * ix) / cross;
+
+        if (
+          far > 0.3 &&
+          t > 0 &&
+          t < 1 &&
+          y < other.roof(t * Math.hypot(dx, dz))
+        )
+          clear = Math.min(clear, far);
+      }
+    }
+
+    // Half of it's the other side's.
+    return Math.min(DEEP, Math.max(SHALLOW, clear * 0.47));
+  };
+
+  /** A tile's roofs, once there's glass to put a room behind. */
+  let slopes;
+
+  /**
+   * The roof over a room, `u` along its wall: the wall's own top, or the roof
+   * just in from it where the wall goes on up as a parapet.
+   */
+  const ceilingAt = ({ A, right }, u, top) => {
+    slopes ??= roofsOf(index, point);
+    const x = A[0] + right[0] * u + right[1] * INSIDE;
+    const z = A[2] + right[1] * u - right[0] * INSIDE;
+    const under = heightOn(slopes, x, z, top + 0.05);
+
+    return top - under < PARAPET ? Math.min(top, under) : top;
+  };
 
   /** What draws on the plane of a wall, in metres along it from its left. */
   function drawOn(corners) {
@@ -344,25 +500,21 @@ export async function drawFronts(shell, windows, readings, frame) {
     const width = Math.hypot(B[0] - A[0], B[2] - A[2]);
     const right = [(B[0] - A[0]) / width, (B[2] - A[2]) / width];
     const roof = (u) => mix(A[1], B[1], u / width);
-    const word = material[a];
+    const [dropA, ground, seed, word] = plainOf(a);
+    const [dropB] = plainOf(b);
     const plain = word & ~255;
 
-    const drop = (u) =>
-      mix(
-        words[6 * a + 3],
-        words[6 * b + 3],
-        Math.min(1, Math.max(0, u / width))
-      );
+    const drop = (u) => mix(dropA, dropB, Math.min(1, Math.max(0, u / width)));
 
     // The ground the wall stands in, by its height above it.
     const grade = (u) => {
-      const under = (v) =>
+      const under = (v, dropped) =>
         point(v)[1] -
         ((words[6 * v + 2] / 65535) * rel.range +
           rel.min -
-          ((words[6 * v + 3] / 65535) * rel.range + rel.min) * VERTICAL_SCALE);
+          ((dropped / 65535) * rel.range + rel.min) * VERTICAL_SCALE);
 
-      return mix(under(a), under(b), u / width);
+      return mix(under(a, dropA), under(b, dropB), u / width);
     };
 
     /** A vertex `u` along the wall, `h` up and `d` out from it. */
@@ -376,8 +528,8 @@ export async function drawFronts(shell, windows, readings, frame) {
         q(((Z - minZ) / (maxZ - minZ)) * 65535),
         q(((h - base - rel.min) / rel.range) * 65535),
         q(drop(u)),
-        words[6 * a + 4],
-        words[6 * a + 5]
+        ground,
+        seed
       );
       material.push(code);
 
@@ -428,8 +580,29 @@ export async function drawFronts(shell, windows, readings, frame) {
      * A piece of wall from `s` to the roof or `h`, with openings in it. With
      * `own` it's there already, and only needs them.
      */
-    const piece = (l, r, s, h, d, holes, own) => {
+    const piece = (l, r, s, h, d, holes, own, panel = false) => {
       if (r - l < 0.03) return;
+
+      if (!own && holes.length && r - l > LENGTH) {
+        const parts = lengths(l, r, holes);
+
+        if (parts.length > 1) {
+          for (const [from, to] of parts)
+            piece(
+              from,
+              to,
+              s,
+              h,
+              d,
+              holes.filter((o) => o.left > from && o.right < to),
+              undefined,
+              panel
+            );
+
+          return;
+        }
+      }
+
       const top = (u) => (h === undefined ? roof(u) : h);
 
       if (Math.min(top(l), top(r)) - s < 0.03) return;
@@ -482,15 +655,26 @@ export async function drawFronts(shell, windows, readings, frame) {
         if (placed.length === MOST) break;
         placed.push([from, to, low, high]);
         const shape = (to - from) / (high - low);
-        const lights = shape < 0.8 ? 1 : shape < 1.45 ? 2 : 3;
+        const door = o.kind === "d";
+        const pane = o.kind === "p";
 
-        const bar =
-          lights === 1 && !styles.get(houseOf(a))
+        const lights = pane
+          ? shape < 1.3
+            ? 1
+            : 2
+          : shape < 0.8
+            ? 1
+            : shape < 1.45
+              ? 2
+              : 3;
+
+        const bar = pane
+          ? 0
+          : lights === 1 && !styles.get(houseOf(a))
             ? 1
             : (styles.get(houseOf(a)) ?? 0);
 
-        const door = o.kind === "d";
-        tally[door ? "doors" : "windows"]++;
+        tally[door ? "doors" : pane ? "panes" : "windows"]++;
         panes.push(
           Math.round((65535 * (from - l)) / (r - l)),
           Math.round((65535 * (to - l)) / (r - l)),
@@ -503,6 +687,7 @@ export async function drawFronts(shell, windows, readings, frame) {
         records.set([tl, tr, fl, fr].join(), {
           corners: [tl, tr, fl, fr],
           panes,
+          panel,
         });
     };
 
@@ -541,8 +726,17 @@ export async function drawFronts(shell, windows, readings, frame) {
     tally.walls++;
     const had = records.get(id)?.panes.length;
 
-    // Anything else standing in the same place would fill the recess.
+    // Anything else standing in the same place would fill the recess, but not
+    // a storey over or under it.
     for (const other of byPlace.get(placeOf(a, b)) ?? []) {
+      const heights = other.map((v) => point(v)[1]);
+
+      if (
+        Math.max(...heights) < foot + STACKED ||
+        Math.min(...heights) > Math.max(roof(0), roof(width)) - STACKED
+      )
+        continue;
+
       for (const f of find(...other)) gone.add(f);
       records.delete(other.join());
     }
@@ -700,7 +894,129 @@ export async function drawFronts(shell, windows, readings, frame) {
       (o.sill + o.head) / 2 < v.head &&
       (!v.up || (o.sill + o.head) / 2 > v.floor);
 
-    const openings = items.filter((o) => o.kind === "w" || o.kind === "d");
+    /**
+     * A piece of wall round the holes its glass leaves: in strips between the
+     * sides of panes, those the same as the last going on from it.
+     */
+    const around = (l, r, s, h, holes) => {
+      const top = (u) => (h === undefined ? roof(u) : h);
+      const half = MULLION / 2;
+
+      const panes = holes
+        .filter(({ kind }) => kind === "p")
+        .map((o) => {
+          const from = Math.max(o.left - half, l + 0.02);
+          const to = Math.min(o.right + half, r - 0.02);
+          const land = Math.max(grade(from), grade(to), s);
+
+          return [
+            from,
+            to,
+            Math.max(o.sill - half, land + 0.02),
+            Math.min(o.head + half, top(from) - 0.1, top(to) - 0.1),
+          ];
+        })
+        .filter(
+          ([from, to, low, high]) => to - from > 0.25 && high - low > 0.3
+        );
+
+      const solid = holes.filter(({ kind }) => kind !== "p");
+
+      if (!panes.length) return piece(l, r, s, h, 0, solid);
+
+      const edges = [l, r, ...panes.flatMap(([from, to]) => [from, to])]
+        .sort((p, q) => p - q)
+        .filter((u, i, all) => !i || u - all[i - 1] > 0.015);
+
+      const strips = [];
+
+      for (let i = 1; i < edges.length; i++) {
+        const [from, to] = [edges[i - 1], edges[i]];
+        const u = (from + to) / 2;
+        const spans = [];
+        let at = s;
+
+        for (const [, , low, high] of panes
+          .filter((p) => p[0] < u && p[1] > u)
+          .sort((p, q) => p[2] - q[2])) {
+          if (low - at > 0.02) spans.push([at, low]);
+          at = Math.max(at, high);
+        }
+
+        spans.push([at, undefined]);
+        const last = strips.at(-1);
+
+        if (
+          last &&
+          last.spans.length === spans.length &&
+          last.spans.every(
+            ([p, q], k) =>
+              Math.abs(p - spans[k][0]) < 0.012 &&
+              Math.abs((q ?? 0) - (spans[k][1] ?? 0)) < 0.012
+          )
+        )
+          last.to = to;
+        else strips.push({ from, to, spans });
+      }
+
+      const taken = new Set();
+
+      for (const { from, to, spans } of strips)
+        for (const [low, high = h] of spans)
+          piece(
+            from,
+            to,
+            low,
+            high,
+            0,
+            solid.filter((o) => {
+              const u = (o.left + o.right) / 2;
+              const y = (o.sill + o.head) / 2;
+
+              if (u < from || u > to || y < low || y > (high ?? top(u)))
+                return false;
+              taken.add(o);
+
+              return true;
+            })
+          );
+
+      for (const own of clusters(panes)) {
+        const l = Math.min(...own.map((pane) => pane[0]));
+        const r = Math.max(...own.map((pane) => pane[1]));
+        const low = Math.min(...own.map((pane) => pane[2]));
+        const high = Math.max(...own.map((pane) => pane[3]));
+
+        const round = (n) => Math.round(n * 1000) / 1000;
+
+        glass.push({
+          at: [A[0], A[2]].map(round),
+          right: right.map((n) => Math.round(n * 1e5) / 1e5),
+          width: round(width),
+          foot: round(Math.max(foot, Math.min(grade(l), grade(r)))),
+          roof: [
+            Math.min(l + 0.3, (l + r) / 2),
+            Math.max(r - 0.3, (l + r) / 2),
+          ].map((u, i) => round(ceilingAt(wall, u, roof(i ? r : l)))),
+          deep: round(roomBehind(corners, wall, l, r, mix(low, high, 0.5))),
+          panes: own.map((pane) => pane.map(round)),
+          // Doors in the glass have no wall to go on.
+          doors: solid
+            .filter(
+              (o) =>
+                o.kind === "d" &&
+                !taken.has(o) &&
+                o.left < r &&
+                o.right > l &&
+                o.sill < high
+            )
+            .map((o) => [o.left, o.right, low, o.head].map(round)),
+        });
+        tally.glass += own.length;
+      }
+    };
+
+    const openings = items.filter((o) => "wdp".includes(o.kind));
 
     const outer = openings.filter((o) => !recesses.some((v) => inside(o, v)));
 
@@ -710,6 +1026,8 @@ export async function drawFronts(shell, windows, readings, frame) {
     if (
       had &&
       !recesses.length &&
+      !outer.some(({ kind }) => kind === "p") &&
+      width <= LENGTH &&
       Math.abs(point(corners[3])[1] - foot) < 0.02
     ) {
       piece(0, width, foot, undefined, 0, outer, corners);
@@ -725,12 +1043,11 @@ export async function drawFronts(shell, windows, readings, frame) {
       width,
       recesses.map((v) => [v.left, v.right])
     ))
-      piece(
+      around(
         l,
         r,
         foot,
         undefined,
-        0,
         outer.filter(
           (o) => (o.left + o.right) / 2 > l && (o.left + o.right) / 2 < r
         )
@@ -746,8 +1063,14 @@ export async function drawFronts(shell, windows, readings, frame) {
         (o) => (o.left + o.right) / 2 > l && (o.left + o.right) / 2 < r
       );
 
-      piece(l, r, foot, floor, 0, v.up ? along : []);
-      piece(l, r, head, undefined, 0, along);
+      around(l, r, foot, floor, v.up ? along : []);
+      around(
+        l,
+        r,
+        head,
+        undefined,
+        v.up ? along.filter((o) => o.sill > floor) : along
+      );
 
       if (v.up && r - l > DOORWAY) parapet(l, r, floor, quad, smooth);
       quad(
@@ -877,6 +1200,89 @@ export async function drawFronts(shell, windows, readings, frame) {
     }
   }
 
+  const bare = bareOf(tile, plainOf);
+
+  for (const face of odd) {
+    const { a, b, faces, items } = face;
+    const { piece } = drawOn([a, b, a]);
+
+    // Its boards along the eaves have no windows to clear.
+    for (const i of faces)
+      if ((material[index[i]] & 255) < TRIM_ROWS)
+        for (let k = i; k < i + 3; k++) index[k] = bare(index[k]);
+
+    for (const { left, right, sill, head, items: own } of panels(face, items)) {
+      piece(left, right, sill, head, face.bulges + PROUD, own, undefined, true);
+      tally.hung += own.length;
+    }
+
+    tally.walls++;
+  }
+
+  const read = new Set(
+    [
+      ...fronts,
+      ...odd.map(({ a, items }) => ({ corners: [a], items })),
+    ].flatMap(({ corners, items }) => {
+      if (!items.length) return [];
+      const [, ground, seed] = plainOf(corners[0]);
+
+      return [(ground & 8191) * 65536 + seed];
+    })
+  );
+
+  const blank = blankLarge(tile, large, {
+    read,
+    records,
+    made,
+    faces: (...corners) =>
+      corners.every((v) => v < count) ? find(...corners) : [],
+    point,
+    plain: plainOf,
+  });
+
+  tally.blank += blank.size;
+
+  if (covered) {
+    const faces = faceLookup(index, words.length / 6);
+    const blankOf = bareOf(tile, plainOf);
+
+    for (const [id, record] of records) {
+      const { corners, panes, panel } = record;
+      const [A, B, foot] = corners.slice(0, 3).map(point);
+      const width = Math.hypot(B[0] - A[0], B[2] - A[2]);
+      const left = [];
+
+      for (let k = 0; k < panes.length; k += 4) {
+        const own = panes.slice(k, k + 4);
+
+        if (
+          !covered([A[0], A[2]], [B[0], B[2]], {
+            l: (own[0] / 65535) * width,
+            r: (own[1] / 65535) * width,
+            low: foot[1] + (own[2] & 8191) / 100,
+            high: foot[1] + (own[3] & 8191) / 100,
+          })
+        )
+          left.push(...own);
+      }
+
+      if (left.length === panes.length) continue;
+      tally.covered += (panes.length - left.length) / 4;
+
+      if (left.length) {
+        records.set(id, { corners, panes: left, panel });
+        continue;
+      }
+
+      // A wall with none laid out would have the shader's grid.
+      records.delete(id);
+
+      for (const face of faces(...corners))
+        for (let i = face; i < face + 3; i++) index[i] = blankOf(index[i]);
+    }
+  }
+
   tile.index = index.filter((_, i) => !gone.has(i - (i % 3)));
   const renamed = dropUnused(tile, records.values());
   const kept = [...records.values()];
@@ -885,5 +1291,10 @@ export async function drawFronts(shell, windows, readings, frame) {
   if (kept.some(({ corners }) => corners.some((v) => renamed[v] >= NAMED)))
     throw Error("More walls laid out than the window file can name");
 
-  return { shell: repack(tile), windows: encodeWindows(kept, renamed, 0) };
+  return {
+    shell: repack(tile),
+    windows: encodeWindows(kept, renamed, 0),
+    blank,
+    glass,
+  };
 }

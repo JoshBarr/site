@@ -1,0 +1,265 @@
+# What the walls of the buildings in public.json are of, and how pale, by eye
+# off photos of them (dress.mjs): its place in that list; boards, brick,
+# plaster (which is stone and render too) or panels; and a grade from 0 for
+# black to 10 for white, as ../wall_grades.json has them, or - to leave that as
+# the photos from the air have it.
+2 panels 3.5  # Alex Moore Park Sports Hub
+7 plaster 8.5  # Basin Reserve Museum Stand
+8 plaster -  # Basin Reserve R. A. Vance Stand
+11 boards 8.5  # Bolton St Cemetery Chapel
+17 boards 8  # Cable Car Museum
+18 brick 5  # Carter Observatory
+20 plaster 8  # Circa Theatre
+21 panels 7  # Cricket Centre
+24 plaster 8  # Dom Polski
+25 plaster 8.5  # Embassy Theatre
+26 plaster 4  # Empire Cinema & Eatery
+27 boards 3.3  # Evans Bay Yacht And Motor Boat Club
+31 plaster 5.5  # Hannah Playhouse
+33 plaster 7  # Island Bay Community Centre
+41 plaster 8  # Johnsonville Girl Guide Hall
+42 plaster 8  # Johnsonville Masonic Hall
+43 panels 7  # Johnsonville Rugby and Football Club
+46 plaster -  # Kairangi Bridge Club
+50 panels 6.5  # Karori Event Centre
+52 panels 8  # Karori Library
+53 plaster 8  # Karori Park pavilion
+54 panels 8  # Karori Pool
+59 boards 9  # Katherine Mansfield House and Garden
+66 plaster 5  # Kilbirnie-Lyall Bay Community Centre
+67 plaster 7.5  # Korean Community Centre
+70 panels 5.5  # Lyall Bay Surf Life Saving Club
+72 plaster 8.5  # Maranui Surf Life Saving Club
+74 panels 7.5  # Massey University Library
+80 plaster 8.5  # Mornington Golf Club
+84 boards 7.8  # Nairn Street Colonial Cottage
+87 panels -  # National Hockey Stadium pavilion
+88 plaster 6.5  # National Library Wellington
+90 brick 4  # New Zealand Portrait Gallery
+91 boards 4  # Newlands Centennial Hall
+93 plaster 8  # Newlands Scout Hall
+97 plaster 7.5  # Newtown Library
+99 plaster 7  # Newtown Park grandstand
+101 panels 5  # Newtown Table Tennis Stadium
+103 brick 4  # Ngaio Town Hall
+105 boards 7  # North City Cricket Club
+109 boards -  # Ohariu Village Hall & Community Emergency Hub
+113 plaster 7.5  # Parliamentary Library
+114 plaster 6.5  # Parthenon - Greek Community Centre
+115 panels 6  # Pipitea Marae
+117 brick 5  # Queen Elizabeth II Pukeahu Education Centre
+118 plaster 7.5  # Raukawa Community Centre
+123 boards 3  # Royal Port Nicholson Yacht Club
+128 brick 4.5  # Seatoun Village Hall & St Christopher's
+129 panels 7.5  # Shed 6
+134 boards 8  # Star Boating Club
+135 plaster 8  # Strathmore Park Community Hall
+139 boards -  # Tanera Bowling Club
+140 plaster 7.5  # Tararua Tramping Club
+145 panels 8  # Tawa School Pool
+154 brick 4.5  # The Opera House
+162 boards 8  # Victoria University of Wellington Cricket Club
+168 boards -  # Wadestown Scout Hall
+172 brick 4  # Wellington Bridge Club
+174 plaster 7.5  # Wellington East pool
+179 brick 4.5  # Wellington Irish Society
+180 plaster 7.5  # Wellington Museum
+181 panels 6.5  # Wellington North Badminton
+182 plaster 8  # Wellington Ocean Sports Centre
+186 boards 8  # Wellington Rowing Club
+188 plaster 8  # Wellington Town Hall
+189 plaster 8.1  # Wellington Working Men's Club
+190 panels 6  # Wild Theatre
+197 plaster 7.5  # Parliament House
+198 plaster 9  # Old Government Buildings
+199 plaster -  # Supreme Court of New Zealand
+200 plaster 7  # Court of Appeal
+202 boards 8.5  # Premier House
+205 plaster 6  # Dominion Museum Building
+206 plaster -  # Government House
+207 boards 8  # Antrim House
+208 boards 8  # Wesley Methodist Church
+209 plaster 8  # Pacific Islanders' Presbyterian Church
+210 brick 5  # Old Mount Cook Police Barracks
+211 plaster 7  # Wellington Cathedral of Saint Paul
+213 boards 8  # Old Saint Paul's
+214 plaster 8  # Metropolitan Cathedral of the Sacred Heart
+216 boards 9  # Thistle Inn
+217 plaster 7  # Saint Mary of the Angels
+218 plaster 7.5  # St Andrew's on the Terrace
+219 boards 8.5  # Saint John's in the City
+220 boards 8.5  # Saint Peter's on Willis Anglican Church
+221 brick 4.5  # Saint Gerard's Monastery
+222 plaster 8.5  # Greek Orthodox Cathedral of the Annunciation
+223 panels -  # Saint Joseph’s Catholic Church
+224 brick 4.5  # Cambridge Terrace Congregational Church
+225 plaster 5.5  # Public Trust Building
+226 plaster 7.5  # Dominion Building
+228 plaster 7.5  # Stewart Dawson's Building
+229 brick 5  # Wellington Harbour Board Offices
+230 panels 4.5  # Te Raukura
+231 plaster 7.5  # Chaffers Dock
+234 plaster 8.5  # St Mary's Anglican Church, Karori
+235 plaster 8.5  # Karori Cemetery Main Chapel
+236 brick 4.5  # St Michael's Anglican Church, Kelburn
+237 brick 4.5  # Khandallah Presbyterian Church
+238 plaster 8.5  # St John's Anglican Church, Johnsonville
+239 plaster -  # Kurinji Kumaran Temple
+241 plaster 8.5  # St Jude's Anglican Church, Lyall Bay
+243 boards 8  # St Barnabas Anglican Church, Roseneath
+244 brick 4.5  # Chapel of Our Lady of Compassion
+245 plaster 7  # Wellington Islamic Centre
+246 plaster -  # St Hilda's Anglican Church, Island Bay
+247 plaster 8  # St Francis de Sales Catholic Church
+254 brick 4.5  # The Dominion Observatory
+255 plaster 8.5  # Thomas King Observatory
+258 plaster 7.8  # James Smith Corner
+259 plaster 8  # Hope Gibbons Building
+260 plaster 9  # Hotel St George
+261 plaster 4.5  # Paramount Theatre
+263 plaster 9  # Dixon Street Flats
+264 plaster 6.6  # Cambridge Hotel
+265 brick 5  # Shed 22
+266 plaster 7.1  # MLC Building
+267 plaster 8  # Prudential Assurance Building
+268 plaster 8  # South British Insurance Building
+269 plaster 9  # Commercial Bank of Australia Building
+270 plaster 6.9  # T&G Building
+271 plaster 7.5  # State Insurance Building
+272 plaster 6  # Massey House
+273 plaster 9  # Dominion Farmers’ Institute Building
+274 panels 4  # Wellington Interislander Terminal
+275 panels 3.5  # Bluebridge Ferry Terminal
+276 plaster 8  # Clyde Quay Wharf
+277 boards 7  # Shed 5
+278 boards 3  # Shed 3
+279 brick 4.3  # Shed 13
+280 panels 6.5  # Shed 1
+281 panels 8.5  # Meridian Building
+282 boards 7  # Old Ferry Building
+283 brick 4.6  # All Saints Anglican Church, Hataitai
+284 plaster 8.4  # St Patrick’s Catholic Church, Kilbirnie
+286 plaster 8.6  # Holy Cross Catholic Church, Miramar
+287 boards 8.2  # St Aidan’s Anglican Church, Miramar
+288 plaster 8.7  # St George’s Anglican Church, Seatoun
+289 brick 4.7  # Our Lady Star of the Sea Convent Chapel, Seatoun
+290 boards 8.4  # St Anthony’s Catholic Church, Seatoun
+291 brick 5  # Miramar Uniting Church
+292 plaster 6.6  # St Thomas’ Anglican Church, Newtown
+293 plaster 8.8  # St Anne’s Catholic Church, Newtown
+294 brick 4.8  # St Luke’s Anglican Church, Wadestown
+295 brick 4.8  # Wadestown Presbyterian Church
+296 brick 4.6  # St Anne’s Anglican Church, Northland
+297 brick 4.6  # St Ninian’s Uniting Church, Karori
+298 plaster 8  # St Teresa’s Catholic Church, Karori
+299 boards 8.8  # St Anselm’s Union Church, Karori
+300 plaster 7.8  # St Matthias Anglican Church, Mākara
+301 boards 9  # St Patrick’s Catholic Church, Mākara
+302 plaster 8.3  # St Thomas More Catholic Church, Wilton
+303 plaster 8.6  # Ngaio Union Church
+304 plaster 6.2  # St Barnabas Anglican Church, Khandallah
+305 boards 8.8  # Sts Peter and Paul Catholic Church, Johnsonville
+306 boards 9  # St Michael and All Angels Anglican Church, Newlands
+307 plaster 8  # St Andrew’s Catholic Church, Newlands
+308 boards 9  # Holy Trinity Anglican Church, Ohariu
+309 plaster 8.7  # Our Lady of Fatima Catholic Church, Tawa
+311 brick 4.7  # Island Bay Presbyterian Church
+312 plaster 8  # Wellington Central Baptist Church
+313 boards 8.5  # St Paul’s Lutheran Church
+314 plaster 8  # Wellington Seventh-day Adventist Church
+315 plaster 7.8  # Russian Orthodox Church of Christ the Saviour
+316 brick 4.8  # The Wellesley
+317 plaster 8  # Missions to Seamen Building
+318 plaster 7.6  # Former Wellington Central Police Station
+319 boards 8.8  # Plimmer House
+320 plaster 7.2  # Kirkcaldie & Stains Building
+321 plaster 7.2  # DIC Building
+322 plaster 8.4  # Huddart Parker Building
+323 plaster 5.9  # AMP Building
+324 brick 4.4  # Hibernian Building
+325 boards 6.8  # The Shepherds Arms Hotel
+326 plaster 7.6  # The Backbencher
+327 boards 8.2  # Rita Angus Cottage
+328 boards 8.8  # Randell Cottage
+329 plaster 6.8  # Goldie's Brae
+330 boards 8.2  # Sexton's Cottage
+331 boards 7.8  # Inverlochy House
+332 plaster 8.8  # Weir House
+333 plaster 8  # Old Children's Hospital
+334 panels 6.5  # Te Wao Nui, Wellington Children’s Hospital
+335 boards 9  # Truby King House
+336 plaster 8  # Roxy Cinema
+338 plaster 6.3  # The Nest
+339 brick 5  # Firth Hall, Wellington College
+340 plaster 8.6  # Wellington East Girls’ College
+341 panels 6  # Te Ara Hihiko
+342 plaster 8  # Park Road Post Production
+343 panels 6.25  # The Majestic Centre
+344 panels 2.5  # Aon Centre
+345 plaster 8  # Reserve Bank of New Zealand
+346 panels 8  # Te Iho, formerly Bowen House
+347 panels 7.75  # Rutherford House
+348 plaster 8.5  # Wellington High Court
+349 boards 9  # Embassy of the United States of America
+350 plaster 4  # Museum Apartments Hotel
+351 plaster 9  # Wellington Free Ambulance Building
+352 plaster 5  # Rankine Brown Building
+353 plaster 8  # Wellington Central Fire Station
+354 plaster 6.3  # Trades Hall
+355 plaster 6  # Hannah’s Factory
+356 plaster 5  # Penthouse Cinema
+376 plaster 9  # Clyde Quay Boat Sheds 1 to 13
+377 plaster 9  # Clyde Quay Boat Sheds 14 to 27
+378 plaster 9  # Clyde Quay Boat Sheds 38 to 49
+379 boards 8  # Oriental Bay Tram Shelter
+380 plaster 8.5  # Island Bay Band Rotunda
+381 boards 8  # Karori Reservoir Valve Tower
+382 plaster 7  # Gifford Observatory
+383 boards 8.8  # Seven Houses, Oriental Parade
+384 plaster 8.6  # Anscombe Flats
+385 plaster 8.3  # Inverleith
+386 plaster 9.5  # Olympus Apartments
+387 plaster 8.7  # Wharenui Apartments
+388 brick 4.8  # Elliott House
+389 plaster 8.9  # Old Court of Appeal and Stout Street Courts
+390 plaster 8.2  # Departmental Building, Stout Street
+391 plaster 7.3  # Government Life Insurance Building
+392 plaster 7.5  # Hotel Waterloo
+393 brick 5  # Clarrie Gibbons Building
+394 plaster 7.5  # Odlins Building
+395 plaster 8  # Commercial Travellers’ Building
+396 boards 7.8  # Dr Boor’s House
+397 plaster 8.4  # Druids’ Chambers
+398 plaster 9  # Whitcoulls Building
+399 plaster 8.5  # Evening Post Building
+400 boards 8.4  # Dr Henry Pollen’s House
+401 plaster 7.3  # Carrigafoyle
+402 plaster 7.8  # Bank of New Zealand, Te Aro
+403 plaster 8.1  # Bristol Hotel
+404 plaster 9  # Berry Building
+405 plaster 7.7  # Columbia Private Hotel
+406 plaster 8  # National Bank, Te Aro
+407 plaster 9  # People’s Palace
+408 plaster 9  # Albemarle Hotel
+409 boards 8.2  # Spinks Cottage
+410 plaster 9  # McGavin House
+411 plaster 9  # William Booth Memorial College
+412 plaster 9  # Wellington Gas Company Building
+413 boards 8.5  # The Moorings
+414 boards 4  # The Wedge
+415 brick 4.5  # Thorndon Brew Tower
+416 boards 9  # The Shamrock Hotel
+417 boards 9  # Old Thorndon Fire Station
+418 boards 9  # Queen Margaret College Tower Building
+419 boards 8.5  # Bishopscourt
+420 plaster 7.5  # Ashleigh Court
+421 plaster 9  # Berhampore State Flats
+422 boards 7.8  # Shops, 2 to 14 Riddiford Street
+423 brick 5  # Old Fever Hospital
+424 brick 4.8  # Scots College Main Building
+425 plaster 9  # Athfield House
+426 boards 3.5  # Chew Cottage
+427 boards 8.5  # Crofton
+428 brick 4.8  # Old Northland Fire Station
+429 brick 4.8  # Karori Crematorium and Chapel
+430 plaster 8.5  # First State House

@@ -149,6 +149,11 @@ describe("where tufts can stand", () => {
     expect(turf.at(781, 4254)).toBe(-1); // Tennis
   });
 
+  it("leaves paved squares clear", () => {
+    expect(turf.at(826, 1381)).toBe(-1); // Pukeahu
+    expect(turf.at(1307, 418)).toBe(-1); // The waterfront's sign
+  });
+
   it("keeps the terrain aligned with the blades across camera moves", () => {
     const { map, centre, update } = createTurfMap();
 

@@ -211,14 +211,14 @@ export function wornSeal(mark: Node<"vec4">, wet: Node<"float">) {
     const across = mark.x;
     const lanes = mark.z;
 
-    // A two-way highway's other side is past its last lane, not a kerb.
-    const far = select(
-      mark.w.greaterThan(0.5).and(mark.w.lessThan(1.5)),
-      float(9),
-      lanes.sub(across)
-    );
+    // A two-way highway's other side is past its last lane, not a kerb, or
+    // before its first where they're counted from the centre line.
+    const twoWay = mark.w.greaterThan(0.5).and(mark.w.lessThan(1.5));
+    const fromCentre = mark.w.greaterThan(1.5).and(mark.w.lessThan(2.5));
+    const near = select(fromCentre, float(9), across);
+    const far = select(twoWay, float(9), lanes.sub(across));
 
-    const inward = min(across, far).mul(LANE_M).toVar();
+    const inward = min(near, far).mul(LANE_M).toVar();
     const edge = smoothstep(-0.25, 0.55, inward).oneMinus();
 
     const track = abs(abs(fract(across).sub(0.5)).sub(TRACK))

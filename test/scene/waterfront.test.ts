@@ -5,7 +5,9 @@ import {
   TileIndex,
 } from "../../src/components/scene/terrain/manifest";
 import { sampleHeight } from "../../src/components/scene/terrain/sampleHeight";
+import { divingPlatform } from "../../scripts/cities/wellington/monuments/divingPlatform";
 import { prepareGround } from "../../scripts/cities/wellington/terrain";
+import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -279,19 +281,34 @@ describe("the inner waterfront", () => {
   });
 
   it("places both diving ledges over the closed end, clear of the footbridge", () => {
+    const [east, north, height] = divingPlatform.site;
+
+    const platform = new Mesh(
+      divingPlatform.create().solid,
+      new MeshStandardMaterial({ side: DoubleSide })
+    );
+
+    platform.position.set(
+      east - WATERFRONT_ORIGIN[0],
+      height * VERTICAL_SCALE,
+      WATERFRONT_ORIGIN[1] - north
+    );
+    platform.updateMatrixWorld();
+    const all = [...meshes, platform];
+
     const down = new Raycaster(
-      new Vector3(89.5, 12, 461.4),
+      new Vector3(89.2, 12, 461.5),
       new Vector3(0, -1, 0)
     );
 
-    expect(down.intersectObjects(meshes)[0].point.y).toBeCloseTo(9);
-    down.ray.origin.z = 465.4;
-    expect(down.intersectObjects(meshes)[0].point.y).toBeCloseTo(6.36);
+    expect(down.intersectObjects(all)[0].point.y).toBeCloseTo(8.1, 0);
+    down.ray.origin.set(89.5, 12, 466.5);
+    expect(down.intersectObjects(all)[0].point.y).toBeCloseTo(5.2, 0);
 
     down.ray.origin.set(86.8, 12, 442);
-    expect(down.intersectObjects(meshes)[0].point.y).toBeLessThan(5);
+    expect(down.intersectObjects(all)[0].point.y).toBeLessThan(5);
     down.ray.origin.set(84, 12, 441.81);
-    expect(down.intersectObjects(meshes)[0].point.y).toBeGreaterThan(4.7);
+    expect(down.intersectObjects(all)[0].point.y).toBeGreaterThan(4.7);
   });
 
   it("closes the landward end of the diving inlet down to low tide", () => {

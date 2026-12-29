@@ -129,9 +129,13 @@ def source():
     print("merged", g.get_num_coordinates(network), flush=True)
     network = network.buffer(0.09, quad_segs=1).buffer(-0.09, quad_segs=1)
     network = g.orient_polygons(g.simplify(network, 0.14))
-    network, mouths = approaches.extend(network, STREETS)
+    ground = Ground(ORIGIN, BASE)
+    network, mouths, links = approaches.extend(
+        network, STREETS, lambda xy: ground(xy) / SCALE
+    )
     network = overbridges.separate(network, lower)
     np.save(CACHE / "mouths.npy", np.asarray(mouths).reshape(-1, 2))
+    np.save(CACHE / "links.npy", np.asarray(links).reshape(-1, 5))
     print("simplified", g.get_num_coordinates(network), network.area, flush=True)
     (CACHE / "seal.wkb").write_bytes(g.to_wkb(network))
     np.save(CACHE / "axis.npy", np.vstack(waypoints))
@@ -168,7 +172,7 @@ def samples():
     roads = []
     for file in sorted(STREETS.glob("*_*.json")):
         for road in json.loads(file.read_bytes())["roads"]:
-            if road.get("deck") or road.get("ramp"):
+            if road.get("deck"):
                 continue
             rows = np.array(road["rows"]).reshape(-1, 9)
             roads.append(
@@ -230,12 +234,14 @@ class Heights:
         grade = coeff[:, 2]
         return grade + np.clip(plane - grade, -1, 1) * smooth((14 - d) / 8)
 
-    def finish(self, p):
+    def wear(self, p):
+        """How far each point is from its street's middle, and how sure that
+        traffic keeps to its wheel tracks there."""
         dist, index = self.index.query(p)
         rows = self.axes[index]
         side = ((p - rows[:, :2]) * rows[:, [3, 2]] * [1, -1]).sum(axis=1)
         weight = smooth((self.junctions.query(p)[0] - 6) / 9) * smooth((10 - dist) / 5)
-        return np.c_[side, weight, rows[:, 4:]]
+        return np.c_[side, weight]
 
 
 def tiles(network):
@@ -248,33 +254,30 @@ def tiles(network):
                 yield i, j, part
 
 
-def triangulate(poly):
-    # Constrain the triangulation to the actual seal, including islands.
-    # A regular grid bounds triangle length in plazas and long straight runs.
-    cells = g.get_parts(g.make_valid(poly))
-    cells = cells[g.get_type_id(cells) == 3]
-    batches = []
-    for ring in cells:
-        a, b, c, d = ring.bounds
-        x, y = np.mgrid[a // 16 * 16 : c : 16, b // 16 * 16 : d : 16].reshape(2, -1)
-        boxes = g.box(x, y, x + 16, y + 16)
-        g.prepare(ring)
-        cuts = g.intersection(boxes[g.intersects(ring, boxes)], ring)
-        batches.append(g.get_parts(g.constrained_delaunay_triangles(cuts)))
-    faces = g.get_coordinates(np.concatenate(batches)).reshape(-1, 4, 2)[:, :3]
+def triangulate(cells, owner):
+    """
+    The seal's triangles, and the road each vertex belongs to: one between two
+    roads is in both. `lanes.pieces` has cut the seal so that neighbours share
+    their corners, so no triangle needs any but its own piece's.
+    """
+    parts, cell = g.get_parts(g.constrained_delaunay_triangles(cells), return_index=True)
+    faces = g.get_coordinates(parts).reshape(-1, 4, 2)[:, :3]
     a, b, c = faces.transpose(1, 0, 2)
     area = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (
         b[:, 1] - a[:, 1]
     )
-    assert abs(abs(area).sum() / 2 - poly.area) < 0.1
+    assert abs(abs(area).sum() / 2 - g.area(cells).sum()) < 0.1
     # Quantise in global coordinates before deduplication so neighbours
     # publish exactly the same positions on their common edge.
     mm = np.rint(faces * 50).astype(np.int32)
-    points, index = np.unique(mm.reshape(-1, 2), axis=0, return_inverse=True)
+    road = np.repeat(owner[cell], 3)
+    points, index = np.unique(
+        np.c_[mm.reshape(-1, 2), road], axis=0, return_inverse=True
+    )
     ids = index.reshape(-1, 3)
     a, b, c = mm.transpose(1, 0, 2)
     cross = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (
         b[:, 1] - a[:, 1]
     )
     ids[cross < 0] = ids[cross < 0, ::-1]
-    return points / 50, ids[cross != 0]
+    return points[:, :2] / 50, ids[cross != 0], points[:, 2]

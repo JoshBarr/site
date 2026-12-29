@@ -76,11 +76,12 @@ export function encodeWindows(records, remap, hash) {
   const faces = [],
     boxes = [];
 
-  for (const { corners, panes } of records) {
+  // Last, whether it's a panel in front of the wall it's on.
+  for (const { corners, panes, panel } of records) {
     const ids = corners.map((v) => remap[v]);
 
     if (ids.some((i) => i > 65535)) continue;
-    faces.push(...ids, panes.length / 4, 0);
+    faces.push(...ids, panes.length / 4, Number(panel ?? false));
 
     for (const v of panes) boxes.push(v);
   }

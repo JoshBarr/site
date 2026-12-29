@@ -19,7 +19,7 @@ import { boxOf, type Models } from "../assets/modelPack";
 import { PreparedModels, useModels } from "../assets/PreparedModels";
 import { compileLOD } from "../assets/lod";
 import { viewFrustum } from "../geometryPool";
-import { seaLevel } from "../environment";
+import { MID_SHADOW_LAYER, seaLevel } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { pixelAngle } from "../landmarks/common";
 import { ObstructionLights } from "../landmarks/ObstructionLights";
@@ -28,9 +28,12 @@ import { track } from "../loading";
 import { switchedOff } from "../stats";
 import type { TileIndex } from "../terrain/manifest";
 
-import { Finishes } from "./finish";
+import { castsNothing, Finishes } from "./finish";
 import { sectionVisibility } from "./sections";
 import type { Detail, DetailManifest } from "./types";
+
+/** ?off=detaillod: every model whole at any distance, to compare with. */
+const whole = () => switchedOff("detaillod");
 
 export function detailLOD({
   fineBelow,
@@ -93,8 +96,10 @@ function build(item: Detail, models: Models<Detail[]>, finishes: Finishes) {
   mesh.updateMatrix();
   castsNearShadow(mesh);
 
-  if (finish.type === "decal" || finish.type === "paving")
-    mesh.castShadow = false;
+  if (castsNothing(finish)) mesh.castShadow = false;
+
+  // In place of a building, whose shadow's in the map past the near one's.
+  if (finish.type === "civic") mesh.layers.enable(MID_SHADOW_LAYER);
   const bounds = geometry.boundingBox!.clone().applyMatrix4(mesh.matrix);
   const lod = detailLOD(item);
 
@@ -261,7 +266,8 @@ function Page({
       update,
       drop,
     } of draws) {
-      const level = lod.select(bounds.distanceToPoint(camera.position), angle);
+      const wanted = lod.select(bounds.distanceToPoint(camera.position), angle);
+      const level = wanted !== "hidden" && whole() ? "fine" : wanted;
       mesh.visible = level !== "hidden";
 
       if (!mesh.visible) continue;
@@ -325,8 +331,9 @@ function Pages({
         active &&
         !!page.refinement &&
         !!page.fineBox &&
-        page.fineBox.distanceToPoint(camera.position) * pixelAngle.value <
-          page.refinement.limit * (page.fine ? 1.8 : 1.3);
+        (whole() ||
+          page.fineBox.distanceToPoint(camera.position) * pixelAngle.value <
+            page.refinement.limit * (page.fine ? 1.8 : 1.3));
 
       if (active === page.active && page.fine === fine) continue;
       page.fine = fine;

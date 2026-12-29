@@ -3,6 +3,10 @@
 import { ShapeUtils, Vector2 } from "three/webgpu";
 
 export const RECESS = 0.14;
+
+/** On a panel in front of a wall (fronts/draw.mjs), which hides what's set
+ * back any further than the panel stands out, m. */
+export const FLUSH = 0.015;
 export const TRIM = 0.065;
 export const BAR = 0.045;
 
@@ -19,7 +23,13 @@ export function windowMesh(
   { boxes, details },
   close,
   panels = false,
-  { boards = false, left = false, right = false, pipe = false } = {}
+  {
+    boards = false,
+    left = false,
+    right = false,
+    pipe = false,
+    recess = RECESS,
+  } = {}
 ) {
   const width = Math.hypot(b[0] - a[0], b[1] - a[1]);
   const verts = [];
@@ -110,7 +120,7 @@ export function windowMesh(
 
   for (let [i, [kind, l, r, s, h]] of boxes.entries()) {
     const { panes, rail } = details[i];
-    const z = -RECESS;
+    const z = -recess;
 
     function join(front, back, type) {
       for (let k = 0; k < 4; k++) {

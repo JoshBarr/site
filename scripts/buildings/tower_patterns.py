@@ -95,6 +95,15 @@ def measure(wall):
                 height=round(grey.shape[0]/PPM, 3), across=across, down=down, kind=kind)
 
 
+def plain(key, wall):
+    """A wall with nothing to measure, if it's known to have no windows."""
+    pixels, origin, right, top = wall
+    if own_face(key, origin, top) is None:
+        return dict(origin=origin.round(3).tolist(), right=right.round(6).tolist(),
+                    top=round(top, 3), width=round(pixels.shape[1]/PPM, 3),
+                    height=round(pixels.shape[0]/PPM, 3), across=None, down=None, kind=None)
+
+
 # Grouped windows and reflected sky can produce a stronger harmonic than
 # the floor line. Art direction from the WCC elevation contact sheet for
 # distinctive upper storeys. Keep a measured phase on each individual face.
@@ -102,7 +111,7 @@ CROWNS = {
     "w17694742": (0, 2.54, 3.70),
     "w17760269": (0, 2.98, 3.61),
     "w17760276": (3, 3.66, 3.67),
-    "w10354689": (3, 2.04, 3.80),
+    "w10354689": (0, 2.80, 3.80),
     "w11796495": (1, 2.45, 3.73),
     "w11796481": (3, 1.39, 3.71),
     "w12976132": (1, 3.21, 3.52),
@@ -113,6 +122,43 @@ CROWNS = {
     "w10420226": (3, 1.20, 3.67),
     "w10354692": (1, 3.44, 3.36),
 }
+
+
+# The council's block can be several buildings joined, or one whose sides are
+# nothing alike. These walls of one, by the left end of their top, have a kind
+# and bay of their own, or None if they're plain.
+FACES = {
+    # The T&G Building, and two more:
+    "w10354689": {
+        # HSBC Tower's glass, its concrete side over the T&G, and the wing that
+        # stands in the T&G's courtyard, whose glass is modelled (hsbcTower.ts).
+        (1748758.6, 5428180.4, 88.9): (3, 2.04),
+        (1748720.2, 5428170.8, 88.9): (3, 2.04),
+        (1748690.8, 5428211.3, 88.9): (3, 2.04),
+        (1748687.7, 5428185.6, 88.9): (0, 6.00),
+        (1748706.6, 5428189.9, 95.7): None,
+        (1748695.5, 5428165.0, 95.7): None,
+        (1748705.6, 5428160.4, 95.7): None,
+        # The offices next door on Grey Street, with concrete piers.
+        (1748732.9, 5428182.7, 47.9): (2, 2.98),
+        (1748737.2, 5428141.6, 47.9): (2, 2.98),
+        (1748718.1, 5428150.3, 47.9): (2, 3.00),
+        (1748752.0, 5428174.0, 47.9): (2, 3.00),
+    },
+}
+
+
+def own_face(key, origin, top):
+    """What FACES has for a wall: () if nothing."""
+    for corner, face in FACES.get(key.split("@")[0], {}).items():
+        if math.dist(corner, [*origin, top]) < .15:
+            return face
+    return ()
+
+
+def bays(width, bay):
+    count = max(1, round(width/bay))
+    return [round(width/count, 4), 0, 0]
 
 
 def align(key, patterns):
@@ -134,10 +180,13 @@ def align(key, patterns):
         if not p["down"] or abs(p["down"][0]-step) > .29:
             p["down"] = [step, round((.5 + (centre-p["top"])/step) % 1, 4), 0]
         if override:
-            p["kind"] = override[0]
-            if not p["across"] or abs(p["across"][0]-override[1]) > .4:
-                count = max(1, round(p["width"]/override[1]))
-                p["across"] = [round(p["width"]/count, 4), 0, 0]
+            face = own_face(key, p["origin"], p["top"])
+            if face is None:
+                p.update(kind=None, across=None, down=None)
+                continue
+            p["kind"], bay = face or override[:2]
+            if not p["across"] or abs(p["across"][0]-bay) > .4:
+                p["across"] = bays(p["width"], bay)
 
 
 def save_patterns(found, file):
@@ -191,7 +240,7 @@ def main():
                         patterns = []
                         best = 0
                         for wall in walls(xyz, uv, texture, PPM, (1200, 900), 100):
-                            record = measure(wall)
+                            record = measure(wall) or plain(keys[i], wall)
                             if record:
                                 patterns.append(record)
                                 size = np.count_nonzero(wall[0][:, :, 3])

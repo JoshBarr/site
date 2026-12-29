@@ -11,6 +11,7 @@ import {
 } from "../../src/components/scene/trees/manifest";
 import { treePages, pageLayout } from "../../src/components/scene/trees/pages";
 import { clearRoads } from "./clearRoads";
+import { crowdedOut, moveTrees, readFits } from "./fits";
 import { packRecords } from "./records";
 
 const root = "public/trees/";
@@ -31,21 +32,40 @@ if (!manifest.version || manifest.version !== survey.version)
     "Tree survey changed. Refresh road exclusions with npm run build:assets -- wellington."
   );
 
+const { fits, source: fitted } = readFits();
+
+if (fits.version !== survey.version)
+  throw Error("Tree survey changed. Run npx jiti scripts/trees/fit.ts");
+
 const counts: Record<string, number[]> = {};
 
 const version = createHash("sha256")
   .update("planes-br-v2")
   .update(pageLayout)
   .update(source)
+  .update(fitted)
   .digest("hex")
   .slice(0, 12);
 
 const index = new TreeIndex({ ...manifest, version, counts });
 
-for (const tile of index.tiles) {
-  const removed = roadExclusions[tile.key];
+/** Trees left out of a tile: on the roads, or where there's no room. */
+const left = new Map(
+  index.tiles.map(({ key }) => [
+    key,
+    [
+      ...new Set([
+        ...(roadExclusions[key] ?? []),
+        ...crowdedOut(fits.tiles[key]),
+      ]),
+    ].sort((a, b) => a - b),
+  ])
+);
 
-  if (!removed?.length) continue;
+for (const tile of index.tiles) {
+  const removed = left.get(tile.key)!;
+
+  if (!removed.length) continue;
   counts[tile.key] = manifest.bands.map((fraction) => {
     const end = bandEnd(tile.count, fraction);
 
@@ -66,9 +86,14 @@ function records(tile: TreeTile, band: number) {
     throw Error("Unexpected size of " + file);
 
   const kept = clearRoads(
-    new Uint16Array(new Uint8Array(data).buffer),
+    moveTrees(
+      new Uint16Array(new Uint8Array(data).buffer),
+      start,
+      tile.size,
+      fits.tiles[key]
+    ),
     start,
-    roadExclusions[key]
+    left.get(key)
   );
 
   if (

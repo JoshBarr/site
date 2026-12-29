@@ -15,8 +15,7 @@ import {
   MeshStandardNodeMaterial,
   Vector3,
 } from "three/webgpu";
-import { Fn, If, attribute, cos, float, mix, select, vec3 } from "three/tsl";
-import { skyBrightness } from "../environment";
+import { Fn, If, attribute, select, vec3 } from "three/tsl";
 import { GeometryPool, viewFrustum } from "../geometryPool";
 import { canMultiDraw } from "../multiDraw";
 import { useRenderer } from "../renderer";
@@ -26,7 +25,8 @@ import type { Models } from "../assets/modelPack";
 import { PreparedModels } from "../assets/PreparedModels";
 import { roadColor } from "../traffic/markings";
 import { Bore, TUNNELS_URL, underground } from "./bores";
-import { LAMP, LAMP_EVERY, ROAD } from "./geometry";
+import { LAMP, MOUTH, ROAD } from "./geometry";
+import { FROM_OUTSIDE, lamplight, lit, mouthLight } from "./inside";
 import { portalCuts } from "./portals";
 import { createCutaway, cutaway, cutRadius, LINING_ORDER } from "./reveal";
 
@@ -36,37 +36,11 @@ import { createCutaway, cutaway, cutRadius, LINING_ORDER } from "./reveal";
  */
 const PORTAL_RANGE = 9000;
 
-/**
- * How bright a lining is under its lamps, as a share of its own tone: by
- * day, and at night, when the eye's used to the dark and a tunnel at its
- * daytime brightness would be the brightest thing for miles. Half way from
- * one lamp to the next it's BETWEEN_LAMPS of that.
- */
-const LIT_DAY = 1;
-const LIT_NIGHT = 0.4;
-const BETWEEN_LAMPS = 0.6;
-
-/** The sky's brightness on a moonless night, as environment.ts has it. */
-const NIGHT_SKY = 0.2;
-
-/** 0 by day to 1 on a moonless night, from how much of the sky's light is left. */
-const night = float(1)
-  .sub(skyBrightness)
-  .div(1 - NIGHT_SKY)
-  .clamp(0, 1);
-
 /** The lamps themselves, as many times a white wall under them. */
 const LAMP_GLOW = 5;
 
 /** What's left of the ground over a lining, at the middle of the cut. */
 const GROUND_LEFT = 0.1;
-
-/**
- * A tunnel's mouth, by day and at night: the lamps inside, from outside.
- * Black against daylight, a glow in the dark.
- */
-const MOUTH_DAY = 0.004;
-const MOUTH_NIGHT = 0.035;
 
 const cameraPosition = new Vector3();
 const frustum = new Frustum();
@@ -82,18 +56,6 @@ function createLiningMaterial(throughGround = true) {
   const isPart = (p: number) =>
     part.greaterThan(p - 0.5).and(part.lessThan(p + 0.5));
 
-  // Pools of light under the lamps, half a spacing in from each end.
-  const pool = cos(
-    mark.y
-      .div(LAMP_EVERY)
-      .sub(0.5)
-      .mul(2 * Math.PI)
-  )
-    .mul(0.5)
-    .add(0.5);
-
-  const lit = mix(LIT_DAY, LIT_NIGHT, night);
-
   material.colorNode = Fn(() => {
     // Kept, so a road's wear is worked out once for both its uses.
     const surface = vec3(tone).toVar();
@@ -102,11 +64,15 @@ function createLiningMaterial(throughGround = true) {
       surface.assign(roadColor(mark));
     });
 
-    const own = surface.mul(mix(BETWEEN_LAMPS, 1, pool)).mul(lit);
+    const own = surface.mul(lamplight(mark.y)).mul(lit);
 
     return throughGround
       ? select(isPart(LAMP), tone.mul(LAMP_GLOW).mul(lit), own)
-      : select(isPart(LAMP), vec3(1.3), own.mul(0.36).add(spill(surface)));
+      : select(
+          isPart(LAMP),
+          vec3(1.3),
+          own.mul(FROM_OUTSIDE).add(spill(surface))
+        );
   })();
 
   if (!throughGround) return material;
@@ -118,10 +84,24 @@ function createLiningMaterial(throughGround = true) {
 
 function createPortalMaterial() {
   const material = new MeshStandardNodeMaterial({ roughness: 0.9 });
-  material.colorNode = attribute<"vec3">("color", "vec3");
-  material.emissiveNode = vec3(
-    attribute<"vec4">("mark", "vec4").x.mul(mix(MOUTH_DAY, MOUTH_NIGHT, night))
+
+  const mouth = attribute<"float">("part", "float").greaterThan(MOUTH - 0.5);
+
+  material.colorNode = select(
+    mouth,
+    vec3(0),
+    attribute<"vec3">("color", "vec3")
   );
+
+  material.emissiveNode = Fn(() => {
+    const light = vec3(0).toVar();
+
+    If(mouth, () => {
+      light.assign(mouthLight());
+    });
+
+    return light;
+  })();
 
   return material;
 }
@@ -195,7 +175,7 @@ export function Bores({
 
       const pool = new GeometryPool(
         materials.portal,
-        { position: 3, normal: 3, color: 3, mark: 4 },
+        { position: 3, normal: 3, color: 3, mark: 4, part: 1 },
         [{ layer: 0, receiveShadow: true }],
         canMultiDraw(renderer) && !switchedOff("portalpool"),
         "tunnel portals",

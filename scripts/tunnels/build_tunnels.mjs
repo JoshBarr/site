@@ -87,6 +87,12 @@ const HEIGHT = 5.4;
 const STREET_HEIGHT = 5;
 const LEAST_HEIGHT = 4.2;
 
+/**
+ * No longer than this, m, it's an underpass, which the street builder draws:
+ * the longest scripts/lib/underpasses.mjs has.
+ */
+const UNDERPASS = 60;
+
 /** Ground is sampled this far around a portal as well, m, and the middle kept. */
 const SAMPLE_SPREAD = 2.5;
 
@@ -338,6 +344,13 @@ for (const { ways, nodes } of runs) {
   );
 
   if (known) continue;
+
+  const along = line.slice(1).reduce((m, p, i) => m + distance(line[i], p), 0);
+
+  if (ways.length === 1 && along <= UNDERPASS) {
+    skipped.push(`${name || ways[0].id} (an underpass)`);
+    continue;
+  }
 
   const [start, end] = await Promise.all(ends.map(portalHeight));
 

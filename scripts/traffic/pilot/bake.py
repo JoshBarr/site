@@ -116,7 +116,7 @@ def street_slice(road, a, b):
     for key in ["counts"]:
         if key in out:
             out[key] = out[key][a:b]
-    for key in ("fill", "joins"):
+    for key in ("fill", "joins", "forks", "open", "piers"):
         if key in out:
             records = np.array(out[key]).reshape(-1, 2)
             records = records[(records[:, 0] >= a) & (records[:, 0] < b)]

@@ -5,6 +5,7 @@ import {
   corners,
   densify,
   encodeChunks,
+  inGrounds,
   inside,
   parseHeight,
   runs,
@@ -73,6 +74,14 @@ describe("the build", () => {
       kind: "wire",
       height: 1.1,
     });
+    // But a railing round a public building, unless it says.
+    expect(classify({ barrier: "fence" }, true, true)).toEqual({
+      kind: "railing",
+      height: 1.1,
+    });
+    expect(
+      classify({ barrier: "fence", fence_type: "wood" }, true, true).kind
+    ).toBe("paling");
     expect(classify({ barrier: "hedge", height: "2.5" }, true)).toEqual({
       kind: "hedge",
       height: 2.5,
@@ -151,6 +160,26 @@ describe("the build", () => {
 
     expect(inside(ring, 1750005, 5430005)).toBe(true);
     expect(inside(ring, 1750011, 5430005)).toBe(false);
+  });
+
+  it("drops the photos' fences round a public building, but not a neighbour's", () => {
+    const square = (e: number, n: number) => [
+      [e, n],
+      [e + 20, n],
+      [e + 20, n + 20],
+      [e, n + 20],
+    ];
+
+    const church = square(0, 0);
+    const house = square(30, 0);
+
+    // In front of the church, and well up the street from it.
+    expect(inGrounds([10, -5], [church], [church, house])).toBe(true);
+    expect(inGrounds([10, -16], [church], [church, house])).toBe(false);
+    // Between the two, on the church's side and on the house's.
+    expect(inGrounds([23, 10], [church], [church, house])).toBe(true);
+    expect(inGrounds([27, 10], [church], [church, house])).toBe(false);
+    expect(inGrounds([10, -5], [], [house])).toBe(false);
   });
 
   it("writes chunks the scene reads back to a few millimetres", () => {

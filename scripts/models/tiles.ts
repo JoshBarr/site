@@ -7,6 +7,12 @@ import type {
 import { createHash } from "node:crypto";
 import { encodePack } from "./pack";
 
+/**
+ * Past this limit, m a pixel, a feature's file is its own, so that a view from
+ * far off doesn't fetch all that's round it.
+ */
+const AFAR = 35;
+
 /** Assign a complete feature to one cell. Index its real extent so a
  * crossing or pier is still requested from the opposite side of a seam. */
 export function detailTiles(
@@ -60,7 +66,19 @@ export function detailTiles(
 
     const bounds = extent.clone().applyMatrix4(transform);
     const centre = bounds.getCenter(new Vector3());
-    const key = level + "/" + cell(centre.x) + "/" + cell(centre.z);
+
+    // One bad number in a shape would put all of it in a tile that never loads.
+    if (!Number.isFinite(centre.length()))
+      throw Error("Missing or bad coordinates in " + item.id);
+
+    const key =
+      level +
+      "/" +
+      cell(centre.x) +
+      "/" +
+      cell(centre.z) +
+      (item.limit > AFAR ? "-far" : "");
+
     let page = pages.get(key);
 
     if (!page) {

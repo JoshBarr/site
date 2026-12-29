@@ -314,3 +314,44 @@ it("loads standing water by surface type and river flow from prepared attributes
     river.getAttribute("position").count
   );
 });
+
+it("draws every building modelled by hand simpler with distance", () => {
+  const total = { fine: 0, base: 0, far: 0 };
+
+  for (const { key, refinement } of manifest.pages) {
+    const base = load<Detail[]>("details/" + key);
+    const fine = refinement && load("details/" + key + ".fine");
+
+    for (const { id, limit, finish, fineBelow, farFrom } of base.metadata) {
+      // Most glass is as simple as it can be already.
+      if (finish.type !== "civic") continue;
+      expect(fineBelow ?? 0, id).toBeGreaterThan(0);
+      const near = triangles(base.geometry(id));
+
+      // So is a dome of broad faces, from far off.
+      if (limit > 2 && !farFrom) expect(near, id).toBeLessThan(1500);
+      total.fine += triangles(fine!.geometry(id));
+      total.base += near;
+      total.far += farFrom ? triangles(base.geometry(id + "-far")) : near;
+    }
+  }
+
+  // They're all in view from the hills, so the last step is what counts.
+  expect(total.base).toBeLessThan(0.6 * total.fine);
+  expect(total.far).toBeLessThan(0.3 * total.fine);
+});
+
+it("keeps whole buildings in files of their own, so far views fetch little else", () => {
+  const far = manifest.pages.filter(({ key }) => key.endsWith("-far"));
+  expect(far.length).toBeGreaterThan(1);
+
+  for (const { key, limit } of far) {
+    expect(limit).toBeGreaterThan(35);
+
+    for (const { finish } of load<Detail[]>("details/" + key).metadata)
+      expect(["civic", "glazing"]).toContain(finish.type);
+  }
+
+  const near = manifest.pages.filter(({ key }) => !key.endsWith("-far"));
+  expect(Math.max(...near.map(({ limit }) => limit))).toBeLessThan(35);
+});

@@ -61,12 +61,12 @@ def packets():
     for key in index["streets"]:
         raw = gzip.decompress((OUT / "streets" / (key + ".bin")).read_bytes())
         magic, n, count, size = struct.unpack_from("<4sIII", raw)
-        assert magic == b"WCC2" and len(raw) == 16 + n * 12 + count * 2 + size, key
+        assert magic == b"WCC3" and len(raw) == 16 + n * 16 + count * 2 + size, key
         x, z = map(int, key.split("_"))
-        channels = np.frombuffer(raw, "<u2", n * 6, 16).reshape(6, n)
+        channels = np.frombuffer(raw, "<u2", n * 8, 16).reshape(8, n)
         pos = channels[:3].cumsum(axis=1, dtype=np.uint16).T.astype(np.int32)
         pos += [x * 51200, z * 51200, -1000]
-        ids = np.frombuffer(raw, "<u2", count, 16 + n * 12).cumsum(dtype=np.uint16)
+        ids = np.frombuffer(raw, "<u2", count, 16 + n * 16).cumsum(dtype=np.uint16)
         stop = offset + count // 3
         assert np.array_equal(pos[ids.reshape(-1, 3)], expected[faces[offset:stop]]), (
             key

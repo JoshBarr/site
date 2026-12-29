@@ -2,6 +2,7 @@
 // council structures the scene draws, in the same exaggerated world frame.
 import { openSync, readSync, closeSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { MEDIAN } from "./forks.mjs";
 import { liftCrossings, crossings } from "./overpasses.mjs";
 import { createJiti } from "jiti";
 
@@ -9,6 +10,9 @@ const load = createJiti(import.meta.url);
 const { decodeSurvey: decodeTile } = load("../buildings/prepare.ts");
 const { STREET_TOP } = load("../../src/components/scene/traffic/pavement.ts");
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
+
+/** Bridges side by side at levels further apart than this, m, are two. */
+const TWINS = 2.5;
 
 // At a diverge the mapped link begins on the motorway centreline.
 // The mainline owns the overlapping strip until the ramp is clear.
@@ -62,6 +66,10 @@ export async function highwayOverlap(file, terrain, height, cuts) {
 
   return { roads, overlap };
 }
+
+/** An underpass's approaches are no steeper than this, and no longer, m. */
+const PORTAL_GRADE = 0.07;
+const PORTAL_REACH = 45;
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
@@ -373,7 +381,7 @@ export async function profileDecks(ways, nodes, height, near) {
   const required = new Set();
 
   for (const w of ways)
-    if (w.bridge) {
+    if (w.bridge || w.under) {
       required.add(w);
 
       for (const p of w.path) {
@@ -514,13 +522,14 @@ export async function profileDecks(ways, nodes, height, near) {
     a.span = (l.d * r.h + r.d * l.h) / (l.d + r.d);
   }
 
+  for (const a of samples) a.floor = Math.max(a.floor, a.span ?? a.ground);
+  levelTwins(ways);
+
   // Carry raised abutments down the approaches. A hard step at the
   // first non-bridge node would throw traffic back onto the gully floor.
   const queue = [];
 
   for (const a of samples) {
-    a.floor = Math.max(a.floor, a.span ?? a.ground);
-
     if (a.bridge || a.floor > a.ground) queue.push(a);
   }
 
@@ -607,7 +616,97 @@ export async function profileDecks(ways, nodes, height, near) {
     }
   }
 
+  // One the map says goes under: straight through from the ground outside,
+  // whatever the bare earth has of the road on top.
+  for (const { under, profile, width } of required) {
+    if (!under) continue;
+    const own = new Set(profile);
+    const [first, last] = [profile[0], profile.at(-1)];
+    const [from, to] = [approach(first, own), approach(last, own)];
+    const length = distance(first.p, last.p) || 1;
+
+    for (const b of profile) {
+      const t = Math.min(1, distance(b.p, first.p) / length);
+      b.floor = from + (to - from) * t;
+      b.cut = true;
+      cuts.push(
+        [...b.p, b.floor, width / 2].map((v) => Math.round(v * 100) / 100)
+      );
+    }
+  }
+
+  /**
+   * How low the road is at an underpass's end: as the ground a little way off
+   * has it, where the bank's not still in the way. Grades the approach to it.
+   */
+  function approach(end, own) {
+    const away = new Map([[end, 0]]);
+
+    for (const [a, along] of away)
+      for (const { to, d } of a.links)
+        if (!own.has(to) && !away.has(to) && along + d < PORTAL_REACH)
+          away.set(to, along + d);
+
+    const level = Math.min(
+      ...[...away].map(([a, d]) => a.ground + d * PORTAL_GRADE)
+    );
+
+    for (const [a, d] of away) {
+      const most = level + d * PORTAL_GRADE;
+
+      if (a.floor <= most) continue;
+      a.floor = most;
+      a.cut = true;
+    }
+
+    return level;
+  }
+
   return { shared, cuts };
+}
+
+/**
+ * Two directions mapped apart on one bridge were measured, or filled in, apart.
+ * Each deck comes up to the other where there's only a median between them.
+ */
+function levelTwins(ways) {
+  const decks = ways.filter((way) => way.bridge && way.one && !way.ring);
+  const levels = new Map();
+
+  for (const way of decks)
+    for (const other of decks) {
+      if (way === other) continue;
+      const reach = (way.width + other.width) / 2 + MEDIAN;
+
+      for (const [i, a] of way.profile.entries()) {
+        const [from, to] = [i - 1, i + 1].map((k) => way.profile[k] ?? a);
+
+        for (let j = 1; j < other.profile.length; j++) {
+          const [b, c] = [other.profile[j - 1], other.profile[j]];
+
+          if (distance(a.p, b.p) > reach + distance(b.p, c.p)) continue;
+          const [u, v] = [c.p[0] - b.p[0], c.p[1] - b.p[1]];
+          const [x, z] = [a.p[0] - b.p[0], a.p[1] - b.p[1]];
+          const length = Math.hypot(u, v);
+          const t = (x * u + z * v) / length ** 2;
+
+          if (t < 0 || t > 1 || Math.abs(x * v - z * u) / length > reach)
+            continue;
+
+          const along =
+            ((to.p[0] - from.p[0]) * u + (to.p[1] - from.p[1]) * v) /
+            (distance(from.p, to.p) * length);
+
+          const level = b.floor + t * (c.floor - b.floor);
+
+          // One can cross over the other, or be a ramp climbing beside it.
+          if (Math.abs(along) > 0.9 && Math.abs(level - a.floor) < TWINS)
+            levels.set(a, Math.max(levels.get(a) ?? a.floor, level));
+        }
+      }
+    }
+
+  for (const [a, level] of levels) a.floor = level;
 }
 
 // Project the lane sample onto its own way, never onto an overpass

@@ -5,7 +5,7 @@ import type { BufferGeometry } from "three/webgpu";
 import { MeshoptEncoder } from "meshoptimizer";
 import { encodeRoadAttribute } from "./roadPack";
 import { encodePack } from "../models/pack";
-import { decodeStreet } from "./surveyGeometry";
+import { decodeStreet, withCaps } from "./surveyGeometry";
 import {
   buildStreets,
   type StreetData,
@@ -79,9 +79,13 @@ function streets(keys: string[]) {
     };
 
     if (packet) {
-      shapes.seal = packet.geo;
-      metadata.seal = Asphalt.index(packet.geo);
-      surface.add(packet.geo, metadata.seal);
+      const { geo } = packet;
+      const { pilot } = packet.data;
+      shapes.seal = pilot ? withCaps(geo, pilot) : geo;
+      // No one drives over the islands.
+      metadata.sealFaces = geo.index!.count / 3;
+      metadata.seal = Asphalt.index(geo);
+      surface.add(geo, metadata.seal);
     }
 
     const decks = data.roads

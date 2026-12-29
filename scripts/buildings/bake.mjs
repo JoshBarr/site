@@ -4,20 +4,26 @@
 //   node scripts/buildings/bake.mjs --plain
 //
 // Wellington City's finest tiles get the windows, doors, garages and verandahs
-// read off photos of their walls (fronts/). `--plain` leaves those out, for
-// reading more walls (fronts/walls.mjs), and writes to .cache/fronts/plain.
+// read off photos of their walls (fronts/), and large buildings anywhere that
+// nobody's read have blank ones (fronts/large.mjs). What the scene has models
+// of by hand is left out (modelled.mjs). `--plain` does
+// none of it, for reading more walls (fronts/walls.mjs), and writes to
+// .cache/fronts/plain.
 import { compressTile } from "../assets/transport.mjs";
 import { drawFronts, tally } from "./fronts/draw.mjs";
+import { dress, readWalls } from "./fronts/dress.mjs";
+import { blankFar } from "./fronts/large.mjs";
 import { frontFiles, readFronts } from "./fronts/place.mjs";
+import { repack, unpack } from "./fronts/tile.mjs";
+import { coversIn, leaveOut, leavePartsOut, modelled } from "./modelled.mjs";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createJiti } from "jiti";
 
 const load = createJiti(import.meta.url);
 
-const { blocked, clearStreetObstructions } = load(
-  "../cities/wellington/roadClearance.ts"
-);
+const { blocked, clearStreetObstructions, clearRoadStructures, structuresIn } =
+  load("../cities/wellington/roadClearance.ts");
 
 const {
   prepareBuildingTile,
@@ -32,7 +38,9 @@ const { landmarks } = load("../cities/wellington/landmarks.ts");
 
 const src = "public/buildings";
 const plain = process.argv.includes("--plain");
+
 const out = plain ? ".cache/fronts/plain" : "public/buildings-baked";
+
 const manifest = JSON.parse(await readFile(src + "/manifest.json", "utf8"));
 
 const modified = (path) =>
@@ -41,11 +49,17 @@ const modified = (path) =>
     () => 0
   );
 
+/** The models that parts of the city make way for. */
+const civic = "scripts/cities/wellington/civic/";
+const monuments = "scripts/cities/wellington/monuments/";
+const umbrellas = "scripts/cities/wellington/umbrellas/";
+
 const inputs = [
   import.meta.filename,
   "scripts/assets/transport.mjs",
   "scripts/cities/wellington/roadClearance.ts",
   "public/roads/wellington/obstacles.json",
+  "scripts/buildings/road_structures.json",
   "scripts/buildings/prepare.ts",
   "scripts/buildings/landmarks.ts",
   "scripts/cities/wellington/landmarks.ts",
@@ -60,9 +74,19 @@ const inputs = [
   "src/components/scene/terrain/scale.ts",
   "scripts/buildings/window_study.mjs",
   "scripts/buildings/window_tiles.mjs",
+  "scripts/buildings/fronts/bays.mjs",
   "scripts/buildings/fronts/draw.mjs",
+  "scripts/buildings/fronts/dress.mjs",
+  "scripts/buildings/fronts/large.mjs",
   "scripts/buildings/fronts/place.mjs",
+  "scripts/buildings/fronts/tile.mjs",
   "scripts/buildings/fronts/blocks.json",
+  "scripts/buildings/fronts/public.json",
+  "scripts/buildings/fronts/public-walls.txt",
+  "scripts/buildings/modelled.mjs",
+  ...(await readdir(civic)).map((file) => civic + file),
+  ...(await readdir(monuments)).map((file) => monuments + file),
+  ...(await readdir(umbrellas)).map((file) => umbrellas + file),
   ...(await frontFiles()),
   src + "/manifest.json",
 ];
@@ -89,28 +113,46 @@ async function current() {
   )
     return false;
 
-  const { pages } = JSON.parse(await readFile(out + "/manifest.json", "utf8"));
+  const { pages, levels } = JSON.parse(
+    await readFile(out + "/manifest.json", "utf8")
+  );
 
   if (!pages) return false;
+
+  // Reading a wall can give a tile its first windows, or take its last.
+  const windowed = new Set(
+    levels.flatMap(({ level, tiles }) =>
+      tiles
+        .filter((row) => row[14])
+        .map(([x, y]) => level + "/" + x + "/" + y + ".win")
+    )
+  );
 
   for (const page of pages)
     if (!(await modified(out + "/" + page.file))) return false;
 
-  const files = jobs.flatMap(({ row, key }) =>
+  const survey = jobs.flatMap(({ row, key }) =>
     row[14] ? [key + ".bin", key + ".win"] : [key + ".bin"]
   );
 
+  const times = await Promise.all(
+    survey.map((file) => modified(src + "/" + file))
+  );
+
+  if (times.some((time) => !time || time > done)) return false;
+
+  const published = [
+    ...jobs.map(({ key }) => key + ".bin").filter((file) => !grouped.has(file)),
+    ...windowed,
+  ];
+
   return (
     await Promise.all(
-      files.map(async (file) => {
-        const time = await modified(src + "/" + file);
-
-        return (
-          time &&
-          time <= done &&
-          (grouped.has(file) || (await modified(out + "/" + file)) >= time)
-        );
-      })
+      published.map(
+        async (file) =>
+          (await modified(out + "/" + file)) >=
+          Math.max(await modified(src + "/" + file), 1)
+      )
     )
   ).every(Boolean);
 }
@@ -122,6 +164,14 @@ const fingerprint = (bytes) =>
 
 const skyline = new Map();
 const fronts = plain ? new Map() : await readFronts();
+const missing = plain ? undefined : await modelled(manifest.origin);
+const walls = plain ? [] : await readWalls(manifest.origin);
+
+/** Large buildings nobody's read, by name: where each is that goes by it. */
+const blank = new Map();
+
+/** Where glass walls have left holes, for the scene's own panes (fronts/glass.json). */
+const glass = [];
 
 async function bake({ key, row, level }) {
   const file = await readFile(src + "/" + key + ".bin");
@@ -158,7 +208,7 @@ async function bake({ key, row, level }) {
 
       metadata[14] = fingerprint(layout);
       await writeFile(path + ".win", layout);
-    }
+    } else metadata.length = 14;
 
     const header = new Uint32Array(tile, 0, 9);
     metadata[9] = header[2] / 3;
@@ -167,22 +217,56 @@ async function bake({ key, row, level }) {
     metadata[13] = hash;
   }
 
-  if (blocked[key]) {
-    const variant = await streetVariant(prepared, frame, (data) =>
-      clearStreetObstructions(key, data)
-    );
+  const structures = structuresIn(frame);
+
+  if (blocked[key] || structures.length) {
+    const variant = await streetVariant(prepared, frame, (data) => {
+      clearStreetObstructions(key, data);
+
+      return clearRoadStructures(data, structures, level !== finest);
+    });
 
     if (variant) prepared = variant;
   }
 
-  let compact = await compactShell(prepared);
-  const read = level === finest && fronts.get(x + "/" + y);
+  if (!plain) {
+    const tile = unpack(prepared);
+    const left = leaveOut(tile, missing.rings, frame);
+    const cut = leavePartsOut(tile, missing.parts, frame);
+    const dressed = dress(tile, walls, frame);
+    const blanked = level !== finest && blankFar(tile, blank, frame);
 
-  if (read && windows) {
-    const drawn = await drawFronts(compact, windows, read, frame);
-    compact = await compactShell(drawn.shell, true);
-    ({ windows } = drawn);
+    if (left || cut || dressed || blanked) prepared = repack(tile);
   }
+
+  let compact;
+
+  if (!plain && level === finest) {
+    const read = fronts.get(x + "/" + y);
+
+    // Walls are drawn on to the corners as they'll be published.
+    if (read) prepared = await compactShell(prepared);
+
+    const drawn = await drawFronts(
+      prepared,
+      windows,
+      read ?? [],
+      frame,
+      coversIn(frame, manifest.origin)
+    );
+
+    if (drawn) {
+      compact = await compactShell(drawn.shell, Boolean(read));
+      ({ windows } = drawn);
+
+      if (drawn.glass.length) glass.push([key, drawn.glass]);
+
+      for (const [name, own] of drawn.blank)
+        blank.set(name, [...(blank.get(name) ?? []), own]);
+    } else if (read) compact = prepared;
+  }
+
+  compact ??= await compactShell(prepared);
 
   if (grouped.has(key + ".bin")) {
     const header = new Uint32Array(compact, 0, 9);
@@ -194,13 +278,19 @@ async function bake({ key, row, level }) {
   } else await publish(compact, row);
 }
 
-let next = 0;
+// The finest first: what's blank there is on the coarser levels too.
+for (const own of [
+  jobs.filter(({ level }) => level === finest),
+  jobs.filter(({ level }) => level !== finest),
+]) {
+  let next = 0;
 
-await Promise.all(
-  Array.from({ length: 6 }, async () => {
-    while (next < jobs.length) await bake(jobs[next++]);
-  })
-);
+  await Promise.all(
+    Array.from({ length: 6 }, async () => {
+      while (next < own.length) await bake(own[next++]);
+    })
+  );
+}
 
 // Build in manifest order so concurrency never changes offsets or URLs.
 // Only this bounded, coarse level is shared. Detail remains tile-addressable.
@@ -255,4 +345,18 @@ await writeFile(out + "/manifest.json", JSON.stringify(manifest));
 
 console.log(jobs.length, "building tiles ready");
 
-if (!plain) console.log("Real fronts:", tally);
+if (!plain) {
+  console.log("Real fronts:", tally);
+  const file = "scripts/buildings/fronts/glass.json";
+
+  const now =
+    JSON.stringify(
+      Object.fromEntries(glass.sort(([p], [q]) => (p < q ? -1 : 1)))
+    ) + "\n";
+
+  // The models bake reads it (../cities/wellington/civic/glass.ts).
+  if ((await readFile(file, "utf8").catch(() => "")) !== now) {
+    await writeFile(file, now);
+    console.log("Glass has moved: run npm run bake:models");
+  }
+}

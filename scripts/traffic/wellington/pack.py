@@ -5,10 +5,12 @@ import json
 import struct
 
 import kelburn
+import landings
 import numpy as np
 import overbridges
 import shapely as g
 import shelters
+from lanes import LEVEL
 from model import (
     BASE,
     CACHE,
@@ -143,7 +145,7 @@ def align_controls(data, seal, vertices, index):
     return moved
 
 
-def trim(data, seal, vertices, index, mouths):
+def trim(data, seal, vertices, index, mouths, surface):
     def covered(points):
         _, ids = index.query(points[:, :2])
         inside = g.contains_xy(seal, *points[:, :2].T)
@@ -170,20 +172,21 @@ def trim(data, seal, vertices, index, mouths):
             continue
         if r.get("deck") and r["id"] in overbridges.CROSSING_WAYS:
             overbridges.fit_crossing(r, vertices, index, SCALE)
-        if r.get("deck") or r.get("ramp"):
-            roads.append(r)
-            continue
         rows = np.array(r["rows"]).reshape(-1, 9)
-        p = rows[:, [0, 1, 5]] * [0.1, -0.1, 0.01]
-        mid = (p[1:] + p[:-1]) / 2
-        keep = ~covered(mid)
-        if keep.all():
-            roads.append(r)
-        elif keep.any():
-            for first, end in np.flatnonzero(
-                np.diff(np.r_[False, keep, False])
-            ).reshape(-1, 2):
-                roads.append(street_slice(r, first, end + 1))
+        if r.get("deck"):
+            fitted = r["id"] in overbridges.CROSSING_WAYS or r.get("pilotWalks")
+            keep = np.ones(len(rows) - 1, bool)
+            if not fitted:
+                keep = ~overbridges.landed(rows, seal, vertices, index, SCALE, 0.35)
+        else:
+            p = rows[:, [0, 1, 5]] * [0.1, -0.1, 0.01]
+            keep = ~covered((p[1:] + p[:-1]) / 2)
+        if not r.get("deck"):
+            roads.extend(landings.meet(r, keep, surface))
+        else:
+            for first, end in overbridges.stretches(keep):
+                part = street_slice(r, first, end + 1)
+                roads.append(part if fitted else landings.land(part, surface))
     data["roads"] = roads
     if data["corners"]:
         pt = np.array([r[:3] for r in data["corners"]]) * [0.1, -0.1, 0.01]
@@ -235,6 +238,21 @@ def trim(data, seal, vertices, index, mouths):
                 break
 
 
+def lay(block, xyz):
+    """
+    Each vertex's place across its road in lanes and along it in m, the lanes
+    there are, 0 for none, and which of the lines at their sides are painted.
+    """
+    lane = block["lane"].copy()
+    owner = block["owner"]
+    for road in np.unique(owner[owner >= 0]):
+        own = owner == road
+        # It runs over or under the seal here.
+        if np.median(abs(xyz[own, 2] - block["level"][own])) > LEVEL:
+            lane[own] = 0
+    return lane
+
+
 def run():
     manifest = read("roads/streets/manifest.json")
     tiles = {(x, z): [low, high] for x, z, low, high in manifest["tiles"]}
@@ -247,7 +265,6 @@ def run():
     elevated = mesh["deck"] < overbridges.DECK_REACH
     index = cKDTree(vertices[:, :2])
     mouths = cKDTree(np.load(CACHE / "mouths.npy"))
-    ends = cKDTree(np.vstack([np.load(CACHE / "ends.npy"), mouths.data]))
     surveyed = seal
     areas = list(islands(seal))
     caps = caps_for_tiles(areas, vertices, index)
@@ -259,6 +276,7 @@ def run():
         ]
     )
     g.prepare(seal)
+    surface = landings.Seal(vertices, mesh["faces"], seal)
     offset = 0
     changed = []
     before = after = signals = 0
@@ -291,13 +309,11 @@ def run():
             overbridges.underside(bridge, xyz, block["faces"], raised, SCALE)
         if file.stem in caps:
             data["pilot"] = caps[file.stem].export()
-        trim(data, seal, vertices, index, mouths)
+        trim(data, seal, vertices, index, mouths, surface)
         signals += align_controls(data, surveyed, vertices, index)
         after += sum(len(r["rows"]) // 9 - 1 for r in data["roads"])
-        side, wear, _, paint = block["finish"].T
-        # A triangle spanning two approaches cannot interpolate a lane
-        # coordinate across the turn. End paint before the flared mouth.
-        paint *= ((ends.query(xyz[:, :2])[0] - 18) / 6).clip(0, 1)
+        side, wear = block["wear"].T
+        across, along, lanes, lines = lay(block, xyz).T
         xz = (xyz[:, :2] * [1, -1] - np.array([x, z]) * 1024) * 50
         assert xz.min() >= -0.01 and xz.max() <= 51200.01
         packed = (
@@ -307,7 +323,9 @@ def run():
                     (xyz[:, 2] + 10) * 100,
                     side.clip(-30, 30) * 100,
                     wear * 1000,
-                    paint * wear * 1000,
+                    across.clip(-30, 30) * 1000,
+                    along * 100,
+                    lines * 8000 + lanes * 1000,
                 ]
             )
             .astype("<i4")
@@ -321,9 +339,9 @@ def run():
         reverse = np.zeros(n, "<u2")
         reverse[order] = np.arange(len(order))
         indices = np.diff(reverse[indices], prepend=np.uint16(0))
-        packed = np.diff(packed[order], axis=0, prepend=np.zeros((1, 6), "<u2")).T
+        packed = np.diff(packed[order], axis=0, prepend=np.zeros((1, 8), "<u2")).T
         meta = json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
-        packet = struct.pack("<4sIII", b"WCC2", len(order), indices.size, len(meta))
+        packet = struct.pack("<4sIII", b"WCC3", len(order), indices.size, len(meta))
         packet += packed.tobytes() + indices.tobytes() + meta
         (folder / (file.stem + ".bin")).write_bytes(gzip.compress(packet, 6, mtime=0))
         low, high = tiles.get((x, z), [1e4, -1e4])
@@ -336,6 +354,7 @@ def run():
     assert offset == len(indexes)
     manifest["tiles"] = [[*key, *values] for key, values in tiles.items()]
     manifest["survey"] = {"streets": changed}
+    (OUT / "landings.json").write_text(json.dumps(surface.moved, separators=(",", ":")))
     (CACHE / "packed.json").write_text(json.dumps(manifest, separators=(",", ":")))
     print(
         len(changed), "WCC packets", before, "native segments before", after, "retained"

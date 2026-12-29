@@ -1,4 +1,4 @@
-"""Mown parks and playing fields for the grass renderer.
+"""Mown parks and playing fields, and paved squares, for the grass renderer.
 
 Run with .venv-terrain/bin/python -I scripts/terrain/build_turf.py.
 Uses the same OpenStreetMap extract, bounds and origin as the terrain bake.
@@ -27,6 +27,22 @@ FIELD_SPORTS = {
     "multi", "rugby", "rugby_league", "rugby_union", "soccer", "softball",
 }
 
+PAVING_QUERY = """
+[out:json][timeout:120][bbox:{s},{w},{n},{e}];
+(
+  way["highway"~"^(pedestrian|footway)$"]["area"="yes"];
+  relation["highway"~"^(pedestrian|footway)$"]["type"="multipolygon"];
+  nwr["area:highway"~"^(pedestrian|footway)$"];
+);
+out geom qt;
+"""
+
+# A square or a wide path of these is still green.
+SOFT = {
+    "grass", "ground", "dirt", "earth", "gravel", "fine_gravel", "sand",
+    "woodchips", "unpaved", "mud",
+}
+
 
 def surface(tags):
     leisure = tags.get("leisure")
@@ -47,6 +63,12 @@ def surface(tags):
     if leisure in ("park", "golf_course") or tags.get("landuse") in ("recreation_ground", "grass"):
         return LAWN
     return 0
+
+
+def paved(tags):
+    if tags.get("surface") in SOFT or tags.get("leisure") == "park":
+        return 0
+    return HARD
 
 
 def polygons(element):
@@ -72,8 +94,15 @@ def build():
     w, s, e, n = LANDCOVER_BOUNDS
     side = 512
     tiles = defaultdict(list)
-    for item in osm_elements("osm", OSM_QUERY):
-        kind = surface(item.get("tags", {}))
+    found = [
+        (item, kind(item.get("tags", {})))
+        for name, query, kind in (
+            ("osm", OSM_QUERY, surface),
+            ("osm_paving", PAVING_QUERY, paved),
+        )
+        for item in osm_elements(name, query)
+    ]
+    for item, kind in found:
         if not kind:
             continue
         shape = polygons(item)
@@ -89,7 +118,7 @@ def build():
     data = bytearray()
     for (row, col), shapes in sorted(tiles.items()):
         west, north = int(w + col * side), int(n - row * side)
-        # Paint the courts last, over their enclosing parks.
+        # Paint what's hard last, over the parks it's in.
         grid = rasterize(
             sorted(shapes, key=lambda pair: -pair[1]),
             out_shape=(side // CELL, side // CELL),

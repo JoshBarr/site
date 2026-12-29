@@ -40,7 +40,8 @@ export function encodePack<T>(
         type !== "Float32Array" &&
         type !== "Uint32Array" &&
         type !== "Uint16Array" &&
-        type !== "Uint8Array"
+        type !== "Uint8Array" &&
+        type !== "Int8Array"
       )
         throw Error("Unsupported model attribute " + type);
       const packed = encode?.(name, attr);

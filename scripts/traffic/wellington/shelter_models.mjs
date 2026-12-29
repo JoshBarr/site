@@ -2,6 +2,7 @@
 // own. List every small standing piece near a surveyed shelter, at each level
 // it is drawn at, so the bake can stand the shelter there and hide the block.
 // A model's number can be shared, so pieces are told apart by what touches.
+// One that's `joined` to its neighbour is what's wholly inside its own square.
 import { readFileSync } from "node:fs";
 import { createJiti } from "jiti";
 
@@ -12,7 +13,7 @@ const { decodeSurvey } = createJiti(import.meta.url)(
 const root = "public/buildings/";
 const REACH = 14;
 const { levels, encoding } = JSON.parse(readFileSync(root + "manifest.json"));
-const sites = JSON.parse(readFileSync(0, "utf8"));
+const { sites, joined } = JSON.parse(readFileSync(0, "utf8"));
 const pieces = [];
 
 for (const { level, tiles } of levels) {
@@ -63,13 +64,17 @@ for (const { level, tiles } of levels) {
 
     const found = new Map();
 
-    for (const v of index) {
-      const id = find(corner[v]);
+    const add = (id, v, joined) => {
       let piece = found.get(id);
 
       if (!piece) {
         const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity];
-        piece = { seed: extra[v * 4 + 1], box: [...box, -Infinity], at: [] };
+        piece = {
+          seed: extra[v * 4 + 1],
+          box: [...box, -Infinity],
+          at: [],
+          joined,
+        };
         found.set(id, piece);
       }
 
@@ -80,9 +85,25 @@ for (const { level, tiles } of levels) {
         piece.box[k] = Math.min(piece.box[k], value);
         piece.box[k + 3] = Math.max(piece.box[k + 3], value);
       }
+    };
+
+    for (const v of index) add(find(corner[v]), v);
+
+    for (const [id, u, w, reach] of level === 7 ? joined : []) {
+      const inside = (v) =>
+        Math.abs(position[v * 3] - u) < reach &&
+        Math.abs(position[v * 3 + 2] - w) < reach;
+
+      for (let i = 0; i < index.length; i += 3) {
+        const corners = index.subarray(i, i + 3);
+
+        if (!corners.every(inside)) continue;
+
+        for (const v of corners) add(id + "," + extra[v * 4 + 1], v, id);
+      }
     }
 
-    for (const { seed, box, at } of found.values()) {
+    for (const { seed, box, at, joined } of found.values()) {
       const u = (box[0] + box[3]) / 2,
         v = (box[2] + box[5]) / 2;
 
@@ -90,7 +111,7 @@ for (const { level, tiles } of levels) {
 
       if (Math.min(box[3] - box[0], box[5] - box[2]) < 0.8) continue;
 
-      if (box[4] - box[1] > 6) continue;
+      if (box[4] - box[1] > 6 && !joined) continue;
 
       if (!near.some((s) => Math.hypot(s[0] - u, s[1] - v) < REACH)) continue;
 
@@ -105,6 +126,7 @@ for (const { level, tiles } of levels) {
       pieces.push({
         key,
         seed,
+        joined,
         bottom: box[1],
         top: box[4],
         plan: [...plan].map((p) => p.split(",").map(Number)),

@@ -5,6 +5,7 @@ import json
 import kelburn
 import numpy as np
 import overbridges
+import shapely as g
 from model import (
     CACHE,
     ORIGIN,
@@ -30,8 +31,12 @@ from scipy.spatial import cKDTree
 def abutments(xyz):
     """Match native bridge ends and mark the openings for the edge bake."""
     lookup = cKDTree(xyz[:, :2])
+    seal = g.from_wkb((CACHE / "seal.wkb").read_bytes())
+    g.prepare(seal)
     openings = []
     decks = []
+    # Ramps that leave the survey at its own level. It comes up to meet them.
+    ramps = []
     for file in sorted(STREETS.glob("*_*.json")):
         data = json.loads(file.read_bytes())
         if file.stem == kelburn.TILE:
@@ -40,11 +45,18 @@ def abutments(xyz):
             fit_bridge("easdale", "Bolton St", data, Mesh(SITES["easdale"] - ORIGIN),
                        SCALE, Ground(SITES["easdale"], BASE))
         for r in data["roads"]:
-            if not r.get("bridge") or not r.get("deck"):
+            if not r.get("deck") or r.get("open") and r["id"] < 0:
                 continue
             rows = np.array(r["rows"]).reshape(-1, 9)
             if r["id"] in overbridges.SURVEYED:
-                decks.append(rows)
+                if r.get("bridge"):
+                    decks.append(rows)
+                continue
+            if r["id"] not in overbridges.CROSSING_WAYS and not r.get("pilotWalks"):
+                on = overbridges.landed(rows, seal, xyz, lookup, SCALE, 0.8)
+                for a, b in overbridges.stretches(on):
+                    ramps.append(rows[a : b + 1])
+            if not r.get("bridge"):
                 continue
             for road in (rows, rows[::-1]):
                 centre = road[0, :2] * [0.1, -0.1]
@@ -73,7 +85,11 @@ def abutments(xyz):
                 weight = smooth((reach - abs(along)) / (reach * .5))
                 weight *= smooth((half + 3 - across) / 2)
                 xyz[ids,2] += np.where(abs(delta) < 2.5, delta * weight, 0)
+    # No kerb across where a mapped road carries on from the survey.
+    for end in np.load(CACHE / "links.npy"):
+        openings.append([*end, xyz[lookup.query(end[:2])[1], 2]])
     np.save(CACHE / "openings.npy", openings)
+    overbridges.lift(xyz, lookup, ramps, SCALE)
     return overbridges.lift(xyz, lookup, decks, SCALE)
 
 
@@ -113,6 +129,11 @@ def connect():
     key = np.minimum(a, b) * len(z) + np.maximum(a, b)
     _, ix, counts = np.unique(key, return_index=True, return_counts=True)
     ix = ix[counts == 1]
+    # Two tiles can cut their shared border at different corners. No kerb there.
+    seal = g.from_wkb((CACHE / "seal.wkb").read_bytes())
+    rings = g.STRtree(g.get_parts(g.boundary(seal)))
+    middle = g.points((xyz[a[ix], :2] + xyz[b[ix], :2]) / 2)
+    ix = ix[np.unique(rings.query(middle, predicate="dwithin", distance=0.1)[0])]
     print("outside edges", len(ix), "non-manifold", sum(counts > 2))
     np.savez(CACHE / "surface.npz", xyz=xyz, faces=faces, ids=ids, a=a[ix], b=b[ix], deck=deck)
     return xyz, faces

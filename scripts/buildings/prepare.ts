@@ -168,18 +168,63 @@ export async function decodeSurvey(buffer: ArrayBuffer, tile: TileFrame) {
   return decodePrepared(await prepareBuildingTile(buffer, tile.encoding), tile);
 }
 
+/** A tile's lights less those `gone` says were on what's been taken out. */
+function lightsWithout(
+  prepared: ArrayBuffer,
+  start: number,
+  frame: TileFrame,
+  gone: (seed: number, x: number, z: number) => boolean
+) {
+  const [, , , , , , count, bytes] = new Uint32Array(prepared, 0, 9);
+  const rows = new Uint16Array(count * 8);
+
+  if (count)
+    MeshoptDecoder.decodeVertexBuffer(
+      new Uint8Array(rows.buffer),
+      count,
+      16,
+      new Uint8Array(prepared, start, bytes)
+    );
+
+  const { minX, minZ, maxX, maxZ } = frame;
+  let kept = 0;
+
+  for (let i = 0; i < rows.length; i += 8) {
+    const x = minX + (rows[i] / 65535) * (maxX - minX);
+    const z = minZ + (rows[i + 1] / 65535) * (maxZ - minZ);
+
+    if (gone(rows[i + 4], x, z)) continue;
+    rows.copyWithin(kept++ * 8, i, i + 8);
+  }
+
+  if (kept === count) return;
+
+  const stream = kept
+    ? MeshoptEncoder.encodeVertexBuffer(
+        new Uint8Array(rows.buffer, 0, kept * 16),
+        kept,
+        16
+      )
+    : new Uint8Array(0);
+
+  return { kept, stream };
+}
+
 // Variant for street surveys that replace structures in the regional mesh.
-// Only the triangle stream changes. The vertex order and layout stay intact.
+// Only the triangles change, and the lights `clear` says went with them. The
+// vertex order and layout stay intact.
 export async function streetVariant(
   prepared: ArrayBuffer,
   frame: TileFrame,
-  clear: (data: BuildingData) => void
+  clear: (
+    data: BuildingData
+  ) => ((seed: number, x: number, z: number) => boolean) | void
 ) {
   const { data } = await decodePrepared(prepared, frame);
 
   if (!data) return;
   const before = data.index.length;
-  clear(data);
+  const gone = clear(data);
   const { index } = data;
 
   if (index.length === before) return;
@@ -195,14 +240,24 @@ export async function streetVariant(
       )
     : new Uint8Array();
 
+  const lit = gone && lightsWithout(prepared, next, frame, gone);
+  const lights = lit?.stream ?? new Uint8Array(prepared, next, pad(header[7]));
+  const materials = new Uint8Array(prepared, next + pad(header[7]));
   const after = start + pad(stream.length);
-  const result = new ArrayBuffer(after + prepared.byteLength - next);
+  const last = after + pad(lights.length);
+  const result = new ArrayBuffer(last + materials.length);
   new Uint8Array(result, 0, start).set(new Uint8Array(prepared, 0, start));
   new Uint8Array(result, start).set(stream);
-  new Uint8Array(result, after).set(new Uint8Array(prepared, next));
+  new Uint8Array(result, after).set(lights);
+  new Uint8Array(result, last).set(materials);
   const out = new Uint32Array(result, 0, 9);
   out[2] = index.length;
   out[5] = stream.length;
+
+  if (lit) {
+    out[6] = lit.kept;
+    out[7] = lit.stream.length;
+  }
 
   return result;
 }

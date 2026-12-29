@@ -28,8 +28,99 @@ const { RampMerges, taperWidth } = load(
   "../../src/components/scene/traffic/merges.ts"
 );
 
+const { medians } = load("../../src/components/scene/traffic/medians.ts");
 const { STREET_TOP } = load("../../src/components/scene/traffic/pavement.ts");
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
+
+/** A highway's bed in lengths of this many points, for the tiles to pick from. */
+const LENGTH = 40;
+
+/** The ground's cut this far below the seal, m: coarse tiles come up between. */
+const UNDER = 0.2;
+
+/** And this far out past the seal's edge, m: a bank stands back from it. */
+const VERGE = 1;
+
+/** The hill's left as it is this near a tunnel's mouth, m. */
+const MOUTH = 10;
+
+/**
+ * The ground a highway's laid on is smoothed along it and level across it, so
+ * a bank beside it can stand higher than its shoulder. Clears the seal's whole
+ * width, as streets are.
+ */
+function* highwayBeds(roads) {
+  const inside = medians(roads);
+  const { tunnel } = roads.flags;
+
+  for (const road of roads.carriageways) {
+    const { x, y, z, s, count, flags, rightX, rightZ } = road;
+    const { width } = inside.get(road);
+    const mouths = [];
+
+    for (let i = 1; i < count - 1; i++)
+      if ((flags[i] ^ flags[i - 1]) & tunnel) mouths.push(s[i]);
+
+    const open = (i) =>
+      !(flags[Math.min(i, count - 2)] & tunnel) &&
+      mouths.every((at) => Math.abs(s[i] - at) > MOUTH);
+
+    let rows = [];
+    const xs = [];
+    const zs = [];
+
+    const bed = () => ({
+      highway: true,
+      roads: [{ id: road.name, highway: true, rows }],
+      box: {
+        min: { x: Math.min(...xs) - 20, z: Math.min(...zs) - 20 },
+        max: { x: Math.max(...xs) + 20, z: Math.max(...zs) + 20 },
+      },
+    });
+
+    for (let i = 0; i < count; i++) {
+      const clear = open(i);
+
+      if (clear) {
+        const left = road.leftEdge(i);
+
+        const right =
+          road.kerbAt(i) + road.pavedLanes[i] * road.laneWidth[i] + width[i];
+
+        const middle = (left + right) / 2;
+        const half = (right - left) / 2 + VERGE;
+        const east = x[i] + rightX[i] * middle;
+        const south = z[i] + rightZ[i] * middle;
+        const h = ((y[i] - STREET_TOP - UNDER) * 100) / VERTICAL_SCALE;
+
+        rows.push(
+          east * 10,
+          south * 10,
+          -10 * rightX[i] * half,
+          -10 * rightZ[i] * half,
+          h,
+          h,
+          h,
+          s[i] * 10,
+          1
+        );
+        xs.push(east);
+        zs.push(south);
+      }
+
+      if (xs.length > 1 && (!clear || xs.length > LENGTH || i === count - 1)) {
+        yield bed();
+        // The next length starts where this one stops.
+        rows = clear ? rows.slice(-9) : [];
+        xs.splice(0, xs.length - Number(clear));
+        zs.splice(0, zs.length - Number(clear));
+      } else if (!clear) {
+        rows = [];
+        xs.length = zs.length = 0;
+      }
+    }
+  }
+}
 
 export async function readBeds(root) {
   const read = async (file) => JSON.parse(await readFile(file, "utf8"));
@@ -55,14 +146,16 @@ export async function readBeds(root) {
   // as well, including the taper now drawn by the highway.
   const parts = beds.flatMap(({ roads }) => roads);
 
-  if (merges?.length) {
-    const highway = new Roads(
-      await read("public/roads/roads.json"),
-      new TileIndex(await read("public/terrain/manifest.json"))
-    );
+  const highway = new Roads(
+    await read("public/roads/roads.json"),
+    new TileIndex(await read("public/terrain/manifest.json"))
+  );
 
+  if (merges?.length) {
     if (JSON.stringify(rampMerges(highway, beds)) !== JSON.stringify(merges))
-      throw new Error("Ramp junctions have changed. Rebuild the street tiles.");
+      throw new Error(
+        "Ramp junctions have changed. Run node scripts/traffic/build_merges.mjs"
+      );
 
     const ramps = new RampMerges(highway, merges);
     const ids = new Set(merges.map((m) => m.id));
@@ -117,6 +210,8 @@ export async function readBeds(root) {
     }
   }
 
+  beds.push(...highwayBeds(highway));
+
   return { beds, parts, source, bridges };
 }
 
@@ -151,23 +246,32 @@ export async function probeTerrain(
       return;
     }
 
+    // The highways run on past the edge of the ground.
+    if (part.highway) return;
+
     throw new Error("No terrain for way " + part.id + " at row " + i / 9);
   }
 
-  for (const { roads } of beds)
+  for (const { roads, highway } of beds)
     for (const part of roads) {
       const r = part.rows;
+      const seal = highway ? UNDER / VERTICAL_SCALE : 0;
 
       for (let i = 0; i < r.length; i += 9) {
         if (!i && r[7]) continue;
 
-        for (const t of [-0.5, 0, 0.5]) {
+        // A street's kerbs can be cut into a bank. A highway's shoulder can't.
+        const width = Math.hypot(r[i + 2], r[i + 3]) / 10;
+        const edge = highway ? (0.9 * (width - VERGE)) / width : 0.5;
+
+        for (const t of [-edge, 0, edge]) {
           const x = (r[i] + t * r[i + 2]) / 10,
             z = (r[i + 1] + t * r[i + 3]) / 10;
 
           const y =
             (r[i + 5] + Math.abs(t) * (r[i + (t < 0 ? 4 : 6)] - r[i + 5])) /
-            100;
+              100 +
+            seal;
 
           add(part, i, x, z, y, r[i + 7] / 10);
         }
@@ -178,7 +282,7 @@ export async function probeTerrain(
             i,
             (r[i] + r[i - 9]) / 20,
             (r[i + 1] + r[i - 8]) / 20,
-            (r[i + 5] + r[i - 4]) / 200,
+            (r[i + 5] + r[i - 4]) / 200 + seal,
             (r[i + 7] + r[i - 2]) / 20
           );
       }

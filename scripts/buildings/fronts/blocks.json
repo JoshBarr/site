@@ -1,4 +1,7 @@
 {
+  "public": {
+    "sites": "public.json"
+  },
   "newtown": {
     "centre": [1749440, 5425070],
     "radius": 200

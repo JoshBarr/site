@@ -120,6 +120,7 @@ export function mappedWall(out, triangles, tags, a, b, bottom, planes) {
 
 // Normalised bay and storey coordinates, measured against the original
 // NZTM wall. Fit the simplified segment back to its nearest parallel face.
+// A face of no kind is plain wall, and never stands in for another.
 export function towerWall(out, triangles, tags, a, b, bottom, patterns) {
   const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
 
@@ -136,7 +137,7 @@ export function towerWall(out, triangles, tags, a, b, bottom, patterns) {
     const area = face.width * face.height;
     const weight = area / (1 + Math.max(0, height - 3));
 
-    if (weight > score) {
+    if (weight > score && face.kind !== null) {
       donor = face;
       score = weight;
     }
@@ -158,6 +159,8 @@ export function towerWall(out, triangles, tags, a, b, bottom, patterns) {
   }
 
   if (!best) {
+    if (!donor) return false;
+
     // Rotate the repeat onto the return. Project from a fixed corner so
     // neighbouring segments of a long wall don't each restart at bay zero.
     const [x, y] = donor.origin;
@@ -169,6 +172,13 @@ export function towerWall(out, triangles, tags, a, b, bottom, patterns) {
   }
 
   const { face, u, v } = best;
+
+  if (face.kind === null) {
+    plainWall(out, triangles, tags, a, b, bottom);
+
+    return true;
+  }
+
   const [pitch, phase] = face.across ?? [2.4, 0];
   const [storey, offset] = face.down ?? [3.6, 0];
   // Start the repeat at an integer boundary near the lower left. Leave
@@ -211,17 +221,27 @@ export function towerWall(out, triangles, tags, a, b, bottom, patterns) {
     left = right;
   }
 
-  if (low > bottom) {
-    const foot = out.length / 3;
-
-    for (const h of [low, bottom])
-      for (const p of [a, b]) {
-        tags.set(out.length / 3, 1);
-        out.push(p[0], p[1], h);
-      }
-
-    triangles.push(foot, foot + 3, foot + 1, foot, foot + 2, foot + 3);
-  }
+  if (low > bottom)
+    plainWall(
+      out,
+      triangles,
+      tags,
+      [a[0], a[1], low],
+      [b[0], b[1], low],
+      bottom
+    );
 
   return true;
+}
+
+/** A wall with no windows, from its top at `a` and `b` down to `bottom`. */
+function plainWall(out, triangles, tags, a, b, bottom) {
+  const start = out.length / 3;
+
+  for (const [x, y, h] of [a, b, [a[0], a[1], bottom], [b[0], b[1], bottom]]) {
+    tags.set(out.length / 3, 1);
+    out.push(x, y, h);
+  }
+
+  triangles.push(start, start + 3, start + 1, start, start + 2, start + 3);
 }

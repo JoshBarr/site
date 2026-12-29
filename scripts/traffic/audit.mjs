@@ -193,8 +193,11 @@ export function audit(parts, source, bridges = [], review = () => {}) {
         const width = Math.hypot(u, v);
         const tilt = Math.max(Math.abs(r[i + 4] - y), Math.abs(r[i + 6] - y));
 
-        // Up to 1 cm in a height difference and 0.708 dm in a vector.
-        if (!width || tilt > 0.55 * (width + 0.708) + 1)
+        // Up to 1 cm in a height difference and 0.708 dm in a vector. No one
+        // drives along the median between two bridges.
+        const most = part.lanes ? 0.55 : 2;
+
+        if (!width || tilt > most * (width + 0.708) + 1)
           flag("crossfall", id, r, i, tilt / (10 * width));
         const previousLanes = lanes;
         lanes = counts?.[i / 9] ?? part.lanes;
@@ -220,7 +223,10 @@ export function audit(parts, source, bridges = [], review = () => {}) {
         )
           flag("lane taper", id, r, i);
 
-        if (ds <= 0 || ds > 51 || !d || Math.abs(ds - d) > 2.42)
+        // A branch at a fork moves over from where it's mapped.
+        const moved = part.forks || part.open ? 40 : 0;
+
+        if (ds <= 0 || ds > 51 || !d || Math.abs(ds - d) > 2.42 + moved)
           flag("spacing", id, r, i, d / 10);
 
         if (Math.abs(dy) > (ramp ? 1.8 : 3) * (ds + 1) + 1)
@@ -259,7 +265,9 @@ export function audit(parts, source, bridges = [], review = () => {}) {
     }
 
     if (strips[0].bridge) review(bridgeDip(id, strips));
-    coverage.push([id, last[7]]);
+
+    // What seals a fork isn't a way.
+    if (id > 0) coverage.push([id, last[7]]);
     length += last[7];
   }
 
@@ -315,6 +323,43 @@ export function audit(parts, source, bridges = [], review = () => {}) {
       flag("kerb seam", id, r, i);
 
     if (lanes && b.lanes && lanes !== b.lanes) flag("lane seam", id, r, i);
+  }
+
+  // At a fork on a bridge the branches lie side by side, with the road's own
+  // edges outside them.
+  const forks = new Map();
+
+  for (const part of parts)
+    for (let k = 0; k < (part.forks?.length ?? 0); k += 2) {
+      const node = part.forks[k + 1];
+
+      if (!forks.has(node)) forks.set(node, []);
+      forks.get(node).push({ id: part.id, r: part.rows, i: part.forks[k] * 9 });
+    }
+
+  for (const group of forks.values()) {
+    const [{ id, r, i }] = group;
+    const width = ({ r, i }) => Math.hypot(r[i + 2], r[i + 3]);
+    const road = group.reduce((a, b) => (width(a) > width(b) ? a : b));
+    const [u, v] = [road.r[road.i + 2], road.r[road.i + 3]];
+    const reach = width(road);
+
+    const sides = group.flatMap(({ r, i }) =>
+      [-1, 1].map(
+        (side) =>
+          ((r[i] + side * r[i + 2] - road.r[road.i]) * u +
+            (r[i + 1] + side * r[i + 3] - road.r[road.i + 1]) * v) /
+          reach
+      )
+    );
+
+    if (
+      group.length !== 3 ||
+      group.some((a) => a.r[a.i + 5] !== r[i + 5]) ||
+      Math.max(...sides) > reach + 2 ||
+      Math.min(...sides) < -reach - 2
+    )
+      flag("fork", id, r, i);
   }
 
   const digest = createHash("sha256")

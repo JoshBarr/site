@@ -13,7 +13,10 @@ const { Roads, HIGHWAY_DECK, HIGHWAY_SKIRT } = load(
   "../../src/components/scene/traffic/roads.ts"
 );
 
-const { TileIndex } = load("../../src/components/scene/terrain/manifest.ts");
+const { TileIndex, nztmToWorld } = load(
+  "../../src/components/scene/terrain/manifest.ts"
+);
+
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 
 const { STREET_TOP, DECK_DEPTH } = load(
@@ -86,11 +89,23 @@ export async function lowerRoutes(terrain, highwayFile) {
   }
 
   for (const r of highway.carriageways) {
+    const { points } = highwayFile.carriageways[r.name];
+
     for (let i = 0; i < r.count - 1; i++) {
       if (r.flags[i] & highway.flags.tunnel) continue;
       const bridge = !!(r.flags[i] & highway.flags.bridge);
+
+      // Where the map has it, for the streets that meet it at a point: the
+      // highway's drawn a little to one side (traffic/alignment.ts).
+      const mapped = nztmToWorld(
+        index.manifest,
+        points[i * 3],
+        points[i * 3 + 1]
+      );
+
       add(r.x[i], r.z[i], r.y[i], r.x[i + 1], r.z[i + 1], r.y[i + 1], {
         kind: "highway",
+        mapped,
         half: (r.total[i] * r.laneWidth[i]) / 2 + 1,
         clearance: 4.5,
         bridge,
@@ -201,7 +216,7 @@ export function liftCrossings(ways, near) {
 
 // Keep supports clear of the full track and carriageway corridors,
 // including on skews. Allow for the pier's outside corners.
-function obstructed(near, x, z, half) {
+export function obstructed(near, x, z, half) {
   return near(x, z).some((e) => {
     const u = x - e.x,
       v = z - e.z;
@@ -391,7 +406,9 @@ export function checkOverpasses(parts, near, issues, review = () => {}) {
 function handover(near, x, z) {
   return near(x, z).find(
     (e) =>
-      e.kind === "highway" && !e.bridge && Math.hypot(e.x - x, e.z - z) < 0.16
+      e.kind === "highway" &&
+      !e.bridge &&
+      Math.hypot(e.mapped[0] - x, e.mapped[1] - z) < 0.16
   );
 }
 
@@ -406,8 +423,8 @@ function streetBridges(ways, packed) {
     const nodes = new Map();
 
     if (packed)
-      for (let j = 0; j < way.joins?.length; j += 2)
-        nodes.set(way.joins[j], way.joins[j + 1]);
+      for (const met of [way.joins, way.forks])
+        for (let j = 0; j < met?.length; j += 2) nodes.set(met[j], met[j + 1]);
 
     const sections = packed
       ? Array.from({ length: rows.length / 9 }, (_, j) => {
@@ -583,7 +600,7 @@ export function checkConnections(parts, near, issues, review = () => {}) {
   for (const { id, rows: r } of parts)
     ends.set(id, Math.max(ends.get(id) ?? 0, r.at(-2)));
 
-  for (const { id, rows: r, bridge, joins = [] } of parts) {
+  for (const { id, rows: r, bridge, joins = [], forks = [] } of parts) {
     for (const i of [0, r.length - 9]) {
       if (r[i + 7] !== 0 && r[i + 7] !== ends.get(id)) continue;
 
@@ -613,7 +630,8 @@ export function checkConnections(parts, near, issues, review = () => {}) {
     if (bridge) continue;
     const nodes = new Map();
 
-    for (let j = 0; j < joins.length; j += 2) nodes.set(joins[j], joins[j + 1]);
+    for (const met of [joins, forks])
+      for (let j = 0; j < met.length; j += 2) nodes.set(met[j], met[j + 1]);
 
     for (let i = 9; i < r.length; i += 9) {
       const x = r[i - 9] / 10,

@@ -20,9 +20,14 @@
 // What's guessed: OpenStreetMap rarely says how tall a fence is or what it's
 // made of. A fence with no `fence_type` is a timber boundary fence where
 // there are houses near it, and post-and-wire on farmland; heights are
-// typical ones (HEIGHTS) unless tagged. A retaining wall's height is the
-// step the lidar's ground makes across it. Segments inside a building's
-// footprint (OSM), or over the sea, are left out.
+// typical ones (HEIGHTS) unless tagged. Beside a public building the scene
+// has a model of (scripts/cities/wellington/civic) it's a low railing, and
+// what the photos show there as a fence is left out: it's mostly steps, ramps
+// and hedges. A retaining wall's height is the step the lidar's ground makes
+// across it. Segments inside a building's footprint (OSM), or over the sea,
+// are left out. One along the edge of a road the scene draws is moved off it,
+// and one across a road is cut there (kerbside.ts), so the streets and the
+// models have to be baked first.
 //
 // Output: fences.json, {chunk, tile: sizes m, tiles: [[tx, tz, hash], ...]}
 // (tiles in world x east and z south from the terrain's origin, over the
@@ -37,12 +42,19 @@
 //     (h + offset) * scale)
 //   padded to 4 bytes.
 
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { promisify } from "node:util";
+import { createJiti } from "jiti";
 import { createGroundSampler, toNztm } from "../lib/geo.mjs";
+
+const { CIVIC } = createJiti(import.meta.url)(
+  "../cities/wellington/civic/index.ts"
+);
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -120,6 +132,15 @@ const RETAINING_PROBE = 3;
  * many metres of it, else a farm's post-and-wire.
  */
 const TOWN_REACH = 40;
+
+/** One this near a modelled public building is that building's, m. */
+const PUBLIC_REACH = 30;
+
+/** The photos' fences this near one are dropped, unless a neighbour's, m. */
+const GROUNDS_REACH = 15;
+
+/** A neighbour's is nearer to the neighbour by this much, m. */
+const NEARER = 0.5;
 
 /** Lines are cut into pieces no longer than this, m, to follow the ground. */
 const STEP = 4;
@@ -210,9 +231,10 @@ export function parseHeight(value) {
 
 /**
  * A barrier's kind and height, m (null for a retaining wall's, which the
- * ground gives), from its tags; `town`, whether there are buildings near.
+ * ground gives), from its tags; `town`, whether there are buildings near, and
+ * `grand`, whether one of them is a public one.
  */
-export function classify(tags, town) {
+export function classify(tags, town, grand = false) {
   const barrier = tags.barrier;
   const type = (tags.fence_type ?? tags.material ?? "").toLowerCase();
   const tagged = parseHeight(tags.height);
@@ -272,6 +294,8 @@ export function classify(tags, town) {
     return { kind: "paling", height: tagged ?? HEIGHTS.paling };
   }
 
+  if (grand) return { kind: "railing", height: tagged ?? HEIGHTS.railing };
+
   return town
     ? { kind: "paling", height: tagged ?? HEIGHTS.paling }
     : { kind: "wire", height: tagged ?? HEIGHTS.wire };
@@ -279,20 +303,59 @@ export function classify(tags, town) {
 
 // --- Buildings ---
 
+/** The outlines of the public buildings there are models of. */
+async function loadPublic() {
+  const file = path.join(ROOT, "scripts/buildings/fronts/public.json");
+  const modelled = new Set(CIVIC.map(({ osm }) => osm));
+
+  return JSON.parse(await readFile(file, "utf8")).flatMap(({ osm, ring }) =>
+    modelled.has(osm) ? [ring] : []
+  );
+}
+
+/** How near any of a line's points is to an outline's sides, m. */
+const gap = (line, ring) =>
+  Math.min(
+    ...line.flatMap(([e, n]) =>
+      ring.map(([ae, an], i) => {
+        const [be, bn] = ring.at(i - 1);
+        const [de, dn] = [be - ae, bn - an];
+
+        const along =
+          ((e - ae) * de + (n - an) * dn) / (de * de + dn * dn || 1);
+
+        const t = Math.min(Math.max(along, 0), 1);
+
+        return Math.hypot(e - ae - t * de, n - an - t * dn);
+      })
+    )
+  );
+
+/** Whether any of a line's points is within `reach` of an outline's sides. */
+const beside = (line, ring, reach) => gap(line, ring) < reach;
+
+/**
+ * Whether what the photos show as a fence at `point` is part of a public
+ * building's own grounds: steps, a ramp or a hedge there, and no neighbour's
+ * house nearer to it. `others` are the outlines round it.
+ */
+export function inGrounds(point, grounds, others) {
+  const own = Math.min(...grounds.map((ring) => gap([point], ring)));
+
+  return (
+    own < GROUNDS_REACH &&
+    !others.some((ring) => gap([point], ring) < own - NEARER)
+  );
+}
+
 /** Cell size of the buildings' grid, m. */
 const CELL = 50;
 
-/** OSM building footprints, outer rings in NZTM, on a grid for lookups. */
-async function loadBuildings() {
-  const { elements } = JSON.parse(await readFile(BUILDINGS, "utf8"));
+/** Outlines on a grid, for lookups. */
+function gridOf(rings) {
   const grid = new Map();
-  let count = 0;
 
-  for (const element of elements) {
-    if (element.type !== "way" || !element.geometry) continue;
-    const ring = element.geometry.map(({ lat, lon }) => toNztm(lat, lon));
-
-    if (ring.length < 4) continue;
+  for (const ring of rings) {
     let [minE, minN, maxE, maxN] = [Infinity, Infinity, -Infinity, -Infinity];
 
     for (const [e, n] of ring) {
@@ -321,13 +384,24 @@ async function loadBuildings() {
         list.push(building);
       }
     }
-
-    count++;
   }
 
-  console.log(`buildings: ${count}`);
-
   return grid;
+}
+
+/** OSM building footprints, outer rings in NZTM. */
+async function loadBuildings() {
+  const { elements } = JSON.parse(await readFile(BUILDINGS, "utf8"));
+  const rings = [];
+
+  for (const { type, geometry } of elements) {
+    if (type !== "way" || !geometry || geometry.length < 4) continue;
+    rings.push(geometry.map(({ lat, lon }) => toNztm(lat, lon)));
+  }
+
+  console.log(`buildings: ${rings.length}`);
+
+  return gridOf(rings);
 }
 
 /** Whether (e, n) is inside ring, by crossings; worked from its first corner. */
@@ -366,7 +440,10 @@ function inBuilding(grid, e, n) {
   );
 }
 
-function nearBuilding(grid, e, n, reach) {
+/** The outlines whose boxes are within `reach` of (e, n). */
+function near(grid, e, n, reach) {
+  const found = new Set();
+
   for (
     let cx = Math.floor((e - reach) / CELL);
     cx <= Math.floor((e + reach) / CELL);
@@ -377,20 +454,20 @@ function nearBuilding(grid, e, n, reach) {
       cy <= Math.floor((n + reach) / CELL);
       cy++
     ) {
-      for (const { box } of grid.get(`${cx},${cy}`) ?? []) {
+      for (const { ring, box } of grid.get(`${cx},${cy}`) ?? []) {
         if (
           e >= box[0] - reach &&
           e <= box[2] + reach &&
           n >= box[1] - reach &&
           n <= box[3] + reach
         ) {
-          return true;
+          found.add(ring);
         }
       }
     }
   }
 
-  return false;
+  return [...found];
 }
 
 // --- Lines ---
@@ -493,6 +570,47 @@ async function rowsOf(file, width) {
   );
 }
 
+/**
+ * The pieces with none on a road the scene draws: moved to its edge, or cut
+ * where they cross it (kerbside.ts).
+ */
+async function offRoads(pieces, [east, north]) {
+  const cm = (v) => Math.round(v * 100) / 100;
+  const before = path.join(CACHE_DIR, "lines.json");
+  const after = path.join(CACHE_DIR, "lines-moved.json");
+
+  await writeFile(
+    before,
+    JSON.stringify(
+      pieces.map(({ kind, points }) => [
+        kind,
+        points.map(([e, n, h]) => [cm(e - east), cm(north - n), cm(h)]),
+      ])
+    )
+  );
+  await promisify(execFile)(
+    path.join(ROOT, "node_modules/.bin/jiti"),
+    ["scripts/details/kerbside.ts", before, after],
+    { cwd: ROOT, maxBuffer: 1 << 26 }
+  );
+
+  const changed = new Map(JSON.parse(await readFile(after, "utf8")));
+  const gone = [...changed.values()].filter((lines) => !lines.length).length;
+
+  console.log(
+    `off the roads: ${changed.size - gone} lines moved or cut, ${gone} left out`
+  );
+
+  return pieces.flatMap((piece, i) =>
+    changed.has(i)
+      ? changed.get(i).map((points) => ({
+          ...piece,
+          points: points.map(([x, z, h]) => [x + east, north - z, h]),
+        }))
+      : [piece]
+  );
+}
+
 async function main() {
   const osm = await loadOsm();
 
@@ -502,6 +620,8 @@ async function main() {
   // Past the terrain, as the sea: left out.
   const ground = async (e, n) => (await groundHeight(e, n)) ?? -Infinity;
   const buildings = await loadBuildings();
+  const grounds = await loadPublic();
+  const publicGrid = gridOf(grounds);
 
   const ways = osm.elements.filter(
     (e) => e.type === "way" && e.geometry?.length > 1 && e.tags?.barrier
@@ -519,7 +639,7 @@ async function main() {
   /** Pieces of line, each in one chunk: { chunk, kind, height, points }. */
   const pieces = [];
   const tally = {};
-  const skipped = { building: 0, sea: 0, steep: 0 };
+  const skipped = { building: 0, sea: 0, steep: 0, grounds: 0 };
 
   /** Cuts a line into chunks, by each piece's middle; a point on a chunk's
    * edge starts the next one too, so the line stays whole. */
@@ -547,8 +667,12 @@ async function main() {
   for (const way of grounded) {
     const outline = way.geometry.map(({ lat, lon }) => toNztm(lat, lon));
     const [me, mn] = outline[Math.floor(outline.length / 2)];
-    const town = nearBuilding(buildings, me, mn, TOWN_REACH);
-    let { kind, height } = classify(way.tags, town);
+    const town = near(buildings, me, mn, TOWN_REACH).length > 0;
+
+    const grand =
+      town && grounds.some((ring) => beside(outline, ring, PUBLIC_REACH));
+
+    let { kind, height } = classify(way.tags, town, grand);
     const points = densify(outline, STEP);
 
     // Ground under every point; a retaining wall's step from either side.
@@ -609,9 +733,20 @@ async function main() {
 
   // The photos' fences, ends and height, already clear of the buildings.
   const yards = await rowsOf(YARDS, 5);
-  tally.yard = yards.length;
+  tally.yard = 0;
 
   for (const [ax, ay, bx, by, height] of yards) {
+    const middle = [(ax + bx) / 2 + origin[0], (ay + by) / 2 + origin[1]];
+
+    const own = near(publicGrid, ...middle, GROUNDS_REACH);
+    const others = near(buildings, ...middle, GROUNDS_REACH);
+
+    if (inGrounds(middle, own, others)) {
+      skipped.grounds++;
+      continue;
+    }
+
+    tally.yard++;
     const points = [];
 
     for (const [x, y] of densify(
@@ -678,7 +813,7 @@ async function main() {
   // Chunks in order, their lines together.
   const byChunk = new Map();
 
-  for (const piece of pieces) {
+  for (const piece of await offRoads(pieces, origin)) {
     let list = byChunk.get(piece.chunk);
 
     if (!list) byChunk.set(piece.chunk, (list = []));
@@ -723,8 +858,9 @@ async function main() {
     JSON.stringify({ chunk: CHUNK, tile: TILE * CHUNK, tiles: listed })
   );
 
-  const lines = pieces.length;
-  const points = pieces.reduce((sum, p) => sum + p.points.length, 0);
+  const drawn = chunks.flatMap(({ lines }) => lines);
+  const lines = drawn.length;
+  const points = drawn.reduce((sum, p) => sum + p.points.length, 0);
   console.log(
     `fences: ${listed.length} tiles, ${chunks.length} chunks, ${lines} lines, ${points} points, ${(total / 1e6).toFixed(2)} MB`
   );

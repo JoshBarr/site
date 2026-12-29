@@ -15,7 +15,12 @@ export interface ModelRecord {
   bounds: Bounds;
   attributes: {
     name: string;
-    type: "Float32Array" | "Uint32Array" | "Uint16Array" | "Uint8Array";
+    type:
+      | "Float32Array"
+      | "Uint32Array"
+      | "Uint16Array"
+      | "Uint8Array"
+      | "Int8Array";
     offset: number;
     count: number;
     size: number;
@@ -46,7 +51,13 @@ export function boxOf([min, max]: Bounds) {
   return new Box3(new Vector3(...min), new Vector3(...max));
 }
 
-const types = { Float32Array, Uint32Array, Uint16Array, Uint8Array };
+const types = {
+  Float32Array,
+  Uint32Array,
+  Uint16Array,
+  Uint8Array,
+  Int8Array,
+};
 
 export type AttributeDecoder = (
   codec: string,
