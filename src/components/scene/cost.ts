@@ -24,6 +24,7 @@ interface CostParts {
   scenePass?: object;
   /** The frame's last draw, plain or whole (frame/present.ts). */
   pipeline?: object;
+  motion?: object | null;
   clouds?: object;
   history?: object | null;
   refresh?: RefreshSchedule["inspect"];

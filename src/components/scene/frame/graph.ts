@@ -1,6 +1,7 @@
 import {
   type Camera,
   HalfFloatType,
+  PerspectiveCamera,
   RGFormat,
   Scene,
   Vector2,
@@ -26,6 +27,7 @@ import { airDiagnostic } from "../air/diagnostic";
 import { nightGlow } from "../glow";
 import { depthOfField, readForLens } from "../lens";
 import { createPresenter } from "./present";
+import { createMotionBlur } from "./motionBlur";
 import { runAhead } from "./ahead";
 import { dithered } from "../dither";
 
@@ -182,6 +184,7 @@ export function createFrameGraph({
 
     return {
       ...baseFrame,
+      motion: null,
       tv: { update() {}, dispose() {} },
       history: null,
       drops: null,
@@ -189,6 +192,14 @@ export function createFrameGraph({
       sunMap: null,
     };
   }
+
+  const motion =
+    webgpu &&
+    camera instanceof PerspectiveCamera &&
+    !switchedOff("motionblur") &&
+    !switchedOff("dof")
+      ? createMotionBlur(camera)
+      : null;
 
   const glow = nightGlow(renderer, output, dark, keep);
 
@@ -229,10 +240,11 @@ export function createFrameGraph({
   };
 
   if (!noiseReady || switchedOff("clouds")) {
-    const { through } = depthOfField(renderer, coarse, depth, keep);
+    const { through } = depthOfField(renderer, coarse, depth, keep, motion);
 
     return {
       ...baseFrame,
+      motion,
       tv: present(lay(through(color)), through(steady)),
       history: null,
       drops: null,
@@ -372,6 +384,7 @@ export function createFrameGraph({
     camera,
     scenePass,
     pipeline,
+    motion,
     clouds,
     history,
     soft,
@@ -402,7 +415,8 @@ export function createFrameGraph({
     renderer,
     picture(coarse),
     depth,
-    keep
+    keep,
+    motion
   );
 
   const composite = through(picture(color));
@@ -416,7 +430,7 @@ export function createFrameGraph({
     ? (uv) => bokeh.sample(uv).rgb
     : (uv) => withWeather(output.sample(uv).rgb, settled.sample(uv));
 
-  const frame = { ...baseFrame, history, volume, sunMap };
+  const frame = { ...baseFrame, motion, history, volume, sunMap };
 
   if (!raining) {
     return {

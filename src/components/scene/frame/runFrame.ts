@@ -258,6 +258,11 @@ export function createFrameRunner(
     // A precompile leaves the scene pass bound and can suppress the draw.
     // Keep the previous real depth and its producer on every backend.
     const compiling = precompiling(renderer);
+    const extras = governor.extras();
+    graph.motion?.update(
+      delta,
+      extras && !change && !compiling && !weather.hidden
+    );
 
     if (compiling) renderer.setRenderTarget(null);
 
@@ -277,7 +282,6 @@ export function createFrameRunner(
     // And what the buildings' sky is shut off by, from it, while the frames
     // have time for it.
     if (camera instanceof PerspectiveCamera) {
-      const extras = governor.extras();
       const { width, height } = scenePass.renderTarget;
       const ao = occlusion && aoFor(renderer);
 

@@ -132,6 +132,7 @@ const PASSES = {
   // The buildings' ambient occlusion off: its two passes not drawn, and the
   // buildings' four lookups of them skipped.
   "ambient occlusion": `const a = C.ao; if (!a?.on) return null; a.on = false; return () => { a.on = true; };`,
+  "motion blur": `const m = C.motion; if (!m) return null; const update = m.update; m.update = delta => update(delta, false); return () => { m.update = update; };`,
   "sea mirror": `const n = C.sea?.mirror; if (!n) return null; const f = n.updateBefore; n.updateBefore = () => {}; return () => { n.updateBefore = f; };`,
   // Its blur passes not drawn; the sum still reads the last glow (one
   // lookup), so this is the bloom less that read. Only at night.

@@ -19,6 +19,7 @@ import {
   vec4,
 } from "three/tsl";
 import { lensPasses } from "./lensPasses";
+import type { MotionBlur } from "./frame/motionBlur";
 import { switchedOff } from "./stats";
 import type { Keep } from "./owned";
 
@@ -312,7 +313,8 @@ export function depthOfField(
   renderer: WebGPURenderer,
   coarse: Node<"vec4">,
   depth: TextureNode,
-  keep: Keep
+  keep: Keep,
+  motion: MotionBlur | null = null
 ) {
   if (switchedOff("dof")) {
     return { through: (color: Node<"vec4">) => color, bokeh: null };
@@ -325,7 +327,7 @@ export function depthOfField(
 
   return lensPasses(
     depth,
-    { radius, near, far, blurAt, reversed, size, coarse },
+    { radius, near, far, blurAt, reversed, size, coarse, motion },
     keep
   );
 }

@@ -11,6 +11,8 @@ import {
   RenderPipeline,
   Scene,
   Vector2,
+  Vector3,
+  WebGPUCoordinateSystem,
   WebGPURenderer,
 } from "three/webgpu";
 import { afterEach, expect, it, vi } from "vitest";
@@ -164,6 +166,79 @@ it("sizes and submits once, then retains the producing camera's depth before AO"
     run(weather, budget, delta, false);
     expect(retain).toHaveBeenCalledTimes(2);
     expect(shade).toHaveBeenCalledTimes(2);
+  } finally {
+    graph.dispose();
+  }
+});
+
+it("keeps the orbit pivot sharp and projects near and far motion in opposite directions", () => {
+  const options = view();
+  const { camera } = options;
+  const graph = createFrameGraph(options);
+  const { motion } = graph;
+
+  try {
+    if (!motion) throw Error("Missing camera motion");
+    camera.coordinateSystem = WebGPUCoordinateSystem;
+    camera.updateProjectionMatrix();
+    camera.position.z = 100;
+    camera.updateMatrixWorld();
+    motion.update(delta, true);
+    expect(motion.rate.value).toBe(0);
+
+    camera.position.x = 2;
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    motion.update(delta, true);
+    expect(motion.rate.value).toBe(60);
+
+    const shift = (z: number) => {
+      const point = new Vector3(0, 0, z).project(camera);
+
+      return point.clone().applyMatrix4(motion.reproject.value).x - point.x;
+    };
+
+    expect(shift(0)).toBeCloseTo(0, 8);
+    expect(shift(50)).toBeGreaterThan(0);
+    expect(shift(-100)).toBeLessThan(0);
+  } finally {
+    graph.dispose();
+  }
+});
+
+it("drops motion blur on cuts, pauses, reduced motion and tight frame budgets", () => {
+  const preference = { matches: false };
+  vi.stubGlobal("matchMedia", () => preference);
+  const graph = createFrameGraph(view());
+  const { camera, motion } = graph;
+  const run = createFrameRunner(graph);
+  const weather = { hidden: false, precipitation: 0, drift() {} };
+  const budget = { frame: () => 1, extras: vi.fn(() => true) };
+
+  const pan = (metres: number, seconds = delta) => {
+    camera.translateX(metres);
+    camera.updateMatrixWorld();
+    run(weather, budget, seconds, false);
+
+    return motion?.rate.value;
+  };
+
+  try {
+    expect(pan(0)).toBe(0);
+    expect(pan(5)).toBe(60);
+    expect(pan(0)).toBe(0);
+    markCameraCut(camera);
+    expect(pan(500)).toBe(0);
+    expect(pan(0)).toBe(0);
+    expect(pan(5, 0.25)).toBe(0);
+    preference.matches = true;
+    expect(pan(5)).toBe(0);
+    preference.matches = false;
+    budget.extras.mockReturnValue(false);
+    expect(pan(5)).toBe(0);
+    budget.extras.mockReturnValue(true);
+    expect(pan(0)).toBe(0);
+    expect(pan(5, 1 / 30)).toBe(30);
   } finally {
     graph.dispose();
   }

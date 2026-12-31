@@ -31,6 +31,7 @@ import {
 } from "three/tsl";
 import { switchedOff } from "./stats";
 import type { Keep } from "./owned";
+import { blurMotion, type MotionBlur } from "./frame/motionBlur";
 
 /**
  * Lens blur taps, as three's dof node lays them out (Vogel's spiral, which
@@ -93,6 +94,7 @@ interface Optics {
   size: number;
   /** The picture as the passes read it: all that's under one of their texels. */
   coarse: Node<"vec4">;
+  motion: MotionBlur | null;
 }
 
 /** Uniform area, variable radius. Explicit LOD makes reads inside the loop
@@ -259,7 +261,7 @@ function foreground(
  * `through` is a sharp picture as the lens has it. */
 export function lensPasses(
   depth: TextureNode,
-  { radius, near, far, blurAt, reversed, size, coarse }: Optics,
+  { radius, near, far, blurAt, reversed, size, coarse, motion }: Optics,
   keep: Keep
 ) {
   const signed = !switchedOff("signeddof");
@@ -374,16 +376,19 @@ export function lensPasses(
 
   const through = (color: Node<"vec4">): Node<"vec4"> => {
     const soft = bokeh.sample(uv());
+    const z = depthAt(uv());
 
     // Read local focus at the output resolution so a sharp mast never
     // inherits the blur radius of the bright sky next to it.
     const amount = signed
-      ? max(soft.a, abs(blurOf(depthAt(uv()))).div(FULL_BLUR))
+      ? max(soft.a, abs(blurOf(z)).div(FULL_BLUR))
       : soft.a.div(FULL_BLUR);
 
     const sharp = mix(color.rgb, soft.rgb, amount);
 
-    return vec4(amount.greaterThanEqual(1).select(soft.rgb, sharp), 1);
+    const picture = vec4(amount.greaterThanEqual(1).select(soft.rgb, sharp), 1);
+
+    return motion ? blurMotion(motion, picture, z, bokeh) : picture;
   };
 
   return { through, bokeh };

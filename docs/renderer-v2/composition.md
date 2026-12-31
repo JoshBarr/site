@@ -174,6 +174,14 @@ Use `?off=signeddof` for the previous lens, `?off=doftaps` for the full spiral o
 | Defocused two-pixel wire                           |                                40 |           4 |
 | Constant colour across a depth change              |                                 0 |           0 |
 
+## Camera motion blur
+
+During a fast pan or orbit, [camera motion blur](../../src/components/scene/frame/motionBlur.ts) projects each visible surface into the previous camera view using the depth already read for focus. The orbit pivot stays sharp while nearer and farther surfaces can streak in opposite directions. The blur fades in between 0.16 and 0.48 frame heights per second. Its exposure is 1/32 s, capped at 33 drawing-buffer pixels.
+
+The final shader combines the centre colour with eight samples on either side from the existing lens bokeh texture. Spacing them about two pixels apart at full stretch keeps small lights from breaking into dots. It adds no render pass or colour history. A fast edge can pick up colour from a different depth. Vehicles have no independent motion vectors.
+
+This runs on WebGPU with the lens enabled. Cuts, seeks, resizes, long pauses, the map, reduced motion and the governor dropping extras all skip the filter. Use `?off=motionblur` for comparison. To measure the filter during an orbit, run `PORT=3000 ORBIT=60 SWING=30 PHASE=2000 ONLY='motion blur|nothing' node scripts/perf/cost.mjs` with the dev server running.
+
 ## Camera and history rules
 
 The cloud march can update one position of a 2 × 2 pattern per frame. Reproject with cloud distance, reject incompatible history, and keep the feedback texture free of display blur, changing exposure, grain and TV effects. On a camera cut or seek the first visible frame needs valid coverage everywhere. A fresh low-resolution frame is a reasonable fallback. A wet lens keeps physical water state through ordinary camera movement. Reset it for the map as today.
