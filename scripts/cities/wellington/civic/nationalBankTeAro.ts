@@ -499,11 +499,6 @@ function corner(wall: Elevation, glass: PaneBuilder) {
     [0.92, 3.42],
     [0.1, 3.44],
   ]);
-  b.use(DOOR);
-  wall.letters("LOGAN - BROWN", [u, 2.8, 0.68], 0.2, {
-    depth: 0.02,
-    flat: true,
-  });
 
   const arc = (half: number, low: number, rise: number) =>
     Array.from({ length: 13 }, (_, i): Span => {
@@ -601,15 +596,6 @@ function shield(b: ModelBuilder, wall: Elevation, u: number) {
       ],
       0.04
     );
-    b.use(0x3e3e3e);
-    face.letters("LOGAN", [half, 8.02, 0.045], 0.17, {
-      depth: 0.01,
-      flat: true,
-    });
-    face.letters("BROWN", [half, 7.72, 0.045], 0.17, {
-      depth: 0.01,
-      flat: true,
-    });
   }
 
   b.use(SASH);

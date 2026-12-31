@@ -472,32 +472,6 @@ export const stewartDawson: Civic = {
       ]
     );
 
-    // What went with the old verandah: the short side of the building to the
-    // north, and the ends of both its neighbours' verandahs.
-    b.use(0x7c7c7c);
-
-    for (const [from, to, rise] of [
-      [
-        [3.577, -8.588],
-        [4.174, -8.818],
-        [-2.3, 6.75],
-      ],
-      [
-        [10.46, 9.57],
-        [7.97, 10.62],
-        [5.38, 5.78],
-      ],
-      [
-        [3.52, -16.99],
-        [4.174, -8.818],
-        [5.37, 5.77],
-      ],
-    ] satisfies [Place, Place, Span][]) {
-      const end = new Elevation(b, from, to);
-
-      patch(end, [0, end.length], rise, 0);
-    }
-
     return { solid: b.build(), glass: glass.build() };
   },
 };

@@ -91,13 +91,24 @@ const pulled = (d: number) =>
 
 const apart = (a: Point, b: Point) => Math.hypot(b[0] - a[0], b[2] - a[2]);
 
+/** A route's way without its spurs, and how a bus on it pulls in to stops. */
+export interface Stopping {
+  /** Its points along the roads, the same ones it was given. */
+  way: Point[];
+  /** The distance along at each, m. */
+  s: number[];
+  /** How far over toward the kerb a bus is `d` m along, m, left positive. */
+  offset(d: number): number;
+  /** Whether it's pulling in or out there, or at the kerb. */
+  near(d: number): boolean;
+}
+
 /**
  * A route's way along the roads with its spurs out to each stop's pole and
  * back (which turn a bus sharply into the kerb and out again) taken out,
- * and the bus eased over toward the kerb there instead: pulling in, along
- * the kerb past the pole, and out again.
+ * and how far over a bus is eased toward the kerb there instead.
  */
-export function pullInAtStops(points: Point[]): Point[] {
+export function stopping(points: Point[]): Stopping {
   const way: Point[] = [];
   const stops: { at: number; toward: Point }[] = [];
 
@@ -119,9 +130,7 @@ export function pullInAtStops(points: Point[]): Point[] {
     way.push(point);
   }
 
-  if (!stops.length) return way;
-
-  const s = [0];
+  const s = way.length ? [0] : [];
 
   for (let i = 1; i < way.length; i++)
     s.push(s[i - 1] + apart(way[i - 1], way[i]));
@@ -147,8 +156,6 @@ export function pullInAtStops(points: Point[]): Point[] {
     return [{ s: s[at], by: left < 0 ? -by : by }];
   });
 
-  if (!pulls.length) return way;
-
   const offset = (d: number) => {
     let most = 0;
 
@@ -166,6 +173,19 @@ export function pullInAtStops(points: Point[]): Point[] {
       (pull) =>
         d > pull.s - BEHIND_POLE - PULL_IN && d < pull.s + PAST_POLE + PULL_OUT
     );
+
+  return { way, s, offset, near };
+}
+
+/**
+ * A route's way along the roads, eased over toward the kerb at its stops:
+ * pulling in, along the kerb past the pole, and out again.
+ */
+export function pullInAtStops(points: Point[]): Point[] {
+  const { way, s, offset, near } = stopping(points);
+
+  // It calls nowhere.
+  if (way.length === points.length) return way;
 
   // Points close together where it pulls in and out, so it curves.
   const placed: Point[] = [];

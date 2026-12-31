@@ -24,6 +24,8 @@ SURVEYED = {
     839782672, 839782674, 839782677, 839782679,  # Helston
     19713617,  # Takapu
     19493048,  # McLellan
+    17265523,  # Vivian
+    1257358687,  # Main Road, Tawa
 }
 
 # Regional ways that need to meet the cut at both landings. Kelburn
@@ -107,22 +109,14 @@ def ramp_openings(roads, seal, mid, lookup):
             yield ids[g.dwithin(g.LineString([p, q]), g.points(mid[ids]), width + 0.3)]
 
 
-def fit_crossing(road, vertices, index, scale):
-    """Overlap the cut by half a metre and blend into the surveyed landings."""
+def shoulders(road):
+    """The single-lane side of The Terrace's bridge takes in the shoulder up to
+    the median, 6.6 m between centrelines less the other's 3.6 m."""
+    if road["id"] != 1160162791:
+        return
     rows = np.array(road["rows"]).reshape(-1, 9)
-    if road["id"] == 1160162791:
-        # The single-lane side of The Terrace includes the shoulder up
-        # to the median, 6.6 m between centrelines less the other 3.6 m.
-        edge = rows[:, 2:4]
-        edge[:] = np.rint(edge * (30 / np.linalg.norm(edge, axis=1))[:, None])
-    for end in (rows, rows[::-1]):
-        step = end[0, :2] - end[1, :2]
-        end[0, :2] += np.rint(step * 5 / np.linalg.norm(step)).astype(int)
-        distance, i = index.query(end[0, :2] * [0.1, -0.1])
-        offset = (vertices[i, 2] - 0.19 / scale) * 100 - end[0, 5]
-        if distance < 3 and abs(offset) < 100:
-            blend = (1 - abs(end[:, 7] - end[0, 7]) / 80).clip(0, 1)
-            end[:, 4:7] += np.rint(blend[:, None] * offset).astype(int)
+    edge = rows[:, 2:4]
+    edge[:] = np.rint(edge * (30 / np.linalg.norm(edge, axis=1))[:, None])
     road["rows"] = rows.ravel().tolist()
 
 
@@ -165,11 +159,13 @@ def underside(mesh, xyz, faces, elevated, scale):
                for i in tri[::-1]]
         mesh.near.extend(ids)
         mesh.far.extend(ids)
+        mesh.cast.extend(ids)
 
 
 def parapets(xy, y, normal, end, reach, foot, toe, wall, elevated, a, b):
     # A retaining wall down to bare earth would close the road below.
     # Tie the outer wall back to the deck underside and cap the parapet.
+    earth = wall.copy()
     reach[elevated] = end[elevated] + 0.15
     toe[elevated] = foot[elevated]
     wall[elevated] = y[elevated] - DEPTH
@@ -188,7 +184,14 @@ def parapets(xy, y, normal, end, reach, foot, toe, wall, elevated, a, b):
         # each station so BC is the diagonal shared by both triangles.
         return np.stack((left, right), axis=2).reshape(-1, 4, 3), tone, True
 
+    # Where a deck ends, the wall down to the ground starts at once. Drawn from
+    # one height to the other it would hang under the bridge as a wedge.
+    use = elevated[a] != elevated[b]
+    ends = np.stack([a[use], b[use]], axis=1)
+    side = xy[ends] + normal[ends] * (reach[ends, None] + 0.01)
+
     return [
+        quad(strip(side, foot[ends]), strip(side, np.minimum(earth, foot)[ends]), 115),
         quad(strip(inner, foot[ids]), strip(inner, top), 142),
         quad(strip(inner, top), strip(outer, top), 220),
         quad(strip(outer, top), strip(outer, toe[ids]), 115),

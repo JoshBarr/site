@@ -200,8 +200,29 @@ const rings = (await read("scripts/buildings/fronts/public.json")).flatMap(
   ({ osm, ring }) => (osmIds.has(osm) ? [ring] : [])
 );
 
+// The bypass's trench under Vivian Street, and the bank behind its walls,
+// which the lidar has trees on (wellington/bridges.py).
+const BANK = 4.2;
+
+const struts = (await read("scripts/traffic/wellington/struts.json")).map(
+  ([ae, an, be, bn]) => {
+    const k = BANK / Math.hypot(ae - be, an - bn);
+    const [de, dn] = [k * (ae - be), k * (an - bn)];
+
+    return [
+      [1748000 + ae + de, 5428000 + an + dn],
+      [1748000 + be - de, 5428000 + bn - dn],
+    ];
+  }
+);
+
+const trench = [
+  ...struts.map(([a]) => a),
+  ...struts.map(([, b]) => b).toReversed(),
+];
+
 /** The outlines of what there are models of, and their boxes. */
-const outlines = [...rings, ...cleared].map((ring) => {
+const outlines = [...rings, ...cleared, trench].map((ring) => {
   const points = ring.map(([e, n]) => [e - originE, originN - n]);
   const xs = points.map(([x]) => x);
   const zs = points.map(([, z]) => z);

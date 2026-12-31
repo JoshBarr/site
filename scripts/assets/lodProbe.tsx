@@ -23,6 +23,7 @@ import {
   type PreviewSky,
 } from "../../src/components/scene/lighting/PreviewLights";
 import { aircraftPreviews } from "../../src/components/scene/flights/AircraftPreview";
+import { transitPreviews } from "../../src/components/scene/models/TransitPreview";
 import { shipPreviews } from "../../src/components/scene/vessels/ShipPreview";
 import { shelterPreviews } from "../../src/components/scene/traffic/ShelterPreview";
 import { vehiclePreviews } from "../../src/components/scene/traffic/VehiclePreview";
@@ -69,7 +70,12 @@ for (const model of plantPreviews)
 
 register("kanuka", kanukaPreview);
 
-for (const model of [...shipPreviews, ...vehiclePreviews, ...shelterPreviews])
+for (const model of [
+  ...shipPreviews,
+  ...vehiclePreviews,
+  ...shelterPreviews,
+  ...transitPreviews,
+])
   register(model.name, model);
 
 for (const model of aircraftPreviews) {
@@ -241,7 +247,12 @@ export async function evaluate(options: Options) {
   });
   const lit = uniform(0);
   const target = new RenderTarget(64, 64, { samples: 4 });
-  const emission = item.airborne || shipPreviews.includes(original);
+
+  const emission =
+    item.airborne ||
+    shipPreviews.includes(original) ||
+    transitPreviews.includes(original);
+
   const angle = previewAngle(height);
 
   function buildSide(model: PreviewModel, level: Cut["fine"]) {
@@ -304,7 +315,10 @@ export async function evaluate(options: Options) {
       const store = root.render(
         <>
           <Frame ready={ready} />
-          <PreviewLights sky={sky} />
+          <PreviewLights
+            sky={sky}
+            reflections={transitPreviews.includes(original)}
+          />
           {sides.map(({ level, group, draw, report }) => (
             <primitive key={level} object={group}>
               {draw.draw(false, pixels, false, report)}

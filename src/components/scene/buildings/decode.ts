@@ -4,6 +4,7 @@ import { VERTICAL_SCALE } from "../terrain/scale";
 import type { DecodeTimes } from "../world/readTrace";
 import { addFarIndex } from "./farIndex";
 import { blockBounds, boundBlocks, peaksOf } from "./peaks";
+import { plainFirst } from "./plainFirst";
 import { markRoofPlanes } from "./roofPlanes";
 import { trimLast } from "./trimLast";
 import { TRIM_BIT, TRIM_END_BIT, TRIM_END_WORD } from "./seed";
@@ -66,6 +67,8 @@ export interface BuildingData {
   peaks?: Float32Array;
   /** World bounds of consecutive index blocks, for the main view. */
   blocks?: Float32Array;
+  /** What each of those has on it (./plainFirst.ts). */
+  marks?: Uint8Array;
 }
 
 /** Light sprites only need the drawn bit from the last word. */
@@ -418,8 +421,15 @@ export async function fetchTile(
   }
 
   // Last, as the rest reads its walls where the file has them.
-  if (result.windows && result.data)
-    result.windows.walls = mapWalls(result.data, result.windows);
+  const { data } = result;
+
+  // Those that walls with a layout are given of their own come after these.
+  const corners = data ? data.position.length / ("frame" in data ? 4 : 3) : 0;
+
+  if (result.windows && data)
+    result.windows.walls = mapWalls(data, result.windows);
+
+  if (data && "frame" in data) plainFirst(data, tile.encoding, corners);
 
   return result;
 }
@@ -504,6 +514,7 @@ export async function answer(
       data?.index,
       data?.peaks,
       data?.blocks,
+      data?.marks,
       lights?.position,
       lights?.info,
       decoded.windows?.walls,

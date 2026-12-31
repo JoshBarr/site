@@ -10,25 +10,23 @@
 // chains between where shapes join, part or end, and each shape is the
 // chains it takes. Rebuild when a new timetable changes a route.
 //
-// Heights are read from the terrain tiles in public/terrain (so run this
-// after build_tiles.py): bare earth, with dips under bridges filled and
-// rises cut by limiting the grade, then smoothed. Through a road tunnel
-// (public/tunnels/tunnels.json, so run it after build_tunnels.mjs too) a
-// route keeps to the tunnel's floor, and to the middle of it.
+// Through a road tunnel (public/tunnels/tunnels.json, so run it after
+// build_tunnels.mjs) a route keeps to the middle of it. How high the roads are
+// comes next, from the scene's own: run settle.ts after this.
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { strFromU8, unzipSync } from "three/examples/jsm/libs/fflate.module.js";
-import { createGroundSampler, toNztm } from "../lib/geo.mjs";
+import { toNztm } from "../lib/geo.mjs";
+import { APPROACH, readTunnels, tunnelAt } from "./tunnels.mjs";
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../.."
 );
 
-const TERRAIN = path.join(ROOT, "public/terrain");
-const TUNNELS = path.join(ROOT, "public/tunnels/tunnels.json");
+const TERRAIN = path.join(ROOT, "public/terrain/manifest.json");
 const OUT_DIR = path.join(ROOT, "public/buses");
 
 const GTFS = "https://static.opendata.metlink.org.nz/v1/gtfs/full.zip";
@@ -36,41 +34,11 @@ const GTFS = "https://static.opendata.metlink.org.nz/v1/gtfs/full.zip";
 /** GTFS route types that are buses: plain, and Metlink's school buses. */
 const BUS_TYPES = new Set(["3", "712"]);
 
-/** Points are at most this far apart while heights are found, m. */
+/** Points are at most this far apart while they're brought into tunnels, m. */
 const STEP = 8;
 
-/** Ground is sampled this far either side as well, and the middle kept. */
-const SAMPLE_SPREAD = 2.5;
-
-/**
- * Steepest grade a road is let climb or fall: steeper and it's the DEM
- * dropping under a bridge, or rising up a bank beside the road.
- */
-const GRADE = 0.2;
-
-/**
- * A road this near a tunnel's line, m, running this nearly the way it does
- * (as a cosine), goes through it: a street crossing over the hill doesn't.
- */
-const IN_TUNNEL = 6;
-const ALONG_TUNNEL = 0.8;
-
-/**
- * Out from a portal, a road's brought onto the tunnel's line over this
- * far, m: a timetable's shape and the map's tunnel are a metre or three
- * apart, and a bus would come in through the wall.
- */
-const APPROACH = 40;
-
-/** Rounds of smoothing between neighbouring points. */
-const SMOOTHING = 8;
-
-/**
- * Drop points while a road stays within this of a straight line, m, with
- * heights counting for less: a metre or two up or down doesn't show.
- */
+/** Drop points while a road stays within this of a straight line, m. */
 const SIMPLIFY = 1;
-const SIMPLIFY_HEIGHT = 0.5;
 
 /** A point this near a shape's step, m, is taken to be on it. */
 const NODE_TOLERANCE = 0.5;
@@ -144,7 +112,7 @@ const busRoutes = new Set(routes.map((r) => r.route_id));
 const trips = table("trips.txt").filter((t) => busRoutes.has(t.route_id));
 const wanted = new Set(trips.map((t) => t.shape_id));
 
-const { manifest, groundHeight } = await createGroundSampler(TERRAIN);
+const manifest = JSON.parse(await readFile(TERRAIN, "utf8"));
 const half = manifest.rootSize / 2;
 
 const onMap = ([e, n]) =>
@@ -332,77 +300,9 @@ for (let i = 0; i < nodes.length; i++) {
   }
 }
 
-// --- Tunnels: a road through one keeps to its line, and its floor. ---
+// --- Tunnels: a road through one keeps to its line. ---
 
-const tunnels = JSON.parse(await readFile(TUNNELS, "utf8")).tunnels.map(
-  ({ points }) => {
-    const line = [];
-
-    for (let i = 0; i < points.length; i += 3) {
-      line.push(points.slice(i, i + 3));
-    }
-
-    const along = [0];
-
-    for (let i = 1; i < line.length; i++) {
-      along.push(along[i - 1] + distance(line[i - 1], line[i]));
-    }
-
-    return { line, along, length: along[along.length - 1] };
-  }
-);
-
-/**
- * Where the point `p` of a road is in a tunnel, or on its way into one,
- * given the ways the road runs there (unit vectors): how far to the right
- * of the tunnel's line, which way that is, how far out from the portal (0
- * inside), and the floor's height inside. Null if it's in neither.
- */
-function tunnelAt(p, directions) {
-  let best = null;
-
-  for (const { line, along, length } of tunnels) {
-    for (let i = 1; i < line.length; i++) {
-      const a = line[i - 1];
-      const b = line[i];
-      const l = distance(a, b);
-
-      if (l < 1e-6) continue;
-      const te = (b[0] - a[0]) / l;
-      const tn = (b[1] - a[1]) / l;
-      const s = (p[0] - a[0]) * te + (p[1] - a[1]) * tn;
-
-      // The line runs straight on out of each portal.
-      if (s < (i === 1 ? -APPROACH : 0)) continue;
-
-      if (s > (i === line.length - 1 ? l + APPROACH : l)) continue;
-      const lateral = (p[0] - a[0]) * tn - (p[1] - a[1]) * te;
-
-      if (Math.abs(lateral) > IN_TUNNEL) continue;
-
-      if (
-        !directions.some(([e, n]) => Math.abs(e * te + n * tn) > ALONG_TUNNEL)
-      )
-        continue;
-
-      if (best && Math.abs(lateral) >= Math.abs(best.lateral)) continue;
-      const at = along[i - 1] + s;
-      const out = Math.max(-at, at - length, 0);
-
-      best = {
-        lateral,
-        right: [tn, -te],
-        out,
-        floor:
-          out > 0
-            ? null
-            : a[2] + (b[2] - a[2]) * Math.min(Math.max(s / l, 0), 1),
-      };
-    }
-  }
-
-  return best;
-}
+const tunnels = await readTunnels();
 
 /**
  * `p` on the line of the tunnel it's in, and brought over to it by degrees
@@ -416,8 +316,8 @@ function onLine(p, tunnel) {
 }
 
 // The shapes' own points first, each by where it was, so every shape
-// through one still shares it. (The points put between them are moved as
-// heights are found, below: a shape may have none from portal to portal.)
+// through one still shares it. (The points put between them are moved below:
+// a shape may have none from portal to portal.)
 {
   const mapped = nodes.map((p) => [...p]);
 
@@ -430,7 +330,7 @@ function onLine(p, tunnel) {
         : [];
     });
 
-    nodes[i] = onLine(p, tunnelAt(p, directions));
+    nodes[i] = onLine(p, tunnelAt(tunnels, p, directions));
   });
 }
 
@@ -452,38 +352,6 @@ function chainsOf(run) {
   return refs;
 }
 
-const median = (heights) => {
-  const known = heights.filter((h) => h !== undefined).sort((x, y) => x - y);
-
-  return known.length ? Math.max(known[Math.floor(known.length / 2)], 0) : 0;
-};
-
-/** Ground at a junction: shared by every chain there, so not across one. */
-const junctionHeight = new Map();
-
-async function heightAtJunction(i) {
-  if (!junctionHeight.has(i)) {
-    const [e, n] = nodes[i];
-    const s = SAMPLE_SPREAD;
-    junctionHeight.set(
-      i,
-      median(
-        await Promise.all(
-          [
-            [0, 0],
-            [s, 0],
-            [-s, 0],
-            [0, s],
-            [0, -s],
-          ].map(([de, dn]) => groundHeight(e + de, n + dn))
-        )
-      )
-    );
-  }
-
-  return junctionHeight.get(i);
-}
-
 /** Points no more than STEP apart. */
 function resample(points) {
   const out = [points[0]];
@@ -502,93 +370,24 @@ function resample(points) {
   return out;
 }
 
-/** Ground under each point between the ends, the middle of three across. */
-async function sampleHeights(points, start, end) {
-  return Promise.all(
-    points.map(async ([e, n], i) => {
-      if (i === 0) return start;
-
-      if (i === points.length - 1) return end;
-      const a = points[i - 1];
-      const b = points[i + 1];
-      const length = distance(a, b) || 1;
-      const across = [-(b[1] - a[1]) / length, (b[0] - a[0]) / length];
-
-      return median(
-        await Promise.all(
-          [-1, 0, 1].map((s) =>
-            groundHeight(
-              e + across[0] * s * SAMPLE_SPREAD,
-              n + across[1] * s * SAMPLE_SPREAD
-            )
-          )
-        )
-      );
-    })
-  );
-}
-
-/**
- * Heights no steeper than GRADE between the ends, which stay put, as do
- * any that are `fixed` (a tunnel's floor): dips filled from either side
- * (bridges), then rises cut (banks), then smoothed.
- */
-function limitGrade(points, sampled, fixed) {
-  const h = [...sampled];
-  const last = h.length - 1;
-  const gaps = points.slice(1).map((p, i) => distance(points[i], p));
-
-  const pass = (pick, sign) => {
-    for (let i = 1; i < last; i++) {
-      if (fixed[i]) continue;
-      h[i] = pick(h[i], h[i - 1] + sign * GRADE * gaps[i - 1]);
-    }
-
-    for (let i = last - 1; i > 0; i--) {
-      if (fixed[i]) continue;
-      h[i] = pick(h[i], h[i + 1] + sign * GRADE * gaps[i]);
-    }
-  };
-
-  pass(Math.max, -1);
-  pass(Math.min, 1);
-  let smoothed = h;
-
-  for (let round = 0; round < SMOOTHING; round++) {
-    smoothed = smoothed.map((x, i) =>
-      i === 0 || i === last || fixed[i]
-        ? x
-        : (smoothed[i - 1] + 2 * x + smoothed[i + 1]) / 4
-    );
-  }
-
-  return smoothed;
-}
-
 /** Douglas–Peucker: fewer points where the road runs straight. */
 function simplify(points) {
   const keep = new Uint8Array(points.length);
   keep[0] = keep[points.length - 1] = 1;
-  const scaled = points.map(([e, n, h]) => [e, n, h * SIMPLIFY_HEIGHT]);
   const stack = [[0, points.length - 1]];
 
   while (stack.length) {
     const [a, b] = stack.pop();
-    const pa = scaled[a];
-    const d = scaled[b].map((x, k) => x - pa[k]);
-    const dd = d[0] ** 2 + d[1] ** 2 + d[2] ** 2 || 1e-9;
+    const [ae, an] = points[a];
+    const [de, dn] = [points[b][0] - ae, points[b][1] - an];
+    const dd = de ** 2 + dn ** 2 || 1e-9;
     let worst = 0;
     let at = -1;
 
     for (let i = a + 1; i < b; i++) {
-      const v = scaled[i].map((x, k) => x - pa[k]);
-
-      const t = Math.min(
-        Math.max((v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / dd, 0),
-        1
-      );
-
-      const off = Math.hypot(v[0] - d[0] * t, v[1] - d[1] * t, v[2] - d[2] * t);
+      const [e, n] = [points[i][0] - ae, points[i][1] - an];
+      const t = Math.min(Math.max((e * de + n * dn) / dd, 0), 1);
+      const off = Math.hypot(e - de * t, n - dn * t);
 
       if (off > worst) {
         worst = off;
@@ -644,7 +443,7 @@ const renumber = (ref) => {
   return (id + 1) * Math.sign(ref) * (flip ? -1 : 1);
 };
 
-// --- Heights along each chain, then fewer points. ---
+// --- Each chain through its tunnels, then fewer points. ---
 
 const roads = [];
 
@@ -659,41 +458,25 @@ for (const chain of order) {
     const b = mapped[Math.min(i + 1, mapped.length - 1)];
     const l = distance(a, b) || 1;
 
-    return tunnelAt(p, [[(b[0] - a[0]) / l, (b[1] - a[1]) / l]]);
+    return tunnelAt(tunnels, p, [[(b[0] - a[0]) / l, (b[1] - a[1]) / l]]);
   });
 
   const points = mapped.map((p, i) => onLine(p, through[i]));
 
-  const sampled = await sampleHeights(
-    points,
-    await heightAtJunction(chain[0]),
-    await heightAtJunction(chain[chain.length - 1])
-  );
-
-  // Through a tunnel, its floor: not the hill over it.
-  const floors = through.map((tunnel) => tunnel?.floor ?? null);
-
-  if (floors.some((floor) => floor !== null)) tunnelled++;
-
-  const heights = limitGrade(
-    points,
-    sampled.map((h, i) => floors[i] ?? h),
-    floors.map((floor) => floor !== null)
-  );
-
-  roads.push(simplify(points.map(([e, n], i) => [e, n, heights[i]])));
+  if (through.some((tunnel) => tunnel?.out === 0)) tunnelled++;
+  roads.push(simplify(points));
 }
 
 // In decimetres, each point after the first as the change from the one
 // before; each chain's first from the first of the chain before.
-let previous = [0, 0, 0];
+let previous = [0, 0];
 
 const encoded = roads.map((points) => {
   const out = [];
   let last = previous;
   points.forEach((p, k) => {
     const q = p.map((x) => Math.round(x * 10));
-    out.push(q[0] - last[0], q[1] - last[1], q[2] - last[2]);
+    out.push(q[0] - last[0], q[1] - last[1]);
 
     if (k === 0) previous = q;
     last = q;
@@ -770,11 +553,12 @@ for (const route of routes) {
 
 const file = {
   // Generated by scripts/buses/build_routes.mjs from Metlink's GTFS
-  // (opendata.metlink.org.nz). Chains are NZTM2000 decimetres: easting,
-  // northing, and bare-earth height before the terrain's vertical scale,
-  // each point after a chain's first as the change from the one before, and
-  // its first from the first of the chain before.
+  // (opendata.metlink.org.nz). Chains are NZTM2000 decimetres: easting and
+  // northing, each point after a chain's first as the change from the one
+  // before, and its first from the first of the chain before.
   chains: encoded,
+  /** Up and down each chain: settle.ts's to say, which needs running next. */
+  heights: [],
   /**
    * Chains taken in order, 1-based and negative for back along one; each
    * after the first as the change from the one before.

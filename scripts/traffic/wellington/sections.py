@@ -3,6 +3,11 @@
 import numpy as np
 from model import unit
 
+# A bank draws a footpath in no further than this from its kerb, m, and by no
+# more than this for each metre along it.
+LEAST = 0.95
+EASE = 0.3
+
 
 def outward(xy, a, b):
     """Which way is out from the street at each point along its kerbs, longer
@@ -17,41 +22,70 @@ def outward(xy, a, b):
     return normal, incoming, outgoing
 
 
-def unpinched(xy, a, b, normal, start, end):
-    """The footpath's edges and as far as the berm goes, drawn in where they'd
-    cross opposite kerbs at tight corners and island tips."""
-    reach = end + 0.95
-    tangent = unit(xy[b] - xy[a])
-    active = np.arange(len(a))
-    for _ in range(17):
-        u, v = a[active], b[active]
-        span = xy[v] - xy[u] + normal[v] * reach[v, None] - normal[u] * reach[u, None]
-        active = active[(span * tangent[active]).sum(axis=1) < 0.035]
-        if not len(active):
-            break
-        reach[a[active]] *= 0.83
-        reach[b[active]] *= 0.83
-    reach = reach.clip(0.25)
-    end = np.minimum(end, reach * 0.86)
-    return np.minimum(start, end * 0.8), end, reach
+def climb(out):
+    """How far over its kerb the ground may be this far out, m, before it's a
+    bank: a footpath falls to its kerb by no more than this."""
+    return 0.12 + 0.08 * out
 
 
-def levels(xy, top, normal, start, end, reach, ground):
-    """Heights of the footpath's two edges, and of the bank behind it."""
-    outside = ground(xy + normal * reach[:, None])
+def draw_in(xy, a, b, top, way, start, end, reach, ground, raised):
+    """
+    Stop the paving at the foot of a bank, in place, where it would climb it.
+    The back of the footpath eases in and out along the kerb, as following the
+    bank point by point tears it into plates.
+    """
+    # The kerbs' own points, once each.
+    used = np.unique(np.r_[a, b])
+    used = used[~raised[used] & (reach[used] > 0.3)]
+    room = np.full(len(xy), np.inf)
+    shares = np.arange(1, 13) / 12
+    over = np.stack(
+        [
+            ground(xy[used] + way[used] * (end[used] * k)[:, None]) - top[used] - climb(end[used] * k)
+            for k in shares
+        ],
+        axis=1,
+    )
+    bank = (over > 0).any(axis=1)
+    room[used[bank]] = (end[used] * shares[(over > 0).argmax(axis=1)])[bank]
+    room = np.maximum(room, LEAST)
+    along = np.linalg.norm(xy[b] - xy[a], axis=1) * EASE
+    for _ in range(12):
+        room[a] = np.minimum(room[a], room[b] + along)
+        room[b] = np.minimum(room[b], room[a] + along)
+    near = room < end
+    berm = (reach - end)[near]
+    end[near] = room[near]
+    start[near] = np.minimum(start[near], np.maximum(end[near] - 1.54, 0.24)).clip(
+        None, end[near] * 0.8
+    )
+    reach[near] = end[near] + berm
+    print(near.sum(), "kerb points with the paving drawn in at a bank")
+
+
+def levels(xy, top, way, start, end, reach, ground, met=False):
+    """
+    Heights of the footpath's two edges, and of the bank behind it. Where one's
+    `met` another there's no bank: they'd leave a ditch between two roads.
+    """
+    outside = ground(xy + way * reach[:, None])
     foot = np.maximum(
         top + (outside - top).clip(-0.04, 0.065),
-        ground(xy + normal * end[:, None]) + 0.04,
+        ground(xy + way * end[:, None]) + 0.04,
     )
-    inner = np.maximum(top, ground(xy + normal * start[:, None]) + 0.04)
-    toe = np.maximum(foot - 0.8, np.minimum(outside - 0.065, foot + 0.18))
+    foot = np.minimum(foot, top + climb(end))
+    inner = np.maximum(top, ground(xy + way * start[:, None]) + 0.04)
+    inner = np.minimum(inner, top + (foot - top).clip(0) * start / end)
+    toe = np.maximum(
+        foot - np.where(met, 0, 0.8), np.minimum(outside - 0.065, foot + 0.18)
+    )
     return inner, foot, toe, np.minimum(toe, outside) - 0.45
 
 
-def columns(normal, rise, start, end, reach, heights, flags):
+def columns(way, rise, start, end, reach, heights, flags):
     """A section a kerb point, in the units the pages keep."""
     return np.c_[
-        normal * 10000,
+        way * 10000,
         rise * 1000,
         start * 100,
         end * 100,

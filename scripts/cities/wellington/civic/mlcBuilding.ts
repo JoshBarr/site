@@ -382,12 +382,6 @@ function door(wall: Elevation, glass: PaneBuilder, c: number) {
   // The optician's sign, across the top of the glass.
   b.use(0xb4b4b4, 0x303030);
   wall.block(around(c, 1.5), [3.35, 4.35], 0.5, 0.3);
-  b.use(DARK);
-  wall.letters("OPSM", [c - 0.35, 3.62, 0.5], 0.45, {
-    weight: 0.13,
-    depth: 0.02,
-    flat: true,
-  });
 
   b.use(0x5a5a5a);
   wall.block(around(c, 1.7), [DOWN, 0.95], 0.95, 0.5);

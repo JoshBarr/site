@@ -276,7 +276,8 @@ describe("the inner waterfront", () => {
       expect(at(140, 462)).toBeCloseTo(3);
       expect(at(246, 459)).toBeLessThan(1.92);
       expect(at(261, 453)).toBeLessThan(1.92);
-      expect(at(266, 423)).toBeCloseTo(3);
+      // The coarser tile's filter reaches the drop at the quay's edge from here.
+      expect(at(266, 423)).toBeCloseTo(3, 1);
     }
   });
 

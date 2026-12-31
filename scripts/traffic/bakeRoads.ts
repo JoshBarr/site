@@ -5,7 +5,7 @@ import type { BufferGeometry } from "three/webgpu";
 import { MeshoptEncoder } from "meshoptimizer";
 import { encodeRoadAttribute } from "./roadPack";
 import { encodePack } from "../models/pack";
-import { decodeStreet, withCaps } from "./surveyGeometry";
+import { castShapes, decodeStreet, withCaps } from "./surveyGeometry";
 import {
   buildStreets,
   type StreetData,
@@ -25,6 +25,9 @@ const out = root + "prepared/";
 const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const manifest: StreetManifest = read(root + "manifest.json");
 const survey: StreetManifest = read(alternate + "manifest.json");
+
+// What pack.py has put at the regional streets' junctions instead of theirs.
+const placed: Record<string, number[][]> = read(alternate + "controls.json");
 const selected = new Set(survey.survey!.streets);
 
 const roads = new Roads(
@@ -62,6 +65,8 @@ function streets(keys: string[]) {
       : null;
 
     const data: StreetFile = packet?.data ?? read(root + key + ".json");
+
+    if (!packet && placed[key]) data.controls = placed[key];
     data.roads = merges.trim(data.roads);
     const { geometry, drivers, nearCount, farStart } = buildStreets(data, true);
     const road = Asphalt.index(geometry);
@@ -92,12 +97,16 @@ function streets(keys: string[]) {
       .filter((r) => r.deck)
       .map((r) => ({ ...r, surveyDeck: false }));
 
-    if (decks.length) {
-      shapes.shadow = buildStreets({
+    const pilot = packet?.data.pilot;
+
+    if (decks.length || pilot?.cast) {
+      const { geometry: cast } = buildStreets({
         roads: decks,
         tracks: [],
         corners: [],
-      }).geometry;
+      });
+
+      shapes.shadow = pilot ? castShapes(cast, pilot) : cast;
       metadata.shadow = true;
     }
 
@@ -129,6 +138,7 @@ function bake() {
     "public/roads/roads.json",
     root + "manifest.json",
     alternate + "manifest.json",
+    alternate + "controls.json",
     "src/components/scene/terrain/scale.ts",
     ...[
       "roads",

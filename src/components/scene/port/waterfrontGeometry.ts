@@ -11,10 +11,14 @@ import {
 import { sectionVisibility } from "../details/sections";
 import { ModelBuilder, type Vec } from "../models/builder";
 import {
+  CLYDE_LANDING,
   DIVING_INLET,
+  LOWER_WALK,
+  QUAYS,
   TE_PAPA_OPENING,
   WAITANGI_CROSSINGS,
   type Plan,
+  type Quay,
 } from "./wharfPlan";
 import { PONTOON_FREEBOARD } from "../vessels/marinaGeometry";
 import { VERTICAL_SCALE } from "../terrain/scale";
@@ -132,7 +136,7 @@ class Wharf {
 
   // The water is on the left looking along each edge. A recessed dark
   // backing hides the beach slope between the piles at low water.
-  quay(path: Plan[], height: number, apron = 5, lamps = false) {
+  quay({ path, height, apron = 5, lamps }: Quay) {
     const h = height * VERTICAL_SCALE;
 
     for (let i = 1; i < path.length; i++) {
@@ -254,17 +258,6 @@ function boxInstances(boxes: Member[], material: Material) {
 }
 
 function station(w: Wharf) {
-  // CentrePort, then the three long fingers off Waterloo Quay.
-  w.quay(
-    [
-      [268, 650],
-      [309, 418],
-      [264, 411],
-      [229, 611],
-    ],
-    2.42,
-    7
-  );
   // The long lane markings on the ferry wharf, and the hatched apron on the
   // next wharf. Keep the strips just proud of the concrete.
   const ferry = span([249, 632], [286.5, 415]);
@@ -296,71 +289,55 @@ function station(w: Wharf) {
     w.beam(tug.at(i, -11, 2.85), tug.at(i + 5, -1, 2.85), 0.17, 0.04, 0x979797);
   }
 
-  w.quay(
-    [
-      [229, 611],
-      [204, 607],
-      [161, 575],
-      [197, 364],
-      [166, 360],
-      [140, 510],
-      [122, 507],
-      [105, 442],
-    ],
-    2.48,
-    6,
-    true
-  );
-  w.quay(
-    [
-      [105, 442],
-      [124, 334],
-      [99, 330],
-      [80, 441],
-    ],
-    2.25,
-    5
-  );
-  w.quay(
-    [
-      [80, 441],
-      [42, 434],
-      [48, 379],
-      [36, 377],
-      [30, 423],
-      [10, 402],
-    ],
-    2.28,
-    4
-  );
-  w.quay(
-    [
-      [10, 402],
-      [16, 333],
-      [5, 332],
-      [-1, 396],
-    ],
-    2.13,
-    4
-  );
   // The narrow footbridge between the quay and the promenade past Shed 21.
   w.walkway([12.4, 335], [16.1, 300], 2.45, 2.55, 3.8);
-  w.quay(
-    [
-      [19, 300],
-      [-21, 192],
-      [-12, 192],
-    ],
-    2.24,
-    5,
-    true
+
+  channel(w);
+}
+
+// The promenade past the sheds is a wharf of its own, with a channel of open
+// water between it and the shore. A boardwalk runs along the shore's side, and
+// a paved deck and two timber bridges cross to it (LINZ 2025, BQ31_1000_1936).
+function channel(w: Wharf) {
+  const height = 2.24 * VERTICAL_SCALE;
+
+  const deck = (a: Plan, b: Plan, width: number, colour: number, y = height) =>
+    w.beam([...a, y - 0.24], [...b, y - 0.24], width, 0.48, colour);
+
+  deck([-24, 240], [-8.5, 234.6], 8.4, CONCRETE, height - 0.02);
+  deck([-17.1, 233], [-32.3, 199.5], 5, TIMBER);
+
+  for (const [a, b, width] of [
+    [[-16, 253.6], [-3.5, 248.6], 3.4],
+    [[-31.5, 197.9], [-23.3, 194.4], 2.9],
+  ] satisfies [Plan, Plan, number][])
+    deck(a, b, width, TIMBER, height - 0.01);
+
+  const shore = span([-14.7, 232], [-29.6, 198.6]);
+
+  w.beam(
+    shore.at(0, 1.2, 0),
+    shore.at(shore.length, 1.2, 0),
+    1.4,
+    height * 2 - 0.8,
+    0x313131
   );
 
-  for (const n of [257, 239]) {
-    const x = 19 + (n - 300) * 0.37;
-    w.walkway([x - 1, n], [x + 9, n - 3.7], 2.6, 2.6, 3);
-    w.post([x + 8, n - 3.3, -2], 2.55, 0.55, PILE);
-  }
+  for (let i = 0; i < 8; i++)
+    w.post(shore.at(1.5 + i * 4.8, 0.1, -2), height - 0.1, 0.32, PILE);
+
+  // Out from the other side, a landing with a pontoon off its end.
+  deck([-5.1, 233.1], [1.4, 229.8], 9.4, CONCRETE, height - 0.02);
+
+  for (const [e, n] of [
+    [-4.8, 228.6],
+    [0.2, 226.4],
+    [3.2, 233.4],
+  ])
+    w.post([e, n, -2], height - 0.4, 0.45, PILE);
+
+  w.walkway([0.6, 247.6], [6, 244.8], height, 1.2, 1.6);
+  w.walkway([6.6, 246.6], [1.3, 236.4], 1.2, 1.2, 4.4, false);
 }
 
 // The three white fabric bays at the entrance to Queens Wharf. Pull the
@@ -419,48 +396,10 @@ function queens(w: Wharf) {
       );
     }
 
-  // Outer T, the two basins either side of the stem, and the ferry landing.
-  w.quay(
-    [
-      [33, 120],
-      [24, 219],
-      [27, 222],
-      [62, 225],
-      [65, 222],
-      [88, 1],
-      [57, -3],
-      [48, 89],
-    ],
-    2.38,
-    5,
-    true
-  );
-  w.quay(
-    [
-      [48, 89],
-      [8, 85],
-      [19, -30],
-      [-2, -32],
-      [-16, -48],
-    ],
-    2.35,
-    4.5
-  );
-  w.quay(
-    [
-      [-12, 192],
-      [0, 114],
-      [6, 114],
-      [4, 132],
-      [32, 135],
-    ],
-    2.37,
-    4
-  );
   w.walkway([12, 86], [13, 78], 2.68, 1.55, 4, false);
 
-  for (const n of [151, 185, 219]) {
-    const x = n > 200 ? -12 : -12 + (192 - n) * 0.15;
+  for (const n of [151, 185]) {
+    const x = -12 + (192 - n) * 0.15;
     w.walkway([x - 3, n], [x + 3, n + 0.5], 2.65, 1.2, 2.4);
     w.walkway([x + 4, n - 8], [x + 2.3, n + 8], 1.2, 1.2, 2.6, false);
 
@@ -468,19 +407,7 @@ function queens(w: Wharf) {
       w.post([x + 3.2 - end * 0.1, n + end, -2], 3.25, 0.45, PILE);
   }
 
-  // Frank Kitts Park seawall and the cantilever overlooking the harbour.
-  w.quay(
-    [
-      [-16, -48],
-      [17, -234],
-      [18, -249],
-      [11, -256],
-      [-7, -256],
-    ],
-    2.62,
-    5,
-    true
-  );
+  // The cantilever overlooking the harbour at Frank Kitts Park.
   w.walkway([-15, -78], [7, -88], 2.88, 3.08, 5);
 
   for (const end of [-1, 1]) w.post([4, -86 + end * 1.6, -2], 2.85, 0.55, PILE);
@@ -916,34 +843,11 @@ function tePapaLagoon(w: Wharf) {
 function taranaki(w: Wharf) {
   tePapa(w);
   tePapaLagoon(w);
-  w.quay(
-    [
-      [47, -286],
-      [64, -284],
-      [67, -287],
-      [79, -436],
-      [86.6, -435.5],
-    ],
-    3.13,
-    8,
-    true
-  );
-  w.quay(
-    [
-      [92.5, -433],
-      [310, -410],
-      [314, -420],
-      [333, -418],
-      [345, -541],
-    ],
-    3.14,
-    6,
-    true
-  );
+
   const [west, east, backEast, backWest] = DIVING_INLET;
-  w.quay([backEast, east], 3.1, 2.5);
-  w.quay([west, backWest], 3.1, 2.5);
-  w.quay([backWest, backEast], 3.1);
+  w.quay({ path: [backEast, east], height: 3.1, apron: 2.5 });
+  w.quay({ path: [west, backWest], height: 3.1, apron: 2.5 });
+  w.quay({ path: [backWest, backEast], height: 3.1 });
   // Keep a way out on each side of the swimming area.
   w.ladder(span(backEast, east), 21, 3.1 * VERTICAL_SCALE);
   w.ladder(span(west, backWest), 23.5, 3.1 * VERTICAL_SCALE);
@@ -1072,41 +976,28 @@ function waitangi(w: Wharf) {
     w.beam([...a, 2.06], [...b, 1.97], 0.32, 1.86, CONCRETE);
   }
 
-  w.quay(
-    [
-      [381, -544],
-      [435, -538],
-      [481, -545],
-      [522, -550],
-    ],
-    3.02,
-    5
-  );
+  // The marina's yard below the promenade: timber, round a concrete platform
+  // boats are lifted out on.
+  const yard = LOWER_WALK * VERTICAL_SCALE;
+
+  for (const [a, b, width, colour, drop] of [
+    [[497.5, -539.6], [527.3, -536.1], 20, TIMBER, 0.02],
+    [[473, -541.7], [499, -543.7], 7.5, TIMBER, 0.03],
+    [[479.5, -533.6], [500, -536.4], 7, CONCRETE, 0.04],
+  ] satisfies [Plan, Plan, number, number, number][])
+    w.beam(
+      [...a, yard - drop - 0.2],
+      [...b, yard - drop - 0.2],
+      width,
+      0.4,
+      colour
+    );
 }
 
 function clyde(w: Wharf) {
-  w.quay(
-    [
-      [505, -305],
-      [536, -302],
-      [565, -565],
-    ],
-    3.06,
-    4,
-    true
-  );
-  w.quay(
-    [
-      [526, -530],
-      [501, -306],
-    ],
-    2.96,
-    3
-  );
-
-  // Five gangways from Clyde Quay Wharf to the Chaffers pontoons.
+  // Clyde Quay Wharf's gangways: four to the Chaffers pontoons, and one down
+  // to the pontoon off its end.
   for (const [x, n] of [
-    [501, -313],
     [506, -347],
     [511, -394.5],
     [517, -449.4],
@@ -1115,31 +1006,23 @@ function clyde(w: Wharf) {
     w.walkway([x + 2, n], [x - 10, n - 1], 3.5, 0.64, 1.9);
   }
 
-  w.quay(
-    [
-      [583, -562],
-      [558, -633],
-      [578, -654],
-    ],
-    2.72,
-    3.4
-  );
+  w.walkway([514.6, -303.7], [519.6, -298.8], 3.5, 0.7, 1.5);
+
+  // A low landing beside the wharf's corner.
+  const low = LOWER_WALK * VERTICAL_SCALE - 0.25;
+  w.beam([503.6, -320, low], [503, -310.2, low], 3.3, 0.5, CONCRETE);
+
+  for (const n of [-319, -315, -311]) w.post([501.8, n, -2], low, 0.35, PILE);
+
   // Long concrete slip in front of the two rows of boat sheds, which are
   // models of their own (scripts/cities/wellington/civic/boatSheds1.ts).
   w.walkway([578, -656], [683, -648.3], 1.68, 1.68, 4.9, false);
   w.walkway([683, -648.3], [788, -640.6], 1.68, 1.68, 6, false);
 
-  w.quay(
-    [
-      [788, -639],
-      [823, -621],
-      [807, -584],
-      [810, -548],
-      [870, -518],
-    ],
-    2.5,
-    3.4
-  );
+  for (const [a, b, width] of CLYDE_LANDING)
+    w.beam([...a, 0.1], [...b, 0.1], width, 0.8, CONCRETE);
+
+  w.walkway([826.9, -613], [825, -609.4], 1.6, 0.6, 1.2);
   w.walkway([842, -532], [835, -518], 3.05, 1.3, 2.1);
   w.walkway([852, -526], [846, -514], 3.05, 1.3, 2.1);
 }
@@ -1148,6 +1031,8 @@ function clyde(w: Wharf) {
 // midpoint for locality but cull against the full extents of every beam.
 export function createWaterfront(material: Material, origin = new Vector3()) {
   const wharf = new Wharf();
+
+  for (const quay of Object.values(QUAYS).flat()) wharf.quay(quay);
 
   for (const draw of [station, queens, lagoon, taranaki, waitangi, clyde])
     draw(wharf);

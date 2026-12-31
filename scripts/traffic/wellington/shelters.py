@@ -50,6 +50,9 @@ PHOTOGRAPHED = {
     # These two off the council's models, which are in JOINED.
     263: (3291.3, 6880.7, 4.1, 1.5),
     13419: (3287.9, 6883.4, 4.6, 1.5),
+    # Where the register has them, and the size of the two beside them.
+    90: (1259.4, -896.1, 4.1, 2.3),
+    92: (1253.8, -894.2, 4.1, 2.3),
 }
 # Which way some of those face, in degrees from north, where the nearest kerb
 # is a side road's or runs at an angle.
@@ -68,11 +71,21 @@ JOINED = {
 }
 # Garden sheds and shade that pass for a shelter's model.
 UNLIKE = {9021}
+# Joined to the shops behind in the council's model. What's drawn there of 24
+# to 26 Courtenay Place leaves that part out (civic/courtenay24.ts).
+CLEARED = {90, 92}
+# For people waiting to cross, but the same as a bus stop's: by the kiosk on
+# Courtenay Place.
+CROSSING = {2260}
+# The register hasn't this one at all. It's in the council's 3D city, and in
+# street photos of April 2025: the corner of Riddiford and Rintoul Streets.
+# Local east and north, the way it runs, its length, depth and finish.
+UNLISTED = [(20001, (921.5, -2895.4), (-0.45, -0.89), 3.6, 1.6, "poster")]
 
 
 def sites():
     for a, polygon in frontage.polygons("shelters"):
-        if (
+        if a["OBJECTID"] not in CROSSING and (
             a["Bus_Stop"] != "true"
             or a["Shelter_Type"] != "Bus Shelter"
             or a["Asset_Operating_Status"] not in ("In Use", "As-Built")
@@ -104,6 +117,8 @@ def sites():
             min(depth, 3),
             style,
         )
+    for oid, centre, axis, width, depth, style in UNLISTED:
+        yield oid, np.array(centre), unit(np.array(axis)), width, depth, style
 
 
 def structures(rows):
@@ -320,7 +335,7 @@ def bake(city):
     blocked, conflicts = frontage.obstacles(candidates)
     # Where the council's model stood on its own, so can the shelter. Hide just
     # that piece, as its number may be shared with a building.
-    conflicts -= {oid for oid, pieces in models.items() if pieces}
+    conflicts -= {oid for oid, pieces in models.items() if pieces} | CLEARED
     drawn = {row[0] for row in candidates} - conflicts
     for oid, pieces in models.items():
         for piece in pieces if oid in drawn else ():

@@ -98,6 +98,37 @@ describe("a tile's eaves", () => {
     const rows = [0, 4, 8].map((v) => extra[4 * v + 3]);
     expect(rows).toEqual([CAP_ROWS, TRIM_ROWS, 0]);
   });
+
+  it("keep those rows where a steep hip's joins on", () => {
+    // Two strips of capping that share their last and first corners: one down
+    // a gentle roof, and one down a mansard's side.
+    const { position, extra, index } = meshOf(
+      {
+        corners: [
+          [0, 1, 0],
+          [0, 0.9, 0.15],
+          [4, 0.9, 0.15],
+          [4, 1, 0],
+        ],
+        word: TRIM_ROWS,
+      },
+      {
+        corners: [
+          [4, 1, 0],
+          [4, 0.4, 0.15],
+          [8, 0.4, 0.15],
+          [8, 1, 0],
+        ],
+        word: TRIM_ROWS,
+      }
+    );
+
+    for (let i = 6; i < 12; i++) if (index[i] === 4) index[i] = 3;
+
+    trimLast(position, extra, index, 4);
+    const rows = [...new Set(index)].map((v) => extra[4 * v + 3]);
+    expect(new Set(rows)).toEqual(new Set([CAP_ROWS]));
+  });
 });
 
 describe("a tile's triangles for further off", () => {

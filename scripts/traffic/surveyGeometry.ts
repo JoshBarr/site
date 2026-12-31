@@ -1,4 +1,8 @@
-import { BufferAttribute, BufferGeometry } from "three/webgpu";
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Float32BufferAttribute,
+} from "three/webgpu";
 import { expandEdges, type EdgeRequest, type EdgeData } from "./streetEdges";
 import type { StreetFile } from "../../src/components/scene/traffic/streets";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
@@ -30,6 +34,8 @@ interface Caps {
   /** East, height and south, mm; tone, thousandths; and how it's jointed. */
   vertices: number[];
   near: number[];
+  /** Bridges' undersides, beams and columns, for the shadows they cast. */
+  cast?: number[];
 }
 
 /** The packet's channels of 16 bits a vertex. */
@@ -121,6 +127,48 @@ export function withCaps(seal: BufferGeometry, { vertices, near }: Caps) {
   geo.setAttribute("lane", joined("lane", new Float32Array(4 * n)));
   geo.setIndex(new BufferAttribute(index, 1));
   geo.computeVertexNormals();
+
+  return geo;
+}
+
+/** A square's decks as they cast shadows, with what `caps` has under them. */
+export function castShapes(decks: BufferGeometry, { vertices, cast }: Caps) {
+  if (!cast?.length) return decks;
+  const { array: position } = decks.getAttribute("position");
+  const first = position.length / 3;
+  const ids = new Map<number, number>();
+  const corners: number[] = [];
+
+  const added = cast.map((i) => {
+    let id = ids.get(i);
+
+    if (id === undefined) {
+      id = first + ids.size;
+      ids.set(i, id);
+      corners.push(...vertices.slice(6 * i, 6 * i + 3).map((v) => v / 1000));
+    }
+
+    return id;
+  });
+
+  const geo = new BufferGeometry();
+  geo.setAttribute(
+    "position",
+    new Float32BufferAttribute([...position, ...corners], 3)
+  );
+
+  // Bare concrete, which is all the shadow's material has to know.
+  const { array: mark } = decks.getAttribute("mark");
+  geo.setAttribute(
+    "mark",
+    new Float32BufferAttribute(
+      [...mark, ...[...ids].flatMap(() => [0.5, 0, 1, -2])],
+      4
+    )
+  );
+  geo.setIndex([...decks.index!.array, ...added]);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
 
   return geo;
 }

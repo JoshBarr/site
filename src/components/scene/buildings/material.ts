@@ -69,6 +69,7 @@ import {
   TRIM_ROWS,
 } from "./seed";
 import { createBareMaterial, createDistantMaterial } from "./distant";
+import { HAS_TOWER, HAS_TRIM } from "./plainFirst";
 import {
   BAY,
   LAMP_SPACING,
@@ -165,6 +166,38 @@ export function shadeFor(
   if (!night) return "bare";
 
   return moonlit ? "moonlit" : "distant";
+}
+
+/** The shades for past where a window's frame shows. */
+export const isFar = (shade?: Shade) =>
+  shade === "distant" || shade === "moonlit" || shade === "bare";
+
+/**
+ * The same for one block of a tile, `any` m off, by what it `has` on it
+ * (./plainFirst.ts), where the tile's `whole` is this.
+ */
+export function shadeOfBlock(
+  any: number,
+  has: number,
+  whole: Shade | undefined,
+  by: Parameters<typeof shadeFor>[1]
+): Shade | undefined {
+  if (isFar(whole) && !by.floodlit) return has ? whole : "bare";
+
+  // Trim goes by the nearest in its tile. The full shader lights the tops of
+  // boards as if they faced down, and the others don't: a building half in
+  // each would have an edge along its roof go from dark to light.
+  if (has & HAS_TRIM) {
+    if (!by.floodlit) return whole;
+
+    return whole && whole !== "lamplit" ? "floodlit" : undefined;
+  }
+
+  const shade = shadeFor({ any, towers: has & HAS_TOWER ? any : Infinity }, by);
+
+  const plain = shade === "plain" || shade === "daylit" || isFar(shade);
+
+  return has || !plain ? shade : "bare";
 }
 
 /**

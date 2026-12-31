@@ -11,6 +11,7 @@ from pathlib import Path
 
 import approaches
 import kelburn
+import lidar
 import numpy as np
 import overbridges
 import shapely as g
@@ -47,6 +48,13 @@ SKIP = {
     "Public Path/private Driveway",
 }
 
+# The lidar's surface is within this of a road's, m, or isn't of the road.
+FALL = 0.8
+# How far below a bridge a road is at least, m, and how far out from under it the
+# bare earth can still have a piece of its bank.
+HEADROOM = 3
+BANK = 3
+
 
 def lines(layer):
     for f in features(layer):
@@ -70,6 +78,10 @@ def resample(p, step):
 
 
 def source():
+    import bridges
+    import joints
+    import outline
+
     axes = {a["carr_way_no"]: (a, p) for a, p in lines("axis") if a["carr_way_no"]}
     polygons, waypoints, ends = [], [], []
     lower = {}
@@ -134,6 +146,9 @@ def source():
         network, STREETS, lambda xy: ground(xy) / SCALE
     )
     network = overbridges.separate(network, lower)
+    network = outline.finish(bridges.cut_back(network, ground))
+    # Last, for the seal to end square where a deck begins.
+    network = joints.join(network)
     np.save(CACHE / "mouths.npy", np.asarray(mouths).reshape(-1, 2))
     np.save(CACHE / "links.npy", np.asarray(links).reshape(-1, 5))
     print("simplified", g.get_num_coordinates(network), network.area, flush=True)
@@ -147,13 +162,17 @@ def mesh_files():
         yield CACHE / "mesh" / name
 
 
+# A median no wider than twice this, m, is all kerb and cap: no room for land.
+THIN = 2.6
+
+
 def islands(seal):
     # Include roundabout centres and narrow splitter islands. The much
     # larger interior rings are blocks of land with their own terrain.
     for polygon in seal.geoms:
         for ring in polygon.interiors:
             area = g.Polygon(ring)
-            if area.area < 400:
+            if area.area < 400 or area.buffer(-THIN).is_empty:
                 yield area
 
 
@@ -183,7 +202,13 @@ def samples():
 
 class Heights:
     def __init__(self):
+        import joints
+
         self.ground = Ground(ORIGIN, BASE)
+        self.seal = g.from_wkb((CACHE / "seal.wkb").read_bytes())
+        spans = list(joints.decks(self.seal))
+        self.spans = g.STRtree([joints.strip(xy, half).buffer(BANK) for _, xy, half, _ in spans])
+        self.decks = np.array([height[:, 1].min() for *_, height in spans])
         self.traffic = np.load(CACHE / "traffic.npy")
         self.routes = cKDTree(self.traffic[:, :2])
         pts = np.load(CACHE / "kerb.npy")
@@ -201,12 +226,59 @@ class Heights:
         self.junctions = cKDTree(centres)
         self.coeff = self.fit(centres, 64, 8)[0]
 
+    def falls(self, xy, road, off):
+        """
+        Where the bare earth drops away beside a bridge and the road doesn't. The
+        lidar's surface over the seal there is at the height of the mapped road.
+        """
+        found = np.zeros(len(xy), bool)
+        ids = np.flatnonzero(abs(off) > FALL)
+        turn = np.arange(12) * np.pi / 6
+        ring = np.concatenate([r * np.c_[np.cos(turn), np.sin(turn)] for r in (1.5, 3, 4.5)])
+        near = xy[ids, None] + ring
+        inside = g.contains_xy(self.seal, near[..., 0], near[..., 1])
+        top = np.where(inside, lidar.surface(near.reshape(-1, 2)).reshape(inside.shape), np.nan)
+        ids, top = ids[np.isfinite(top).any(axis=1)], top[np.isfinite(top).any(axis=1)]
+        top = np.nanmedian(top, axis=1)
+        there = (abs(top - road[ids]) < FALL) & (abs(top - road[ids] - off[ids]) > FALL)
+        ids = ids[there]
+        found[ids] = self.beside(xy[ids], road[ids], off[ids])
+        return found
+
+    def beside(self, xy, road, off):
+        """
+        Whether the seal round a place is at the road's level and not the bare
+        earth's, where nothing's over it. A lane has the same surface over it as a
+        cut edge has, where it goes under the road's bridge.
+        """
+        if not len(xy):
+            return np.zeros(0, bool)
+        turn = np.arange(16) * np.pi / 8
+        far = np.repeat([1.5, 3, 4.5, 6, 8, 10, 12], len(turn))
+        turn = np.tile(turn, len(far) // len(turn))
+        near = (xy[:, None] + np.c_[far * np.cos(turn), far * np.sin(turn)]).reshape(-1, 2)
+        ground = self.ground(near) / SCALE
+        clear = g.contains_xy(self.seal, near[:, 0], near[:, 1])
+        clear &= abs(lidar.surface(near) - ground) < 0.5
+        ground, clear = ground.reshape(len(xy), -1), clear.reshape(len(xy), -1)
+        level = abs(ground - road[:, None]) < abs(ground - road[:, None] - off[:, None])
+        weight = clear / far**2
+        return (weight * level).sum(axis=1) > weight.sum(axis=1) / 2
+
+    def under(self, xy, road):
+        """Below a bridge, where the bare earth still has some of it."""
+        i, k = self.spans.query(g.points(xy), predicate="intersects")
+        found = np.zeros(len(xy), bool)
+        found[i[self.decks[k] - road[i] > HEADROOM]] = True
+        return found
+
     def fit(self, xy, count, radius):
         terrain = self.ground(xy) / SCALE + 0.15
         d, i = self.routes.query(xy, 4)
         w = 1 / (1 + d**2)
         prior = (self.traffic[i, 2] * w).sum(axis=1) / w.sum(axis=1)
-        prior += (terrain - prior) * smooth((d[:, 0] - 4) / 6)
+        off = (terrain - prior) * smooth((d[:, 0] - 4) / 6)
+        prior += np.where(self.falls(xy, prior, off) | self.under(xy, prior), 0, off)
         dist, idx = self.kerbs.query(xy, count)
         delta = self.pts[idx, :2] - xy[:, None]
         z = self.pts[idx, 2] - prior[:, None]

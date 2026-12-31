@@ -336,7 +336,8 @@ async function liftRamps(ways) {
     }
 
     for (const { profile, ramp, bridge } of ways) {
-      if (!ramp) continue;
+      // A bridge's own model can be missing or its ends low: the surface has it.
+      if (!ramp && !bridge) continue;
       const raw = profile.map((a) => (a.below ? NaN : sample(a.p)));
 
       for (const [i, a] of profile.entries()) {
@@ -394,6 +395,9 @@ export async function profileDecks(ways, nodes, height, near) {
   const approachesToSurvey = [...required];
 
   for (const w of ways) if (w.ramp) required.add(w);
+
+  // The bare earth can still have the bridge in it on the street below too.
+  for (const w of belowBridges(ways)) required.add(w);
 
   const shared = new Map(),
     samples = [];
@@ -551,8 +555,8 @@ export async function profileDecks(ways, nodes, height, near) {
   // Require clear stations on both sides and space below the deck.
   const cuts = [];
 
-  for (const { ramp, bridge, profile, width } of required) {
-    if (!ramp || bridge) continue;
+  for (const { bridge, profile, width } of required) {
+    if (bridge) continue;
 
     for (let i = 1; i < profile.length - 1; i++) {
       const a = profile[i];
@@ -663,6 +667,48 @@ export async function profileDecks(ways, nodes, height, near) {
   }
 
   return { shared, cuts };
+}
+
+/** Streets on the ground that a bridge crosses with no junction between them. */
+export function belowBridges(ways) {
+  const spans = ways.filter((way) => way.bridge).map(boxed);
+
+  return ways.filter((way) => {
+    if (way.bridge || way.under) return false;
+    const { box, path } = boxed(way);
+
+    return spans.some(
+      (span) =>
+        box[0] <= span.box[2] &&
+        box[2] >= span.box[0] &&
+        box[1] <= span.box[3] &&
+        box[3] >= span.box[1] &&
+        path.some(
+          (b, i) =>
+            i &&
+            span.path.some(
+              (d, j) => j && cross(path[i - 1], b, span.path[j - 1], d)
+            )
+        )
+    );
+  });
+}
+
+function boxed({ path }) {
+  const [xs, zs] = [0, 1].map((k) => path.map((p) => p[k]));
+
+  return {
+    path,
+    box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)],
+  };
+}
+
+/** Whether a line from a to b passes through one from c to d, not at an end. */
+function cross(a, b, c, d) {
+  const side = (p, q, r) =>
+    (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+
+  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
 }
 
 /**

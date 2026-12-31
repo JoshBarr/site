@@ -13,10 +13,10 @@ import type { Civic } from "./types";
 //
 // The council's 2022 model has the walls and the roof. The south end and the
 // near half of the west side are from Panoramax (2025), the pale sheets were
-// counted and placed off the council's aerial photo of 2025, and the painting
-// of a woman on the north end is from Panoramax (December 2025), here in a
-// few broad greys. Where things stand on the west side is by eye, from far
-// off. No photo of the harbour's side turned up, so that's left plain.
+// counted and placed off the council's aerial photo of 2025. Where things stand
+// on the west side is by eye, from far off. No photo of the harbour's side
+// turned up, so that's left plain. So is the north end, which has an artist's
+// painting on it.
 
 const WHITE = 0xbcbcbc;
 const CREAM = 0xa6a6a6;
@@ -266,91 +266,16 @@ function westSide(b: ModelBuilder) {
     b.cylinder(wall.at([u, 0, 0.16]), wall.at([u, 8.5, 0.16]), 0.08);
 }
 
-/** The painting on the north end: hair, face, jersey and a white collar. */
+/** The north end, plain here: it has a painting on it. */
 function northEnd(b: ModelBuilder) {
   const wall = new Elevation(b, [6.66, -51.35], [-14.36, -49.09]);
   const middle = wall.length / 2;
-  const v = 0.04;
 
-  const blob = (
-    tone: number,
-    points: [across: number, up: number][],
-    out: number
-  ) => {
-    b.use(tone);
-    wall.face(
-      points.map(([x, y]) => [middle + x, y, out] as const),
-      [0, 0, 1]
-    );
-  };
-
-  const oval = (x: number, y: number, wide: number, tall: number) =>
-    Array.from({ length: 16 }, (_, i): [number, number] => {
-      const angle = (Math.PI * i) / 8;
-
-      return [x + Math.cos(angle) * wide, y + Math.sin(angle) * tall];
-    });
-
-  blob(
-    DARK,
-    [
-      [-7.4, 0.2],
-      [7.4, 0.2],
-      [6.6, 1.5],
-      [4.4, 3],
-      [1.8, 4.3],
-      [-1.8, 4.3],
-      [-4.4, 3],
-      [-6.6, 1.5],
-    ],
-    v
-  );
-  blob(
-    LETTER,
-    [
-      [-4.5, 3],
-      [-3.6, 3.7],
-      [-0.4, 0.6],
-      [-1.2, 0.2],
-    ],
-    v + 0.01
-  );
-  blob(
-    LETTER,
-    [
-      [4.5, 3],
-      [3.6, 3.7],
-      [0.4, 0.6],
-      [1.2, 0.2],
-    ],
-    v + 0.01
-  );
-  blob(0x9c9c9c, oval(0.1, 8.2, 2.35, 2.5), v + 0.01);
-  blob(0xb4b4b4, oval(0, 10.9, 1.45, 0.75), v + 0.02);
-  blob(0x808080, oval(0, 6.1, 2, 2.55), v + 0.02);
-  blob(0xacacac, oval(-0.3, 8.7, 2, 0.95), v + 0.03);
-
-  for (const side of [-1, 1]) {
-    blob(0x505050, oval(side * 0.8, 6.55, 0.36, 0.15), v + 0.03);
-    blob(0x686868, oval(side * 0.8, 6.95, 0.5, 0.08), v + 0.03);
-  }
-
-  blob(0x5a5a5a, oval(0, 4.85, 0.7, 0.16), v + 0.03);
-  blob(
-    0x6e6e6e,
-    [
-      [0, 6.4],
-      [0.34, 5.6],
-      [-0.2, 5.6],
-    ],
-    v + 0.03
-  );
-
-  // White strips either side of it, where the end's own big door was.
+  // White strips either side of where the end's own big door was.
   b.use(CREAM);
 
   for (const side of [-1, 1])
-    patch(wall, around(middle + side * 2.95, 0.2), [4.2, 10.7], v + 0.005);
+    patch(wall, around(middle + side * 2.95, 0.2), [4.2, 10.7], 0.045);
 }
 
 /** Pale sheets in the roof, three staggered rows of them to a side. */

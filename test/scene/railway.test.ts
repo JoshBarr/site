@@ -7,6 +7,7 @@ import {
   RAIL_TOP,
   RailNetwork,
   type Snap,
+  STREET_BED,
 } from "../../src/components/scene/trains/network";
 import {
   CARRIAGE,
@@ -198,6 +199,37 @@ describe("the railway", () => {
     expect(starts.sort((a, b) => a - b)).toEqual(
       range(0, count).map((i) => 3 * i)
     );
+  });
+
+  it("shows only its rails in a street, level with it", () => {
+    const flags = { ...file.flags, street: 16 };
+    const street = 10;
+
+    const siding = new RailNetwork(
+      {
+        flags,
+        // The middle's on a camber that simplifying the line would lose.
+        nodes: [0, 0.05, 0].flatMap((up, k) => [
+          0,
+          100 + 6 * k,
+          (street + up + STREET_BED) / VERTICAL_SCALE,
+        ]),
+        ways: [[flags.model | flags.street, 0, 1, 2]],
+        platforms: [],
+      },
+      index
+    );
+
+    const [chunk] = createTrackChunks(siding);
+    const mesh = chunk.build();
+    const { array } = mesh.getAttribute("position");
+    const heights = array.filter((_, i) => i % 3 === 1);
+    expect(Math.min(...heights)).toBeGreaterThan(street);
+    expect(Math.max(...heights)).toBeCloseTo(street + 0.08, 3);
+    expect(array.filter((_, i) => i % 3 === 0).every((x) => x ** 2 < 1)).toBe(
+      true
+    );
+    mesh.dispose();
   });
 
   describe("a bridge", () => {

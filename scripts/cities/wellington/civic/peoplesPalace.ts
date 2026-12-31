@@ -14,11 +14,11 @@ import type { Civic } from "./types";
 // gable, another floor put over that in 2003, and beside them the five wide
 // floors of 1916.
 //
-// The council's block is behind them, with its roofs and its back, less its
-// two front walls and what hung off them. The fronts are from photos on
-// Wikimedia Commons by Tom Ackroyd (2023), Mike Linksvayer (2010) and Ewan
-// Munro (2009), and one of Naumi's sign; how wide and how high they are, and
-// the small windows of the wings behind, from the council's survey of 2022.
+// The council's block is behind them, with its roofs and its back, less its two
+// front walls and what hung off them. The fronts are from photos on Wikimedia
+// Commons by Tom Ackroyd (2023), Mike Linksvayer (2010) and Ewan Munro (2009);
+// how wide and how high they are, and the small windows of the wings behind,
+// from the council's survey of 2022.
 //
 // Guessed: the shops under the verandahs, of which photos show only parts, and
 // which of them are lit.
@@ -447,9 +447,6 @@ function crown(e: Elevation) {
   const words = { depth: 0.05, flat: true, weight: 0.2 } as const;
 
   for (const [text, y, size] of [
-    ["TREKKERS", 17.02, 0.4],
-    ["HOTEL", 16.42, 0.4],
-    ["1916", 12.98, 0.2],
     ["PEOPLE’S", 12.66, 0.24],
     ["PALACE", 8.52, 0.62],
   ] as const) {
@@ -783,86 +780,6 @@ function newer(b: ModelBuilder, glass: PaneBuilder) {
       back: v,
       order: "scrolls",
     });
-
-  for (const [text, u] of [
-    ["20", -0.62],
-    ["03", 0.62],
-  ] as const)
-    e.letters(text, [middle + u, 17.32, v + 0.06], 0.28, {
-      depth: 0.05,
-      weight: 0.22,
-      flat: true,
-    });
-}
-
-/** A line of a sign writer's brush, or of the tube that's bent to it. */
-const NAUMI: Span[][] = [
-  [
-    [0, 0.05],
-    [0.1, 0.42],
-    [0.2, 0.52],
-    [0.22, 0.02],
-    [0.34, 0.38],
-    [0.47, 0.52],
-    [0.57, 0.4],
-    [0.55, 0.1],
-    [0.64, 0.02],
-    [0.78, 0.14],
-  ],
-  [
-    [1.2, 0.46],
-    [1.02, 0.54],
-    [0.86, 0.3],
-    [0.93, 0.04],
-    [1.08, 0.1],
-    [1.22, 0.5],
-    [1.2, 0.12],
-    [1.29, 0.02],
-    [1.42, 0.16],
-    [1.5, 0.52],
-    [1.48, 0.14],
-    [1.6, 0.02],
-    [1.75, 0.14],
-    [1.84, 0.52],
-    [1.82, 0.12],
-    [1.92, 0.03],
-    [2.04, 0.14],
-    [2.14, 0.52],
-    [2.12, 0.02],
-    [2.24, 0.4],
-    [2.36, 0.52],
-    [2.42, 0.36],
-    [2.42, 0.02],
-    [2.54, 0.4],
-    [2.67, 0.52],
-    [2.74, 0.36],
-    [2.72, 0.1],
-    [2.82, 0.02],
-    [2.96, 0.14],
-    [3.06, 0.52],
-    [3.04, 0.12],
-    [3.14, 0.02],
-    [3.32, 0.18],
-  ],
-  [
-    [3.1, 0.72],
-    [3.13, 0.8],
-  ],
-];
-
-/** The hotel's name in red tube, `wide` m across, from the left. */
-function naumi(e: Elevation, [u, y]: Span, wide: number, v: number) {
-  const size = wide / 3.32;
-  e.b.use(NEON, 0x8c8c8c);
-
-  for (const line of NAUMI)
-    for (let i = 1; i < line.length; i++) {
-      const [p, q] = [line[i - 1], line[i]].map(([along, up]) =>
-        e.at([u + along * size, y + (up + along * 0.035) * size, v])
-      );
-
-      wire(e.b, p, q, 0.055 * size);
-    }
 }
 
 /** How high the footpath is: it climbs to the south. */
@@ -910,12 +827,6 @@ function entrance(e: Elevation, glass: PaneBuilder) {
 
   for (const u of [-1.4, 0, 1.4])
     e.block(around(MIDDLE + u, 0.14), [3.09, 3.15], 1.7, 1.42);
-  b.use(0xb8b8b8, 0x6a6a6a);
-  e.letters("HOTELS", [MIDDLE, 3.62, 2.75], 0.27, {
-    depth: 0.03,
-    flat: true,
-  });
-  naumi(e, [MIDDLE - 1.95, 4.42], 3.9, 2.45);
   b.use(DARK);
 
   for (const u of [-1.2, 0.95])
@@ -1050,31 +961,13 @@ function covers(b: ModelBuilder, e: Elevation, glass: PaneBuilder) {
     });
 }
 
-/** The walls round the ends, and what's painted or fixed on them. */
+/** The walls round the ends. */
 function ends(b: ModelBuilder) {
   const north = facing(b, NORTH, -WIDE[0]);
   const south = facing(b, SOUTH, WIDE[1]);
   b.use(WALL);
   patch(north, [23, FACE], [11.8, TOP], 0);
   patch(south, [-FACE, -24], [LOW, TOP], 0);
-
-  const wall = facing(b, NORTH, 28.4);
-  b.use(0xc6c6c6);
-
-  for (const [i, letter] of [..."HOTEL"].entries())
-    wall.letters(letter, [22.95, 10.35 - i * 1.16, 0.02], 0.98, {
-      depth: 0.06,
-      weight: 0.18,
-      font: "slab",
-      flat: true,
-    });
-
-  naumi(wall, [16.6, 18.05], 2.6, 0.12);
-  b.use(DARK);
-  wall.letters("HOTELS", [18.2, 17.62, 0.02], 0.3, {
-    depth: 0.05,
-    flat: true,
-  });
 }
 
 /**
@@ -1122,16 +1015,6 @@ function rear(b: ModelBuilder, glass: PaneBuilder) {
 
   for (const y of [5.3, 8.9, 12.4])
     patch(north, [-12.2, 6], around(y, 0.09), 0.03);
-
-  b.use(0xc6c6c6);
-
-  for (const [i, letter] of [..."HOTEL"].entries())
-    north.letters(letter, [-11.4, 14.5 - i * 2.42, 0.02], 1.2, {
-      depth: 0.06,
-      weight: 0.18,
-      font: "slab",
-      flat: true,
-    });
 }
 
 function create() {

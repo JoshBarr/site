@@ -38,16 +38,24 @@ export async function applyCut(level, x, y, data, info) {
   )
     throw Error("Terrain encoding changed " + base);
 
+  lay(records, data, base);
+}
+
+/** One tile's records, from grade.py, over its pixels. */
+export function lay(records, data, base) {
   for (let i = 0; i < records.length; i += 8) {
     const packed = records.readUInt32LE(i);
     const k = (packed & 131071) * 3;
-    const h = records.readUInt32LE(i + 4);
+    const h = records.readUInt16LE(i + 4);
+    const relief = records.readUInt16LE(i + 6);
 
-    if (k >= 259 * 259 * 3 || h > 65535)
+    if (k >= 259 * 259 * 3 || relief > 127)
       throw Error("Invalid roadbed patch " + base);
 
     const value = Math.min(h, data.readUInt16BE(k));
     data.writeUInt16BE(value, k);
+    // The third byte is the relief, and whether a building's on it.
+    data[k + 2] = Math.max(data[k + 2], (relief << 1) | (data[k + 2] & 1));
 
     if (packed & 131072) {
       const paint = k + 259 * 259 * 3;

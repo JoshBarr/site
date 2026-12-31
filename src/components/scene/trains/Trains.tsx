@@ -8,7 +8,6 @@ import {
   InstancedInterleavedBuffer,
   InterleavedBufferAttribute,
   Matrix4,
-  MeshStandardNodeMaterial,
   NormalBlending,
   Quaternion,
   Sprite,
@@ -31,7 +30,6 @@ import {
   uniformArray,
   uv,
   varying,
-  vec3,
 } from "three/tsl";
 import { LineSegments2 } from "three/examples/jsm/lines/webgpu/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -40,7 +38,6 @@ import { pixelAngle } from "../landmarks/common";
 import { hazeTransmittance } from "../haze";
 import { TrailMaterial } from "../trailMaterial";
 import { seenUnderground } from "../tunnels/reveal";
-import { createCarGeometry, ROOF, WINDOWS, BODY } from "./geometry";
 import { RAIL_TOP, RailNetwork } from "./network";
 import {
   CARRIAGE,
@@ -50,14 +47,15 @@ import {
   MATANGI,
   orient,
   pointAt,
-  Run,
 } from "./run";
 import {
   createCarriageGeometry,
   createLocomotiveGeometry,
   createMatangiGeometry,
+  DFT_HEADLIGHT,
 } from "./models";
-import { createModelMaterial, isNear } from "../models/lod";
+import { transitLevels, transitLOD } from "../models/transit";
+import { transitMaterial } from "../models/transitMaterial";
 import { MovingModels } from "../models/moving";
 
 import { useRenderer } from "../renderer";
@@ -125,90 +123,56 @@ const LIGHT_HEIGHT = 1.2;
 const HEAD = new Color(1, 0.95, 0.85);
 const TAIL = new Color(1, 0.07, 0.03);
 
-/** Window glow at night. */
-const LIT_WINDOWS = new Color(1, 0.88, 0.7);
-
 function createCars() {
-  const tints = new InstancedBufferAttribute(new Float32Array(MAX_CARS * 3), 3);
-  const windowsLit = uniform(0);
-  const part = attribute<"float">("part", "float");
+  const lit = uniform(0);
+  const plain = transitMaterial("plain", lit);
+  const glass = transitMaterial("glass", lit);
+  const painted = transitMaterial("painted", lit);
 
-  const isPart = (p: number) =>
-    part.greaterThan(p - 0.5).and(part.lessThan(p + 0.5));
+  const batches = transitLevels((level) => {
+    const close = level === "Close";
 
-  const material = new MeshStandardNodeMaterial({ roughness: 0.55 });
-  material.colorNode = select(
-    isPart(BODY),
-    instancedBufferAttribute<"vec3">(tints, "vec3"),
-    select(
-      isPart(WINDOWS),
-      vec3(0.12),
-      select(isPart(ROOF), vec3(0.5), vec3(0.09))
-    )
-  );
-  material.emissiveNode = select(
-    isPart(WINDOWS),
-    vec3(LIT_WINDOWS.r, LIT_WINDOWS.g, LIT_WINDOWS.b).mul(windowsLit.mul(0.7)),
-    vec3(0)
-  );
+    const batch = (
+      name: string,
+      geometry: ReturnType<typeof createMatangiGeometry>
+    ) => {
+      const model = new MovingModels(
+        geometry,
+        geometry.hasAttribute("uv")
+          ? painted
+          : level === "Medium"
+            ? glass
+            : plain,
+        close ? MAX_DETAILED : MAX_CARS
+      );
 
-  const simple = new MovingModels(createCarGeometry(), material, MAX_CARS, {
-    enabled: true,
-  });
+      model.mesh.name = "train " + name + " " + level;
+      seenUnderground(model.mesh);
 
-  seenUnderground(simple.mesh);
+      return model;
+    };
 
-  return { simple, material, tints, windowsLit };
-}
-
-/**
- * Detailed cars, for those close up. A Matangi pair is an FP car, with the
- * pantograph, and an FT, cab to cab: so in a train every other car's turned
- * round.
- */
-function createDetailedCars() {
-  const { material, lit } = createModelMaterial({ roughness: 0.55 });
-
-  const models = {
-    fp: new MovingModels(
-      createMatangiGeometry(MATANGI, true),
-      material,
-      MAX_DETAILED
-    ),
-    ft: new MovingModels(
-      createMatangiGeometry(MATANGI, false),
-      material,
-      MAX_DETAILED
-    ),
-    carriage: new MovingModels(
-      createCarriageGeometry(CARRIAGE),
-      material,
-      MAX_DETAILED
-    ),
-    locomotive: new MovingModels(
-      createLocomotiveGeometry(LOCOMOTIVE),
-      material,
-      MAX_DETAILED
-    ),
-  };
-
-  for (const model of Object.values(models)) seenUnderground(model.mesh);
-
-  /** A car's model, and whether it's turned round, by its place in the train. */
-  const modelFor = (car: Run["cars"][number], index: number) => {
-    if (car === MATANGI) {
-      return index % 2
-        ? { model: models.ft, reversed: true }
-        : { model: models.fp, reversed: false };
-    }
+    const fp = batch("FP", createMatangiGeometry(MATANGI, true, level));
 
     return {
-      model: car === LOCOMOTIVE ? models.locomotive : models.carriage,
-      reversed: false,
+      fp,
+      ft:
+        level === "Far"
+          ? fp
+          : batch("FT", createMatangiGeometry(MATANGI, false, level)),
+      carriage: batch("carriage", createCarriageGeometry(CARRIAGE, level)),
+      locomotive: batch(
+        "locomotive",
+        createLocomotiveGeometry(LOCOMOTIVE, level)
+      ),
     };
-  };
+  });
 
-  return { models, material, lit, modelFor };
+  const all = [
+    ...new Set(Object.values(batches).flatMap((group) => Object.values(group))),
+  ];
+
+  return { batches, all, lit, plain, glass, painted };
 }
 
 /**
@@ -363,14 +327,12 @@ const NO_STATIONS: [number, number][] = [];
 
 const matrix = new Matrix4();
 const rotation = new Quaternion();
-const scale = new Vector3();
 const front = new Vector3();
 const back = new Vector3();
 const centre = new Vector3();
 const along = new Vector3();
 const nose = new Vector3();
 const tail = new Vector3();
-const color = new Color();
 const ONE = new Vector3(1, 1, 1);
 const TURN = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI);
 const turned = new Quaternion();
@@ -398,7 +360,6 @@ export function Trains({
 }) {
   const { epoch } = useSeek();
   const cars = useMemo(createCars, []);
-  const detailed = useMemo(createDetailedCars, []);
 
   const trails = useMemo(
     () =>
@@ -465,22 +426,20 @@ export function Trains({
   }, [runs, trails]);
 
   useEffect(() => {
-    cars.windowsLit.value = lights;
-    detailed.lit.value = lights;
-  }, [cars, detailed, lights]);
+    cars.lit.value = lights;
+  }, [cars, lights]);
 
   useEffect(
     () => () => {
-      cars.simple.dispose();
-      cars.material.dispose();
+      for (const model of cars.all) model.dispose();
+      cars.painted.dispose();
+      cars.glass.dispose();
+      cars.plain.dispose();
       trails.lines.geometry.dispose();
       trails.material.dispose();
       sprites.sprite.material.dispose();
-
-      for (const model of Object.values(detailed.models)) model.dispose();
-      detailed.material.dispose();
     },
-    [cars, trails, sprites, detailed]
+    [cars, trails, sprites]
   );
 
   const renderer = useRenderer();
@@ -494,9 +453,14 @@ export function Trains({
     const { light, tint } = sprites;
     let lit = 0;
 
-    const show = (at: Vector3, tone: Color, intensity: number) => {
+    const show = (
+      at: Vector3,
+      tone: Color,
+      intensity: number,
+      height = LIGHT_HEIGHT
+    ) => {
       if (intensity <= 0 || lit >= MAX_LIGHTS) return;
-      light.setXYZW(lit, at.x, at.y + RAIL_TOP + LIGHT_HEIGHT, at.z, intensity);
+      light.setXYZW(lit, at.x, at.y + RAIL_TOP + height, at.z, intensity);
       tint.setXYZ(lit, tone.r, tone.g, tone.b);
       lit++;
     };
@@ -547,7 +511,11 @@ export function Trains({
       }
 
       if (lights > run.switchOn) {
-        show(pointAt(run, head + 0.2, front), HEAD, 1);
+        if (run.cars[0] === LOCOMOTIVE) {
+          // Twin lamps above the cab windows, behind the short hood.
+          const brow = head - LOCOMOTIVE.length / 2 + DFT_HEADLIGHT.z;
+          show(pointAt(run, brow + 0.1, front), HEAD, 1, DFT_HEADLIGHT.y);
+        } else show(pointAt(run, head + 0.2, front), HEAD, 1);
         show(pointAt(run, head - run.length - 0.2, back), TAIL, 0.8);
       }
     });
@@ -560,10 +528,9 @@ export function Trains({
   });
 
   useFrame(({ camera }) => {
-    cars.simple.begin();
+    for (const model of cars.all) model.begin();
     spots.begin();
 
-    for (const model of Object.values(detailed.models)) model.begin();
     runs.forEach((run, i) => {
       const { train } = run;
       const head = heads[i];
@@ -572,7 +539,6 @@ export function Trains({
       let offset = 0;
 
       for (const [k, car] of run.cars.entries()) {
-        if (cars.simple.size >= MAX_CARS) break;
         pointAt(run, head - offset, front);
         pointAt(run, head - offset - car.length, back);
         centre.addVectors(front, back).multiplyScalar(0.5);
@@ -583,7 +549,11 @@ export function Trains({
         if (along.lengthSq() > 1e-6) orient(along, rotation);
         spots.add(train.id, centre.x, centre.y, centre.z, car.length);
 
-        const detail = isNear(car.length, camera.position.distanceTo(centre));
+        const level = transitLOD.selectExtent(
+          car.length,
+          camera.position.distanceTo(centre) * pixelAngle.value
+        );
+
         const radius = car.length * 0.6;
 
         const live = castsLive(
@@ -593,37 +563,34 @@ export function Trains({
           moving
         );
 
-        if (detail) {
-          const { model, reversed } = detailed.modelFor(car, k);
-          turned.copy(rotation);
+        // FP and FT meet at the gangway. Keep both cabs facing out
+        // even when the cars straddle a level boundary.
+        const kind =
+          car === MATANGI
+            ? k % 2
+              ? "ft"
+              : "fp"
+            : car === LOCOMOTIVE
+              ? "locomotive"
+              : "carriage";
 
-          if (reversed) turned.multiply(TURN);
+        turned.copy(rotation);
 
-          if (model.add(matrix.compose(centre, turned, ONE), live)) continue;
-        }
+        if (kind === "ft") turned.multiply(TURN);
+        matrix.compose(centre, turned, ONE);
 
-        matrix.compose(
-          centre,
-          rotation,
-          scale.set(car.width, car.height, car.length)
-        );
-        color.setHex(car.tint).toArray(cars.tints.array, cars.simple.size * 3);
-        cars.simple.add(matrix, live);
+        if (!cars.batches[level][kind].add(matrix, live))
+          cars.batches.Medium[kind].add(matrix, live);
       }
     });
 
-    for (const model of Object.values(detailed.models))
-      model.end(nearShadowLight.shadow.needsUpdate);
-
-    cars.simple.end(nearShadowLight.shadow.needsUpdate);
-    send(cars.tints, cars.simple.size);
+    for (const model of cars.all) model.end(nearShadowLight.shadow.needsUpdate);
   }, VISIBILITY_PRIORITY);
 
   return (
     <>
-      <primitive object={cars.simple.mesh} name="trains" />
-      {Object.entries(detailed.models).map(([name, model]) => (
-        <primitive key={name} object={model.mesh} name={`detailed ${name}`} />
+      {cars.all.map(({ mesh }) => (
+        <primitive key={mesh.name} object={mesh} />
       ))}
       <primitive object={trails.lines} name="train trails" />
       <primitive object={sprites.sprite} name="train lights" />

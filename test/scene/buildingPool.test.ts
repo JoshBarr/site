@@ -269,7 +269,7 @@ describe("pooled buildings", () => {
     distant.dispose();
   });
 
-  it("draws only the blocks a landmark lights with the shade for that", () => {
+  it("draws each block with the shade for it, the mirror and shadows all with one", () => {
     const [full, distant, floodlit] = [1, 2, 3].map(
       () => new MeshBasicNodeMaterial()
     );
@@ -286,7 +286,7 @@ describe("pooled buildings", () => {
     data.blocks = blockBounds(data.index.length);
     boundBlocks(world, data.index, data.blocks!);
     const range = pool.add(data);
-    const floods = Uint8Array.from([0, 1, 1, 0, 1]);
+    const lamps = [0, 1, 1, 0, 1];
 
     const lit: TileDraw = {
       seen: true,
@@ -294,8 +294,11 @@ describe("pooled buildings", () => {
       near: true,
       mid: true,
       shade: "distant",
-      floods,
-      floodShade: "floodlit",
+      shadeOf: (of, block, whole) => {
+        expect(of).toBe(range);
+
+        return lamps[block] ? "floodlit" : whole;
+      },
     };
 
     const views = meshes(pool).filter((mesh) => mesh.layers.mask === 1);
@@ -330,7 +333,7 @@ describe("pooled buildings", () => {
 
     // So near that both want the same shader, it's one draw.
     pool.begin();
-    pool.draw(range, { ...lit, shade: undefined, floodShade: undefined });
+    pool.draw(range, { ...lit, shade: undefined, shadeOf: () => undefined });
     pool.end();
     expect(drawn(full)).toEqual([[0, 4 * n + 3]]);
     pool.dispose();

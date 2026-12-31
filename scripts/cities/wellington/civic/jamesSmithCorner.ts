@@ -9,10 +9,9 @@ import type { Civic } from "./types";
 // of 1934 on Manners Street, and the shop of 1964 up Cuba Street that wears a
 // rainbow of panels. Its pilasters, bays, windows and letters are from Heritage
 // New Zealand's photos of 2014 and 2018 and Decoworks' of 2009, set out with
-// the council's aerial photos of 2022, where the rainbow and the gym's sign are
-// from too. The paint is as it was in 2018: pink, lavender, cream and mint, as
-// greys. How far things stand out is a guess, and so is the sign over the
-// corner door still being Rebel's.
+// the council's aerial photos of 2022, where the rainbow's from too. The paint
+// is as it was in 2018: pink, lavender, cream and mint, as greys. How far
+// things stand out is a guess.
 
 const PINK = 0xa2a2a2;
 const LAVENDER = 0x767676;
@@ -310,8 +309,6 @@ function canopy(b: ModelBuilder, splay: Elevation) {
 
   b.use(LETTERS);
   splay.block([middle - 0.95, middle + 0.95], [5.55, 6.45], out + 0.17, out);
-  b.use(0x3c3c3c);
-  splay.letters("REBEL", [middle, 5.78, out + 0.175], 0.44, { flat: true });
 }
 
 /**
@@ -412,8 +409,6 @@ function rainbow(e: Elevation) {
 
   e.b.use(RED);
   e.block([3.1, 14.2], [4.35, 5.5], 0.24);
-  e.b.use(LETTERS);
-  e.letters("jetts", [7.0, 4.7, 0.24], 0.62, { depth: 0.05 });
 }
 
 function create() {

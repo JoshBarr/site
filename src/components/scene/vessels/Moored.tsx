@@ -24,6 +24,7 @@ import {
 
 import { createBlockGeometry, createHullGeometry } from "./geometry";
 import { createShipModel } from "./models";
+import { BEAM, SCOPE } from "./mooring";
 import type { Shore } from "./shore";
 
 // Yachts and launches in the marinas and on the moorings, most of which
@@ -31,6 +32,7 @@ import type { Shore } from "./shore";
 // real ones, in a place's berths at how full it was found (moorings.ts).
 // Which berths have one in is the same every visit. In a pen or between
 // piles a boat lies along its berth; on a buoy, head to wind, downwind of it.
+// The bake keeps them clear of each other (scripts/cities/wellington/moored.ts).
 // They ride the tide, but not the waves: the marinas are sheltered.
 
 /** Nearer than this to a moored ship the AIS has, m, a berth's left to it. */
@@ -38,12 +40,6 @@ const TAKEN = 6;
 
 /** A berth whose middle is further inland than this, m, isn't drawn. */
 const ASHORE = -2;
-
-/** Of a boat's length, its beam. */
-const BEAM = 0.34;
-
-/** A boat on a buoy lies this far downwind of it past half its length, m. */
-const SCOPE = 4;
 
 /** The size the detailed models are built at; each boat scales one. */
 const MODEL_LENGTH = 10;

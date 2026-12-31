@@ -13,10 +13,18 @@ import { controlsFor, lanesFor } from "./junctions.mjs";
 import { rampMerges } from "./merges.mjs";
 import { network, journeys } from "./street_routes.mjs";
 import { createHash } from "node:crypto";
+import { createJiti } from "jiti";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createGroundSampler, toNztm } from "../lib/geo.mjs";
 import { underpasses } from "../lib/underpasses.mjs";
 import { ownedBy } from "./owned.mjs";
+
+const load = createJiti(import.meta.url);
+const { wharfGround } = load("../cities/wellington/terrain.ts");
+
+const { WATERFRONT_ORIGIN } = load(
+  "../../src/components/scene/port/wharfPlan.ts"
+);
 
 const { elements } = JSON.parse(
   await readFile(".cache/terrain/osm_roads.json", "utf8")
@@ -151,11 +159,18 @@ async function height(x, z, way) {
   const deck = deckLevel(way, x, z);
 
   if (deck !== undefined) return deck;
-  const y = await groundHeight(origin[0] + x, origin[1] - z);
+  const east = origin[0] + x;
+  const north = origin[1] - z;
+  const y = await groundHeight(east, north);
 
   if (!Number.isFinite(y)) throw new Error("Missing terrain");
 
-  return y;
+  // A wharf's deck, where the terrain has the water under it.
+  return wharfGround(
+    [east - WATERFRONT_ORIGIN[0], north - WATERFRONT_ORIGIN[1]],
+    y,
+    true
+  );
 }
 
 const near = await lowerRoutes(terrain, highwayFile);

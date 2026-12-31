@@ -346,30 +346,10 @@ function canopy(b: ModelBuilder, wall: Elevation) {
     );
 
   b.use(IRON);
-  wall.letters("WELLESLEY", [middle, spring + 0.42, reach + 0.01], 0.36, {
-    weight: 0.13,
-    depth: 0.01,
-    flat: true,
-  });
-  wall.letters("BOUTIQUE HOTEL", [middle, spring + 0.13, reach + 0.01], 0.19, {
-    weight: 0.13,
-    depth: 0.01,
-    flat: true,
-  });
-  wall.band(
-    [
-      [middle - 0.34, spring + 1.36],
-      [middle - 0.14, spring + 0.94],
-      [middle + 0.14, spring + 1.36],
-      [middle + 0.34, spring + 0.94],
-    ],
-    0.05,
-    reach + 0.02,
-    reach
-  );
 
+  // Just behind the kerb, which it reaches out past.
   for (const u of [middle - half, middle + half])
-    wall.block(around(u, 0.05), [-0.8, spring], reach, reach - 0.1);
+    wall.block(around(u, 0.05), [-0.8, spring], 3.05, 2.95);
 
   // The awning over the door at the far end.
   b.use(CANVAS);

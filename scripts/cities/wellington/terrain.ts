@@ -1,7 +1,9 @@
 import world from "../../../src/city/wellington/world.json";
 import {
   DIVING_INLET,
+  offQuay,
   type Plan,
+  QUAYS,
   TE_PAPA_OPENING,
   WATERFRONT_ORIGIN,
 } from "../../../src/components/scene/port/wharfPlan";
@@ -40,10 +42,87 @@ const openings = [
   south: Math.max(...ring.map(([, n]) => -n)) + margin,
 }));
 
+/** Under a deck, from its top down to the ground, m: inside its slab. */
+const SUNK = 0.35;
+
+/** The sea floor beside a wharf, m. */
+const SEABED = -3;
+
+/**
+ * How far in from the edge the drop is, m, so that the slope down from there
+ * comes out of the sea behind the dark back of the piles. The deck hides it.
+ */
+const DROP = 1.9;
+
+/** How far out the survey's smoothed edge of a wharf reaches, m. */
+const SPILL = 5;
+
+/** The streets are graded on the ground a sample past the edge, m. */
+const BRINK = 2.5;
+
+const quays = Object.values(QUAYS)
+  .flat()
+  .map((quay) => {
+    const { path, apron = 5, below } = quay;
+    const [es, ns] = [path.map(([e]) => e), path.map(([, n]) => n)];
+    const around = Math.max(apron, SPILL, below?.reach ?? 0);
+
+    return {
+      ...quay,
+      apron,
+      west: Math.min(...es) - around,
+      east: Math.max(...es) + around,
+      south: Math.min(...ns) - around,
+      north: Math.max(...ns) + around,
+    };
+  });
+
+const bounds = {
+  west: Math.min(...quays.map(({ west }) => west)),
+  east: Math.max(...quays.map(({ east }) => east)),
+  south: Math.min(...quays.map(({ south }) => south)),
+  north: Math.max(...quays.map(({ north }) => north)),
+};
+
+/**
+ * The ground at a wharf, m, from the survey's `ground`. That follows the deck
+ * and rounds its edge off into a slope, or misses the deck where there's water
+ * under it. So the ground stands at the deck's height behind the edge, and
+ * drops to the sea floor there. For `grading` the streets, which can run right
+ * along the edge, it carries on level instead.
+ */
+export function wharfGround([e, n]: Plan, ground: number, grading = false) {
+  const near = quays.flatMap((quay) => {
+    if (e < quay.west || e > quay.east || n < quay.south || n > quay.north)
+      return [];
+    const off = offQuay(quay.path, [e, n]);
+
+    return off === null ? [] : [{ ...quay, off }];
+  });
+
+  let height = ground;
+
+  for (const { off, apron, free, bank, height: deck } of near) {
+    const edge = grading ? BRINK : bank ? 0 : -DROP;
+
+    if (!free && off > -apron && off <= edge)
+      height = Math.max(height, deck - SUNK);
+  }
+
+  if (grading) return height;
+
+  for (const { off, bank, below } of near)
+    if (!bank && off > -DROP && off < (below?.reach ?? SPILL))
+      height = Math.min(height, below ? below.height - SUNK : SEABED);
+
+  return height;
+}
+
 export function clearWharves(
   index: TileIndex,
   tile: TileInfo,
-  heights: Uint8Array
+  heights: Uint8Array,
+  grading = false
 ) {
   const { samples, manifest } = index;
   const { origin, encoding, apron, tileCells } = manifest;
@@ -54,6 +133,27 @@ export function clearWharves(
   const [west, north] = index.tileOrigin(tile.level, tile.x, tile.y);
   const x = west + origin[0] - WATERFRONT_ORIGIN[0] - apron * step;
   const z = north + WATERFRONT_ORIGIN[1] - origin[1] - apron * step;
+
+  for (let j = 0; j < samples; j++) {
+    const n = -z - j * step;
+
+    if (n < bounds.south || n > bounds.north) continue;
+
+    for (let i = 0; i < samples; i++) {
+      const e = x + i * step;
+
+      if (e < bounds.west || e > bounds.east) continue;
+      const at = 2 * (j * samples + i);
+      const packed = heights[at] * 256 + heights[at + 1];
+      const ground = packed / encoding.scale - encoding.offset;
+      const height = wharfGround([e, n], ground, grading);
+
+      if (height === ground) continue;
+      const to = Math.round((height + encoding.offset) * encoding.scale);
+      heights[at] = to >> 8;
+      heights[at + 1] = to & 255;
+    }
+  }
 
   for (const opening of openings) {
     const left = Math.max(0, Math.ceil((opening.west - x) / step));
@@ -112,9 +212,10 @@ export function touchesBackdrop(index: TileIndex, tile: TileInfo) {
 export function prepareGround(
   index: TileIndex,
   tile: TileInfo,
-  heights: Uint8Array
+  heights: Uint8Array,
+  grading = false
 ) {
-  clearWharves(index, tile, heights);
+  clearWharves(index, tile, heights, grading);
   const columns = backdropColumns(index, tile);
 
   if (columns <= 0) return;

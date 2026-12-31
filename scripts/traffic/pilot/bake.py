@@ -267,6 +267,8 @@ class Mesh:
         self.asphalt = []
         self.near = []
         self.far = []
+        # What throws a shadow on the road below.
+        self.cast = []
         self.index = {}
 
     def point(self, xy, h, tone, s=0, joint=0):
@@ -285,4 +287,5 @@ class Mesh:
         return self.index[key]
 
     def export(self):
-        return dict(vertices=self.vertices, asphalt=self.asphalt, near=self.near, far=self.far)
+        cast = dict(cast=self.cast) if self.cast else {}
+        return dict(vertices=self.vertices, asphalt=self.asphalt, near=self.near, far=self.far, **cast)

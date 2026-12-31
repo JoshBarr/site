@@ -3,16 +3,19 @@
 import gzip
 import json
 
+import bridges
 import frontage
 import kelburn
 import kerbside
 import markings
 import numpy as np
 import overbridges
+import paving
+import posts
 import shapely as g
-from model import CACHE, ORIGIN, OUT, PUBLIC, SCALE, Ground, islands, read, unit
+from model import CACHE, ORIGIN, OUT, PUBLIC, SCALE, Ground, read, unit
 from scipy.spatial import cKDTree
-from sections import columns, levels, outward, unpinched
+from sections import columns, draw_in, levels
 
 
 def group(keys):
@@ -120,7 +123,7 @@ def furniture(xyz, a, b, normal, rise, seal, mouths):
                 lamps, xy, rows[:, :2] * [0.1, -0.1], rows[:, 2:4] * [0.1, -0.1],
                 rows[:, 4:7] * (SCALE / 100) + 0.19, SCALE, walk=False,
             )
-    lamps.tofile(OUT / "lamps.bin")
+    posts.lamps(lamps, posts.Roads()).tofile(OUT / "lamps.bin")
     cars = np.fromfile(PUBLIC / "roads/parking.bin", dtype="i4,i4,u2,u1,i1,i1")
     parking = np.c_[cars["f0"], cars["f1"]] * [0.1, -0.1]
     close = tree.query(parking)[0] < 4.7
@@ -155,121 +158,70 @@ def furniture(xyz, a, b, normal, rise, seal, mouths):
 
 def run():
     mesh = np.load(CACHE / "surface.npz")
-    xyz, a, b = mesh["xyz"], mesh["a"], mesh["b"]
+    xyz = mesh["xyz"]
     xy = xyz[:, :2]
     seal = g.from_wkb((CACHE / "seal.wkb").read_bytes())
     g.prepare(seal)
-    # Cutting the seal at the triangulation grid can split a rounded
-    # corner a few centimetres from a tangent. Span those tiny segments
-    # with one kerb, otherwise the offset paths pinch shut or leave a gap.
     mouths = cKDTree(np.load(CACHE / "mouths.npy"))
-    corner = mouths.query(xy, distance_upper_bound=12)[0] < 12
-    for _ in range(3):
-        short = corner[a] & (np.linalg.norm(xy[b] - xy[a], axis=1) < 0.25)
-        if not short.any():
-            break
-        remap = np.arange(len(xy))
-        remap[a[short]] = b[short]
-        a, b = remap[a], remap[b]
-        keep = a != b
-        a, b = a[keep], b[keep]
-    normal, incoming, outgoing = outward(xy, a, b)
-    # Turn the pavement around the parapet instead of projecting the
-    # short return at the east landing back into the bridge lane.
-    normal[kelburn.side_corner(xy)] = -unit(kelburn.ALONG + kelburn.ACROSS)
+    ground = Ground(ORIGIN)
+    elevated = bridges.elevated(mesh, ground)
+    laid = paving.survey(mesh, seal, elevated)
+    a, b, path = laid["a"], laid["b"], laid["path"]
+    way, start, end, reach = (laid[k] for k in ("way", "start", "end", "reach"))
     kerbs = np.load(CACHE / "kerb.npy")
-    kd = cKDTree(kerbs[:, :2])
-    distance, idx = kd.query(xy)
+    distance, idx = cKDTree(kerbs[:, :2]).query(xy)
     kerb = (distance < 1.4) & (kerbs[idx, 3] > 0)
-    path_d = cKDTree(np.load(CACHE / "path.npy")).query(xy)[0]
-    path = path_d < 3.25
-    # Short gaps in survey lines around corner returns.
-    ends = []
-    for step in (incoming, outgoing):
-        distance = np.where(path, 0.0, np.inf)
-        length = np.linalg.norm(xy - xy[step], axis=1)
-        for _ in range(18):
-            distance = np.minimum(distance, length + distance[step])
-        ends.append(distance)
-    path |= ends[0] + ends[1] < 32
     crossing_paint, posts, ramps = markings.crossings(seal)
     drive = np.load(CACHE / "access.npz")["vehicle"]
     drives = cKDTree(np.vstack([drive, ramps])).query(xy)[0]
     drop = ((drives - 1.05) / 1.3).clip(0, 1)
     rise = np.where(kerb, 0.145, 0.055) * (0.13 + 0.87 * drop)
-    start = np.where(path, (path_d - 0.77).clip(0.24, 1.85), 0.24)
-    # The mapped path often continues straight through a missing side
-    # street. Follow its new kerb instead of widening the verge mid-turn.
-    start[corner] = 0.24
-    end = start + np.where(path, 1.54, 0.47)
-    start, end, reach = unpinched(xy, a, b, normal, start, end)
-    tangent = unit(xy[b] - xy[a])
-    ground = Ground(ORIGIN)
     y = xyz[:, 2] * SCALE
-    inner, foot, toe, wall = levels(xy, y + rise, normal, start, end, reach, ground)
-    # Leave openings where the boundary runs across an existing approach.
-    mid = (xy[a] + xy[b]) / 2
-    traffic = np.load(CACHE / "traffic.npy")
-    distance = cKDTree(traffic[:, :2]).query(mid)[0]
-    keep = (distance > 1.8) | (kd.query(mid)[0] < 1.2)
-    lookup = cKDTree(mid)
-    for x, y0, u, v, half, h in np.load(CACHE / "openings.npy"):
-        ids = np.asarray(lookup.query_ball_point([x, y0], half + 8), int)
-        delta = mid[ids] - [x, y0]
-        crossing = (abs(delta @ [u, v]) < 6) & (abs(delta @ [v, -u]) < half + 1.2)
-        crossing &= (abs(tangent[ids] @ [u, v]) < 0.8) & (abs(xyz[a[ids], 2] - h) < 3)
-        keep[ids[crossing]] = False
-    elevated = mesh["deck"] < overbridges.DECK_REACH
-    cells = np.floor(xy[elevated] * [1, -1] / 1024).astype(int)
-    for x, z in np.unique(cells, axis=0):
-        roads = read(f"roads/streets/{x}_{z}.json")["roads"]
-        for ids in overbridges.ramp_openings(roads, seal, mid, lookup):
-            keep[ids] = False
-    turn = kelburn.side_corner(mid)
-    keep[turn] = np.linalg.norm(xy[a[turn]] - xy[b[turn]], axis=1) > 0.5
-    keep &= np.linalg.norm(xy[a] - xy[b], axis=1) > 0.04
-    # Narrow islands cannot accommodate opposing six-band strips.
-    # Their caps and vertical sides are part of the parent street tile.
-    caps = g.union_all([p.buffer(0.04) for p in islands(seal)])
-    g.prepare(caps)
-    keep &= ~g.contains_xy(caps, *mid.T)
+    draw_in(xy, a, b, y + rise, way, start, end, reach, ground, elevated)
+    bridges.clear_lanes(xyz, way, start, end, reach, elevated)
+    paving.flatten(xy, a, b, way, start, end, reach)
+    paving.close(xy, a, b, way, end, reach, laid["met"], elevated)
+    inner, foot, toe, wall = levels(
+        xy, y + rise, way, start, end, reach, ground, laid["met"]
+    )
     rails = overbridges.parapets(
-        xy, y, normal, end, reach, foot, toe, wall, elevated, a[keep], b[keep]
+        xy, y, way, end, reach, foot, toe, wall, elevated, a, b
     )
     sections = columns(
-        normal, rise, start, end, reach,
+        way, rise, start, end, reach,
         (inner - y, foot - y, toe - y, wall - y), path.astype(int) + 2 * (drop < 0.7),
     )
     # The other cities', the same way.
-    outskirts, their_sections, their_keep, their_end = kerbside.kerbs(ground)
-    first, theirs = len(xyz), [outskirts[end][their_keep] for end in ("a", "b")]
+    outskirts, their_sections, their_end = kerbside.kerbs(ground)
+    first, theirs = len(xyz), [outskirts["a"], outskirts["b"]]
     # How far out each footpath comes, for the planting to keep off.
     np.savez(
         CACHE / "walks.npz",
         xy=np.r_[xy, outskirts["xyz"][:, :2]],
-        normal=np.r_[normal, their_sections[:, :2] / 10000],
+        normal=np.r_[way, their_sections[:, :2] / 10000],
         end=np.r_[end, their_end],
-        a=np.r_[a[keep], first + theirs[0]],
-        b=np.r_[b[keep], first + theirs[1]],
+        a=np.r_[a, first + theirs[0]],
+        b=np.r_[b, first + theirs[1]],
     )
-    furniture(xyz, a[keep], b[keep], normal, rise, seal, mouths)
+    furniture(xyz, a, b, laid["normal"], rise, seal, mouths)
     road = markings.Surface(mesh)
     lines, poses = markings.bays(seal)
     markings.parked(poses, road, ramps, drive)
+    survey = {"xyz": xyz, "a": a, "b": b}
     details = [
         road.lines(crossing_paint, 620),
         road.lines(lines, 457),
         *rails,
         markings.poles(posts, ground),
-        *frontage.surfaces({"xyz": xyz, "a": a, "b": b}, sections, ground),
+        *frontage.surfaces(survey, sections, ground),
         *frontage.surfaces(outskirts, their_sections, ground, frontage.REGIONAL),
         frontage.patios(ground),
     ]
     details.sort(key=lambda detail: not detail[2])
     pack(
         np.r_[xyz, outskirts["xyz"]],
-        np.r_[a[keep], first + theirs[0]],
-        np.r_[b[keep], first + theirs[1]],
+        np.r_[a, first + theirs[0]],
+        np.r_[b, first + theirs[1]],
         np.r_[sections, their_sections],
         details,
     )

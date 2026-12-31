@@ -398,23 +398,7 @@ function harriett(b: ModelBuilder, glass: PaneBuilder) {
 
   // The restaurant's small sign, square to the wall.
   b.use(0x3e3e3e);
-  const [near, far] = hanging(e, 7.2, [0.12, 0.92], [2.7, 3.6], 0.03);
-  b.use(0xd0d0d0);
-
-  for (const face of [near, far]) {
-    face.letters("INDUS", [0.4, 3.3, 0.006], 0.16, {
-      depth: 0.004,
-      flat: true,
-    });
-    face.letters("INDIAN", [0.4, 3.08, 0.006], 0.09, {
-      depth: 0.004,
-      flat: true,
-    });
-    face.letters("CUISINE", [0.4, 2.94, 0.006], 0.09, {
-      depth: 0.004,
-      flat: true,
-    });
-  }
+  hanging(e, 7.2, [0.12, 0.92], [2.7, 3.6], 0.03);
 
   b.use(TRIM);
   rod(e, [7.2, 3.72, 0], [7.2, 3.72, 0.95], 0.02);
@@ -501,24 +485,6 @@ function tinakori(b: ModelBuilder, glass: PaneBuilder) {
   // The restaurant's board, over the first two windows.
   b.use(0x464646);
   e.block([0.5, 5.7], [3.72, 4.72], 0.34, 0.03);
-  b.use(0xd8d8d8);
-  e.letters("INDUS", [1.95, 4.08, 0.345], 0.46, {
-    weight: 0.16,
-    depth: 0.004,
-    flat: true,
-  });
-  e.letters("RESTAURANT & BAR", [1.95, 3.86, 0.345], 0.12, {
-    depth: 0.004,
-    flat: true,
-  });
-  e.letters("AUTHENTIC", [4.5, 4.34, 0.345], 0.16, {
-    depth: 0.004,
-    flat: true,
-  });
-  e.letters("INDIAN CUISINE", [4.5, 4.08, 0.345], 0.16, {
-    depth: 0.004,
-    flat: true,
-  });
 
   // Over the way in, a small gable with hollow sides between two blocks.
   const [l, r] = [9.0, 11.8];

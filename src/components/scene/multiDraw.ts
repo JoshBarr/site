@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import {
   BufferAttribute,
   type BufferGeometry,
@@ -6,18 +7,19 @@ import {
   type Renderer,
   Sphere,
 } from "three/webgpu";
-import { isWebGPU } from "./renderer";
+import { isWebGPU, useRenderer } from "./renderer";
 import { switchedOff } from "./stats";
 import { send } from "./upload";
 
 // Many small instanced draws of one material as one object: each piece's
 // instances kept in its own range of one shared buffer (`RangePool`), and a
-// list of indirect draws made new each frame (`DrawList`), one per piece in
-// view, each starting at its piece's first instance. three spends about
-// 7–9 µs of the main thread on each object it draws (its render object,
-// bindings, pipeline), on an M1; the GPU's own encoder, a microsecond or so a
-// draw. Measured 2026-12-01 at the city view: 167 tree tiles and 158 shrub
-// chunks were 2.5 ms of it a frame, and the GPU took no longer for them.
+// list of draws made new each frame (`DrawList`), one per piece in view, each
+// starting at its piece's first instance. three takes them for indirect ones,
+// and they're made plain on their way to the GPU (`drawDirectly`).
+//
+// three spends about 7–9 µs of the main thread on each object it draws (its
+// render object, bindings, pipeline), on an M1. Measured 2026-12-01 at the
+// city view: 167 tree tiles and 158 shrub chunks were 2.5 ms of it a frame.
 
 /**
  * Whether the renderer can start an indirect draw part way into a buffer of
@@ -148,6 +150,140 @@ export class RangePool {
   }
 }
 
+/** The lists of draws whose numbers are this page's own. */
+const lists = new WeakSet<object>();
+
+/** As much of three's render object as says what it draws. */
+interface Drawn {
+  getIndirect(): { array: ArrayLike<number> } | null;
+}
+
+/** As much of a WebGPU render pass as draws. */
+interface Pass {
+  draw(count: number, instances: number, first: number, start: number): void;
+  drawIndexed(
+    count: number,
+    instances: number,
+    first: number,
+    base: number,
+    start: number
+  ): void;
+  drawIndirect(buffer: PassedOn, offset: number): void;
+  drawIndexedIndirect(buffer: PassedOn, offset: number): void;
+}
+
+/** What else three hands its draw, passed on as it came. */
+interface PassedOn {
+  readonly constructor?: unknown;
+}
+
+/**
+ * Has three make a DrawList's draws as plain ones, from the numbers the page
+ * has written in it. three can only be handed several draws of a geometry as
+ * indirect ones, which leave the GPU to fetch each one's numbers, once the
+ * browser's had a pass of its own check them. Of a night's frame over Te Aro
+ * on an M1, some 900 draws, that was 2.5 ms, and more the more ways the city
+ * was split up to be shaded (meter.mjs, 2026-12-30).
+ *
+ * It goes through the pass three hands its own draw: private to three, so if
+ * that's gone they're drawn indirectly, as they are by `?off=directdraws`.
+ * Returns a function that puts three's own way back.
+ */
+export function drawDirectly(renderer: { backend: object }) {
+  if (!isWebGPU(renderer) || switchedOff("directdraws")) return () => {};
+
+  // SAFETY: the backend's internals are untyped (see WebGPUBackend's _draw).
+  const backend = renderer.backend as {
+    _draw?: (
+      drawn: Drawn,
+      info: PassedOn,
+      context: PassedOn,
+      pipeline: PassedOn,
+      bindings: PassedOn,
+      buffers: PassedOn,
+      params: PassedOn,
+      pass: Pass,
+      sets: PassedOn,
+      camera?: number
+    ) => void;
+  };
+
+  const { _draw } = backend;
+
+  if (!_draw) return () => {};
+
+  let args: ArrayLike<number> | null = null;
+  const own = new WeakSet<Pass>();
+
+  backend._draw = function (
+    drawn,
+    info,
+    context,
+    pipeline,
+    bindings,
+    buffers,
+    params,
+    pass,
+    sets,
+    camera
+  ) {
+    const list = drawn.getIndirect();
+    args = list && lists.has(list) ? list.array : null;
+
+    if (args && !own.has(pass)) {
+      own.add(pass);
+      const { drawIndirect, drawIndexedIndirect } = pass;
+
+      pass.drawIndirect = function (buffer, offset) {
+        if (!args) return drawIndirect.call(this, buffer, offset);
+        const at = offset / 4;
+        this.draw(args[at], args[at + 1], args[at + 2], args[at + 3]);
+      };
+
+      pass.drawIndexedIndirect = function (buffer, offset) {
+        if (!args) return drawIndexedIndirect.call(this, buffer, offset);
+        const at = offset / 4;
+
+        this.drawIndexed(
+          args[at],
+          args[at + 1],
+          args[at + 2],
+          // Signed, though it's kept with the rest of them.
+          args[at + 3] | 0,
+          args[at + 4]
+        );
+      };
+    }
+
+    _draw.call(
+      this,
+      drawn,
+      info,
+      context,
+      pipeline,
+      bindings,
+      buffers,
+      params,
+      pass,
+      sets,
+      camera
+    );
+  };
+
+  return () => {
+    backend._draw = _draw;
+  };
+}
+
+/** See drawDirectly: for as long as it's mounted in the Canvas. */
+export function DrawDirectly() {
+  const renderer = useRenderer();
+
+  useLayoutEffect(() => drawDirectly(renderer), [renderer]);
+
+  return null;
+}
+
 /**
  * A frame's draws of one geometry, made indirect: `begin`, a `push` for each
  * piece in view, then `end`, which sends only the draws written and points
@@ -173,6 +309,7 @@ export class DrawList {
     this.size = indexed ? 5 : 4;
     this.args = new Uint32Array(capacity * this.size);
     this.attribute = new IndirectStorageBufferAttribute(this.args, this.size);
+    lists.add(this.attribute);
   }
 
   /** Has `geometry` draw from this list. */

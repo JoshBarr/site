@@ -4,6 +4,7 @@ import { encodePack } from "../models/pack";
 import { Roads } from "../../src/components/scene/traffic/roads";
 import { RampMerges } from "../../src/components/scene/traffic/merges";
 import {
+  type Beside,
   createRoadChunks,
   rampSurface,
 } from "../../src/components/scene/traffic/geometry";
@@ -24,7 +25,12 @@ export function prepareHighways(index: TileIndex) {
   const ramp = rampSurface(merges);
   const files = new Map<string, Buffer>();
 
-  const chunks = createRoadChunks(roads, merges).map(
+  // Where the streets' seal comes up to them (wellington/highways.py).
+  const beside: Beside = JSON.parse(
+    readFileSync("scripts/traffic/wellington/highways.json", "utf8")
+  );
+
+  const chunks = createRoadChunks(roads, merges, beside).map(
     ({ key, box, build }): HighwayData["chunks"][number] => {
       const { ground, decks } = build();
 

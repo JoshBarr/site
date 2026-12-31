@@ -418,7 +418,7 @@ it("catches an upper deck copied onto the road below it", async () => {
 
 it("checks at-grade rail crossings and motorway handovers independently", async () => {
   const near = await lowerRoutes(index.manifest, read("roads/roads"));
-  const roads = [way(185981657), way(17336754)];
+  const roads = [way(121062283), way(17336754)];
   const issues: unknown[] = [];
   expect(checkConnections(roads, near, issues)).toMatchObject({
     levelCrossings: 1,
@@ -435,6 +435,18 @@ it("checks at-grade rail crossings and motorway handovers independently", async 
 
   for (const kind of ["level crossing step", "highway join"])
     expect(issues).toContainEqual(expect.objectContaining({ kind }));
+});
+
+it("leaves rails laid in a street, as it's drawn, to their own check", async () => {
+  const near = await lowerRoutes(index.manifest, read("roads/roads"));
+  const wharf = way(185981657);
+  const raised = wharf.rows.map((v, k) => (k % 9 === 5 ? v + 50 : v));
+  const issues: unknown[] = [];
+
+  expect(
+    checkConnections([{ ...wharf, rows: raised }], near, issues)
+  ).toMatchObject({ levelCrossings: 1 });
+  expect(issues).toEqual([]);
 });
 
 it("rejects a pier blocking Lyttelton Avenue", async () => {

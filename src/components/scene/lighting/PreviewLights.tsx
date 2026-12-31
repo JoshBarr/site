@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo } from "react";
 import { Color } from "three/webgpu";
-import { GROUND_BOUNCE } from "./daylight";
+import { GROUND_BOUNCE, skyFor } from "./daylight";
+import { useRenderer } from "../renderer";
+import { vehicleSkyFor } from "../traffic/vehicleSky";
 import { ModelBuilder } from "../models/builder";
 import { sunDirection } from "../sun";
 import { diffuseSky } from "./diffuse";
@@ -52,14 +54,50 @@ function DirectionalSky({
   return <primitive object={probe} />;
 }
 
+/** Reflection probe matching the studio key light at (-3, 6, -4). */
+export function lightStudio(probe: ReturnType<typeof vehicleSkyFor>) {
+  const sun = {
+    azimuth: (Math.atan2(-3, 4) * 180) / Math.PI,
+    altitude: (Math.atan2(6, 5) * 180) / Math.PI,
+  };
+
+  probe.update(skyFor(sun.altitude, 3.912 / 30000, 900), sun, 0, 0);
+}
+
+function ReflectedSky({
+  lighting,
+  azimuth,
+}: {
+  lighting: Lighting | null;
+  azimuth: number;
+}) {
+  const renderer = useRenderer();
+  useLayoutEffect(() => {
+    const probe = vehicleSkyFor(renderer);
+
+    if (lighting)
+      probe.update(
+        lighting.sky,
+        { ...lighting.sun, azimuth },
+        lighting.night,
+        lighting.cloudCover
+      );
+    else lightStudio(probe);
+  }, [renderer, lighting, azimuth]);
+
+  return null;
+}
+
 export function PreviewLights({
   mode = "directional",
   sky = "low",
   azimuth = 300,
+  reflections = false,
 }: {
   mode?: PreviewLightMode;
   sky?: PreviewSky;
   azimuth?: number;
+  reflections?: boolean;
 }) {
   const studio = mode === "studio";
 
@@ -68,9 +106,14 @@ export function PreviewLights({
     [studio, sky]
   );
 
+  const probe = reflections && (
+    <ReflectedSky lighting={lighting} azimuth={azimuth} />
+  );
+
   if (!lighting) {
     return (
       <>
+        {probe}
         <hemisphereLight intensity={1.65} groundColor="#ababab" />
         <directionalLight position={[-3, 6, -4]} intensity={2.2} />
       </>
@@ -82,6 +125,7 @@ export function PreviewLights({
 
   return (
     <>
+      {probe}
       {mode === "directional" ? (
         <DirectionalSky lighting={lighting} azimuth={azimuth} />
       ) : (

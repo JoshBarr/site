@@ -197,7 +197,11 @@ export function createDistantMaterial(atlas?: WindowAtlas, moonlit = false) {
         const bay = floor(along).toVar();
         const chance = windowChance(seed, bay, level).toVar();
 
-        If(level.lessThan(rows).and(isLit(chance, level)), () => {
+        // Down a slope a wall goes on below its lowest storey, -1 and on, but
+        // one with no rows has no windows there either.
+        const windowed = rows.greaterThan(0).and(level.lessThan(rows));
+
+        If(windowed.and(isLit(chance, level)), () => {
           const { entry, left, right, sill, head } = windowShape({
             seed,
             style,

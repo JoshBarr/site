@@ -43,6 +43,8 @@ export interface PreviewModel {
   airborne?: boolean;
   retracts?: boolean;
   wheels?: boolean;
+  /** Axle positions along +Z and distance from the centreline to each tyre or rail. */
+  contacts?: { axles: number[]; halfTrack: number };
   registrations?: string[];
   variants?: PreviewModel[];
   sharedWith?: string;

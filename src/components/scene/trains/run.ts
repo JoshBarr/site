@@ -4,6 +4,7 @@ import { nztmToWorld, TileIndex } from "../terrain/manifest";
 import { random } from "../landmarks/common";
 import { weekdayPeaks, railLines } from "../../../city/transit";
 import type { Line } from "../../../lib/trains";
+import type { CarSize } from "./models";
 import { Point, RailNetwork, Snap } from "./network";
 import {
   fitPace,
@@ -44,40 +45,29 @@ const CANDIDATES = 4;
  */
 const DETOUR = 0.2;
 
-/** A vehicle in a consist: size in m, and its grey. */
-interface Car {
-  length: number;
-  width: number;
-  height: number;
-  tint: number;
-}
+/** Between bodies, m. A coupler occupies half the gap at each end. */
+export const GAP = 0.8;
 
-// Sizes are near enough, not drawn from the stock's specs.
 /** A car of a Matangi (FP/FT) unit, which run in pairs. */
-export const MATANGI: Car = {
+export const MATANGI: CarSize = {
   length: 20.7,
   width: 2.75,
   height: 3.75,
-  tint: 0xd8d8d8,
 };
 
-/** The Wairarapa Connection's carriages and the locomotive hauling them. */
-export const CARRIAGE: Car = {
+/** Wairarapa Connection SW, rebuilt from a British Rail Mk 2. */
+export const CARRIAGE: CarSize = {
   length: 22,
   width: 2.8,
   height: 3.6,
-  tint: 0x8e8e8e,
 };
 
-export const LOCOMOTIVE: Car = {
-  length: 17,
-  width: 2.75,
-  height: 3.85,
-  tint: 0x3a3a3a,
+/** KiwiRail CS4.12, p. 11. The DF length over buffers includes the gap. */
+export const LOCOMOTIVE: CarSize = {
+  length: 17.945 - GAP,
+  width: 2.667,
+  height: 3.815,
 };
-
-/** Between cars, m. */
-export const GAP = 0.8;
 
 /** Weekday rush hours, local time: when the longest trains run. */
 export function isPeak(date: Date) {
@@ -97,7 +87,7 @@ export function isPeak(date: Date) {
   return weekdayPeaks.some(([start, end]) => minutes >= start && minutes < end);
 }
 
-function consist(line: Line, peak: boolean): Car[] {
+function consist(line: Line, peak: boolean): CarSize[] {
   const { cars, hauled } = railLines[line];
   const count = cars[peak ? 1 : 0];
 
@@ -112,7 +102,7 @@ function consist(line: Line, peak: boolean): Car[] {
  */
 export interface Run {
   train: Train;
-  cars: Car[];
+  cars: CarSize[];
   length: number;
   points: Point[];
   s: number[];

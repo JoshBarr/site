@@ -42,6 +42,9 @@ export const CLADDING = { boards: 0, brick: 1, plaster: 2, panels: 3 } as const;
 // The packed word describes openings and finishes directly. Its low
 // byte gives the row count or a reserved code for mapped geometry.
 export const LATER_ROWS = 192;
+
+/** From here on a façade's windows go by where its corners say. */
+export const MAPPED_ROWS = LATER_ROWS + 16;
 export const TOWER_ROWS = 240;
 
 /** Fascias, soffits, ceilings and posts: painted timber, with no cladding. */

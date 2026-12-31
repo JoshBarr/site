@@ -385,11 +385,11 @@ function bar(wall: Elevation) {
       wall.block(around(u, 0.06), [DOWN, head], 0.14, 0, "upright");
   }
 
-  for (const [l, r, words] of [
-    [2.8, 4.75, ["STJOHNS"]],
-    [6.0, 10.6, ["RESTAURANT", "STJOHNS", "BAR"]],
-    [11.8, 13.75, ["STJOHNS"]],
-  ] satisfies [number, number, string[]][]) {
+  for (const [l, r] of [
+    [2.8, 4.75],
+    [6.0, 10.6],
+    [11.8, 13.75],
+  ]) {
     const [foot, edge] = [2.62, BASE + 1.15];
 
     b.use(AWNING);
@@ -428,15 +428,6 @@ function bar(wall: Elevation) {
       ],
       [0, -1, -0.5]
     );
-    b.use(LEDGE);
-
-    for (const [i, word] of words.entries())
-      wall.letters(
-        word,
-        [l + ((r - l) * (i + 0.5)) / words.length, foot - 0.19, edge + 0.01],
-        0.13,
-        { depth: 0.005, flat: true }
-      );
   }
 
   // The bar's round sign, on a bracket by the first window.

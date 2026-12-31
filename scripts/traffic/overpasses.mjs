@@ -5,7 +5,7 @@ import { createJiti } from "jiti";
 
 const load = createJiti(import.meta.url);
 
-const { RailNetwork, RAIL_TOP, BALLAST_TOE, BALLAST_TOP } = load(
+const { RailNetwork, RAIL_TOP, BALLAST_TOE, BALLAST_TOP, STREET_BED } = load(
   "../../src/components/scene/trains/network.ts"
 );
 
@@ -65,6 +65,7 @@ export async function lowerRoutes(terrain, highwayFile) {
 
   for (const { points, flags } of rail.ways) {
     if (flags & rail.flags.tunnel) continue;
+    const flush = !!(flags & rail.flags.street);
 
     for (let i = 1; i < points.length; i++) {
       const a = 3 * points[i - 1],
@@ -82,7 +83,12 @@ export async function lowerRoutes(terrain, highwayFile) {
           half: 2,
           clearance: 5,
           above: !!(flags & rail.flags.bridge),
-          top: flags & rail.flags.model ? 0 : BALLAST_TOP - RAIL_TOP,
+          top: flush
+            ? -STREET_BED - RAIL_TOP
+            : flags & rail.flags.model
+              ? 0
+              : BALLAST_TOP - RAIL_TOP,
+          flush,
         }
       );
     }
@@ -566,6 +572,10 @@ export function constrainCrossings(ways, near) {
                 row.cap = Math.min(row.cap ?? Infinity, cap);
             }
           } else {
+            // Laid flush with the street as it was drawn (../trains/settle.ts):
+            // the street would sink a little further with every build.
+            if (edge.flush) continue;
+
             // Don't silently turn an ambiguous crossing into a level one.
             if (
               Math.abs(
@@ -688,7 +698,10 @@ export function checkConnections(parts, near, issues, review = () => {}) {
             levelCrossings++;
             const gap = Math.abs(seal - level - edge.top);
 
-            if (gap > 0.12)
+            // Rails in a street are laid on it as it's drawn, which can be the
+            // council's survey of it and not this. ../trains/settle.ts --check
+            // looks at those.
+            if (gap > 0.12 && !edge.flush)
               issues.push({ ...at, kind: "level crossing step", value: gap });
           }
         }

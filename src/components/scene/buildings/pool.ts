@@ -48,6 +48,8 @@ export interface PoolRange {
   /** How high they stand across the tile (./peaks.ts). */
   peaks?: Float32Array;
   blocks?: Float32Array;
+  /** What each of those has on it (./plainFirst.ts). */
+  marks?: Uint8Array;
   /** Which of its blocks a landmark's lights are on (./floodlights.ts). */
   floods?: Uint8Array;
   /** Which chunk of them. */
@@ -86,13 +88,15 @@ export interface TileDraw {
    */
   shade?: Shade;
   /**
-   * Of its blocks, those a landmark's lights are on, and the shade for them.
-   * It's the dearest there is by night, and one landmark's tile can be four
-   * kilometres of other people's houses: for all of them it was 0.5 ms of a
-   * frame over Mt Victoria on an M1 (meter.mjs, 2026-12-27).
+   * The same for one of its blocks, where they differ. A tile's 500 m across,
+   * and one near house or floodlit landmark would have the rest of it, mostly
+   * roofs, drawn with a shader for what only that shows.
    */
-  floods?: Uint8Array;
-  floodShade?: Shade;
+  shadeOf?: (
+    range: PoolRange,
+    block: number,
+    whole?: Shade
+  ) => Shade | undefined;
   /** Too far off for its eaves' boards to show. */
   bare?: boolean;
   mirrored: boolean;
@@ -151,51 +155,6 @@ const box = new Box3();
 /** All a tile's indices, for near and far. */
 const lengthOf = ({ indices, far, fars }: PoolRange) =>
   far ? far + fars : indices;
-
-/**
- * Draws the blocks of a tile that are in view, adjacent ones as one: in
- * `lit`, not `view`, those that `floods` has. A small margin covers float32
- * projection roundoff on a plane shared with the viewport edge.
- */
-function drawVisible(
-  view: View,
-  range: PoolRange,
-  [from, to]: [number, number],
-  frustum?: Frustum,
-  floods?: Uint8Array,
-  lit?: View
-) {
-  const { blocks } = range;
-
-  if (!blocks || !(frustum || (floods && lit))) {
-    drawTile(view, range, [from, to]);
-
-    return;
-  }
-
-  let first = 0;
-  let open: View | null = null;
-
-  for (let i = from / BLOCK_INDICES; i * BLOCK_INDICES < to; i++) {
-    let into: View | null = floods?.[i] && lit ? lit : view;
-
-    if (frustum) {
-      box.min.fromArray(blocks, i * 6);
-      box.max.fromArray(blocks, i * 6 + 3);
-
-      if (!frustum.intersectsBox(box.expandByScalar(0.05))) into = null;
-    }
-
-    if (into === open) continue;
-    const start = i * BLOCK_INDICES;
-
-    if (open) drawTile(open, range, [first, start]);
-    first = start;
-    open = into;
-  }
-
-  if (open) drawTile(open, range, [first, to]);
-}
 
 /** A pass: its layer, and how its meshes take shadows. */
 interface Pass {
@@ -450,6 +409,7 @@ export class PooledBuildings {
     far = 0,
     peaks,
     blocks,
+    marks,
     frame,
   }: PackedBuildingData): PoolRange {
     const vertices = position.length / 4;
@@ -496,6 +456,7 @@ export class PooledBuildings {
       fars: far ? length - far : 0,
       peaks,
       blocks,
+      marks,
     };
   }
 
@@ -647,6 +608,53 @@ export class PooledBuildings {
   }
 
   /**
+   * Draws the blocks of a tile that are in view, adjacent ones of a shade as
+   * one. A small margin covers float32 projection roundoff on a plane shared
+   * with the viewport edge.
+   */
+  private drawVisible(
+    views: View[],
+    range: PoolRange,
+    [from, to]: [number, number],
+    { shade, shadeOf }: TileDraw,
+    frustum?: Frustum
+  ) {
+    const { blocks } = range;
+
+    if (!blocks || !(frustum || shadeOf)) {
+      drawTile(this.viewFor(views, shade), range, [from, to]);
+
+      return;
+    }
+
+    let first = 0;
+    let open: View | null = null;
+
+    for (let i = from / BLOCK_INDICES; i * BLOCK_INDICES < to; i++) {
+      let seen = true;
+
+      if (frustum) {
+        box.min.fromArray(blocks, i * 6);
+        box.max.fromArray(blocks, i * 6 + 3);
+        seen = frustum.intersectsBox(box.expandByScalar(0.05));
+      }
+
+      const into = seen
+        ? this.viewFor(views, shadeOf ? shadeOf(range, i, shade) : shade)
+        : null;
+
+      if (into === open) continue;
+      const start = i * BLOCK_INDICES;
+
+      if (open) drawTile(open, range, [first, start]);
+      first = start;
+      open = into;
+    }
+
+    if (open) drawTile(open, range, [first, to]);
+  }
+
+  /**
    * A tile this frame: in the view if `seen` (not only past the view's
    * sides, for the mirror), in the mirror if `mirrored`, and in the near
    * and mid shadow maps if they take it in. The nearest come first, and the
@@ -657,20 +665,13 @@ export class PooledBuildings {
     const { seen, shade, bare, mirrored, mirrorBare, near, castWhole, mid } =
       tile;
 
-    const { floods, floodShade } = tile;
-
     const { indices, core, far, fars } = range;
     const whole: [number, number] = [0, indices];
     const plain: [number, number] = far ? [far, far + fars] : [0, core];
     const shown = bare ? plain : whole;
     const { views } = this.chunks[range.chunk];
 
-    if (seen) {
-      const view = this.viewFor(views, shade);
-      const lit = floods && this.viewFor(views, floodShade);
-
-      drawVisible(view, range, shown, frustum, floods, lit);
-    }
+    if (seen) this.drawVisible(views, range, shown, tile, frustum);
 
     if (near) drawTile(views[SHADOW], range, castWhole ? [0, core] : plain);
 

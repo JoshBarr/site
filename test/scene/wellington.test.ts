@@ -63,7 +63,12 @@ it("keeps Owen Street wheel contact on the graded asphalt and releases its index
     readFileSync("public/roads/streets/1_2.json", "utf8")
   );
 
-  expect(data.tracks).toEqual(source.tracks);
+  // The cars keep to their times, but move over for the council's kerbs.
+  const timed = (tracks: typeof data.tracks) =>
+    tracks.map((t) => ({ ...t, points: [t.points[3], t.points.at(-2)] }));
+
+  expect(timed(data.tracks)).toEqual(timed(source.tracks));
+  expect(data.tracks).not.toEqual(source.tracks);
   const surface = new Asphalt();
   surface.add(geo);
   const h = surface.height(1330.4, 2872.5, 0);
@@ -614,10 +619,10 @@ it("assigns each surveyed bus shelter to one published footpath page", () => {
     expect(footing).toBeLessThanOrEqual(1.65);
   }
 
-  // Courtenay Place's standalone shed is replaced, while the adjacent
-  // canopies attached to the larger building stay in the building mesh.
-  expect(rows.find(([id]) => id === 91)?.[7]).toBe("glass");
-  expect(rows.some(([id]) => id === 90 || id === 92)).toBe(false);
+  // Courtenay Place's: one a block of its own, and one each side of it that
+  // the council has in a verandah's, cut from there by courtenay24.ts.
+  for (const id of [90, 91, 92])
+    expect(rows.find((row) => row[0] === id)?.[7]).toBe("glass");
 });
 
 it("stands bus shelters where the council's model and the photos have them", () => {

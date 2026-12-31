@@ -506,20 +506,13 @@ function canopy(wall: Elevation) {
       0.02
     );
 
-  for (const [l, r, foot, text, back, front] of [
-    [2.2, 7.0, 3.36, "Capital Barbers", SIGN, LETTER],
-    [16.05, 18.9, 3.4, "WELLINGTON RUBBER STAMP CO.", SIGN, LETTER],
-    [18.95, 21.7, 3.42, "WWW.RUBBERSTAMP.CO.NZ", FRAME, SIGN],
+  for (const [l, r, foot, back] of [
+    [2.2, 7.0, 3.36, SIGN],
+    [16.05, 18.9, 3.4, SIGN],
+    [18.95, 21.7, 3.42, FRAME],
   ] as const) {
     b.use(back);
     wall.block([l, r], [foot, foot + 0.48], reach + 0.06, reach - 0.02);
-    b.use(front);
-    wall.letters(
-      text,
-      [(l + r) / 2, foot + 0.15, reach + 0.065],
-      text.length > 16 ? 0.122 : 0.27,
-      { depth: 0.005, flat: true }
-    );
   }
 
   b.use(SIGN);
@@ -576,11 +569,6 @@ function shops(wall: Elevation) {
 
   b.use(DARK, 0x282828);
   patch(wall, [16.6, 19.4], [1.95, 2.45], 0.17);
-  b.use(SIGN);
-  wall.letters("WELLINGTON RUBBER STAMP CO.", [18, 2.135, 0.175], 0.118, {
-    depth: 0.005,
-    flat: true,
-  });
 }
 
 const FRONT = [

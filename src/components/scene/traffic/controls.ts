@@ -145,7 +145,19 @@ export function controlGeometry(controls: number[][], surface: Asphalt) {
     lamp: number[] = [],
     indices: number[] = [];
 
-  for (const [east, south, level, angle, width, kind, phase] of controls) {
+  for (const [
+    east,
+    south,
+    level,
+    angle,
+    width,
+    kind,
+    phase,
+    // Where the post is from the middle of the line, m right and m on, if it
+    // isn't just past the line's end (wellington/posts.py). 0 right: no post.
+    across = -width / 2 - 0.46,
+    ahead = 0,
+  ] of controls) {
     const x = east / 10,
       z = south / 10,
       y = level * 0.01 * VERTICAL_SCALE + 0.19;
@@ -214,12 +226,13 @@ export function controlGeometry(controls: number[][], surface: Asphalt) {
     paint(kind === 1 ? 7 : 6, width - 0.18, -0.17, 0.17);
 
     if (kind !== 2) paint(kind + 2, 1.88, -4.8, -2.1);
-    const left = -width / 2 - 0.46;
-    const kerb = point(left + 0.54, 0, 0);
+
+    if (!across) continue;
+    const kerb = point(across - Math.sign(across) * 0.54, ahead, 0);
     const base = surface.height(kerb[0], kerb[2], y);
 
     const at = (r: number, a: number, h: number) =>
-      point(left + r, a, base + h);
+      point(across + r, ahead + a, base + h);
 
     function post(ink: number, w: number, low: number, high: number) {
       const corners = [

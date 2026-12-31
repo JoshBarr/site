@@ -13,6 +13,7 @@ from model import CACHE, ORIGIN, OUT, SCALE, STREETS, Ground
 def bridges(mesh, roads):
     """Report possible duplicate decks and verify the reviewed survey spans."""
     surface = Surface(mesh)
+    ground = Ground(ORIGIN)
     reviewed = set()
     crossings = set()
     candidates = []
@@ -43,11 +44,22 @@ def bridges(mesh, roads):
         elif covered.mean() > 0.65 and error > 1:
             # A genuine lower road can also overlap the deck in plan.
             candidates.append((key, road["id"], round(float(error), 2)))
+        elif road.get("bridge") and road["id"] > 0 and covered.mean() > 0.9:
+            # Drawn twice at one height, and the seal's kerbs with walls down
+            # to whatever's below. It belongs in SURVEYED if it's a bridge.
+            clear = deck * SCALE - ground(points)
+            assert clear.max() < 5, (key, road["id"], round(float(clear.max()), 1))
     assert reviewed == overbridges.SURVEYED, reviewed ^ overbridges.SURVEYED
     assert crossings == overbridges.CROSSING_WAYS, crossings ^ overbridges.CROSSING_WAYS
     print(len(reviewed), "surveyed ways and", len(crossings), "crossing ways verified")
     if candidates:
         print("Possible duplicate decks (tile, way, m):", candidates)
+
+
+def timed(tracks):
+    """What stays the same of the cars' tracks when they're moved over: all but
+    where they run."""
+    return [{**t, "points": (t["points"][3], t["points"][-2])} for t in tracks]
 
 
 def packets():
@@ -75,15 +87,14 @@ def packets():
         data = json.loads(raw[-size:])
         decks.extend((key, r) for r in data["roads"] if r.get("deck") and r.get("bridge"))
         native = STREETS / (key + ".json")
-        assert data["tracks"] == (
-            json.loads(native.read_bytes())["tracks"] if native.exists() else []
-        ), key
+        drawn = json.loads(native.read_bytes())["tracks"] if native.exists() else []
+        assert timed(data["tracks"]) == timed(drawn), key
         if "pilot" in data:
             cap = data["pilot"]
             length = len(cap["vertices"])
             assert length % 6 == 0
-            for name in ("near", "far", "asphalt"):
-                indices = cap[name]
+            for name in ("near", "far", "asphalt", "cast"):
+                indices = cap.get(name, [])
                 assert len(indices) % 3 == 0 and all(
                     0 <= i < length // 6 for i in indices
                 ), key

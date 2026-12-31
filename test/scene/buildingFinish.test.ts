@@ -2,8 +2,16 @@ import { decodeSurvey as decodeTile } from "../../scripts/buildings/prepare";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import type { BuildingsManifest } from "../../src/components/scene/buildings/manifest";
-import { shadeFor } from "../../src/components/scene/buildings/material";
+import {
+  shadeFor,
+  shadeOfBlock,
+} from "../../src/components/scene/buildings/material";
 import { nearestTo, peaksOf } from "../../src/components/scene/buildings/peaks";
+import {
+  HAS_TOWER,
+  HAS_TRIM,
+  HAS_WINDOWS,
+} from "../../src/components/scene/buildings/plainFirst";
 import { TOWER_ROWS } from "../../src/components/scene/buildings/seed";
 
 // How little of its façades a tile can be shaded with goes by how near its
@@ -111,5 +119,55 @@ describe("the least shader that shows all of a tile", () => {
     expect(shadeFor(off(50), hero)).toBeUndefined();
     expect(shadeFor(off(200), hero)).toBe("floodlit");
     expect(shadeFor(off(9000), hero)).toBe("floodlit");
+  });
+});
+
+describe("the least shader for one block of a tile", () => {
+  const day = { night: false, spilling: false, floodlit: false };
+  const night = { ...day, night: true, moonlit: true };
+
+  it("has no window code in it where there are no windows", () => {
+    for (const by of [day, night]) {
+      expect(shadeOfBlock(96, 0, undefined, by)).toBe("bare");
+      expect(shadeOfBlock(900, 0, "daylit", by)).toBe("bare");
+    }
+
+    expect(shadeOfBlock(900, 0, "moonlit", night)).toBe("bare");
+  });
+
+  it("keeps the cladding, the street's light and a landmark's on any of them", () => {
+    expect(shadeOfBlock(94, 0, undefined, day)).toBeUndefined();
+    const lit = { ...night, spilling: true };
+    expect(shadeOfBlock(96, 0, undefined, lit)).toBe("lamplit");
+    const hero = { ...night, floodlit: true };
+    expect(shadeOfBlock(200, 0, "plain", hero)).toBe("floodlit");
+    expect(shadeOfBlock(9000, 0, "moonlit", hero)).toBe("floodlit");
+  });
+
+  it("shows windows as far as they can be seen, and towers' further", () => {
+    expect(shadeOfBlock(239, HAS_WINDOWS, "daylit", day)).toBe("daylit");
+    expect(shadeOfBlock(241, HAS_WINDOWS, "daylit", day)).toBe("bare");
+    expect(shadeOfBlock(241, HAS_TOWER, "daylit", day)).toBe("daylit");
+    expect(shadeOfBlock(641, HAS_TOWER, "daylit", day)).toBe("bare");
+    // By night they have their lights on however far off.
+    expect(shadeOfBlock(241, HAS_WINDOWS, "plain", night)).toBe("moonlit");
+    expect(shadeOfBlock(900, HAS_WINDOWS, "moonlit", night)).toBe("moonlit");
+  });
+
+  it("has all of a tile's boards as its nearest, however far across it they are", () => {
+    for (const whole of [undefined, "lamplit", "plain", "moonlit"] as const)
+      expect(shadeOfBlock(600, HAS_TRIM, whole, night)).toBe(whole);
+
+    // And with a landmark's lights on them, as shadeFor has it for the tile.
+    const hero = { ...night, spilling: true, floodlit: true };
+
+    for (const any of [50, 150, 230, 900]) {
+      const off = { any, towers: Infinity };
+      const whole = shadeFor(off, { ...hero, floodlit: false });
+
+      expect(shadeOfBlock(900, HAS_TRIM | HAS_WINDOWS, whole, hero)).toBe(
+        shadeFor(off, hero)
+      );
+    }
   });
 });

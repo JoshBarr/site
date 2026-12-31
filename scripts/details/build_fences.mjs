@@ -23,7 +23,9 @@
 // typical ones (HEIGHTS) unless tagged. Beside a public building the scene
 // has a model of (scripts/cities/wellington/civic) it's a low railing, and
 // what the photos show there as a fence is left out: it's mostly steps, ramps
-// and hedges. A retaining wall's height is the step the lidar's ground makes
+// and hedges. So it is inside the campuses that have such models
+// (campuses.json, OpenStreetMap's outlines), where it's paths and shadows more
+// than fences. A retaining wall's height is the step the lidar's ground makes
 // across it. Segments inside a building's footprint (OSM), or over the sea,
 // are left out. One along the edge of a road the scene draws is moved off it,
 // and one across a road is cut there (kerbside.ts), so the streets and the
@@ -52,9 +54,9 @@ import { promisify } from "node:util";
 import { createJiti } from "jiti";
 import { createGroundSampler, toNztm } from "../lib/geo.mjs";
 
-const { CIVIC } = createJiti(import.meta.url)(
-  "../cities/wellington/civic/index.ts"
-);
+const load = createJiti(import.meta.url);
+const { CIVIC } = load("../cities/wellington/civic/index.ts");
+const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -62,6 +64,7 @@ const ROOT = path.resolve(
 );
 
 const TERRAIN = path.join(ROOT, "public/terrain");
+const CAMPUSES = path.join(ROOT, "scripts/details/campuses.json");
 const OUT_DIR = path.join(ROOT, "public/details");
 const TILE_DIR = path.join(OUT_DIR, "fences");
 const CACHE_DIR = path.join(ROOT, ".cache/details");
@@ -141,6 +144,9 @@ const GROUNDS_REACH = 15;
 
 /** A neighbour's is nearer to the neighbour by this much, m. */
 const NEARER = 0.5;
+
+/** One this near a campus's edge may be the neighbours' fence, m. */
+const CAMPUS_EDGE = 3;
 
 /** Lines are cut into pieces no longer than this, m, to follow the ground. */
 const STEP = 4;
@@ -346,6 +352,76 @@ export function inGrounds(point, grounds, others) {
     own < GROUNDS_REACH &&
     !others.some((ring) => gap([point], ring) < own - NEARER)
   );
+}
+
+/** Whether a point is inside one of `campuses`, and not by its boundary. */
+export const onCampus = ([e, n], campuses) =>
+  campuses.some(
+    ({ ring }) => inside(ring, e, n) && gap([[e, n]], ring) > CAMPUS_EDGE
+  );
+
+/**
+ * How a retaining wall stands, from the ground on each of its points and
+ * either side, m: its height, and the ground the scene's to stand it on,
+ * halfway down it (fences/geometry.ts). Its top is level with the bank it
+ * holds. The ground on the line alone won't do: it's part way up a bank, and
+ * so a line that's mapped a foot off goes up and down by a yard.
+ */
+export function retained(line, sides, mapped) {
+  // The scene's hills are steeper than the real ones, and its walls aren't.
+  // Without one sample's worth of bumps, but with a real step or a slope.
+  const drawn = (v) =>
+    v.map(
+      (h, i) =>
+        VERTICAL_SCALE *
+        (i && i < v.length - 1 ? (v[i - 1] + 2 * h + v[i + 1]) / 4 : h)
+    );
+
+  const bank = drawn(sides.map(([a, b]) => Math.max(a, b)));
+  const foot = drawn(sides.map(([a, b]) => Math.min(a, b)));
+  const tallest = mapped ?? RETAINING_MAX;
+
+  // More than it could hold is part bank. It stands in the middle of that, or
+  // on the ground there, if it's drawn at the top or the bottom.
+  const tops = bank.map((h, i) => {
+    const over = Math.max(0, h - foot[i] - tallest);
+    const on = line[i] * VERTICAL_SCALE;
+
+    return Math.max(on, Math.min(on + tallest, h - over / 2));
+  });
+
+  const step = Math.max(...tops.map((top, i) => top - foot[i]));
+
+  const height =
+    mapped ?? Math.min(RETAINING_MAX, Math.max(RETAINING_MIN, step));
+
+  return {
+    height,
+    ground: tops.map((top) => (top - height / 2) / VERTICAL_SCALE),
+  };
+}
+
+/** Stands a retaining wall by the ground either side of where it's drawn. */
+async function hold(piece, ground) {
+  const { points } = piece;
+
+  const sides = await Promise.all(
+    points.map(([e, n], i) => {
+      const [ae, an] = points[Math.max(0, i - 1)];
+      const [be, bn] = points[Math.min(points.length - 1, i + 1)];
+      const length = Math.hypot(be - ae, bn - an) || 1;
+      const ne = ((bn - an) / length) * RETAINING_PROBE;
+      const nn = (-(be - ae) / length) * RETAINING_PROBE;
+
+      return Promise.all([ground(e - ne, n - nn), ground(e + ne, n + nn)]);
+    })
+  );
+
+  const line = points.map((p) => p[2]);
+  const wall = retained(line, sides, piece.height);
+
+  piece.height = wall.height;
+  piece.points = points.map(([e, n], i) => [e, n, wall.ground[i]]);
 }
 
 /** Cell size of the buildings' grid, m. */
@@ -622,6 +698,7 @@ async function main() {
   const buildings = await loadBuildings();
   const grounds = await loadPublic();
   const publicGrid = gridOf(grounds);
+  const campuses = JSON.parse(await readFile(CAMPUSES, "utf8"));
 
   const ways = osm.elements.filter(
     (e) => e.type === "way" && e.geometry?.length > 1 && e.tags?.barrier
@@ -672,38 +749,11 @@ async function main() {
     const grand =
       town && grounds.some((ring) => beside(outline, ring, PUBLIC_REACH));
 
-    let { kind, height } = classify(way.tags, town, grand);
+    const { kind, height } = classify(way.tags, town, grand);
     const points = densify(outline, STEP);
 
-    // Ground under every point; a retaining wall's step from either side.
+    // Ground under every point.
     const heights = await Promise.all(points.map(([e, n]) => ground(e, n)));
-    let step = 0;
-
-    if (kind === "retaining") {
-      const steps = [];
-
-      for (let i = 1; i < points.length; i++) {
-        const [ae, an] = points[i - 1];
-        const [be, bn] = points[i];
-        const length = Math.hypot(be - ae, bn - an);
-
-        if (length < 1e-3) continue;
-        const ne = ((bn - an) / length) * RETAINING_PROBE;
-        const nn = (-(be - ae) / length) * RETAINING_PROBE;
-        const [ce, cn] = [(ae + be) / 2, (an + bn) / 2];
-
-        const [left, right] = await Promise.all([
-          ground(ce - ne, cn - nn),
-          ground(ce + ne, cn + nn),
-        ]);
-
-        steps.push(Math.abs(left - right));
-      }
-
-      steps.sort((a, b) => a - b);
-      step = steps[Math.floor(steps.length / 2)] ?? 0;
-      height ??= Math.min(RETAINING_MAX, Math.max(RETAINING_MIN, step));
-    }
 
     const kept = runs(
       points.map((p, i) => [...p, heights[i]]),
@@ -741,7 +791,7 @@ async function main() {
     const own = near(publicGrid, ...middle, GROUNDS_REACH);
     const others = near(buildings, ...middle, GROUNDS_REACH);
 
-    if (inGrounds(middle, own, others)) {
+    if (inGrounds(middle, own, others) || onCampus(middle, campuses)) {
       skipped.grounds++;
       continue;
     }
@@ -814,6 +864,7 @@ async function main() {
   const byChunk = new Map();
 
   for (const piece of await offRoads(pieces, origin)) {
+    if (piece.kind === KIND.retaining) await hold(piece, ground);
     let list = byChunk.get(piece.chunk);
 
     if (!list) byChunk.set(piece.chunk, (list = []));

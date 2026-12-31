@@ -4,12 +4,16 @@ import gzip
 import json
 import struct
 
+import bridges
+import highways
 import kelburn
 import landings
 import numpy as np
 import overbridges
+import posts
 import shapely as g
 import shelters
+import tracks
 from lanes import LEVEL
 from model import (
     BASE,
@@ -87,65 +91,7 @@ def caps_for_tiles(areas, vertices, index):
     return caps
 
 
-def align_controls(data, seal, vertices, index):
-    # Signs are drawn to the driver's left. Find the first kerb on that
-    # side, including splitter islands, and keep the line in the same lane.
-    moved = np.zeros(3, int)
-    for control in data["controls"]:
-        x, z, y, angle, width, kind, _ = control
-        point = np.array([x, -z]) / 10
-        if not g.contains_xy(seal, *point):
-            continue
-        axis = np.array([np.cos(angle / 1e4), np.sin(angle / 1e4)])
-        if kind != 2:
-            # Preserve an existing good fit. Otherwise correct a give-way
-            # line crossing a splitter or a post standing in a live lane.
-            line = (
-                point
-                + np.linspace(0.10 - width / 2, width / 2 - 0.10, 9)[:, None] * axis
-            )
-            if g.contains_xy(seal, *line.T).all() and not g.contains_xy(
-                seal, *(point + axis * (width / 2 + 0.46))
-            ):
-                continue
-        along = np.arange(-6, 10.1, 0.1)
-        best = 1e4
-        for back in range(8):
-            centre = point + axis[::-1] * [-1, 1] * back
-            xy = centre + along[:, None] * axis
-            inside = g.contains_xy(seal, *xy.T)
-            if not inside[60]:
-                continue
-            hits = along[~inside]
-            if not len(hits) or hits[-1] < 0.35:
-                continue
-            edge = hits[hits > 0][0] - 0.05
-            other = hits[hits < 0][-1] + 0.05 if hits[0] < 0 else -6
-            span = min(width, edge - other)
-            if span < 2.4 or abs(edge - span / 2) > 4:
-                continue
-            stop = centre + axis * (edge - span / 2)
-            # Reject a kerb that belongs to a different level or an island
-            # narrower than the sign's setback.
-            h = vertices[index.query(stop)[1], 2]
-            if abs(h - y / 100) > 1.5 or g.contains_xy(
-                seal, *(centre + axis * (edge + 0.46))
-            ):
-                continue
-            score = back * 0.55 + abs(edge - span / 2)
-            if score < best:
-                best = score
-                control[:3] = [
-                    round(stop[0] * 10),
-                    round(-stop[1] * 10),
-                    round((h - 0.19 / SCALE) * 100),
-                ]
-                control[4] = round(float(span), 2)
-        moved[kind] += best < 1e4
-    return moved
-
-
-def trim(data, seal, vertices, index, mouths, surface):
+def trim(data, seal, vertices, index, surface):
     def covered(points):
         _, ids = index.query(points[:, :2])
         inside = g.contains_xy(seal, *points[:, :2].T)
@@ -171,7 +117,7 @@ def trim(data, seal, vertices, index, mouths, surface):
                 roads.append(part)
             continue
         if r.get("deck") and r["id"] in overbridges.CROSSING_WAYS:
-            overbridges.fit_crossing(r, vertices, index, SCALE)
+            overbridges.shoulders(r)
         rows = np.array(r["rows"]).reshape(-1, 9)
         if r.get("deck"):
             fitted = r["id"] in overbridges.CROSSING_WAYS or r.get("pilotWalks")
@@ -193,49 +139,6 @@ def trim(data, seal, vertices, index, mouths, surface):
         data["corners"] = [
             r for r, skip in zip(data["corners"], covered(pt)) if not skip
         ]
-    # Centre each limit line in its approach lane. A generous spatial
-    # query alone could move a post onto the opposite side of a junction.
-    for control in data["controls"]:
-        x, z, y, angle, width, kind, _ = control
-        point = np.array([x, z]) * [0.1, -0.1]
-        axis = np.array([np.cos(angle / 1e4), np.sin(angle / 1e4)])
-        if kind == 2 or not covered(np.array([[*point, y / 100]]))[0]:
-            continue
-        at_mouth = mouths.query(point)[0] < 12
-        # The private street beside the viaduct narrows to two 2.4 m
-        # lanes. Measure beyond the parapet and its flared corner.
-        narrow = np.linalg.norm(point - kelburn.EAST) < 7
-        minimum, maximum = (4.4, 5.1) if narrow else (5.2, 12)
-        for back in np.arange(0, 13, 1):
-            c = point + axis[::-1] * [-1, 1] * back
-            along = np.arange(-8, 10.1, 0.2)
-            xy = c + axis * along[:, None]
-            inside = g.contains_xy(seal, *xy.T)
-            if not inside[40]:
-                break
-            hits = np.flatnonzero(~inside)
-            if not len(hits) or hits.min() > 40 or hits.max() < 40:
-                continue
-            left, right = (
-                along[hits[hits < 40][-1]] + 0.1,
-                along[hits[hits > 40][0]] - 0.1,
-            )
-            # On a reconstructed side street we know the original lane
-            # width. Back up beyond the flare so the give-way triangle
-            # behind the line doesn't land on the returning footpath.
-            if at_mouth and right - left > 2 * width + 0.5:
-                continue
-            if minimum < right - left < maximum:
-                w = (right - left) / 2
-                stop = c + axis * (right - w / 2)
-                h = vertices[index.query(stop)[1], 2]
-                control[:3] = [
-                    round(stop[0] * 10),
-                    round(-stop[1] * 10),
-                    round((h - 0.19 / SCALE) * 100),
-                ]
-                control[4] = round(float(w), 2)
-                break
 
 
 def lay(block, xyz):
@@ -260,9 +163,9 @@ def run():
     folder.mkdir(exist_ok=True, parents=True)
     seal = g.from_wkb((CACHE / "seal.wkb").read_bytes())
     g.prepare(seal)
-    mesh = np.load(CACHE / "surface.npz")
+    mesh = dict(np.load(CACHE / "surface.npz"))
     vertices, indexes = mesh["xyz"], mesh["ids"]
-    elevated = mesh["deck"] < overbridges.DECK_REACH
+    elevated = bridges.elevated(mesh, Ground(ORIGIN))
     index = cKDTree(vertices[:, :2])
     mouths = cKDTree(np.load(CACHE / "mouths.npy"))
     surveyed = seal
@@ -277,11 +180,14 @@ def run():
     )
     g.prepare(seal)
     surface = landings.Seal(vertices, mesh["faces"], seal)
+    # Nor does one run on over a highway.
+    paved = highways.paved(seal)
+    g.prepare(paved)
     offset = 0
     changed = []
-    before = after = signals = 0
+    squares, paths = {}, {}
+    before = after = 0
     for file in mesh_files():
-        x, z = map(int, file.stem.split("_"))
         block = np.load(file)
         n = len(block["xyz"])
         xyz = vertices[indexes[offset : offset + n]]
@@ -302,16 +208,46 @@ def run():
             fit_bridge(
                 "easdale", "Bolton St", data, bridge, SCALE, Ground(SITES["easdale"], BASE)
             )
+        paths |= bridges.widen(data)
         raised = elevated[indexes[offset - n : offset]]
         if raised.any():
             bridge = caps.setdefault(file.stem, Mesh(np.zeros(2)))
             bridge.offset = np.zeros(2)
             overbridges.underside(bridge, xyz, block["faces"], raised, SCALE)
+        trim(data, paved, vertices, index, surface)
+        after += sum(len(r["rows"]) // 9 - 1 for r in data["roads"])
+        for road in data["roads"]:
+            if road["id"] in paths and road.get("deck"):
+                bridge = caps.setdefault(file.stem, Mesh(np.zeros(2)))
+                bridge.offset = np.zeros(2)
+                bridges.footpaths(road, paths[road["id"]], bridge)
+        squares[file.stem] = data
+    assert offset == len(indexes)
+
+    def height(p):
+        return vertices[index.query(p, workers=-1)[1], 2]
+
+    roads = posts.Roads(surveyed, vertices)
+    posts.place(squares, surveyed, mouths, height, roads)
+    tracks.settle(squares, highways.paved(surveyed), height)
+    for cap in caps.values():
+        cap.offset = np.zeros(2)
+    bridges.hold_up(
+        squares, paths, mesh, elevated, areas, caps, lambda: Mesh(np.zeros(2))
+    )
+    offset = 0
+    for file in mesh_files():
+        x, z = map(int, file.stem.split("_"))
+        block = np.load(file)
+        n = len(block["xyz"])
+        xyz = vertices[indexes[offset : offset + n]]
+        offset += n
+        data = squares[file.stem]
+        low, high = tiles.get((x, z), [1e4, -1e4])
         if file.stem in caps:
             data["pilot"] = caps[file.stem].export()
-        trim(data, seal, vertices, index, mouths, surface)
-        signals += align_controls(data, surveyed, vertices, index)
-        after += sum(len(r["rows"]) // 9 - 1 for r in data["roads"])
+            # A bridge's columns stand below its square's own streets.
+            low = min(low, int(min(data["pilot"]["vertices"][1::6]) / 1000 / SCALE) - 1)
         side, wear = block["wear"].T
         across, along, lanes, lines = lay(block, xyz).T
         xz = (xyz[:, :2] * [1, -1] - np.array([x, z]) * 1024) * 50
@@ -344,18 +280,18 @@ def run():
         packet = struct.pack("<4sIII", b"WCC3", len(order), indices.size, len(meta))
         packet += packed.tobytes() + indices.tobytes() + meta
         (folder / (file.stem + ".bin")).write_bytes(gzip.compress(packet, 6, mtime=0))
-        low, high = tiles.get((x, z), [1e4, -1e4])
         tiles[x, z] = [
             min(low, int(xyz[:, 2].min()) - 1),
             max(high, int(xyz[:, 2].max()) + 1),
         ]
         changed.append(file.stem)
-    print(signals, "give way, stop and signal approaches aligned")
     assert offset == len(indexes)
     manifest["tiles"] = [[*key, *values] for key, values in tiles.items()]
     manifest["survey"] = {"streets": changed}
     (OUT / "landings.json").write_text(json.dumps(surface.moved, separators=(",", ":")))
     (CACHE / "packed.json").write_text(json.dumps(manifest, separators=(",", ":")))
+    region = json.dumps(posts.regions(manifest, roads), separators=(",", ":"))
+    (OUT / "controls.json").write_text(region)
     print(
         len(changed), "WCC packets", before, "native segments before", after, "retained"
     )

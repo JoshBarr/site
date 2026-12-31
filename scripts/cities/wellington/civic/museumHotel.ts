@@ -8,20 +8,20 @@ import { PaneBuilder } from "./shapes";
 import type { Civic } from "./types";
 
 // The hotel on Cable Street that was put on rails in 1993 and pushed over the
-// road out of Te Papa's way. It was the Museum Hotel until 2015 or so and is
-// QT now: near black, with long balconies cut into a front that bends twice,
-// a pale timber board along its top, a painted end, and a copper hippopotamus
-// on the canopy.
+// road out of Te Papa's way. It was the Museum Hotel until 2015 or so and is QT
+// now: near black, with long balconies cut into a front that bends twice, a
+// pale timber board along its top, a pale end, and a copper hippopotamus on the
+// canopy.
 //
-// The council's 2022 model has the walls and the canopies. The balconies, the
-// painting and the big round signs were measured off the council's aerial
-// photos (2022). The restaurant's painted wall under the canopy, the hippo,
-// the lions and the shop beside the way through are off Turnagra's photo on
-// Wikimedia Commons (2023), and the hippo's side off Ballofstring's (2014).
+// The council's 2022 model has the walls and the canopies. The balconies were
+// measured off the council's aerial photos (2022). The restaurant's painted
+// wall under the canopy, the hippo, the lions and the shop beside the way
+// through are off Turnagra's photo on Wikimedia Commons (2023), and the hippo's
+// side off Ballofstring's (2014).
 //
 // Guessed: how deep the balconies are, the painted wall's leaves, which are
-// simpler than the real ones, the hippo's back, how the creeper on the end
-// wall grows, and that the signs are lit after dark. The windows and the
+// simpler than the real ones, the hippo's back, and how the creeper on the end
+// wall grows. The painting on the pale end is left off. The windows and the
 // balconies' glass are read by the city's own bake.
 
 const WALL = 0x464646;
@@ -171,56 +171,8 @@ function board(wall: Elevation, [l, r]: Span) {
     patch(wall, [l, r], [y, y + 0.02], OUT + 0.085);
 }
 
-/** The hotel's sign: a ring with a tail for a Q, and a thin T beside it. */
-function sign(
-  wall: Elevation,
-  [u, y, v]: readonly [number, number, number],
-  radius: number,
-  tone = SIGN
-) {
-  const { b } = wall;
-  const thick = radius * 0.24;
-
-  b.use(tone, 0x707070);
-  wall.band(
-    Array.from({ length: 21 }, (_, i): Span => {
-      const angle = (i * Math.PI) / 10;
-
-      return [
-        u - Math.cos(angle) * (radius - thick),
-        y + Math.sin(angle) * (radius - thick),
-      ];
-    }),
-    thick,
-    v + 0.1,
-    v
-  );
-  wall.shape(
-    [
-      [u + radius * 0.02, y - radius * 0.86],
-      [u + radius * 0.3, y - radius * 1.12],
-      [u + radius * 0.55, y - radius * 1.12],
-      [u + radius * 0.3, y - radius * 0.86],
-    ],
-    v + 0.1,
-    v
-  );
-  wall.block(
-    [u + radius * 0.82, u + radius * 1.48],
-    [y + radius * 0.8, y + radius],
-    v + 0.12,
-    v
-  );
-  wall.block(
-    around(u + radius * 1.2, radius * 0.09),
-    [y - radius * 0.86, y + radius * 0.8],
-    v + 0.12,
-    v
-  );
-}
-
-/** The painted end of the front: a woman on her back among records. */
-function painting(wall: Elevation) {
+/** The pale end of the front. */
+function paleEnd(wall: Elevation) {
   const { b } = wall;
   const v = OUT + 0.05;
 
@@ -234,85 +186,6 @@ function painting(wall: Elevation) {
   b.use(0xa0a0a0);
   wall.skin([18.54, 28.05], [9.9, 17.85], v, windows, OUT);
   wall.block([18.54, 28.05], [17.85, 17.92], v, -0.1);
-
-  // Each shape's as it's seen in the photo: along, and down from the roof.
-  const shape = (tone: number, points: Span[], over = 0.012) => {
-    b.use(tone);
-    wall.face(
-      points.map(([u, down]) => [u - 25.48, 20.12 - down, v + over] as const),
-      [0, 0, 1]
-    );
-  };
-
-  shape(0x8a8a8a, [
-    [44.9, 6.4],
-    [46.4, 5.35],
-    [49.3, 4.5],
-    [49.5, 5.0],
-    [47.4, 5.8],
-  ]);
-  shape(0x8a8a8a, [
-    [47.8, 4.4],
-    [48.9, 2.7],
-    [51.4, 2.4],
-    [51.1, 4.3],
-    [50, 4.55],
-  ]);
-  shape(0x6c6c6c, [
-    [51.2, 2.9],
-    [51.6, 3.4],
-    [51.6, 4.6],
-    [51.2, 4.9],
-    [50.9, 4.2],
-  ]);
-  shape(0x747474, [
-    [51.9, 5.0],
-    [52.3, 4.9],
-    [52.8, 5.7],
-    [52, 5.6],
-  ]);
-
-  // Her legs, crossed and paler than what's behind them.
-  shape(0xb4b4b4, [
-    [46.8, 6.3],
-    [50.1, 5.05],
-    [50.3, 5.5],
-    [47, 6.6],
-  ]);
-  shape(0xb4b4b4, [
-    [47.9, 8.4],
-    [48.2, 7.9],
-    [50, 5.7],
-    [50.15, 6.3],
-    [48.6, 8.3],
-  ]);
-
-  // A crate of records, and a radio.
-  shape(0x565656, [
-    [44.45, 7.15],
-    [47.7, 6.75],
-    [47.75, 8.05],
-    [44.75, 8.65],
-  ]);
-
-  for (const down of [7.2, 7.55, 7.9, 8.22])
-    shape(
-      0xb0b0b0,
-      [
-        [44.65, down + 0.08],
-        [47, down - 0.18],
-        [47, down - 0.02],
-        [44.7, down + 0.25],
-      ],
-      0.02
-    );
-
-  shape(0x585858, [
-    [48.4, 8.75],
-    [50.05, 8.7],
-    [49.95, 9.9],
-    [48.35, 9.85],
-  ]);
 }
 
 /** A canopy's deep edge, along the corners of its plan. */
@@ -579,7 +452,7 @@ const stray = (n: number) => {
   return wave - Math.floor(wave);
 };
 
-/** Creeper over the upper half of the end wall, highest under the sign. */
+/** Creeper over the upper half of the end wall. */
 function creeper(wall: Elevation) {
   const { b } = wall;
   const wide = 0.42;
@@ -690,16 +563,10 @@ export const museumHotel: Civic = {
 
     board(middle, [-0.2, 18.63]);
     board(west, [0.06, 18.54]);
-    painting(west);
+    paleEnd(west);
 
-    sign(middle, [1.85, 14.4, OUT], 0.55);
-    sign(middle, [16.8, 4.42, OUT], 0.4);
-
-    const south = new Elevation(b, [14.8, 22.19], [26.75, -4.5]);
     const end = new Elevation(b, [-26.85, -10.3], [-31.98, 1.3]);
 
-    sign(south, [22.5, 15.12, 0.05], 1.28, 0xd0d0d0);
-    sign(end, [2.2, 16.05, 0.05], 1.05, 0x8c8c8c);
     creeper(end);
 
     // The set-back top of the east wing, under a deep roof edge.

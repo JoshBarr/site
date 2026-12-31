@@ -534,8 +534,6 @@ function cover(b: ModelBuilder, road: Elevation, lane: Elevation) {
 
   b.use(0x4a4a4a);
   sign.block([7.4, 11.2], [3.44, 3.98], 0.06);
-  b.use(0xc4c4c4, 0x606060);
-  sign.letters("TIMEZONE", [9.3, 3.56, 0.06], 0.3, { depth: 0.03 });
 
   // Its rods, up to the wall under the windows.
   b.sides = 4;
@@ -557,15 +555,15 @@ function cover(b: ModelBuilder, road: Elevation, lane: Elevation) {
 
 /** Two round signs, square to the wall. */
 function discs(road: Elevation, lane: Elevation) {
-  for (const [e, u, v, text, field, ink] of [
-    [road, 3.75, 0.1, "TIMEZONE", 0x4a4a4a, 0xb4b4b4],
-    [lane, -1.45, 0.1, "KFC", 0xb4b4b4, 0x505050],
+  for (const [e, u, v, field] of [
+    [road, 3.75, 0.1, 0x4a4a4a],
+    [lane, -1.45, 0.1, 0xb4b4b4],
   ] as const) {
     const { b } = e;
     b.use(0x5a5a5a);
     e.block(around(u, 0.03), [7.55, 7.61], v + 0.35, 0);
 
-    const faces = hanging(e, u, [v + 0.7, v + 0.76], [7.54, 7.6], 0.05);
+    hanging(e, u, [v + 0.7, v + 0.76], [7.54, 7.6], 0.05);
 
     const ring = (at: number): Vec[] =>
       Array.from({ length: 16 }, (_, i) => {
@@ -580,15 +578,6 @@ function discs(road: Elevation, lane: Elevation) {
 
     b.use(field, field === 0x4a4a4a ? 0x0c0c0c : 0x505050);
     b.loft([ring(u - 0.09), ring(u + 0.09)]);
-    b.use(ink, 0x4a4a4a);
-
-    for (const [i, face] of faces.entries())
-      face.letters(
-        text,
-        [i ? -0.04 : 0.1, text === "KFC" ? 7.04 : 7.13, 0.045],
-        text === "KFC" ? 0.32 : 0.14,
-        { depth: 0.012, flat: true }
-      );
   }
 }
 

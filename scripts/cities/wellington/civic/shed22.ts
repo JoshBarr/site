@@ -269,17 +269,10 @@ function name(e: Elevation, u: number, y: number) {
   e.letters("WELLINGTON", [u + 1.36, y, 0.24], 0.38, look);
 }
 
-/** The bar's sign: its name on a pale board, without the brewery's shield. */
+/** The bar's sign: a pale board. */
 function brewbar(e: Elevation, u: number) {
   e.b.use(BOARD);
   e.block([u - 2.35, u + 2.35], [12.5, 13.6], 0.32);
-
-  e.b.use(0xc8c8c8);
-  e.letters("BREWBAR", [u, 12.72, 0.33], 0.68, {
-    weight: 0.23,
-    depth: 0.05,
-    flat: true,
-  });
 }
 
 /** Pale stone blocks round a door, wider at their feet. */

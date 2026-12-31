@@ -4,13 +4,21 @@ import type { Point } from "../trains/network";
 import { pullInAtStops } from "./side";
 
 // Metlink's bus routes, from public/buses/routes.json (built by
-// scripts/buses/build_routes.mjs): the roads each route's trips drive, as
-// polylines a bus can be put on and run along, without a road network.
+// scripts/buses/build_routes.mjs, and settled on the roads as they're drawn by
+// scripts/buses/settle.ts): the roads each route's trips drive, as polylines a
+// bus can be put on and run along, without a road network.
 
 const BUSES_URL = process.env.NEXT_PUBLIC_BUSES_URL ?? "/buses";
 
-interface RoutesFile {
+export interface RoutesFile {
   chains: number[][];
+  /**
+   * Up and down each chain: how far along (decimetres), how high a bus going
+   * its way is there (centimetres, before the terrain's vertical scale), and
+   * how much higher one coming back, over in the other lane. Each a step from
+   * the last.
+   */
+  heights: number[][];
   shapes: number[][];
   /** What the fronts of buses say, each once. */
   headsigns?: string[];
@@ -50,6 +58,80 @@ export interface Projection {
   distance: number;
   /** Unit world x/z the shape runs, there. */
   along: [number, number];
+}
+
+/**
+ * The middle of the road along each of the file's chains: world x and z, in
+ * turn. They're NZTM decimetres there, each point a step from the last and
+ * each chain's first from the first of the chain before.
+ */
+export function chainLines(
+  { chains }: Pick<RoutesFile, "chains">,
+  { manifest }: TileIndex
+) {
+  let first = [0, 0];
+
+  return chains.map((steps) => {
+    const line: number[] = [];
+    let [e, n] = first;
+
+    for (let k = 0; k < steps.length; k += 2) {
+      e += steps[k];
+      n += steps[k + 1];
+
+      if (!k) first = [e, n];
+      line.push(...nztmToWorld(manifest, e / 10, n / 10));
+    }
+
+    return line;
+  });
+}
+
+/** A chain's height is given at one of its points if it's this near, m. */
+const AT_POINT = 0.06;
+
+/**
+ * A chain from its line and its `heights`, with a point wherever either has
+ * one: as a bus going its way has it, or coming `back`.
+ */
+export function layChain(line: number[], heights: number[], back: boolean) {
+  const at: number[] = [];
+  const up: number[] = [];
+  let [d, y, over] = [0, 0, 0];
+
+  for (let k = 0; k < heights.length; k += 3) {
+    d += heights[k];
+    y += heights[k + 1];
+    over += heights[k + 2];
+    at.push(d / 10);
+    up.push(((back ? y + over : y) / 100) * VERTICAL_SCALE);
+  }
+
+  const points: Point[] = [];
+  let s = 0;
+  let next = 0;
+
+  for (let i = 0; i < line.length; i += 2) {
+    const [x, z] = [line[i], line[i + 1]];
+    const [ax, az] = i ? [line[i - 2], line[i - 1]] : [x, z];
+    const length = Math.hypot(x - ax, z - az);
+
+    for (; at[next] < s + length - AT_POINT; next++) {
+      const t = (at[next] - s) / length;
+
+      if (at[next] > s + AT_POINT)
+        points.push([ax + (x - ax) * t, up[next], az + (z - az) * t]);
+    }
+
+    s += length;
+    // Between the heights either side of it, or the last there is.
+    const b = Math.min(next, at.length - 1);
+    const a = Math.max(b - 1, 0);
+    const t = Math.min((s - at[a]) / (at[b] - at[a] || 1), 1);
+    points.push([x, up[a] + (up[b] - up[a]) * t, z]);
+  }
+
+  return back ? points.reverse() : points;
 }
 
 /** A shape with its segments in a grid, for finding where points are on it. */
@@ -164,38 +246,33 @@ export class IndexedShape implements Shape {
 }
 
 export class BusRoutes {
-  private chains: Point[][];
+  private lines: number[][];
+  private heights: number[][];
+  /** Each chain as it's driven, by its number, negative coming back. */
+  private chains = new Map<number, Point[]>();
   private encoded: number[][];
   private shapes = new Map<number, IndexedShape>();
   private routes: RoutesFile["routes"];
   private headsigns: string[];
 
   constructor(file: RoutesFile, index: TileIndex) {
-    const { manifest } = index;
-    const scale = VERTICAL_SCALE;
-    let previous = [0, 0, 0];
-    this.chains = file.chains.map((deltas) => {
-      const points: Point[] = [];
-      let last = previous;
-
-      for (let k = 0; k < deltas.length; k += 3) {
-        const q = [
-          last[0] + deltas[k],
-          last[1] + deltas[k + 1],
-          last[2] + deltas[k + 2],
-        ];
-
-        if (k === 0) previous = q;
-        last = q;
-        const [x, z] = nztmToWorld(manifest, q[0] / 10, q[1] / 10);
-        points.push([x, (q[2] / 10) * scale, z]);
-      }
-
-      return points;
-    });
+    this.lines = chainLines(file, index);
+    this.heights = file.heights;
     this.encoded = file.shapes;
     this.routes = file.routes;
     this.headsigns = file.headsigns ?? [];
+  }
+
+  private chain(ref: number) {
+    let chain = this.chains.get(ref);
+
+    if (!chain) {
+      const i = Math.abs(ref) - 1;
+      chain = layChain(this.lines[i], this.heights[i], ref < 0);
+      this.chains.set(ref, chain);
+    }
+
+    return chain;
   }
 
   /** A shape, put together from its chains the first time it's wanted. */
@@ -208,9 +285,8 @@ export class BusRoutes {
 
       for (const delta of this.encoded[i]) {
         ref += delta;
-        const chain = this.chains[Math.abs(ref) - 1];
-        const along = ref > 0 ? chain : [...chain].reverse();
-        points.push(...(points.length ? along.slice(1) : along));
+        const chain = this.chain(ref);
+        points.push(...(points.length ? chain.slice(1) : chain));
       }
 
       shape = new IndexedShape(pullInAtStops(points));

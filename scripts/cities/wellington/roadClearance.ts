@@ -1,5 +1,5 @@
 import obstacles from "../../../public/roads/wellington/obstacles.json";
-import structures from "../../buildings/road_structures.json";
+import roads from "../../buildings/road_structures.json";
 import {
   EXTRA_SIZE,
   type BuildingData,
@@ -44,6 +44,19 @@ export function clearStreetObstructions(key: string, data: BuildingData) {
     data.blocks = undefined;
   }
 }
+
+/**
+ * Banks beside a road that never reach it, so what lists the rest doesn't find
+ * them: the terraces of Pukeahu park on either side of the way into the Arras
+ * Tunnel. The terrain has them, with their lamps, paths and beds, which these
+ * flat-topped slabs bury. By eye, off the aerial photos of 2025.
+ */
+const BANKS = [
+  [874.4, 1446, 972.1, 1516],
+  [893.9, 1402, 1017.4, 1481.1],
+];
+
+const structures: number[][] = [...roads, ...BANKS];
 
 /**
  * A corner this far out of a road model's box is still in it, m: as surveyed,

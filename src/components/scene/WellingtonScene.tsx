@@ -55,6 +55,7 @@ import { SceneReveal, type Reveal } from "./SceneReveal";
 import { SceneLoading } from "./SceneLoading";
 import { WorldQuery, useWorldQuery } from "./world/sources";
 import { CompileInBackground } from "./pipelines";
+import { DrawDirectly } from "./multiDraw";
 import { SendWhatsThere } from "./upload";
 import { Travelling } from "./time/Travelling";
 import {
@@ -2506,6 +2507,7 @@ export const WellingtonScene: React.FC<{
       >
         <CompileInBackground />
         <SendWhatsThere />
+        <DrawDirectly />
         {index && (
           <Scene
             locked={locked}

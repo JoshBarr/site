@@ -184,11 +184,17 @@ describe("the detailed bus", () => {
   const position = geometry.getAttribute("position");
   const lamp = geometry.getAttribute("lamp");
 
-  const corners = (z: (z: number) => boolean) =>
+  const corners = (z: (z: number) => boolean, side = false) =>
     Array.from({ length: position.count }, (_, i) => i)
-      .filter((i) => lamp.getZ(i) > 0.5 && z(position.getZ(i)))
+      .filter(
+        (i) =>
+          lamp.getZ(i) > 0.5 &&
+          position.getX(i) > size.width / 2 === side &&
+          z(position.getZ(i))
+      )
       .map((i) => ({
         x: position.getX(i),
+        z: position.getZ(i),
         y: position.getY(i),
         u: lamp.getX(i),
         v: lamp.getY(i),
@@ -225,9 +231,19 @@ describe("the detailed bus", () => {
     }
   });
 
+  it("repeats the front band over the front wheel, readable from the kerb", () => {
+    const side = corners(() => true, true);
+    expect(side).toHaveLength(6);
+
+    for (const { z, y, u, v } of side) {
+      expect(u).toBeCloseTo(z > 3.1 ? 0 : FRONT_WIDE, 3);
+      expect(v).toBeCloseTo(y > 2.28 ? 0 : SIGN_ROWS, 3);
+    }
+  });
+
   it("marks nothing else as a sign", () => {
     const marked = Array.from({ length: lamp.count }, (_, i) => lamp.getZ(i));
 
-    expect(marked.filter((on) => on > 0.5)).toHaveLength(12);
+    expect(marked.filter((on) => on > 0.5)).toHaveLength(18);
   });
 });

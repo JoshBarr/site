@@ -634,11 +634,6 @@ function shops(e: Elevation, glass: PaneBuilder) {
     patch(e, around(u, 0.05), [-13.5, top - 1.05], 0.2);
 
   patch(e, [9.7, 11.98], around(-11.2, 0.05), 0.2);
-  b.use(0xb0b0b0, 0xe0e0e0);
-  e.letters("GLASSONS", [MIDDLE, top - 0.86, FACE + 0.02], 0.62, {
-    depth: 0.05,
-    weight: 0.13,
-  });
 
   // The verandah: panes between ribs, a beam along the edge, no posts.
   const [near, far, out] = [-8.05, -8.4, 3.3];
@@ -692,30 +687,11 @@ function shops(e: Elevation, glass: PaneBuilder) {
       );
   }
 
-  // Raised letters on the ledge over it.
-  b.use(0x585858);
-  e.letters("HALLENSTEINS", [MIDDLE, -7, 0.78], 0.58, {
-    depth: 0.06,
-    weight: 0.15,
-  });
-
   // A sign hung at each end, under the glass.
-  for (const [u, name] of [
-    [0.6, "HALLENSTEINS"],
-    [LONG - 0.6, "GLASSONS"],
-  ] as const) {
-    b.use(0x3a3a3a);
+  b.use(0x3a3a3a);
 
-    for (const face of hanging(e, u, [0.7, 2.7], [-9.35, -8.75], 0.07)) {
-      b.use(0xb4b4b4, 0xc0c0c0);
-      face.letters(name, [1, -9.17, 0.01], name === "GLASSONS" ? 0.26 : 0.21, {
-        flat: true,
-        depth: 0,
-        weight: 0.15,
-      });
-      b.use(0x3a3a3a);
-    }
-  }
+  for (const u of [0.6, LONG - 0.6])
+    hanging(e, u, [0.7, 2.7], [-9.35, -8.75], 0.07);
 }
 
 function create() {

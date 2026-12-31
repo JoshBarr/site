@@ -16,6 +16,7 @@ import {
   type PreviewLightMode,
   type PreviewSky,
 } from "../lighting/PreviewLights";
+import { transitPreviews } from "./TransitPreview";
 import { PreviewFrame } from "./PreviewFrame";
 import {
   adjacent,
@@ -47,6 +48,7 @@ const categories = [
   { name: "Aircraft", items: aircraftPreviews },
   { name: "Ships", items: shipPreviews },
   { name: "Vehicles", items: vehiclePreviews },
+  { name: "Public transport", items: transitPreviews },
   { name: "Bus shelters", items: shelterPreviews },
   { name: "Plants", items: [...plantPreviews, bushPreview, kanukaPreview] },
 ];
@@ -529,7 +531,12 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
               ]}
             />
             <PreviewResources />
-            <PreviewLights mode={mode} sky={sky} azimuth={azimuth} />
+            <PreviewLights
+              mode={mode}
+              sky={sky}
+              azimuth={azimuth}
+              reflections={transitPreviews.includes(item)}
+            />
             <PreviewFrame
               primary={draw(first)}
               comparison={neighbour && draw(second)}
@@ -552,7 +559,7 @@ export default function ModelBrowser({ photos }: { photos: string[] }) {
                     <planeGeometry
                       args={[item.length * 500, item.length * 500]}
                     />
-                    {item.wheels && !wire ? (
+                    {item.contacts && !wire ? (
                       <VehicleFloor item={item} dark={dark} />
                     ) : (
                       <meshStandardMaterial

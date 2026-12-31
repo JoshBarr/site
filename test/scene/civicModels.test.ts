@@ -2,10 +2,19 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import type { BufferGeometry } from "three/webgpu";
 import { CIVIC } from "../../scripts/cities/wellington/civic";
+import { fill } from "../../scripts/cities/wellington/civic/glass";
+import { PaneBuilder } from "../../scripts/cities/wellington/civic/shapes";
 import { MONUMENTS } from "../../scripts/cities/wellington/monuments";
+import { ModelBuilder } from "../../src/components/scene/models/builder";
 
 /** How far outside its outline a model can reach, m: a canopy, or a sign by the road. */
 const REACH = 60;
+
+/**
+ * The same for what's taken out, m. The furthest is the old Wakefield
+ * Hospital, which went on well past the new one built in front of it.
+ */
+const CLEARED = 85;
 
 /**
  * Triangles: a part's added to a block, and a whole building has none. All of
@@ -20,8 +29,8 @@ const WHOLE = 35_000;
  */
 const DOWNHILL = -8;
 
-/** How far a monument goes from its middle, m. */
-const AROUND = 40;
+/** How far a monument goes from its middle, m: a footbridge the furthest. */
+const AROUND = 50;
 
 /** Real numbers in every attribute, and every colour a grey. */
 function expectSound({
@@ -66,6 +75,8 @@ describe("public buildings modelled by hand", () => {
       const { solid, glass } = create();
       const place = solid.getAttribute("position");
       const panes = glass?.getAttribute("position");
+      // The details bake stops on a part with nothing in it.
+      expect(panes?.count).not.toBe(0);
       const triangles = (place.count + (panes?.count ?? 0)) / 3;
       expect(triangles).toBeGreaterThan(100);
       expect(triangles).toBeLessThan(instead === "building" ? WHOLE : PART);
@@ -76,19 +87,19 @@ describe("public buildings modelled by hand", () => {
       const xs = ring.map(([e]) => e - east);
       const zs = ring.map(([, n]) => north - n);
 
-      const near = (x: number, z: number) =>
-        x > Math.min(...xs) - REACH &&
-        x < Math.max(...xs) + REACH &&
-        z > Math.min(...zs) - REACH &&
-        z < Math.max(...zs) + REACH;
+      const near = (x: number, z: number, reach: number) =>
+        x > Math.min(...xs) - reach &&
+        x < Math.max(...xs) + reach &&
+        z > Math.min(...zs) - reach &&
+        z < Math.max(...zs) + reach;
 
       for (let i = 0; i < place.count; i++)
-        if (!near(place.getX(i), place.getZ(i)))
+        if (!near(place.getX(i), place.getZ(i), REACH))
           throw Error("Out of place at " + [place.getX(i), place.getZ(i)]);
 
       for (const { outline, high } of gone) {
         expect(outline.length).toBeGreaterThan(2);
-        expect(outline.every(([x, z]) => near(x, z))).toBe(true);
+        expect(outline.every(([x, z]) => near(x, z, CLEARED))).toBe(true);
         expect(high).toBeGreaterThan(DOWNHILL);
       }
     }
@@ -114,5 +125,58 @@ describe("monuments", () => {
         name
       ).toBe(true);
     }
+  });
+});
+
+describe("a room behind a glass wall", () => {
+  /** A wall 10 m along x, looking south, with glass across it. */
+  const opening: Parameters<typeof fill>[2] = {
+    at: [0, 0],
+    right: [1, 0],
+    width: 10,
+    foot: 0,
+    roof: [4, 4],
+    deep: 0.6,
+    ends: [0.6, 6],
+    panes: [[0.1, 9.9, 0.1, 3.4]],
+    doors: [],
+  };
+
+  it("goes no further back at each end than the building does there", () => {
+    const solid = new ModelBuilder();
+    fill(solid, new PaneBuilder(), opening, {});
+    const place = solid.build().getAttribute("position");
+    let deepest = 0;
+
+    for (let i = 0; i < place.count; i++) {
+      const [x, back] = [place.getX(i), -place.getZ(i)];
+      expect(back).toBeLessThan(0.6 + 0.54 * x + 0.05);
+      deepest = Math.max(deepest, back);
+    }
+
+    expect(deepest).toBeCloseTo(6);
+  });
+
+  it("stays inside Rutherford House's point", async () => {
+    const tiles: Record<
+      string,
+      { at: number[]; roof: number[]; panes: number[][]; ends?: number[] }[]
+    > = JSON.parse(
+      await readFile("scripts/buildings/fronts/glass.json", "utf8")
+    );
+
+    // The two walls meet there at under 60 degrees.
+    const own = tiles["7/65/62"].filter(
+      ({ at: [x, z] }) => Math.hypot(x - 997.7, z + 709.3) < 1
+    );
+
+    expect(own.length).toBeGreaterThan(0);
+    expect(Math.min(...own.map(({ ends }) => ends?.[0] ?? 9))).toBeLessThan(1);
+
+    // Its roof dips to 11 m up halfway along the glass that reaches it.
+    const under = own.filter(({ panes }) => panes.some(([, , , y]) => y > 11));
+    expect(under).toHaveLength(1);
+    const [{ roof }] = under;
+    expect((roof[0] + roof[1]) / 2).toBeLessThan(11);
   });
 });

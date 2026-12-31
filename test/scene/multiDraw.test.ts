@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { BufferGeometry, InstancedBufferGeometry } from "three/webgpu";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BufferGeometry,
+  IndirectStorageBufferAttribute,
+  InstancedBufferGeometry,
+  WebGPUBackend,
+} from "three/webgpu";
+import {
+  drawDirectly,
   DrawList,
   InstanceRuns,
   RangePool,
@@ -213,4 +219,100 @@ it("combines adjacent tree patches while keeping sort distances and tile counts"
   expect(runs.instancesIn(0, 4)).toBe(4);
   expect(runs.instancesIn(4, 16)).toBe(11);
   expect(runs.instancesIn(15, 5)).toBe(0);
+});
+
+describe("drawDirectly", () => {
+  beforeEach(() => vi.stubGlobal("location", { search: "" }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** three's own backend, with no GPU, and what a pass was asked to draw. */
+  function pass(
+    indexed: boolean,
+    indirect: IndirectStorageBufferAttribute,
+    offsets: number[]
+  ) {
+    // SAFETY: three's internals: its real draw, given the least it reads.
+    const backend = new WebGPUBackend() as any;
+    vi.spyOn(backend, "get").mockReturnValue({ buffer: "the GPU's" });
+    const undo = drawDirectly({ backend });
+    const drawn: unknown[] = [];
+
+    class Encoder {
+      setPipeline() {}
+      setIndexBuffer() {}
+      draw = (...a: number[]) => drawn.push(["draw", ...a]);
+      drawIndexed = (...a: number[]) => drawn.push(["drawIndexed", ...a]);
+      drawIndirect(_: string, at: number) {
+        drawn.push(["drawIndirect", at]);
+      }
+      drawIndexedIndirect(_: string, at: number) {
+        drawn.push(["drawIndexedIndirect", at]);
+      }
+    }
+
+    const encoder = new Encoder();
+
+    const draw = () =>
+      backend._draw(
+        {
+          object: {},
+          material: {},
+          context: {},
+          getIndex: () => (indexed ? { array: new Uint32Array(1) } : null),
+          getIndirect: () => indirect,
+          getIndirectOffset: () => offsets,
+        },
+        { update() {} },
+        {},
+        {},
+        [],
+        [],
+        { vertexCount: 1, instanceCount: 1, firstVertex: 0 },
+        encoder,
+        { attributes: [], bindingGroups: [] }
+      );
+
+    return { draw, drawn, undo };
+  }
+
+  it("has three make a list's draws itself, nearest first", () => {
+    const list = new DrawList(4);
+    const geometry = new BufferGeometry();
+    list.attach(geometry);
+    list.begin();
+    list.push(12, 36, 100, 7, 50, -3);
+    list.push(60, 18, 300, 2, 10);
+    list.end();
+    // SAFETY: DrawList gives a geometry a list of offsets.
+    const offsets = geometry.indirectOffset as number[];
+    const { draw, drawn, undo } = pass(true, list.attribute, offsets);
+    draw();
+    draw();
+
+    const once = [
+      ["drawIndexed", 18, 2, 60, 0, 300],
+      ["drawIndexed", 36, 7, 12, -3, 100],
+    ];
+
+    expect(drawn).toEqual([...once, ...once]);
+    drawn.length = 0;
+    undo();
+  });
+
+  it("does so for a geometry with no index", () => {
+    const list = new DrawList(4, false);
+    list.begin();
+    list.push(600, 90, 5, 1);
+    list.end();
+    const { draw, drawn } = pass(false, list.attribute, [0]);
+    draw();
+    expect(drawn).toEqual([["draw", 90, 1, 600, 5]]);
+  });
+
+  it("leaves draws the GPU may have written to be indirect", () => {
+    const args = new IndirectStorageBufferAttribute(new Uint32Array(5), 5);
+    const { draw, drawn } = pass(true, args, [0]);
+    draw();
+    expect(drawn).toEqual([["drawIndexedIndirect", 0]]);
+  });
 });

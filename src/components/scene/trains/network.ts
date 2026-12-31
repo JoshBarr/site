@@ -14,12 +14,17 @@ export const RAIL_TOP = 0.65;
 export const BALLAST_TOE = -0.4;
 export const BALLAST_TOP = RAIL_TOP - 0.2;
 
+/** The bed's height over a street with the rails laid in it: just proud, m. */
+export const STREET_BED = 0.03 - RAIL_TOP;
+
 export interface NetworkFile {
   flags: {
     tunnel: number;
     bridge: number;
     model: number;
     electrified?: number;
+    /** Laid flush in a street (scripts/trains/settle.ts). */
+    street?: number;
   };
   nodes: number[];
   ways: number[][];

@@ -6,6 +6,9 @@ const BOARD = 0.3;
 /** How much a face that isn't an underside can face down. */
 const UNDER = -0.3;
 
+/** A piece of trim that faces up more than this over all is a capping. */
+const CAPPING = 0.1;
+
 /**
  * Puts a tile's fascias, soffits, cappings and posts after everything else,
  * otherwise in the order they were, and says how many indices come before
@@ -60,8 +63,8 @@ export function trimLast(
 }
 
 /**
- * How far up a triangle faces, and how wide it is across its longest side:
- * into `face`, as there's one for each of a tile's thousands.
+ * How big a triangle is, how far up it faces, and how wide it is across its
+ * longest side: into `face`, as there's one for each of a tile's thousands.
  */
 function faceOf(p: ArrayLike<number>, index: ArrayLike<number>, i: number) {
   const a = 3 * index[i];
@@ -86,47 +89,56 @@ function faceOf(p: ArrayLike<number>, index: ArrayLike<number>, i: number) {
     )
   );
 
+  face.area = area;
   face.up = area ? up / area : 0;
   face.wide = area ? area / long : 0;
 }
 
-const face = { up: 0, wide: 0 };
+const face = { area: 0, up: 0, wide: 0 };
 
-/** Only where every face at each of its corners is one too: they share rows. */
+/**
+ * The cappings, a whole piece of joined trim at a time: its faces share corners
+ * and so their rows. On its own a face can't tell. A steep hip's capping faces
+ * out more than up, and calling that one a board took every capping joined to
+ * it along: a roof's ridges all came out as undersides, black.
+ */
 function markCaps(
   p: ArrayLike<number>,
   extra: Uint16Array,
   trim: Uint16Array | Uint32Array,
   stride: number
 ) {
-  const caps = new Uint8Array(trim.length / 3);
-  const shared = new Uint8Array(extra.length / stride);
+  const joined = new Uint32Array(extra.length / stride);
 
-  for (let t = 0; t < caps.length; t++) {
-    faceOf(p, trim, 3 * t);
+  for (let i = 0; i < trim.length; i++) joined[trim[i]] = trim[i];
 
-    if (face.up > 0.3) caps[t] = 1;
+  const piece = (v: number) => {
+    while (joined[v] !== v) v = joined[v] = joined[joined[v]];
+
+    return v;
+  };
+
+  for (let i = 0; i < trim.length; i += 3) {
+    const a = piece(trim[i]);
+    joined[piece(trim[i + 1])] = a;
+    joined[piece(trim[i + 2])] = a;
   }
 
-  for (let changed = true; changed;) {
-    changed = false;
+  // How much of it faces up, less what faces down, and how much there is.
+  const up = new Float32Array(joined.length);
+  const all = new Float32Array(joined.length);
 
-    for (let t = 0, i = 0; t < caps.length; t++, i += 3) {
-      const a = trim[i];
-      const b = trim[i + 1];
-      const c = trim[i + 2];
-      const known = shared[a] + shared[b] + shared[c];
-
-      if (known) caps[t] = 0;
-
-      if (caps[t] || known === 3) continue;
-      shared[a] = shared[b] = shared[c] = 1;
-      changed = true;
-    }
+  for (let i = 0; i < trim.length; i += 3) {
+    faceOf(p, trim, i);
+    const a = piece(trim[i]);
+    up[a] += face.up * face.area;
+    all[a] += face.area;
   }
 
   for (let i = 0; i < trim.length; i++) {
-    if (!caps[Math.floor(i / 3)]) continue;
+    const a = piece(trim[i]);
+
+    if (!(up[a] > CAPPING * all[a])) continue;
     const at = trim[i] * stride + 3;
     extra[at] = (extra[at] & ~255) | CAP_ROWS;
   }

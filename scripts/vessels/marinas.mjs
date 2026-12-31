@@ -34,6 +34,17 @@ const BREAKWATER_WIDTH = 1.6;
 /** Wider than this on average, m, a breakwater's a mound of rock. */
 const ROCK_WIDTH = 3;
 
+/**
+ * Left out: piers that stand on piles, where the port has the wharves
+ * (src/components/scene/port/wharfPlan.ts), and one that LINZ's 2025 photos
+ * have open water in place of.
+ */
+const NOT_AFLOAT = new Map([
+  [1117296503, "the walk at Waitangi Park, and the marina's yard"],
+  [1221117501, "Clyde Quay Wharf's boardwalk"],
+  [1117296499, "gone from the end of Clyde Quay Wharf"],
+]);
+
 /** Of a pen's length, how far its finger reaches. */
 const FINGER_REACH = 0.8;
 
@@ -261,6 +272,11 @@ export async function buildMarinas(osm, groundHeight, pens) {
 
     if (tags.floating === "no") {
       skipped.push(`${element.id} (fixed: not drawn)`);
+      continue;
+    }
+
+    if (NOT_AFLOAT.has(element.id)) {
+      skipped.push(`${element.id} (${NOT_AFLOAT.get(element.id)})`);
       continue;
     }
 

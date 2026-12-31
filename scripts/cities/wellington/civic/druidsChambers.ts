@@ -412,31 +412,11 @@ function optician(
     patch(e, hole.u, around(2.75, 0.05), -0.129);
   }
 
-  // The name along the wall, and on a sign that hangs over the way in.
+  // The board along the wall, and a sign that hangs over the way in.
   b.use(RED);
   e.block([18.1, 24.3], [3.6, 4.2], PIER + 0.1, PIER);
-  b.use(0xc0c0c0, 0x606060);
-  e.letters("Woodward Optical Ltd", [20.6, 3.78, PIER + 0.11], 0.3, {
-    flat: true,
-    depth: 0,
-    weight: 0.13,
-  });
   b.use(RED);
-
-  for (const face of hanging(e, 24.35, [0.3, 1.5], [3.15, 3.6], 0.05)) {
-    b.use(0xc0c0c0, 0x808080);
-    face.letters("Woodward", [0.6, 3.41, 0.01], 0.14, {
-      flat: true,
-      depth: 0,
-      weight: 0.14,
-    });
-    face.letters("Optical Ltd", [0.6, 3.22, 0.01], 0.14, {
-      flat: true,
-      depth: 0,
-      weight: 0.14,
-    });
-    b.use(RED);
-  }
+  hanging(e, 24.35, [0.3, 1.5], [3.15, 3.6], 0.05);
 
   // The canopy's flat, with boards under it and small lamps let in.
   const u: Span = [18.1, 27.4];

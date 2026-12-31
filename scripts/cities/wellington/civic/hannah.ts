@@ -604,17 +604,6 @@ function verandah(b: ModelBuilder, side: Side) {
   );
   b.use(SLAT);
   panel(b, side, [l, r], [2.95, 3.3], 0.14);
-
-  // The bar's name along it, and on its end toward Cambridge Terrace.
-  const name = "THE TASTING ROOM";
-  const size = 0.32;
-  b.use(PAPER, 0xb0b0b0);
-  letters(b, side, name, r - 7.2, 3.45, size, OUT + 0.01, false);
-  letters(b, side, name, 5.4, 3.45, size, OUT + 0.01, false);
-  const [outer, inner] = [side.at(r, OUT, 0), side.at(r, 0, 0)];
-  const end = new Side([outer[0], outer[2]], [inner[0], inner[2]]);
-  const small = 2.3 / widthOf(name);
-  letters(b, end, name, 0.2, 3.5, small, 0.01, false);
   b.use(LAMP_OFF, 0xffffff);
 
   for (let u = 1.6; u < r - 0.6; u += 2.4)

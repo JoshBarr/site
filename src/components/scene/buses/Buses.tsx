@@ -5,21 +5,13 @@ import {
   Color,
   InstancedBufferAttribute,
   Matrix4,
-  MeshStandardNodeMaterial,
   Quaternion,
   Vector3,
 } from "three/webgpu";
-import {
-  attribute,
-  instancedBufferAttribute,
-  select,
-  uniform,
-  vec2,
-  vec3,
-} from "three/tsl";
+import { attribute, uniform } from "three/tsl";
+import { pixelAngle } from "../landmarks/common";
 import { TileIndex } from "../terrain/manifest";
 import type { HeightQuery } from "../terrain/Terrain";
-import { BODY, createCarGeometry, ROOF, WINDOWS } from "../trains/geometry";
 import { distanceAt, orient, pointAt } from "../trains/run";
 import { createRunLights, createRunTrails } from "../trains/Trains";
 import {
@@ -30,7 +22,8 @@ import {
   useFollowCandidates,
   useFollowSpots,
 } from "../follow/store";
-import { createModelMaterial, isNear } from "../models/lod";
+import { transitLOD, transitLevels } from "../models/transit";
+import { transitMaterial } from "../models/transitMaterial";
 import { MovingModels } from "../models/moving";
 
 import { useRenderer } from "../renderer";
@@ -39,15 +32,15 @@ import { castersFor } from "../landmarks/liveShadow";
 import { send } from "../upload";
 import { streetBuses } from "../traffic/streetQueue";
 import { highways } from "../traffic/shared";
-import { createLampMap, lampLight } from "../traffic/signs/matrix";
+import { createLampMap } from "../traffic/signs/matrix";
 import { seenUnderground } from "../tunnels/reveal";
 import type { RoadUser } from "../traffic/sim";
-import { createBusGeometry } from "./model";
+import { BUS, airportBus, busAxles, createBusGeometry } from "./model";
 import { BusRoutes, loadBusRoutes } from "./routes";
 import { easedDistance } from "./ease";
 import { createFollowing } from "./following";
-import { follow, keepToKerb, Run } from "./run";
-import { BAND_WIDE, BusSigns, SIGN_ROWS } from "./sign";
+import { follow, keepToKerb, roadAt, Run } from "./run";
+import { BAND_WIDE, BusSigns } from "./sign";
 import { createSpacing } from "./spacing";
 import { Bus, useBuses } from "./useBuses";
 import { sceneNow, useSeek } from "../clock";
@@ -73,13 +66,6 @@ const CATCH_UP = 10;
 
 /** How much faster a bus making time up goes: more reads as racing. */
 const FASTER = 0.5;
-
-/**
- * A single-decker, near enough: Metlink runs double-deckers on some routes
- * too, but doesn't say which bus is which.
- */
-const BUS = { length: 12.5, width: 2.5, height: 3.2, tint: 0xc4c4c4 };
-const BUS_TINT = new Color(BUS.tint);
 
 /** Drawn in detail at once, at most. */
 const MAX_DETAILED = 48;
@@ -111,8 +97,12 @@ const FOLLOWING = 2;
 
 const NO_RUNS: Run[] = [];
 
-/** Off the road, m: the DEM's a little rough under it. */
-const RIDE = 0.1;
+/** Off the road, m: a route's heights are only good to a few centimetres. */
+const RIDE = 0.02;
+
+/** Ahead of a bus's middle, m: its front wheels, and between its back ones. */
+const FRONT = busAxles[2];
+const REAR = (busAxles[0] + busAxles[1]) / 2;
 
 /** Green, against the scene's greys: it's data, like the others. */
 const TRAIL_COLOR = new Color(0.45, 1, 0.55);
@@ -142,85 +132,58 @@ const LIGHT_HEIGHT = 0.8;
 const HEAD = new Color(1, 0.95, 0.85);
 const TAIL = new Color(1, 0.07, 0.03);
 
-/** Window glow at night. */
-const LIT_WINDOWS = new Color(1, 0.88, 0.7);
-
 function createBuses() {
-  const windowsLit = uniform(0);
-  const part = attribute<"float">("part", "float");
-
-  const isPart = (p: number) =>
-    part.greaterThan(p - 0.5).and(part.lessThan(p + 0.5));
-
-  const material = new MeshStandardNodeMaterial({ roughness: 0.55 });
-  material.colorNode = select(
-    isPart(BODY),
-    vec3(BUS_TINT.r, BUS_TINT.g, BUS_TINT.b),
-    select(
-      isPart(WINDOWS),
-      vec3(0.12),
-      select(isPart(ROOF), vec3(0.5), vec3(0.09))
-    )
-  );
-  material.emissiveNode = select(
-    isPart(WINDOWS),
-    vec3(LIT_WINDOWS.r, LIT_WINDOWS.g, LIT_WINDOWS.b).mul(windowsLit.mul(0.7)),
-    vec3(0)
-  );
-
-  const simple = new MovingModels(createCarGeometry(), material, MAX_BUSES, {
-    enabled: true,
-  });
-
-  seenUnderground(simple.mesh);
-
-  const near = createModelMaterial({ roughness: 0.55 });
-
-  // The detailed buses' signs: lamps, lit day and night, each bus's own
-  // band of the map.
+  const lit = uniform(0);
   const signs = new BusSigns(SIGNS);
   const lampMap = createLampMap(signs.lamps, BAND_WIDE);
-  const bands = new InstancedBufferAttribute(new Float32Array(MAX_DETAILED), 1);
-  const lamp = attribute<"vec3">("lamp", "vec3");
+  const band = attribute<"float">("signBand", "float");
+  const plain = transitMaterial("plain", lit);
+  const medium = transitMaterial("glass", lit, lampMap, band);
+  const close = transitMaterial("painted", lit, lampMap, band);
 
-  const band = instancedBufferAttribute<"float">(bands, "float")
-    .add(0.5)
-    .floor();
+  const batches = transitLevels((level) => {
+    const material =
+      level === "Close" ? close : level === "Medium" ? medium : plain;
 
-  near.material.emissiveNode = attribute<"vec3">("glow", "vec3")
-    .mul(near.lit)
-    .add(
-      select(
-        lamp.z.greaterThan(0.5),
-        lampLight(lampMap, lamp.xy.add(vec2(0, band.mul(SIGN_ROWS))), near.lit),
-        vec3(0)
-      )
-    );
+    const batch = (ax: boolean) => {
+      const geometry = createBusGeometry(BUS, ax, level);
 
-  const detailed = new MovingModels(
-    createBusGeometry(BUS),
-    near.material,
-    MAX_DETAILED
-  );
+      const bands =
+        material === plain
+          ? null
+          : new InstancedBufferAttribute(new Float32Array(MAX_DETAILED), 1);
 
-  seenUnderground(detailed.mesh);
+      if (bands) geometry.setAttribute("signBand", bands);
+
+      const model = new MovingModels(
+        geometry,
+        material,
+        bands ? MAX_DETAILED : MAX_BUSES
+      );
+
+      model.mesh.name = (ax ? "AX buses " : "buses ") + level;
+      seenUnderground(model.mesh);
+
+      return { model, bands };
+    };
+
+    return { city: batch(false), airport: batch(true) };
+  });
+
+  const all = Object.values(batches).flatMap((group) => Object.values(group));
 
   return {
-    simple,
-    material,
-    windowsLit,
-    detailed,
-    detailedMaterial: near.material,
-    detailedLit: near.lit,
+    lit,
     signs,
     lampMap,
-    bands,
+    batches,
+    all,
+    materials: [plain, medium, close],
   };
 }
 
 const matrix = new Matrix4();
 const rotation = new Quaternion();
-const scale = new Vector3(BUS.width, BUS.height, BUS.length);
 const ONE = new Vector3(1, 1, 1);
 const front = new Vector3();
 const back = new Vector3();
@@ -249,13 +212,37 @@ const distanceOf = (run: Run, time: number) =>
     ? easedDistance(run.fixes, run.slopes, time)
     : distanceAt(run, time);
 
-/** Puts the bus `run` drives with its middle at `middle` along it. */
+/** Puts wheels at `at`, heading `dx`, `dz`, on the road that's drawn there. */
+function settle(at: Vector3, dx: number, dz: number) {
+  const { traffic, surface } = highways;
+  at.y = roadAt(at.x, at.y, at.z, dx, dz, traffic?.roads, surface);
+}
+
+/**
+ * Puts the bus `run` drives with its middle at `middle` along it, standing on
+ * its wheels: on its ends, it'd be sunk in the top of every rise and over the
+ * inside of every corner.
+ */
 function place(run: Run, middle: number) {
-  pointAt(run, middle + BUS.length / 2, front);
-  pointAt(run, middle - BUS.length / 2, back);
-  centre.addVectors(front, back).multiplyScalar(0.5);
-  centre.y += RIDE;
+  pointAt(run, middle + FRONT, front);
+  pointAt(run, middle + REAR, back);
+
   along.subVectors(front, back);
+
+  // Off its route it only knows the ground, which is cut away under a road.
+  if (run.offRoute) {
+    const level = Math.hypot(along.x, along.z) || 1;
+    settle(front, along.x / level, along.z / level);
+    settle(back, along.x / level, along.z / level);
+    along.y = front.y - back.y;
+  }
+
+  centre.copy(back).addScaledVector(along, REAR / (REAR - FRONT));
+  // Its ends, for its lights.
+  const half = BUS.length / 2 / (along.length() || 1);
+  front.copy(centre).addScaledVector(along, half);
+  back.copy(centre).addScaledVector(along, -half);
+  centre.y += RIDE;
 }
 
 /**
@@ -408,16 +395,16 @@ function Fleet({
   }, [runs, trails]);
 
   useEffect(() => {
-    fleet.windowsLit.value = fleet.detailedLit.value = lights;
+    fleet.lit.value = lights;
   }, [fleet, lights]);
 
   useEffect(
     () => () => {
       streetBuses.count = 0;
-      fleet.simple.dispose();
-      fleet.material.dispose();
-      fleet.detailedMaterial.dispose();
-      fleet.detailed.dispose();
+
+      for (const { model } of fleet.all) model.dispose();
+
+      for (const material of fleet.materials) material.dispose();
       fleet.lampMap.dispose();
       trails.lines.geometry.dispose();
       trails.material.dispose();
@@ -559,55 +546,61 @@ function Fleet({
   });
 
   useFrame(({ camera }) => {
-    fleet.simple.begin();
-    fleet.detailed.begin();
+    for (const { model } of fleet.all) model.begin();
+    let signed = 0;
     fleet.signs.begin();
     runs.forEach((run, i) => {
       const { bus } = run;
       centre.fromArray(centres, i * 3);
       rotation.fromArray(rotations, i * 4);
-      const detail = isNear(BUS.length, camera.position.distanceTo(centre));
+      const route = routes.nameOf(bus.route);
+      const kind = airportBus(route) ? "airport" : "city";
+
+      const level = transitLOD.selectExtent(
+        BUS.length,
+        camera.position.distanceTo(centre) * pixelAngle.value
+      );
+
       const moving = speeds[i] > 0.1;
       const radius = BUS.length * 0.6;
 
       const live = castsLive("bus:" + bus.id, centre, radius, moving);
 
-      const detailed =
-        detail &&
-        fleet.detailed.add(matrix.compose(centre, rotation, ONE), live);
+      // Bound the number of signs in use across both routes and
+      // signed levels, so one bus can never evict another visible sign.
+      let batch = fleet.batches[level][kind];
 
-      if (!detailed) {
-        fleet.simple.add(matrix.compose(centre, rotation, scale), live);
-      } else {
-        // Its signs: its route's number, and where it's going.
-        const slot = fleet.detailed.size - 1;
+      if (batch.bands && signed >= MAX_DETAILED)
+        batch = fleet.batches.Low[kind];
+      const { model, bands } = batch;
+      model.add(matrix.compose(centre, rotation, ONE), live);
 
-        const band = fleet.signs.bandFor(
-          routes.nameOf(bus.route),
-          run.destination
-        );
+      if (bands) {
+        signed++;
+        const slot = model.size - 1;
+        const band = fleet.signs.bandFor(route, run.destination);
 
-        if (fleet.bands.array[slot] !== band) {
-          fleet.bands.array[slot] = band;
-          fleet.bands.needsUpdate = true;
+        if (bands.array[slot] !== band) {
+          bands.array[slot] = band;
+          bands.needsUpdate = true;
         }
       }
     });
 
-    fleet.detailed.end(nearShadowLight.shadow.needsUpdate);
+    for (const { model } of fleet.all)
+      model.end(nearShadowLight.shadow.needsUpdate);
 
     if (fleet.signs.changed) {
       fleet.signs.changed = false;
       fleet.lampMap.needsUpdate = true;
     }
-
-    fleet.simple.end(nearShadowLight.shadow.needsUpdate);
   }, VISIBILITY_PRIORITY);
 
   return (
     <>
-      <primitive object={fleet.simple.mesh} name="buses" />
-      <primitive object={fleet.detailed.mesh} name="detailed buses" />
+      {fleet.all.map(({ model: { mesh } }) => (
+        <primitive key={mesh.name} object={mesh} />
+      ))}
       <primitive object={trails.lines} name="bus trails" />
       <primitive object={sprites.sprite} name="bus lights" />
     </>

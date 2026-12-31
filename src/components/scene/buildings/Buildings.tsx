@@ -37,8 +37,14 @@ import { AO, aoFor } from "../ao";
 import { TileIndex } from "../terrain/manifest";
 import { createLightsMaterial, PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile, loadBuildingIndex } from "./manifest";
-import { createBuildingMaterials, shadeFor } from "./material";
-import { nearestTo } from "./peaks";
+import {
+  createBuildingMaterials,
+  isFar,
+  shadeFor,
+  shadeOfBlock,
+} from "./material";
+import { blockDistance, nearestTo } from "./peaks";
+import { HAS_WINDOWS } from "./plainFirst";
 import { clearModelled, setModelled } from "./modelled";
 import { PooledBuildings, PoolRange, TileDraw } from "./pool";
 import { surroundings } from "../traffic/skyline";
@@ -53,6 +59,17 @@ import { scheduleFor } from "../stagger";
  * deep, and roofs can be plainer too (./farIndex.ts).
  */
 const EAVES_REACH = switchedOff("eavesreach") ? Infinity : 220;
+
+/** Whether a tile's blocks each have the least shader that shows them. */
+const SHADE_BLOCKS = !switchedOff("blockshades");
+
+/**
+ * The shade for a block of a tile that's all far off, no landmark's lights on
+ * it: the same as shadeOfBlock, but how far off each is makes no odds, and by
+ * night there are thousands of them.
+ */
+const shadeOfFar: TileDraw["shadeOf"] = ({ marks }, i, whole) =>
+  !marks || marks[i] ? whole : "bare";
 
 /** And within this in the sea, whose picture is half as fine and broken up. */
 const MIRRORED_EAVES_REACH = switchedOff("eavesreach") ? Infinity : 100;
@@ -454,6 +471,30 @@ function BuildingTiles({
 
     order.length = 0;
 
+    const by = {
+      night: lit,
+      moonlit: moonlit.value > 0,
+      spilling: grid.count > 0 || active.value > 0,
+      floodlit: false,
+    };
+
+    const shadeOf: TileDraw["shadeOf"] = (
+      { blocks, marks, floods },
+      i,
+      whole
+    ) => {
+      by.floodlit = lit && !!floods?.[i];
+
+      if (!SHADE_BLOCKS && !by.floodlit) return whole;
+
+      return shadeOfBlock(
+        blocks ? blockDistance(eye, blocks, i) : 0,
+        marks?.[i] ?? HAS_WINDOWS,
+        whole,
+        by
+      );
+    };
+
     const shadowsOn = sunIntensity.value > 0 && (!planViews || shadows);
 
     const midOn = shadowsOn && !switchedOff("midshadow");
@@ -733,18 +774,26 @@ function BuildingTiles({
             ? nearestTo(eye, range.peaks, tile)
             : undefined;
 
-        const by = {
-          night: lit,
-          moonlit: moonlit.value > 0,
-          spilling: grid.count > 0 || active.value > 0,
-        };
-
         // By day there's no floodlight on. By night only what one's on needs
         // the shade for it: all of a tile too small to have blocks.
         const floodlit = lit && !!floodlights?.within(tile);
-        const floods = floodlit && from ? range.blocks : undefined;
+        const { blocks } = range;
+        by.spilling = grid.count > 0 || active.value > 0;
 
-        if (floods) range.floods ??= floodlights?.touching(floods);
+        if (floodlit && blocks) range.floods ??= floodlights?.touching(blocks);
+        by.floodlit = floodlit && !blocks;
+        const shade = from && shadeFor(from, by);
+
+        const blockShades = () => {
+          if (!from || !blocks) return undefined;
+
+          if (floodlit) return shadeOf;
+
+          // With the least there is there's no choosing between them.
+          if (!SHADE_BLOCKS || shade === "bare") return undefined;
+
+          return isFar(shade) ? shadeOfFar : shadeOf;
+        };
 
         order.push({
           range,
@@ -755,10 +804,8 @@ function BuildingTiles({
             frustum &&
             crossesEdge(frustum, bounds)
           ),
-          shade:
-            from && shadeFor(from, { ...by, floodlit: floodlit && !floods }),
-          floods: floods && range.floods,
-          floodShade: floods && from && shadeFor(from, { ...by, floodlit }),
+          shade,
+          shadeOf: blockShades(),
           bare: distance > EAVES_REACH,
           mirrored: mirrored && reflected,
           mirrorBare: distance > MIRRORED_EAVES_REACH,

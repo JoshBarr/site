@@ -4,10 +4,8 @@ import {
   type TileIndex,
 } from "../../../src/components/scene/terrain/manifest";
 import { VERTICAL_SCALE } from "../../../src/components/scene/terrain/scale";
-import { random } from "../../../src/components/scene/random";
 import type { Boat } from "../../../src/components/scene/vessels/Moored";
-import { BERTHS, KINDS, PLACES } from "./berths";
-import { OCCUPANCY, SAILING } from "./moorings";
+import { mooredBoats, ROCK_SPREAD } from "./moored";
 import { encodePack } from "../../models/pack";
 import { BREAKWATERS, PONTOONS } from "./marinaOutlines";
 import {
@@ -29,10 +27,9 @@ const DRAUGHT = 0.6;
 const WALL_CREST = 2.2;
 const WALL_FOOT = -3;
 
-/** A rock breakwater's crest, its foot, and how far its foot spreads, m. */
+/** A rock breakwater's crest and its foot, m. */
 const ROCK_CREST = 3;
 const ROCK_FOOT = -2;
-const ROCK_SPREAD = 2.5;
 
 /**
  * Greys, the tops' and the sides': weathered concrete, darker than the white
@@ -95,48 +92,11 @@ export function prepareMarinas(index: TileIndex) {
     }))
   );
 
-  /** Of its berth's length, a boat's. */
-  const FILLS = [0.72, 0.92] as const;
+  const boats = mooredBoats().map(
+    ({ at, sailing, length, beam, bearing }): Boat => {
+      const [x, z] = toWorld(...at);
 
-  /** Lengths on a swing mooring, m. */
-  const SWING_LENGTH = [7, 12] as const;
-
-  /** Of a boat's length, its beam. */
-  const BEAM = 0.34;
-
-  /** Clear of a pen's sides, m: fenders. */
-  const FENDERS = 0.6;
-
-  /** Every berth with a boat in it, and the boat. */
-  const boats: Boat[] = BERTHS.flatMap(
-    ([e, n, bearing, length, width, kind, place], i): Boat[] => {
-      if (random(i * 4) >= OCCUPANCY[PLACES[place]]) return [];
-      const swings = KINDS[kind] === "swing";
-      const size = random(i * 4 + 2);
-
-      const boatLength = swings
-        ? SWING_LENGTH[0] + size * (SWING_LENGTH[1] - SWING_LENGTH[0])
-        : length * (FILLS[0] + size * (FILLS[1] - FILLS[0]));
-
-      const beam = swings
-        ? boatLength * BEAM
-        : Math.min(boatLength * BEAM, Math.max(width - FENDERS, 1.5));
-
-      // Bow in or stern in, either way along the pen.
-      const flip = random(i * 4 + 3) < 0.5 ? 180 : 0;
-
-      const [x, z] = toWorld(e, n);
-
-      return [
-        {
-          x,
-          z,
-          sailing: random(i * 4 + 1) < SAILING,
-          length: boatLength,
-          beam,
-          bearing: swings ? null : ((bearing + flip) * Math.PI) / 180,
-        },
-      ];
+      return { x, z, sailing, length, beam, bearing };
     }
   );
 

@@ -325,12 +325,13 @@ it("draws every building modelled by hand simpler with distance", () => {
     for (const { id, limit, finish, fineBelow, farFrom } of base.metadata) {
       // Most glass is as simple as it can be already.
       if (finish.type !== "civic") continue;
-      expect(fineBelow ?? 0, id).toBeGreaterThan(0);
       const near = triangles(base.geometry(id));
 
-      // So is a dome of broad faces, from far off.
+      // So are a few plain blocks, and a dome of broad faces from far off.
+      if (!fineBelow) expect(near, id).toBeLessThan(3500);
+
       if (limit > 2 && !farFrom) expect(near, id).toBeLessThan(1500);
-      total.fine += triangles(fine!.geometry(id));
+      total.fine += fineBelow ? triangles(fine!.geometry(id)) : near;
       total.base += near;
       total.far += farFrom ? triangles(base.geometry(id + "-far")) : near;
     }

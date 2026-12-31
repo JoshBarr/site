@@ -688,17 +688,6 @@ function street(e: Elevation, glass: PaneBuilder) {
   b.use(0x3a3a3a);
   e.block([6.5, 9.4], [2.2, 2.7], 0.9, 0.8);
   e.block([3.5, 5.8], [2.24, 2.66], 0.9, 0.8);
-  b.use(0xb4b4b4, 0xf0f0f0);
-  e.letters("General Pants Co.", [7.95, 2.34, 0.91], 0.31, {
-    flat: true,
-    depth: 0,
-    weight: 0.22,
-  });
-  e.letters("General Pants Co.", [4.65, 2.35, 0.91], 0.25, {
-    flat: true,
-    depth: 0,
-    weight: 0.22,
-  });
 
   for (const [u, near] of [
     [11.4, 1.5],

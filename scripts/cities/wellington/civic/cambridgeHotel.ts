@@ -245,27 +245,17 @@ function cornice(side: Side) {
   }
 }
 
-/** Letters down a board that stands out from the wall, seen from the corner. */
-function sign(e: Elevation, u: number, text: string, near: -1 | 1) {
+/** A board for so many letters, that stands out from the wall. */
+function sign(e: Elevation, u: number, letters: number, near: -1 | 1) {
   const high = 11.0;
-  const size = Math.min(0.24, 2.1 / text.length);
-  const low = high - text.length * size - 0.14;
+  const size = Math.min(0.24, 2.1 / letters);
+  const low = high - letters * size - 0.14;
   const board = [e.place(u, 0.3), e.place(u, 0.86)] as const;
   const [start, end] = near > 0 ? [board[1], board[0]] : board;
   const face = new Elevation(e.b, start, end);
 
   e.b.use(WHITE);
   face.block([0, face.length], [low, high], 0.05, -0.05);
-  e.b.use(BLACK);
-
-  [...text].forEach((letter, i) => {
-    face.letters(
-      letter,
-      [face.length / 2, high - 0.1 - (i + 0.85) * size, 0.05],
-      size * 0.82,
-      { depth: 0.012, flat: true }
-    );
-  });
 }
 
 /** A rod from the wall to a canopy, three-sided. */
@@ -438,9 +428,9 @@ function create() {
       flat: true,
     });
 
-  sign(terrace, 9.9, "GASTRO PUB", 1);
-  sign(terrace, 26.5, "ACCOMMODATION", 1);
-  sign(alpha, 3.72, "RECEPTION", -1);
+  sign(terrace, 9.9, 10, 1);
+  sign(terrace, 26.5, 13, 1);
+  sign(alpha, 3.72, 9, -1);
 
   canopy(terrace, [1.67, 14.31], [6.3, 9.7]);
   canopy(terrace, [20.05, 28.5], [22.6, 26.0]);

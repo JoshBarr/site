@@ -64,6 +64,20 @@ export function boundBlocks(
   }
 }
 
+/** How far `eye` is from a block's box, m. */
+export function blockDistance(
+  eye: { x: number; y: number; z: number },
+  blocks: Float32Array,
+  block: number
+) {
+  const k = block * 6;
+  const x = Math.max(blocks[k] - eye.x, eye.x - blocks[k + 3], 0);
+  const y = Math.max(blocks[k + 1] - eye.y, eye.y - blocks[k + 4], 0);
+  const z = Math.max(blocks[k + 2] - eye.z, eye.z - blocks[k + 5], 0);
+
+  return Math.sqrt(x * x + y * y + z * z);
+}
+
 /** Where a tile's buildings reach, m (BuildingTile and TileFrame are these). */
 interface Extent {
   minX: number;

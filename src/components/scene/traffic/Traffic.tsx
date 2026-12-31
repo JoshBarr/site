@@ -1031,7 +1031,11 @@ function useStreets(
   );
 
   useEffect(() => {
+    const surface = streets?.surface ?? null;
+    highways.surface = surface;
+
     return () => {
+      if (highways.surface === surface) highways.surface = null;
       streets?.dispose();
       material.dispose();
     };

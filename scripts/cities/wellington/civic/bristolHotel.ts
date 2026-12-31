@@ -626,15 +626,6 @@ function hanging(front: Elevation, u: number, v: number) {
     patch(face, [0, face.length], [5.72, 6.3], 0.06);
     b.use(0xa8a8a8);
     patch(face, [0.05, face.length - 0.05], [5.77, 6.25], 0.065);
-    b.use(DARK);
-    face.letters("UPSTAIRS BAR &", [middle, 6.05, 0.07], 0.12, {
-      depth: 0.01,
-      flat: true,
-    });
-    face.letters("POOL ROOM", [middle, 5.84, 0.07], 0.14, {
-      depth: 0.01,
-      flat: true,
-    });
   }
 
   b.use(DARK);
@@ -732,7 +723,7 @@ function street(front: Elevation) {
     lamps: [1.6, 4.3, 7, 9.7],
   });
 
-  // The boards along it are black in white frames, with what's on offer.
+  // The boards along it are black in white frames.
   const out = 2.806;
   b.use(LETTER);
 
@@ -742,14 +733,10 @@ function street(front: Elevation) {
   for (const u of [0.03, 3.23, 14.73, length - 0.03])
     patch(front, around(u, 0.03), EDGE, out);
 
-  for (const [text, u, y, size] of [
-    ["7 POOL TABLES", 4.9, 3.5, 0.17],
-    ["16 BEERS ON TAP", 4.9, 3.21, 0.17],
-    ["HOTEL BRISTOL", 8.7, 3.24, 0.4],
-    ["FUNCTION ROOM", 12.7, 3.5, 0.17],
-    ["GAMING ROOM", 12.7, 3.21, 0.17],
-  ] as const)
-    front.letters(text, [u, y, out + 0.004], size, { depth: 0.01, flat: true });
+  front.letters("HOTEL BRISTOL", [8.7, 3.24, out + 0.004], 0.4, {
+    depth: 0.01,
+    flat: true,
+  });
 
   // A string of bulbs under the edge.
   b.use(0x808080, 0xffffff);

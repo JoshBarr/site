@@ -10,8 +10,9 @@ import type { Place } from "./berths";
  */
 export const OCCUPANCY: Record<Place, number> = {
   "Chaffers Marina berth": 155 / 177,
-  "Clyde Quay pole": 47 / 47,
-  "Clyde Quay swing": 10 / 10,
+  // Traced off the photos instead (clydeQuay.ts).
+  "Clyde Quay pole": 0,
+  "Clyde Quay swing": 0,
   "Evans Bay berth": 144 / 148,
   "Evans Bay swing": 25 / 43,
   "Seaview Marina berth": 288 / 371,

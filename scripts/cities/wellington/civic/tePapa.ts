@@ -902,12 +902,12 @@ function streetSign(b: ModelBuilder, glass: PaneBuilder) {
   painted(b, "55", base.at(0.5, 0.35, 0.06), base.way, { size: 0.8 });
 }
 
-/** Out in front: three flagpoles and three boulders. */
+/** Out in front: three flagpoles, off the aerial photo, and three boulders. */
 function forecourt(b: ModelBuilder) {
   for (const [x, z] of [
-    [-142.9, 30.2],
-    [-136.9, 30.2],
-    [-128.6, 29.9],
+    [-113.5, 25.9],
+    [-109.6, 27],
+    [-105.6, 28.2],
   ]) {
     b.use(WHITE);
     b.cylinder([x, -1.2, z], [x, 11.6, z], 0.09);

@@ -4,6 +4,7 @@
 # black to 10 for white, as ../wall_grades.json has them, or - to leave that as
 # the photos from the air have it.
 2 panels 3.5  # Alex Moore Park Sports Hub
+4 plaster 6  # Archives New Zealand
 7 plaster 8.5  # Basin Reserve Museum Stand
 8 plaster -  # Basin Reserve R. A. Vance Stand
 11 boards 8.5  # Bolton St Cemetery Chapel
@@ -11,7 +12,7 @@
 18 brick 5  # Carter Observatory
 20 plaster 8  # Circa Theatre
 21 panels 7  # Cricket Centre
-24 plaster 8  # Dom Polski
+24 plaster 9  # Dom Polski
 25 plaster 8.5  # Embassy Theatre
 26 plaster 4  # Empire Cinema & Eatery
 27 boards 3.3  # Evans Bay Yacht And Motor Boat Club
@@ -30,7 +31,7 @@
 67 plaster 7.5  # Korean Community Centre
 70 panels 5.5  # Lyall Bay Surf Life Saving Club
 72 plaster 8.5  # Maranui Surf Life Saving Club
-74 panels 7.5  # Massey University Library
+74 plaster 8.5  # Massey University Library
 80 plaster 8.5  # Mornington Golf Club
 84 boards 7.8  # Nairn Street Colonial Cottage
 87 panels -  # National Hockey Stadium pavilion
@@ -38,6 +39,7 @@
 90 brick 4  # New Zealand Portrait Gallery
 91 boards 4  # Newlands Centennial Hall
 93 plaster 8  # Newlands Scout Hall
+95 boards 8.5  # Newtown Community & Cultural Centre
 97 plaster 7.5  # Newtown Library
 99 plaster 7  # Newtown Park grandstand
 101 panels 5  # Newtown Table Tennis Stadium
@@ -49,6 +51,7 @@
 115 panels 6  # Pipitea Marae
 117 brick 5  # Queen Elizabeth II Pukeahu Education Centre
 118 plaster 7.5  # Raukawa Community Centre
+119 panels 8  # Reading Cinemas
 123 boards 3  # Royal Port Nicholson Yacht Club
 128 brick 4.5  # Seatoun Village Hall & St Christopher's
 129 panels 7.5  # Shed 6
@@ -57,11 +60,13 @@
 139 boards -  # Tanera Bowling Club
 140 plaster 7.5  # Tararua Tramping Club
 145 panels 8  # Tawa School Pool
+152 boards 4.5  # Te Rau Karamu Marae
 154 brick 4.5  # The Opera House
+161 panels 8  # Victoria University Recreation Centre
 162 boards 8  # Victoria University of Wellington Cricket Club
 168 boards -  # Wadestown Scout Hall
 172 brick 4  # Wellington Bridge Club
-174 plaster 7.5  # Wellington East pool
+174 panels 9.5  # Wellington East pool
 179 brick 4.5  # Wellington Irish Society
 180 plaster 7.5  # Wellington Museum
 181 panels 6.5  # Wellington North Badminton
@@ -263,3 +268,324 @@
 428 brick 4.8  # Old Northland Fire Station
 429 brick 4.8  # Karori Crematorium and Chapel
 430 plaster 8.5  # First State House
+431 plaster 8  # Kennedy Building, 33 to 39 Cuba Street
+432 plaster 8  # 41 to 43 Cuba Street
+433 plaster 4.5  # Arco House
+434 plaster 8  # T.G. Macarthy Trust Building
+435 plaster 8.8  # Te Aro House
+436 brick 5.5  # C. Smith Drapers Building
+437 plaster 8  # Commercial Building of 1906, Cuba and Manners Streets
+438 plaster 7.8  # Robert Hannah Centre
+439 plaster 8  # McKenzies Department Store
+440 plaster 8.5  # Ghuznee Buildings
+441 plaster 6.5  # Cadbury Brothers Building
+442 plaster 7.5  # Commercial Building of 1907, Cuba Mall
+443 plaster 8.5  # Gear Meat Company Building
+444 plaster 5  # Hallenstein Brothers Building, Cuba Street
+445 brick 5  # Commercial Building of 1908, Cuba Street
+446 plaster 7  # Commercial Building of 1907, Cuba and Ghuznee Streets
+447 plaster 8.3  # George and George Building
+448 plaster 8  # Edilson's Building
+449 plaster 8.8  # Alexandra Building
+450 plaster 4.8  # Queen's Picture Theatre
+451 plaster 6.2  # Maguire's Building
+452 plaster 4.5  # L.T. Watkins Building
+453 plaster 8.5  # The Vic Private Hotel
+454 plaster 9  # Patrick's Building
+455 plaster 7.8  # Colonial Motor Company Building
+456 plaster 7.8  # 120 Courtenay Place
+457 plaster 8.7  # New Zealand Automobile Association Building
+458 plaster 8.2  # Taranaki Street Police Station
+459 plaster 3  # Manthel Motors Building
+460 plaster 8.6  # Van Staveren Building
+461 plaster 7  # Edwards' Building
+462 plaster 3  # John Chambers Building
+463 plaster 9  # National Bank, Courtenay Place
+464 plaster 8.5  # Hooson's Building
+465 plaster 7.5  # Athenic Building
+466 plaster 9  # Griffith's Building
+467 plaster 7.8  # Victory Buildings
+468 plaster 4  # Perth Chambers
+469 plaster 8.5  # Newport Chambers
+470 plaster 6.8  # Courtenay Chambers
+471 plaster 8.3  # Temperance Hotel
+472 plaster 7.8  # Cambridge Terrace Post Office
+473 plaster 7.6  # Blair Street Warehouses
+474 plaster 8.2  # Warehouse, 26 Allen Street
+475 plaster 8.6  # Townsend and Paul Warehouse
+476 plaster 7.6  # Allen Street Warehouses
+477 plaster 2.6  # 22 Courtenay Place
+478 plaster 7  # Acetylene Gas Lighting Company Building
+479 plaster 7.8  # Hyams Building
+480 plaster 7.9  # Plumbers Building
+481 plaster 8.7  # Racing Conference Building
+482 plaster 8  # McDonald Building
+483 plaster 8.9  # Jaycee Building
+484 plaster 7.9  # West Plaza Hotel
+485 panels 6  # One Market Lane
+486 panels 6.6  # Macarthy Building
+487 panels 7.6  # Ballingers Building
+488 panels 7.4  # 57 Willis Street
+489 plaster 8.8  # Press Hall
+490 plaster 8.6  # Pencarrow House
+491 plaster 6.6  # Wellington Central Police Station
+492 panels 7.3  # 2 Harris Street
+493 plaster 8.7  # City Meat Company Building
+494 plaster 9.1  # United Fruit Company Building
+495 plaster 8.6  # Rutland Private Hotel
+496 panels 4.6  # 8 Willis Street
+497 panels 5  # The Todd Building
+498 plaster 8.4  # Kelburn Chambers
+499 panels 5.9  # InterContinental Hotel
+500 plaster 8.5  # New Zealand Insurance Building
+501 plaster 7  # Old Wool House
+502 plaster 8.5  # Murray Roberts Building
+503 plaster 8.8  # Brandon's Building
+504 brick 5  # Brandon Street Chambers
+505 panels 5  # 20 Customhouse Quay
+506 plaster 6.5  # Investment Centre
+507 panels 4.5  # Shell House
+508 brick 4.5  # Rawson House
+509 plaster 5.2  # Braemar
+510 panels 8.5  # New Zealand Medical Association Building
+511 plaster 8  # Kelvin Chambers
+512 plaster 9  # Franconia House
+513 panels 8.2  # Manchester Unity Building
+514 panels 4  # The Aurora Centre
+515 panels 5.5  # 34 to 38 Bowen Street
+516 panels 4.5  # Charles Fergusson Building
+517 panels 7.5  # 133 Molesworth Street
+518 plaster 7  # Freyberg Building
+519 panels 5.5  # Justice Centre
+520 panels 7.5  # Heke Rua Archives
+521 plaster 8  # Kate Sheppard Place Sub-Station
+522 panels 8.6  # Asteron Centre
+523 panels 7.8  # 7 Waterloo Quay
+524 panels 8.6  # Central Telephone Exchange
+525 panels 9.4  # Rydges Hotel
+526 panels 7.8  # 10 Waterloo Quay
+527 panels 8  # 1 Whitmore Street
+528 panels 8.8  # The Customhouse
+529 panels 5  # Faculty of Architecture and Design
+530 plaster 8.8  # Nestlés Building
+531 plaster 8  # Dr Ewart's House and Surgery
+532 plaster 7.6  # Chinese Masonic Society Building
+533 brick 7  # Chinese Mission Hall
+534 brick 5  # Theosophical Society Building
+535 plaster 8.5  # The Salvation Army, Cuba Street
+536 panels 8.5  # Century City Hotel
+537 boards 6.5  # Shops, 1 to 5 Riddiford Street
+538 brick 6.5  # Shop, 9 Riddiford Street
+539 plaster 8.5  # Shop, 13 Riddiford Street
+540 plaster 7.5  # Shops, 17 to 19 Riddiford Street
+541 panels 5  # Shops, 21 to 25 Riddiford Street
+542 boards 9  # John Street Doctors’ Surgery
+543 plaster 7.5  # Tramway Hotel
+544 boards 8.5  # St James’ Church, Newtown
+545 plaster 8  # Shops by Bebemos, Riddiford Street
+546 boards 8.5  # 121 Riddiford Street
+547 boards 8.5  # Shop, Riddiford and Rintoul Streets
+548 plaster 8  # 133 to 137 Riddiford Street
+549 boards 7  # Castle’s the Chemist
+550 boards 8.5  # 141 Riddiford Street
+551 boards 9  # The Office, Riddiford Street
+552 plaster 8  # Offices, 145 to 149 Riddiford Street
+553 boards 4.7  # Shop beside The Office, Riddiford Street
+554 plaster 7.5  # Shop with Book Hound, Riddiford Street
+555 plaster 6.5  # Brick building behind Riddiford Street
+556 plaster 9  # Baylis Building
+557 brick 7.5  # Shops at Emmett Street, Riddiford Street
+558 boards 8.3  # 161 Riddiford Street
+559 brick 6  # 144 Riddiford Street
+560 boards 8.5  # 165 to 169 Riddiford Street
+561 boards 9  # 171 Riddiford Street
+562 boards 6.8  # 173 Riddiford Street
+563 plaster 8.5  # 162 Riddiford Street
+564 plaster 6.4  # 172 Riddiford Street
+565 plaster 6.5  # Corner of Riddiford and Constable Streets
+566 plaster 8.2  # 8 Constable Street
+567 plaster 8  # Commercial Building of 1895, 179 Riddiford Street
+568 plaster 8  # 183 Riddiford Street
+569 brick 5  # Newtown Substation
+570 boards 8.5  # 249 Riddiford Street
+571 boards 8  # Seven Shops and Houses, 250 to 262 Riddiford Street
+572 plaster 9  # Offices, Cuba and Wakefield Streets
+573 plaster 8.5  # Offices, 50 Cuba Street
+574 panels 7  # 75 Manners Street
+575 plaster 8  # 54 Cuba Street
+576 panels 5  # 90 Manners Street
+577 plaster 6  # 136 Cuba Street
+578 plaster 6  # 140 Cuba Street
+579 brick 6.5  # 151 Cuba Street
+580 plaster 8.5  # 144 Cuba Street
+581 plaster 8.5  # 148 Cuba Street
+582 plaster 9  # 165 Cuba Street
+583 panels 8  # Cubana Apartments
+584 boards 7.5  # 160 Cuba Street
+585 boards 8  # 162 Cuba Street
+586 plaster 7.5  # Slow Boat Records
+587 brick 7  # Morgan Buildings
+588 plaster 9  # 196 Cuba Street
+589 brick 9  # Downes Building
+590 plaster 9  # People’s Palace, North Annexe
+591 plaster 8.6  # 216 Cuba Street
+592 panels 7.2  # 237 Cuba Street
+593 plaster 8.8  # 241 Cuba Street
+594 plaster 9  # 243 to 245 Cuba Street
+595 boards 8  # 232 Cuba Street
+596 plaster 5  # 247 Cuba Street
+597 boards 8.5  # 236 Cuba Street
+598 plaster 8  # 251 to 255 Cuba Street
+599 plaster 7  # 242 Cuba Street
+600 plaster 7.8  # Cuban Court
+601 boards 5  # 266 Cuba Street
+602 boards 5  # 270 to 272 Cuba Street
+603 brick 4.7  # Moran Building
+604 plaster 9  # 280 Cuba Street
+605 plaster 9  # 282 Cuba Street
+606 plaster 9  # Lampard Flats
+607 boards 8.6  # 288 Cuba Street
+608 boards 8.4  # 290 Cuba Street
+609 plaster 8.6  # 295 to 299 Cuba Street
+610 plaster 8.6  # 301 to 303 Cuba Street
+611 panels 5.5  # 305 Cuba Street
+612 plaster 7  # Clarendon Hotel
+613 brick 5  # Courtenay Place Toilets
+614 plaster 8.5  # The Oaks
+615 boards 8  # 75 Courtenay Place
+616 plaster 7  # The Grand
+617 panels 8.5  # Offices, 57 to 61 Courtenay Place
+618 plaster 8.3  # 60 Courtenay Place
+619 plaster 7  # Stewart’s Building
+620 plaster 8.6  # 41 Courtenay Place
+621 plaster 8.8  # 46 Courtenay Place
+622 plaster 8.6  # Offices, Courtenay Place and Allen Street
+623 boards 6.6  # 23 Courtenay Place
+624 brick 5  # 19 Courtenay Place
+625 plaster 6  # 30 to 36 Courtenay Place
+626 plaster 8.5  # 28 Courtenay Place
+627 plaster 4.5  # 24 to 26 Courtenay Place
+628 brick 4.8  # 11 to 13 Courtenay Place
+629 plaster 7  # 7 Courtenay Place
+630 plaster 3.6  # 14 to 16 Courtenay Place
+631 plaster 2.6  # Harper’s Corner
+632 plaster 9  # 10 to 12 Courtenay Place
+633 plaster 8.8  # Warehouse, 1 to 5 Allen Street
+634 brick 4.3  # Warehouse, 274 Wakefield Street
+635 plaster 6.5  # Warehouse, 14 to 16 Allen Street
+636 plaster 8.6  # Warehouses, 19 to 23 Allen Street
+637 plaster 7  # Warehouse, 25 to 29 Allen Street
+638 plaster 8  # Warehouse, 276 to 282 Wakefield Street
+639 plaster 7.3  # Warehouse, 1 Blair Street
+640 plaster 8  # 290 Wakefield Street
+641 plaster 8.5  # Warehouse, 9 to 11 Blair Street
+642 plaster 5.5  # Blackwell Building
+643 plaster 5.5  # Warehouse, 17 Blair Street
+644 plaster 8  # Turnbull and Jones Warehouse
+645 plaster 7.5  # 25 Blair Street
+646 plaster 9  # Warehouses, 20 to 28 Blair Street
+647 brick 4.5  # Jones and Company’s Warehouse
+648 boards 6  # 130 Riddiford Street
+649 boards 8.5  # 134 Riddiford Street
+650 plaster 6.5  # 136 Riddiford Street
+651 plaster 8  # 148 Riddiford Street
+652 plaster 8  # 151 Riddiford Street
+653 plaster 8  # 159 Riddiford Street
+654 plaster 8.5  # 146 Cuba Street
+655 plaster 8.5  # 189 Cuba Street
+656 plaster 8  # 185 Riddiford Street
+657 panels 6.5  # Overbridge, Kelburn Parade
+658 plaster 7.5  # Murphy Building
+659 plaster 4.5  # von Zedlitz Building
+660 plaster 7  # Hugh Mackenzie Building
+661 brick 4.7  # Robert Stout Building
+662 plaster 5.5  # Kirk Building
+663 brick 4.7  # Old Kirk Building
+664 brick 4.7  # Easterfield Building
+665 panels 4  # Te Huinga, The Hub
+666 brick 4.8  # Maclaurin Building
+667 plaster 8  # Te Huinga Tauira, Student Union Building
+668 panels 8  # Maru
+669 panels 3  # Te Toki a Rata
+670 plaster 8  # Cotton Building
+671 plaster 7  # Alan MacDiarmid Building
+672 plaster 7.5  # Laby Building
+673 brick 4.5  # Central Services Building
+674 boards 7.8  # New Zealand School of Music
+675 panels 7  # Te Puni Village
+676 panels 5.5  # Boyd-Wilson Arena
+677 panels 3  # Studio 77
+678 panels 7.6  # Waiteata Apartments A
+679 panels 7.6  # Waiteata Apartments B
+680 panels 7.6  # Waiteata Apartments C
+681 plaster 7  # 83 Fairlie Terrace
+682 boards 9  # 6 Kelburn Parade
+683 boards 8.8  # 8 Kelburn Parade
+684 boards 8.6  # 10 Kelburn Parade
+685 boards 9  # 14 Kelburn Parade
+686 boards 8.4  # 16 Kelburn Parade
+687 boards 8.6  # 18 Kelburn Parade
+688 boards 4  # 20 Kelburn Parade
+689 boards 9  # 22 Kelburn Parade
+690 boards 4  # 24 Kelburn Parade
+691 panels 8.5  # Massey University, Block 1
+692 plaster 8  # Massey University, Block 2
+693 panels 8  # Massey University, Blocks 3, 4, 6 and 9
+694 plaster 6.5  # Massey University, Block 7
+695 panels 3.8  # Massey University Gym
+696 panels 9  # James Coe Building, Massey University
+697 plaster 9  # Massey University, K1
+698 panels 9  # Kāinga Rua, Taranaki Street
+699 panels 9  # Kāinga Rua, behind Taranaki Street
+700 plaster 7.5  # Wellington High School, Main Block
+701 plaster 7.5  # Wellington High School, Science Block
+702 plaster 8.5  # Riley Centre, Wellington High School
+703 brick 5  # Wellington High School, Technology Block
+704 panels 8.5  # Wellington High School, Gymnasium
+705 plaster 7.5  # Wellington High School, Arts Centre
+706 plaster 7  # Wellington High School, Old Gymnasium
+707 boards 9  # Wellington High School Marae
+708 plaster 7.5  # Wellington High School, Food and Fabrics Block
+709 panels 3.5  # Wellington College, Tower Block and Student Services Centre
+710 panels 3  # Alan Gibbs Centre, Wellington College
+711 boards 4.5  # Brierley Theatre, Wellington College
+712 boards 4.5  # Wellington College Music Centre
+713 boards 4  # Renouf Sports Centre, Wellington College
+714 panels 7.5  # Old Boys' Centre, Wellington College
+715 brick 4.6  # Wellington College Pavilion
+716 boards 8.5  # Wellington College, Library Block
+717 brick 5  # Wellington College, Technology Block
+718 brick 5  # Rees-Thomas Science Block, Wellington College
+719 brick 5  # Wellington College, Maths Block
+720 brick 5  # Wellington College, Language Block
+721 boards 8  # Wellington College, Art Block
+722 plaster 6.5  # Headmaster's House, Wellington College
+723 panels 9  # Wellington East Girls’ College, East Wing
+724 plaster 8.5  # Wellington East Girls’ College, South Wing
+725 boards 8  # Wellington East Girls’ College, Hall
+726 panels 4  # Wellington East Girls’ College, West Block
+727 plaster 8  # Wellington East Girls’ College, Science Block
+728 boards 8  # Wellington East Girls’ College, Studio 57
+729 boards 8  # Wellington East Girls’ College, Gymnasium
+730 panels 9  # Wellington East Girls’ College, Music Block
+731 plaster 6  # Clinical Services Block, Wellington Regional Hospital
+732 plaster 6  # Ward Support Block, Wellington Regional Hospital
+733 plaster 6.5  # Grace Neill Block, Wellington Regional Hospital
+734 plaster 8.5  # Emergency Department, Wellington Regional Hospital
+735 plaster 5.5  # University of Otago, Wellington
+736 panels 9  # Link bridge, Wellington Regional Hospital
+737 plaster 8.9  # Mein Street Administration Building, Wellington Regional Hospital
+738 plaster 8.2  # Te Whare o Matairangi
+739 plaster 8.2  # Wellington Hospital Total Energy Centre
+740 boards 8.9  # Hospital annexe, off Mein Street
+741 panels 8  # Ronald McDonald House
+742 plaster 8.8  # Margaret Stewart House
+743 panels 8.3  # Blood Donor Centre, Hospital Road
+744 plaster 9.3  # Mary Potter Hospice
+745 plaster 8.8  # Southern Cross Wellington Hospital
+746 brick 5  # Southern Cross Wellington Surgical Centre
+747 panels 8.8  # Wakefield Hospital
+748 panels 8  # Bowen Hospital, south block
+749 brick 8.5  # Bowen Hospital
+750 panels 8.3  # Bowen Centre
+751 boards 8.8  # Bowen Hospital, building by the car park

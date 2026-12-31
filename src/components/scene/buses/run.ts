@@ -1,7 +1,8 @@
 import { nztmToWorld, TileIndex } from "../terrain/manifest";
 import type { HeightQuery } from "../terrain/Terrain";
 import { random } from "../landmarks/common";
-import type { Roads } from "../traffic/roads";
+import type { OnRoad, Roads } from "../traffic/roads";
+import type { Asphalt } from "../traffic/surface";
 import type { Point } from "../trains/network";
 import { easedTimes, easeSlopes } from "./ease";
 import { BusRoutes, IndexedShape, Projection, Shape } from "./routes";
@@ -42,8 +43,8 @@ const EXTEND = 10;
  * Eased between its fixes (ease.ts), a bus's trail is timed at points no
  * further apart than this, m: the trail's time runs straight between
  * them, so its head then keeps within about 5 m of the bus's middle,
- * inside the bus (measured). Route points are 22 m apart on average; this
- * adds about 34 a km.
+ * inside the bus (measured). Route points are 11 m apart on average, but far
+ * further on a steady grade.
  */
 const TRAIL_STEP = 20;
 
@@ -52,7 +53,7 @@ const TRAIL_STEP = 20;
  * road's centreline, the same both ways, so without it buses going
  * opposite ways drive through each other. NZ drives on the left.
  */
-const KEEP_LEFT = 1.6;
+export const KEEP_LEFT = 1.6;
 
 /**
  * On a highway, a bus keeps to the kerb lane, moving over to it and back
@@ -69,6 +70,8 @@ export interface Run {
   bus: Bus;
   /** Where its sign says it's going; empty when the timetable doesn't say. */
   destination: string;
+  /** Straight between its fixes, over whatever's there. */
+  offRoute: boolean;
   points: Point[];
   s: number[];
   arrived: number[];
@@ -154,6 +157,9 @@ function match(
   return best;
 }
 
+/** Off its route, a bus is put on the ground this often between fixes, m. */
+const OFF_ROUTE_STEP = 8;
+
 /** A straight way through the fixes, for a bus off its route. */
 function straight(
   fixes: Fix[],
@@ -169,6 +175,20 @@ function straight(
     const y = heightAt(x, z);
 
     if (y === undefined) return null;
+
+    // Up and down with the ground on the way, wherever it's known.
+    const steps = last
+      ? Math.ceil(Math.hypot(x - last[0], z - last[2]) / OFF_ROUTE_STEP)
+      : 0;
+
+    for (let k = 1; k < steps; k++) {
+      const px = last[0] + ((x - last[0]) * k) / steps;
+      const pz = last[2] + ((z - last[2]) * k) / steps;
+      const py = heightAt(px, pz);
+
+      if (py !== undefined) points.push([px, Math.max(py, 0), pz]);
+    }
+
     points.push([x, Math.max(y, 0), z]);
   }
 
@@ -357,6 +377,8 @@ export function follow(
   // Fixes from before a fresh start are left behind.
   fixes = fixes.slice(start);
 
+  const offRoute = !found;
+
   if (!found) {
     if (!heightAt) return null;
     found = straight(fixes, bearing, heightAt);
@@ -403,6 +425,7 @@ export function follow(
     return {
       ...ran(bus, shape, often),
       destination,
+      offRoute,
       ...easedTimes(timed, slopes, often),
       fixes: timed,
       slopes,
@@ -439,11 +462,39 @@ export function follow(
   return {
     ...ran(bus, shape, s),
     destination,
+    offRoute,
     arrived,
     left,
     fixes: timed,
     slopes: null,
   };
+}
+
+const under: OnRoad = { carriageway: 0, s: 0, lateral: 0, i: 0 };
+
+/**
+ * How high the road is as it's drawn at `x`, `z`, under a bus heading `dx`,
+ * `dz` (a unit vector) that only knows the ground there, `y`: a highway going
+ * its way, or else the street; the ground again where there's neither.
+ */
+export function roadAt(
+  x: number,
+  y: number,
+  z: number,
+  dx: number,
+  dz: number,
+  highways: Pick<Roads, "find" | "carriageways"> | null | undefined,
+  streets: Pick<Asphalt, "height"> | null
+) {
+  if (highways?.find(x, y, z, dx, dz, under)) {
+    const { s, y: up } = highways.carriageways[under.carriageway];
+    const { i } = under;
+    const t = (under.s - s[i]) / (s[i + 1] - s[i] || 1);
+
+    return up[i] + (up[i + 1] - up[i]) * t;
+  }
+
+  return streets?.height(x, z, y) ?? y;
 }
 
 /** The way a bus goes along `shape`, through distances `s` along it. */

@@ -17,7 +17,7 @@ import { vehicleGeometry } from "./vehicleGeometry";
 import { packWheels, vehicleMaterial, wheelRotation } from "./vehicleLod";
 import { vehicles } from "./vehicles";
 import { createVehicleSky } from "./vehicleSky";
-import { skyFor } from "../sky/skyModel";
+import { lightStudio } from "../lighting/PreviewLights";
 
 const identity = new Matrix4();
 const tone = 0.8 ** 2.2;
@@ -28,13 +28,8 @@ let previewSky: ReturnType<typeof createVehicleSky> | undefined;
 
 export function studioSky() {
   if (!previewSky) {
-    const sun = {
-      azimuth: (Math.atan2(-3, 4) * 180) / Math.PI,
-      altitude: (Math.atan2(6, 5) * 180) / Math.PI,
-    };
-
     previewSky = createVehicleSky();
-    previewSky.update(skyFor(sun.altitude, 3.912 / 30000, 900), sun, 0, 0);
+    lightStudio(previewSky);
   }
 
   return previewSky.texture;
@@ -54,14 +49,12 @@ export function VehicleFloor({
     const p = positionGeometry.xy.abs();
     const across = float(1).sub(smoothstep(0.18, 0.73, p.x.div(item.width)));
     const along = float(1).sub(smoothstep(0.32, 0.58, p.y.div(item.length)));
-    const vehicle = vehicles.find((v) => v.name === item.reference)!;
+    const { axles, halfTrack } = item.contacts!;
     // The car is half-turned, and the plane's local Y is forward.
-    const distances = vehicle.axles.map((z) => positionGeometry.y.sub(z).abs());
+    const distances = axles.map((z) => positionGeometry.y.sub(z).abs());
     const axle = distances.reduce((a, b) => min(a, b));
 
-    const tyre = p.x
-      .sub(item.width / 2 - (vehicle.tractor ? 0.19 : 0.124))
-      .abs();
+    const tyre = p.x.sub(halfTrack).abs();
 
     const patch = (w: number, h: number) =>
       float(1).sub(smoothstep(0.3, 1, vec2(tyre.div(w), axle.div(h)).length()));
@@ -115,7 +108,7 @@ const aliases = {
 };
 
 export const vehiclePreviews: PreviewModel[] = vehicles.map(
-  ({ name, length, width, height, radius, tractor }, model) => {
+  ({ name, length, width, height, radius, tractor, axles }, model) => {
     const { lod, tinyRoof } = vehicleDetails[model];
 
     return {
@@ -125,6 +118,7 @@ export const vehiclePreviews: PreviewModel[] = vehicles.map(
         "vehicles road traffic " +
         (tractor ? "truck semi trailer freight" : (aliases[name] ?? "")),
       wheels: true,
+      contacts: { axles, halfTrack: width / 2 - (tractor ? 0.19 : 0.124) },
       length,
       width,
       centre: height / (2 * length),

@@ -1,7 +1,7 @@
 import { MeshoptSimplifier } from "meshoptimizer";
 import type { BuildingData } from "./decode";
 import { BLOCK_INDICES, blockBounds, boundBlocks } from "./peaks";
-import { CAP_ROWS, LATER_ROWS, TRIM_ROWS } from "./seed";
+import { CAP_ROWS, LATER_ROWS, MAPPED_ROWS, TRIM_ROWS } from "./seed";
 import type { Layout } from "./windowLayout";
 
 // A close tile's triangles for further off: without its eaves, its roofs and
@@ -17,9 +17,6 @@ const COARSE = 0.4;
 
 /** Narrower than this a face is a quarter of a pixel there, m. */
 const THIN = 0.04;
-
-/** Façades from this on have their windows by where their corners say. */
-const MAPPED_ROWS = LATER_ROWS + 16;
 
 const placed = (word: number) => {
   const rows = word & 255;

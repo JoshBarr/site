@@ -29,8 +29,7 @@ import { roll } from "./weathered";
 // and is drawn as it was before and is meant to be after.
 //
 // Guessed: the rooms behind the shops' glass, how far the verandah comes out,
-// and the ground floor on Rintoul Street behind its trees. Of the shops' names
-// only the bar's sign on the corner is on it, as it was still there in 2025.
+// and the ground floor on Rintoul Street behind its trees.
 
 const CREAM = 0xa2a2a2;
 const LILAC = 0x6e6e6e;
@@ -764,7 +763,7 @@ function mouldings(b: ModelBuilder, east: Elevation, west: Elevation) {
     for (const [l, r] of spans) e.row([l, r], [7.99, 8.09], 0.24, 0.48, 0.24);
 }
 
-/** The blunt end, with its three panels: the bar's name is on the lowest. */
+/** The blunt end, with its three panels. */
 function nose(b: ModelBuilder) {
   const e = new Elevation(b, TIP, NOSE);
   const { length } = e;
@@ -796,45 +795,6 @@ function nose(b: ModelBuilder) {
     b.use(0xc8c8c8, 0x141414);
     patch(e, around(at, half), [low, high], 0.095);
   }
-
-  // The bar's name, in an arch over what it is.
-  b.use(SHADE);
-
-  const name = "RUBIA EXPRESS";
-
-  [...name].forEach((letter, i) => {
-    const turn = -1.12 + (2.24 * i) / (name.length - 1);
-    const [u, y] = [at + Math.sin(turn) * 0.54, 6.35 + Math.cos(turn) * 0.54];
-
-    if (letter !== " ")
-      e.letters(letter, [u, y - 0.03, 0.1], 0.1, {
-        depth: 0.01,
-        flat: true,
-        weight: 0.2,
-      });
-  });
-
-  e.letters("CAFE", [at, 6.18, 0.1], 0.27, {
-    depth: 0.01,
-    flat: true,
-    weight: 0.24,
-  });
-  // The accent on its last letter.
-  e.shape(
-    [
-      [at + 0.36, 6.47],
-      [at + 0.41, 6.47],
-      [at + 0.48, 6.54],
-      [at + 0.42, 6.54],
-    ],
-    0.102,
-    0.1
-  );
-  e.letters("& BAR", [at, 5.74, 0.1], 0.27, {
-    depth: 0.01,
-    flat: true,
-    weight: 0.24,
-  });
 }
 
 /** How far the verandah comes out, and how far along Rintoul Street it goes. */

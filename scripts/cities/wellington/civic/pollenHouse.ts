@@ -743,7 +743,7 @@ function boulcott(b: ModelBuilder, glass: PaneBuilder) {
     wide: 0.03,
   });
 
-  // The bar's round sign on its bracket, and its name over the way in.
+  // The bar's round sign on its bracket, and a board over the way in.
   const p = 5.05 - WALLS[4][0];
   b.use(EDGE);
   e.block([p - 0.04, p + 0.04], [1.62, 1.78], 0.2, 0);
@@ -756,12 +756,6 @@ function boulcott(b: ModelBuilder, glass: PaneBuilder) {
     face.disc(middle, 1.7, 0.47, 0.05, { sides: 20 });
     b.use(0xc8c8c8, 0x4c4c4c);
     face.disc(middle, 1.7, 0.43, 0.056, { sides: 20 });
-    b.use(0x5c5c5c, 0x1c1c1c);
-    face.letters("POP", [middle, 1.55, 0.062], 0.3, {
-      depth: 0,
-      flat: true,
-      weight: 0.24,
-    });
   };
 
   disc(at([5.4 - 0.35, 6.68]), at([5.4 - 0.35, 5.7]));
@@ -770,12 +764,6 @@ function boulcott(b: ModelBuilder, glass: PaneBuilder) {
   const front = new Elevation(b, at(BALCONY[1]), at(BALCONY[2]));
   b.use(0xc4c4c4, 0x3c3c3c);
   front.block([0.55, 1.75], [-1.2, -0.86], 0.02, -0.02);
-  b.use(0x5c5c5c);
-  front.letters("POP", [0.9, -1.13, 0.026], 0.2, {
-    depth: 0,
-    flat: true,
-    weight: 0.24,
-  });
 }
 
 const CLEAR: Look = { tone: 0.12, day: 0.34, night: 0.12, mesh: 0 };

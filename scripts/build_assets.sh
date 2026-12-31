@@ -144,12 +144,18 @@
 #              photos, on the terrain's ground, in tiles (needs
 #              terrain's OSM buildings cache, to leave out what's inside them,
 #              and the wellington step, for the gaps where drives go through)
-#   buses      public/buses/routes.json (Metlink GTFS), through the tunnels
+#   buses      public/buses/routes.json (Metlink GTFS), through the tunnels,
+#              then settled on the roads as they're drawn
+#              (scripts/buses/settle.ts): any step that changes the roads
+#              does that again
 #   trains     public/rail/network.json, public/rail/crossings.json: the
 #              level crossings on it (OSM), and public/rail/stations.json:
 #              where trains call (Metlink GTFS). The models step gives its
 #              bridges decks and piers (scripts/trains/piers.mjs), clear of
 #              the roads below
+#              Sidings in a street are laid flush with it
+#              (scripts/trains/settle.ts), before the models step and after
+#              any that changes the roads
 #   stars      src/components/scene/sky/stars.ts (d3-celestial)
 #
 # Everything after landcover reads ground heights from public/terrain.
@@ -290,11 +296,15 @@ elif wants shelters; then
 fi
 wants trains && run crossings node scripts/trains/build_crossings.mjs
 wants trains && run stations node scripts/trains/build_stations.mjs
-if wants models || wants trees || wants shelters || wants traffic || wants trains || wants tunnels || wants power || wants lakes || wants rivers || wants venues || wants berths || wants wellington || wants streets || wants airport || wants terrain || wants landmarks || wants port || wants playground || wants cablecar; then
-  run models npm run bake:models
-fi
 if wants wellington || wants streets || wants shelters || wants traffic || wants terrain; then
   run survey-pages npm run bake:survey
+fi
+if wants trains || wants streets || wants wellington || wants traffic || wants terrain; then
+  run terrain-surface node scripts/traffic/bake_terrain.mjs --if-needed
+  run sidings npx jiti scripts/trains/settle.ts
+fi
+if wants models || wants trees || wants shelters || wants traffic || wants trains || wants tunnels || wants power || wants lakes || wants rivers || wants venues || wants berths || wants wellington || wants streets || wants airport || wants terrain || wants landmarks || wants port || wants playground || wants cablecar; then
+  run models npm run bake:models
 fi
 # From here on things are checked against the roads and buildings as drawn.
 if wants buildings || wants streets || wants wellington || wants traffic || wants trains; then
@@ -322,6 +332,9 @@ if wants trees || wants streets || wants wellington || wants shelters || wants t
 fi
 wants sheep && run sheep "$PY" -I scripts/details/build_sheep.py
 wants buses && run buses node scripts/buses/build_routes.mjs
+if wants buses || wants streets || wants wellington || wants traffic || wants terrain || wants tunnels; then
+  run bus-heights npx jiti scripts/buses/settle.ts
+fi
 wants stars && run stars node scripts/sky/build_stars.mjs
 
 echo

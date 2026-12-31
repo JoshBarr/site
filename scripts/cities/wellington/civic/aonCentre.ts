@@ -46,13 +46,6 @@ const TOWER: Place[] = [
   [6.5, 13.6],
 ];
 
-const PLANT: Place[] = [
-  [14.7, -15.8],
-  [-8.95, -26.45],
-  [-19.4, -2.9],
-  [4.1, 8.1],
-];
-
 /** The bays with a brace across two floors, and which way each goes up. */
 const BRACES: readonly (readonly [bay: number, way: 1 | -1])[] = [
   [0, -1],
@@ -138,14 +131,7 @@ function side(e: Elevation) {
     e.block([third * i, third * i + 1.3], [-2, 8.4], 0.55, 0, "upright");
 }
 
-const roofSigns: readonly (readonly [side: number, along: number])[] = [
-  [0, 21.4],
-  [1, 12.6],
-  [2, 4.4],
-  [3, 21.4],
-];
-
-/** Along Willis Street: the verandah's black fascia, its shops' names. */
+/** Along Willis Street: the verandah's black fascia, and the mall's name. */
 function verandah(b: ModelBuilder) {
   const e = new Elevation(b, [-20.5, -48.8], [-45.7, 7.9]);
   const reach = 1.9;
@@ -219,12 +205,6 @@ function verandah(b: ModelBuilder) {
     depth: 0.03,
     flat: true,
   });
-  e.letters("KATHMANDU", [44, 1.75, 0.16], 0.5, { depth: 0.03, flat: true });
-  e.letters("LEGO", [20, 1.75, 0.16], 0.55, {
-    depth: 0.03,
-    flat: true,
-    weight: 0.24,
-  });
 }
 
 function build() {
@@ -248,16 +228,6 @@ function build() {
     [0.16, 99.02],
     [-0.3, 99.02],
   ]);
-
-  b.use(0xe0e0e0, 0xd8d8d8);
-
-  for (const [i, u] of roofSigns)
-    new Elevation(b, PLANT[i], PLANT[(i + 1) % 4]).letters(
-      "AON",
-      [u, 99.7, 0.35],
-      2.6,
-      { weight: 0.24, depth: 0.25 }
-    );
 
   verandah(b);
 

@@ -69,4 +69,11 @@ export const modelClearings = [
   [1746764.3, 5427439, 5],
   // Under the verandah of the shops at 2 to 14 Riddiford Street.
   [1748836, 5425540, 1],
+  // The footpath outside 126 Wakefield Street.
+  [1748808, 5427554, 1.5],
+  [1748812, 5427550, 1.5],
+  // The low end of the Denis McGrath Bridge, over the motorway.
+  [1748553, 5428803, 2.5],
+  [1748557, 5428800, 2.5],
+  [1748560.5, 5428796, 2.5],
 ];

@@ -6,11 +6,14 @@ import {
   densify,
   encodeChunks,
   inGrounds,
+  onCampus,
   inside,
   parseHeight,
+  retained,
   runs,
   thin,
 } from "../../scripts/details/build_fences.mjs";
+import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import {
   isSolid,
   KIND,
@@ -120,6 +123,44 @@ describe("the build", () => {
     ]);
   });
 
+  it("stands a retaining wall's top level with the bank it holds", () => {
+    /** Its top at each point, as drawn. */
+    const tops = ({ height, ground }: ReturnType<typeof retained>) =>
+      ground.map((h: number) => h * VERTICAL_SCALE + height / 2);
+
+    // Three metres of bank, on a hill, with the line wandering across it.
+    const hill = [10, 11, 12, 13];
+    const line = [10, 14, 12, 15.5];
+
+    const wall = retained(
+      line,
+      hill.map((h) => [h, h + 3])
+    );
+
+    expect(wall.height).toBeCloseTo(3 * VERTICAL_SCALE);
+
+    tops(wall).forEach((top, i) =>
+      expect(top).toBeCloseTo((hill[i] + 3) * VERTICAL_SCALE)
+    );
+
+    // A cliff is more than it could hold: it's on the ground where it's drawn.
+    const cliff = [
+      [0, 12],
+      [0, 12],
+    ];
+
+    const [low, middle, high] = [0, 6, 12].map((on) =>
+      retained([on, on], cliff)
+    );
+
+    expect(tops(low)[0]).toBeCloseTo(low.height);
+    expect(tops(middle)[0]).toBeCloseTo(6 * VERTICAL_SCALE + 2);
+    expect(tops(high)[0]).toBeCloseTo(12 * VERTICAL_SCALE);
+
+    // What the map says of its height comes first.
+    expect(retained([5, 5], cliff, 1.5).height).toBe(1.5);
+  });
+
   it("drops the points a straight fence's ground runs straight past", () => {
     const along = (heights: number[]) => heights.map((h, i) => [i * 4, 0, h]);
 
@@ -180,6 +221,22 @@ describe("the build", () => {
     expect(inGrounds([23, 10], [church], [church, house])).toBe(true);
     expect(inGrounds([27, 10], [church], [church, house])).toBe(false);
     expect(inGrounds([10, -5], [], [house])).toBe(false);
+  });
+
+  it("leaves out what's read as one inside a campus, but not along its edge", () => {
+    const campus = {
+      ring: [
+        [0, 0],
+        [100, 0],
+        [100, 80],
+        [0, 80],
+      ],
+    };
+
+    expect(onCampus([50, 40], [campus])).toBe(true);
+    expect(onCampus([50, 2], [campus])).toBe(false);
+    expect(onCampus([50, -5], [campus])).toBe(false);
+    expect(onCampus([50, 40], [])).toBe(false);
   });
 
   it("writes chunks the scene reads back to a few millimetres", () => {

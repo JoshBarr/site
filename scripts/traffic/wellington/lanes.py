@@ -12,12 +12,14 @@ map; how wide the seal is comes from the survey.
 
 import json
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 import overbridges
 import shapely as g
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 SOURCE = Path(".cache/terrain/osm_roads.json")
@@ -43,6 +45,18 @@ LONGEST = 400  # a run's no longer, m, so its stations stay small
 DASH = 12  # as markings.ts has the dashes, m
 CELL = 16  # no triangle's longer than this, m
 
+# Lines stop this short of a crossing's, m, and at a limit line.
+SHORT = 0.6
+# Two roads that meet at more than this, as a sine, cross: neither has lines
+# where they do, or only the busier one, by so many ranks, where it's no more
+# than partly over it.
+CROSSES = 0.2
+BUSIER = 2
+PARTLY = 0.5
+# Lines for less than this, m, from one junction to the next are only scraps.
+SCRAP = 12
+JOINED = 0.8
+
 
 @dataclass
 class Run:
@@ -59,11 +73,42 @@ class Run:
     sides: np.ndarray  # its first and last edges, from its middle
     lines: int  # 1 there's a line along its first edge, 2 its last, 4 a solid middle
 
+    def without(self, gaps):
+        """What's left of it, end to end, past these lengths of it, m along."""
+        first, last = self.along[[0, -1]]
+        start, kept = first, []
+        for low, high in sorted(gaps):
+            if low > start:
+                kept.append((start, min(low, last)))
+            start = max(start, high)
+        if start < last:
+            kept.append((start, last))
+        for low, high in kept:
+            if high - low < 1:
+                continue
+            inner = self.along[(self.along > low + 0.1) & (self.along < high - 0.1)]
+            at = np.r_[low, inner, high]
+
+            def cut(v):
+                columns = v.reshape(len(v), -1).T
+                return np.stack([np.interp(at, self.along, c) for c in columns], 1).reshape(
+                    len(at), *v.shape[1:]
+                )
+
+            rows = ("xy", "normal", "level", "offset", "lane", "lanes", "sides")
+            yield replace(self, along=at, **{k: cut(getattr(self, k)) for k in rows})
+
     def __post_init__(self):
         a = self.xy + self.normal * self.sides[:, :1]
         b = self.xy + self.normal * self.sides[:, 1:]
         quads = np.stack([a[:-1], a[1:], b[1:], b[:-1], a[:-1]], axis=1)
         self.shape = g.union_all(g.make_valid(g.polygons(quads)), grid_size=0.02)
+
+    def aside(self, p):
+        """Which way's to its last lane's side by each point, and which way's on."""
+        near = np.linalg.norm(self.xy - p[:, None], axis=2).argmin(axis=1)
+        out = self.normal[near] / np.linalg.norm(self.normal[near], axis=1)[:, None]
+        return out, out @ np.array([[0, 1], [-1, 0]])
 
     def at(self, p):
         """Where each point is: across in lanes, along in m, lanes, and level."""
@@ -160,8 +205,11 @@ def smoothed(values, along, reach=12):
     return near @ values / near.sum(axis=1).reshape(-1, *[1] * (values.ndim - 1))
 
 
-def fit(road, seal, axes, index):
-    """A road's runs, its lanes fitted between the kerbs."""
+def fit(road, seal, whole, axes, index):
+    """
+    A road's runs, its lanes fitted between the kerbs: the outside ones for a
+    two-way road, as an island in its middle has its lanes either side.
+    """
     key, rows, counts, one, rank = road
     xy = rows[:, :2] * [0.1, -0.1]
     half = rows[:, 2:4] * [0.1, -0.1]
@@ -178,7 +226,7 @@ def fit(road, seal, axes, index):
     if rank >= len(RANK) and not (close.any() and painted[close, 5].mean() >= 0.5):
         return
 
-    kerbs = between(seal, xy, normal)
+    kerbs = between(seal if one else whole, xy, normal)
     lane = np.minimum(width / (counts + MARGIN), LANE)
     offset = np.zeros(len(xy))
 
@@ -246,9 +294,78 @@ def runs(streets, seal, cache):
     """Every road's runs, those that keep their paint where two overlap first."""
     axes = np.load(cache / "axis.npy")
     index = cKDTree(axes[:, :2])
+    whole = g.multipolygons(
+        [
+            g.Polygon(p.exterior, [r for r in p.interiors if g.Polygon(r).area >= 400])
+            for p in g.get_parts(seal)
+        ]
+    )
     g.prepare(seal)
-    out = [run for road in roads(streets) for run in fit(road, seal, axes, index)]
-    return sorted(out, key=lambda run: run.order)
+    g.prepare(whole)
+    out = [run for road in roads(streets) for run in fit(road, seal, whole, axes, index)]
+    out = stopped(sorted(out, key=lambda run: run.order), streets, seal)
+    return sorted(lasting(out), key=lambda run: run.order)
+
+
+def crossed(runs):
+    """Where each road's lines give out as another crosses it, m along."""
+    gaps = defaultdict(list)
+    shapes = np.array([run.shape for run in runs])
+    first, second = g.STRtree(shapes).query(shapes, predicate="intersects")
+    for i, j in zip(first, second):
+        a, b = runs[i], runs[j]
+        # Each pair once, the one that keeps its paint first.
+        if i >= j or a.order[-1] == b.order[-1]:
+            continue
+        both = shapes[i] & shapes[j]
+        if both.area < 1.5 or abs(np.median(a.level) - np.median(b.level)) > 2 * LEVEL:
+            continue
+        corners = g.get_coordinates(both)
+        middle = g.get_coordinates(both.centroid)
+        if abs((a.aside(middle)[1] * b.aside(middle)[0]).sum()) < CROSSES:
+            continue
+        for k, run, other in ((i, a, b), (j, b, a)):
+            (across, along, lanes), _ = (v.T for v in run.at(corners))
+            share = np.ptp(across.clip(0, lanes)) / lanes.max()
+            wins = k == i and (
+                share < PARTLY or other.order[1] - run.order[1] >= BUSIER
+            )
+            if not wins and share > 0.15:
+                gaps[k].append((along.min(), along.max()))
+    return gaps
+
+
+def stopped(runs, streets, seal):
+    """The runs as far as the limit lines and crossings, and between junctions."""
+    import markings
+    import posts
+
+    gaps = crossed(runs)
+    tree = g.STRtree([run.shape for run in runs])
+    marks = [(p, way, half + SHORT) for p, way, half in markings.spans(seal)]
+    marks += [(p, way, 0.5) for p, way in posts.limits(streets, seal)]
+    for p, way, half in marks:
+        for k in tree.query(g.Point(p), predicate="dwithin", distance=1):
+            if abs(runs[k].aside(p[None])[1] @ way) > 0.7:
+                along = runs[k].at(p[None])[0][0, 1]
+                gaps[k].append((along - half, along + half))
+    return [
+        part
+        for k, run in enumerate(runs)
+        for part in (run.without(gaps[k]) if gaps[k] else [run])
+    ]
+
+
+def lasting(runs):
+    """Not those that, with all they carry on to, are only a scrap."""
+    ends = np.array([run.xy[[0, -1]] for run in runs]).reshape(-1, 2)
+    ways = np.array([run.aside(run.xy[[0, -1]])[1] for run in runs]).reshape(-1, 2)
+    i, j = cKDTree(ends).query_pairs(JOINED, output_type="ndarray").T
+    on = abs((ways[i] * ways[j]).sum(axis=1)) > 0.85
+    links = np.ones(on.sum()), (i[on] // 2, j[on] // 2)
+    _, group = connected_components(coo_matrix(links, shape=(len(runs), len(runs))))
+    length = np.bincount(group, [np.ptp(run.along) for run in runs])
+    return [run for run, k in zip(runs, group) if length[k] >= SCRAP]
 
 
 def pieces(part, tree, runs):

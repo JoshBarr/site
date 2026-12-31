@@ -325,15 +325,7 @@ function shops(e: Elevation, panes: Panes) {
     });
 
   b.use(GREEN, 0x303030);
-
-  for (const side of hanging(e, 6.4, [0.2, 1.5], [3.35, 3.85], 0.09)) {
-    b.use(IRON);
-    side.letters("ZAMBESI", [side.length / 2, 3.48, 0.01], 0.22, {
-      flat: true,
-      depth: 0.01,
-    });
-    b.use(GREEN, 0x303030);
-  }
+  hanging(e, 6.4, [0.2, 1.5], [3.35, 3.85], 0.09);
 }
 
 /** The glass canopy, that tips up towards the street on round steel arms. */

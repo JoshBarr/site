@@ -5,13 +5,14 @@ import json
 from pathlib import Path
 
 import numpy as np
+import paving
 import regional
 import shapely as g
 import shrubs
 from frontage import REGIONAL, STREET_TOP
 from model import CACHE, ORIGIN, SCALE, unit
 from scipy.spatial import cKDTree
-from sections import columns, levels, outward, unpinched
+from sections import columns, draw_in, levels, outward
 
 SEEN = Path(".cache/gardens/kerbside.npz")
 # A kerb takes its footpath from the lengths of street measured this near, m.
@@ -68,7 +69,8 @@ def footpaths(xy, normal):
 def kerbs(ground):
     """The streets' outline as a mesh, at the height it's drawn; its sections;
     and which edges get a kerb."""
-    mesh = regional.streets()[0]
+    mesh, asphalt = regional.streets()
+    g.prepare(asphalt)
     xyz, a, b = mesh["xyz"].copy(), mesh["a"], mesh["b"]
     xyz[:, 2] += STREET_TOP / SCALE
     xy = xyz[:, :2]
@@ -98,17 +100,9 @@ def kerbs(ground):
     drives = cKDTree(np.load(REGIONAL)["vehicle"]).query(xy)[0]
     drop = ((drives - 1.05) / 1.3).clip(0, 1)
     rise = np.where(known, 0.145, 0.055) * (0.13 + 0.87 * drop)
-    start, end, reach = unpinched(xy, a, b, normal, start, end)
     y = xyz[:, 2] * SCALE
-    covered = ground.covers(xy) & ground.covers(xy + normal * reach[:, None])
-    heights = np.zeros((4, len(xy)))
-    ids = np.flatnonzero(covered)
-    heights[:, ids] = np.stack(
-        levels(xy[ids], (y + rise)[ids], normal[ids], start[ids], end[ids], reach[ids], ground)
-    ) - y[ids]
-    sections = columns(
-        normal, rise, start, end, reach, heights, path.astype(int) + 2 * (drop < 0.7)
-    )
+    out = unit(normal)
+    covered = ground.covers(xy) & ground.covers(xy + out * (end + paving.BERM)[:, None])
     # Not across the mouth of another street.
     middle = (xy[a] + xy[b]) / 2
     seal = g.from_wkb((CACHE / "seal.wkb").read_bytes())
@@ -120,9 +114,32 @@ def kerbs(ground):
     g.prepare(others)
     keep[g.STRtree(g.points(far)).query(others, predicate="dwithin", distance=OPEN)[1]] = False
     # Nor in the sea, or up a bank too steep to be a berm.
-    keep &= (y[a] > 0.3) & (y[b] > 0.3) & (abs(heights[1:3][:, a]).max(axis=0) < 2.5)
-    keep &= abs(heights[1:3][:, b]).max(axis=0) < 2.5
-    print(
-        f"{keep.sum()} kerbs beyond the survey, {(path[a] & keep).sum()} of them with a footpath"
+    ids = np.unique(np.r_[a[keep], b[keep]])
+    steep = np.zeros(len(xy), bool)
+    for edge in (start, end):
+        steep[ids] |= abs(ground(xy[ids] + out[ids] * edge[ids, None]) - y[ids]) > 2.5
+    keep &= (y[a] > 0.3) & (y[b] > 0.3) & ~steep[a] & ~steep[b]
+    a, b = a[keep], b[keep]
+    # A kerb's last point goes square out from it.
+    normal = outward(xy, a, b)[0]
+    way, start, end, reach, kept, met = paving.lay(
+        xy, a, b, normal, start, end, lambda p: g.contains_xy(asphalt, *p.T)
     )
-    return {"xyz": xyz, "a": a, "b": b}, sections, keep, end
+    covered &= ground.covers(xy + way * reach[:, None])
+    kept &= covered[a] & covered[b]
+    a, b = a[kept], b[kept]
+    draw_in(xy, a, b, y + rise, way, start, end, reach, ground, np.zeros(len(xy), bool))
+    paving.flatten(xy, a, b, way, start, end, reach)
+    paving.close(xy, a, b, way, end, reach, met, np.zeros(len(xy), bool))
+    heights = np.zeros((4, len(xy)))
+    ids = np.unique(np.r_[a, b])
+    heights[:, ids] = np.stack(
+        levels(
+            xy[ids], (y + rise)[ids], way[ids], start[ids], end[ids], reach[ids], ground, met[ids]
+        )
+    ) - y[ids]
+    sections = columns(
+        way, rise, start, end, reach, heights, path.astype(int) + 2 * (drop < 0.7)
+    )
+    print(f"{len(a)} kerbs beyond the survey, {path[a].sum()} of them with a footpath")
+    return {"xyz": xyz, "a": a, "b": b}, sections, end

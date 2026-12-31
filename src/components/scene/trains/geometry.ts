@@ -23,100 +23,6 @@ import {
   type Piers,
 } from "./bridgeDeck";
 
-/** Parts of a car, for its `part` attribute. */
-export const BODY = 0;
-export const WINDOWS = 1;
-export const ROOF = 2;
-const UNDERFRAME = 3;
-
-/**
- * A unit car, flat shaded: x across, y up from the railhead, z along, each
- * -0.5..0.5 (y 0..1). A body with a band of windows round it, a chamfered
- * roof, and narrower bogies and underframe below.
- */
-export function createCarGeometry() {
-  const position: number[] = [];
-  const part: number[] = [];
-
-  const quad = (p: number, a: Point, b: Point, c: Point, d: Point) => {
-    position.push(...a, ...b, ...c, ...a, ...c, ...d);
-
-    for (let i = 0; i < 6; i++) part.push(p);
-  };
-
-  // Cross-section, bottom to top: [y, half width] and the part above.
-  const FLOOR = 0.18;
-
-  const rows: [number, number, number][] = [
-    [FLOOR, 0.5, BODY],
-    [0.47, 0.5, WINDOWS],
-    [0.72, 0.5, BODY],
-    [0.86, 0.5, ROOF],
-    [1, 0.36, -1],
-  ];
-
-  const L = 0.5;
-
-  for (let r = 0; r < rows.length - 1; r++) {
-    const [y0, w0, p] = rows[r];
-    const [y1, w1] = rows[r + 1];
-    // Sides.
-    quad(p, [w0, y0, L], [w0, y0, -L], [w1, y1, -L], [w1, y1, L]);
-    quad(p, [-w0, y0, -L], [-w0, y0, L], [-w1, y1, L], [-w1, y1, -L]);
-    // Ends: the cab windows run round them too.
-    quad(p, [-w0, y0, L], [w0, y0, L], [w1, y1, L], [-w1, y1, L]);
-    quad(p, [w0, y0, -L], [-w0, y0, -L], [-w1, y1, -L], [w1, y1, -L]);
-  }
-
-  const top = rows[rows.length - 1];
-  quad(
-    ROOF,
-    [top[1], 1, L],
-    [top[1], 1, -L],
-    [-top[1], 1, -L],
-    [-top[1], 1, L]
-  );
-  quad(
-    BODY,
-    [-0.5, FLOOR, L],
-    [-0.5, FLOOR, -L],
-    [0.5, FLOOR, -L],
-    [0.5, FLOOR, L]
-  );
-
-  // Underframe and bogies: a narrower box under the floor.
-  const u = 0.4;
-  const ul = 0.44;
-  quad(UNDERFRAME, [u, 0, ul], [u, 0, -ul], [u, FLOOR, -ul], [u, FLOOR, ul]);
-  quad(
-    UNDERFRAME,
-    [-u, 0, -ul],
-    [-u, 0, ul],
-    [-u, FLOOR, ul],
-    [-u, FLOOR, -ul]
-  );
-  quad(UNDERFRAME, [-u, 0, ul], [u, 0, ul], [u, FLOOR, ul], [-u, FLOOR, ul]);
-  quad(
-    UNDERFRAME,
-    [u, 0, -ul],
-    [-u, 0, -ul],
-    [-u, FLOOR, -ul],
-    [u, FLOOR, -ul]
-  );
-
-  const geometry = new BufferGeometry();
-  geometry.setAttribute(
-    "position",
-    new BufferAttribute(new Float32Array(position), 3)
-  );
-  geometry.setAttribute("part", new BufferAttribute(new Float32Array(part), 1));
-  geometry.computeVertexNormals();
-
-  return geometry;
-}
-
-// --- Track. ---
-
 /** Half the gauge, centre to centre of the rails: 3 ft 6 in. */
 export const HALF_GAUGE = 0.535;
 export const RAIL_WIDTH = 0.07;
@@ -143,6 +49,9 @@ const RAIL_SIDE = new Color(0x3a3a3a);
 export const RAIL_HEAD = new Color(0xb4b4b4);
 const BRIDGE = new Color(0x8f8f8f);
 const PLATFORM = new Color(0xb8b8b8);
+
+/** The slot beside a rail in a street, for the wheels' flanges, m. */
+const FLANGEWAY = 0.06;
 const PLATFORM_EDGE = new Color(0x8e8e8e);
 
 /** Douglas–Peucker on a track's points: fewer where it runs straight. */
@@ -205,6 +114,8 @@ interface Line {
   /** Distance along the centreline in sleeper intervals. */
   along: number[];
   detailed: boolean;
+  /** Only its rails show. */
+  street: boolean;
   /** What it's carried on, if it's a bridge. */
   deck?: Deck;
 }
@@ -225,7 +136,7 @@ export function createTrackChunks(
   network: RailNetwork,
   piers: Piers = new Map()
 ): TrackChunk[] {
-  const { model, tunnel } = network.flags;
+  const { model, tunnel, street: inStreet = 0 } = network.flags;
 
   interface Cell {
     box: Box3;
@@ -257,12 +168,16 @@ export function createTrackChunks(
 
     const bridge = !!(way.flags & network.flags.bridge);
 
+    const street = !!(way.flags & inStreet);
+
     const laid = way.points.map((i) => network.point(i));
 
-    // A bridge keeps every point: its piers are at some of them.
-    const points = bridge
-      ? laid
-      : simplify(laid, detailed ? SIMPLIFY : SIMPLIFY_PLAIN);
+    // A bridge keeps every point: its piers are at some of them. So does
+    // track in a street, or it'd sink into the camber.
+    const points =
+      bridge || street
+        ? laid
+        : simplify(laid, detailed ? SIMPLIFY : SIMPLIFY_PLAIN);
 
     // Across the track at each point (world x/z), mitred at bends.
     const across = points.map((p, i): [number, number] => {
@@ -302,7 +217,7 @@ export function createTrackChunks(
       for (let i = 1; i < along.length; i++) along[i] *= count / length;
     }
 
-    const line: Line = { points, across, along, detailed };
+    const line: Line = { points, across, along, detailed, street };
 
     if (bridge) line.deck = deckOf(network, way, points, across, piers.get(id));
 
@@ -369,7 +284,8 @@ function buildTrack(
     triangle(tone, a, c, d);
   };
 
-  for (const [{ points, across, along, detailed, deck }, i] of segments) {
+  for (const [line, i] of segments) {
+    const { points, across, along, detailed, street, deck } = line;
     const j = i + 1;
 
     // A point `offset` m across from track point k, `up` above its bed.
@@ -386,6 +302,19 @@ function buildTrack(
       o1: number,
       u1: number
     ) => quad(tone, at(i, o0, u0), at(j, o0, u0), at(j, o1, u1), at(i, o1, u1));
+
+    if (street) {
+      for (const side of [-1, 1]) {
+        const c = side * HALF_GAUGE;
+        const w = RAIL_WIDTH / 2;
+        strip(RAIL_HEAD, c - w, RAIL_TOP, c + w, RAIL_TOP);
+        const [a, b] = [c - side * w, c - side * (w + FLANGEWAY)];
+        const [lo, hi] = [Math.min(a, b), Math.max(a, b)];
+        strip(RAIL_SIDE, lo, RAIL_TOP, hi, RAIL_TOP);
+      }
+
+      continue;
+    }
 
     // Ballast shoulders and one continuous top for the track pattern.
     strip(

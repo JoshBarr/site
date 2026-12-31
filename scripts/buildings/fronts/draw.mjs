@@ -59,6 +59,9 @@ const DEEP = 8;
 const PARAPET = 2.5;
 const INSIDE = 1;
 
+/** How often along a room its roof is looked at, m. */
+const BETWEEN = 1.5;
+
 /** The squares that roofs are looked up by, m. */
 const CELL = 8;
 
@@ -321,6 +324,9 @@ export async function drawFronts(shell, windows, readings, frame, covered) {
 
   const houseOf = (v) => words[6 * v + 4] * 65536 + words[6 * v + 5];
 
+  /** The council's block it's in, by the ground that's all built on. */
+  const blockOf = (v) => words[6 * v + 4] & 8191;
+
   const placeOf = (a, b) =>
     [
       houseOf(a),
@@ -441,18 +447,23 @@ export async function drawFronts(shell, windows, readings, frame, covered) {
   const glass = [];
 
   /**
-   * How far in from a wall there's room before another of the building's, at a
-   * height and by three places along it.
+   * How far a room can go in from each end of its glass, before another of the
+   * building's walls at that height.
    */
   const roomBehind = (corners, wall, l, r, y) => {
     const { A, right } = wall;
-    const house = houseOf(corners[0]);
-    let clear = 2 * DEEP;
+    // Not houseOf: a building's glass walls are numbered by how they're glazed.
+    const block = blockOf(corners[0]);
+    const places = [l + 0.15, (l + r) / 2, r - 0.15];
+    const clear = places.map(() => 2 * DEEP);
+    // Through a wall that faces away is outdoors. One that faces the glass is
+    // a second skin, and hides what's past it.
+    const outside = places.map(() => Infinity);
 
     for (const other of standing) {
       const own = other.corners;
 
-      if (own === corners || houseOf(own[0]) !== house) continue;
+      if (own === corners || blockOf(own[0]) !== block) continue;
       const [dx, dz] = [other.b[0] - other.a[0], other.b[1] - other.a[1]];
       // In is a quarter turn from along.
       const [ix, iz] = [right[1], -right[0]];
@@ -460,7 +471,7 @@ export async function drawFronts(shell, windows, readings, frame, covered) {
 
       if (Math.abs(cross) < 1e-6 || y < other.low) continue;
 
-      for (const u of [l + 0.15, (l + r) / 2, r - 0.15]) {
+      for (const [i, u] of places.entries()) {
         const ox = other.a[0] - (A[0] + right[0] * u);
         const oz = other.a[1] - (A[2] + right[1] * u);
         const far = (ox * dz - oz * dx) / cross;
@@ -471,29 +482,76 @@ export async function drawFronts(shell, windows, readings, frame, covered) {
           t > 0 &&
           t < 1 &&
           y < other.roof(t * Math.hypot(dx, dz))
-        )
-          clear = Math.min(clear, far);
+        ) {
+          clear[i] = Math.min(clear[i], far);
+
+          if (cross < 0) outside[i] = Math.min(outside[i], far - 0.15);
+        }
       }
     }
 
+    // Its back is straight, so what's in the way halfway along is for both.
+    const ends = ([first, middle, last]) =>
+      [first, last].map((own) =>
+        middle < (first + last) / 2 ? Math.min(middle, own) : own
+      );
+
+    const most = ends(outside);
+
     // Half of it's the other side's.
-    return Math.min(DEEP, Math.max(SHALLOW, clear * 0.47));
+    return ends(clear).map((far, i) =>
+      Math.min(DEEP, Math.max(SHALLOW, far * 0.47), most[i])
+    );
   };
 
   /** A tile's roofs, once there's glass to put a room behind. */
   let slopes;
 
   /**
-   * The roof over a room, `u` along its wall: the wall's own top, or the roof
-   * just in from it where the wall goes on up as a parapet.
+   * The roof over a room `deep` m back, `u` along its wall: the wall's own top,
+   * or the lowest there is just in from it, where the wall goes on up as a
+   * parapet, and on to the back, where the roof can slope down.
    */
-  const ceilingAt = ({ A, right }, u, top) => {
+  const ceilingAt = ({ A, right }, u, top, deep) => {
     slopes ??= roofsOf(index, point);
-    const x = A[0] + right[0] * u + right[1] * INSIDE;
-    const z = A[2] + right[1] * u - right[0] * INSIDE;
-    const under = heightOn(slopes, x, z, top + 0.05);
+    let least = top;
 
-    return top - under < PARAPET ? Math.min(top, under) : top;
+    for (const far of [Math.min(INSIDE, deep), deep / 2, deep]) {
+      const x = A[0] + right[0] * u + right[1] * far;
+      const z = A[2] + right[1] * u - right[0] * far;
+      const under = heightOn(slopes, x, z, top + 0.05);
+
+      if (top - under < PARAPET) least = Math.min(least, under);
+    }
+
+    return least;
+  };
+
+  /**
+   * The roof over each end of a room from `l` to `r`. Its ceiling is straight
+   * from one to the other, so both come down where the roof dips between them.
+   */
+  const ceilingOver = (wall, l, r, roof, ends) => {
+    const near = Math.min(l + 0.3, (l + r) / 2);
+    const far = Math.max(r - 0.3, (l + r) / 2);
+
+    const [first, last] = [
+      ceilingAt(wall, near, roof(l), ends[0]),
+      ceilingAt(wall, far, roof(r), ends[1]),
+    ];
+
+    const steps = Math.ceil((far - near) / BETWEEN);
+    let over = 0;
+
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const u = mix(near, far, t);
+      const own = ceilingAt(wall, u, roof(u), mix(ends[0], ends[1], t));
+
+      over = Math.max(over, mix(first, last, t) - own);
+    }
+
+    return [first - over, last - over];
   };
 
   /** What draws on the plane of a wall, in metres along it from its left. */
@@ -993,17 +1051,16 @@ export async function drawFronts(shell, windows, readings, frame, covered) {
         const high = Math.max(...own.map((pane) => pane[3]));
 
         const round = (n) => Math.round(n * 1000) / 1000;
+        const ends = roomBehind(corners, wall, l, r, mix(low, high, 0.5));
 
         glass.push({
           at: [A[0], A[2]].map(round),
           right: right.map((n) => Math.round(n * 1e5) / 1e5),
           width: round(width),
           foot: round(Math.max(foot, Math.min(grade(l), grade(r)))),
-          roof: [
-            Math.min(l + 0.3, (l + r) / 2),
-            Math.max(r - 0.3, (l + r) / 2),
-          ].map((u, i) => round(ceilingAt(wall, u, roof(i ? r : l)))),
-          deep: round(roomBehind(corners, wall, l, r, mix(low, high, 0.5))),
+          roof: ceilingOver(wall, l, r, roof, ends).map(round),
+          deep: round(Math.min(...ends)),
+          ...(Math.abs(ends[0] - ends[1]) > 0.1 && { ends: ends.map(round) }),
           panes: own.map((pane) => pane.map(round)),
           // Doors in the glass have no wall to go on.
           doors: solid

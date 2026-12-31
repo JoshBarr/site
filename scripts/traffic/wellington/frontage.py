@@ -40,6 +40,12 @@ OWN_FRONTS = [
     (1748624, 5426880.4, 11),  # Havana Bar, Wigan Street
     (1748584.4, 5428855, 6),  # 40 and 44 Bowen Street
     (1747952.6, 5426941.2, 3),  # Aro Fish and Chips, Aro Street
+    (1748708.5, 5428592.3, 3),  # Manchester Unity Building, Lambton Quay
+    (1749027, 5424590.4, 3),  # The seven shops, Riddiford Street
+    (1748529.7, 5426849.4, 1),  # The dry cleaners, Cuba Street
+    (1748548.2, 5426851, 2),  # 251 Cuba Street
+    (1748488.8, 5426752.2, 1),  # 270 Cuba Street
+    (1749355.5, 5427190.7, 1),  # Blair Street at Wakefield Street
 ]
 # Every other fence, for scripts/details/build_fences.mjs: both ends and how
 # tall, m east and north of ORIGIN, float32.
@@ -439,9 +445,11 @@ def surfaces(mesh, sections, ground, source=CACHE / "access.npz"):
     a, b = left[ids], right[ids]
     delta = q - p
     s = sections[a] * (1 - t[:, None]) + sections[b] * t[:, None]
-    outward = unit(s[:, :2])
+    # Square out from the kerb. A section can lean, round a corner.
+    outward = unit(kerb.span[ids])[:, ::-1] * [1, -1]
     d = (delta * outward).sum(axis=1)
-    depth = d - s[:, 4] / 100
+    d = np.where(d > 0, np.linalg.norm(delta, axis=1), d)
+    depth = d - s[:, 4] / 100 * (unit(s[:, :2]) * outward).sum(axis=1).clip(0.2)
     inside = depth < 0
     q[inside] -= (depth[inside] + 0.035)[:, None] * outward[inside]
     # Some sections run past the terrain, or out over the water. No height

@@ -6,7 +6,6 @@ import { axes } from "./axes";
 import { strip } from "./chapelParts";
 import type { Elevation, Opening, Span } from "./elevation";
 import { CLEAR, pane, pendant, room } from "./havanaBar";
-import { mural } from "./ortegaMural";
 import { PaneBuilder } from "./shapes";
 import {
   cheek,
@@ -23,8 +22,8 @@ import type { Civic } from "./types";
 import { roll } from "./weathered";
 
 // Ortega Fish Shack, at 16 Majoribanks Street: a timber shop behind a square
-// front that's one painted mural, over a black verandah and a black shopfront
-// with lace across the foot of its windows.
+// front, over a black verandah and a black shopfront with lace across the foot
+// of its windows. The front's one big mural in life, which is left off.
 //
 // The front's off a square-on photo in Broadsheet (2020s), measured against
 // the council's survey, which gave the roofs too.
@@ -35,6 +34,7 @@ const BLACK = 0x3e3e3e;
 const FRAME = 0x464646;
 const WHITE = 0xd4d4d4;
 const PIPE = 0x9a9a9a;
+const BOARD = 0x868686;
 
 /** The front wall, out from the site's middle. */
 const FRONT = 10.6;
@@ -59,14 +59,15 @@ function front(e: Elevation, glass: PaneBuilder) {
   const { b } = e;
   b.use(FRAME);
   e.block([LEFT, RIGHT], [4.3, TOP], 0.02, -0.35);
-  mural(e);
+  b.use(BOARD);
+  strip(e, [LEFT + 0.14, RIGHT - 0.14], [4.3, TOP - 0.15], 0.03);
   b.use(BLACK);
   e.block([LEFT, LEFT + 0.14], [4.3, TOP], 0.09, 0.02);
   e.block([RIGHT - 0.14, RIGHT], [4.3, TOP], 0.09, 0.02);
   e.block([LEFT, RIGHT], [TOP - 0.15, TOP], 0.09, 0.02);
   e.block([LEFT - 0.03, RIGHT + 0.03], [TOP, TOP + 0.05], 0.12, -0.38);
 
-  // The window, three sashes wide, stands out over the mural.
+  // The window, three sashes wide, stands out over it.
   strip(e, [0.3, 2.65], [5.24, 7.5], 0.078);
 
   for (const [u, across] of [

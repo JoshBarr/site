@@ -22,6 +22,8 @@ export interface Opening {
   roof: [number, number];
   /** How far back its room can go. */
   deep: number;
+  /** And at its left and right ends, where one can go further. */
+  ends?: readonly [number, number];
   /** Each pane's left, right, sill and head. */
   panes: [number, number, number, number][];
   doors: [number, number, number, number][];
@@ -64,24 +66,23 @@ const roll = (seed: number) => {
 const grey = (k: number) =>
   Math.round(255 * Math.min(Math.max(k, 0), 1)) * 0x010101;
 
-/** A flat strip between two stations, from `near` to `far` in. */
+/** A flat strip in from a wall's stations, `far` at each of them. */
 function level(
   b: ModelBuilder,
   p: Station,
   q: Station,
-  near: number,
-  far: number,
+  far: readonly [number, number],
   y: number,
   up: boolean,
   /** The height at `q`, where it slopes. */
   end = y
 ) {
   b.quad(
-    from(p, near, y + (up ? -20 : 20)),
-    from(p, near, y),
-    from(q, near, end),
-    from(q, far, end),
-    from(p, far, y)
+    from(p, 0, y + (up ? -20 : 20)),
+    from(p, 0, y),
+    from(q, 0, end),
+    from(q, -far[1], end),
+    from(p, -far[0], y)
   );
 }
 
@@ -94,7 +95,7 @@ function room(
   lit: number,
   seed: number
 ) {
-  const { panes, foot, roof, deep, width } = opening;
+  const { panes, foot, roof, deep, width, ends: back = [deep, deep] } = opening;
   const l = Math.min(...panes.map((p) => p[0]));
   const r = Math.max(...panes.map((p) => p[1]));
   const low = Math.min(...panes.map((p) => p[2]));
@@ -112,13 +113,16 @@ function room(
     under[0] +
     ((under[1] - under[0]) * Math.min(Math.max(u - l, 0), r - l)) / (r - l);
 
+  const deepAt = (u: number) =>
+    back[0] + ((back[1] - back[0]) * (u - from0)) / (to - from0);
+
   const [p, q] = [station(from0), station(to)];
   const glow = (k: number) => grey(k * Math.sqrt(lit));
 
   b.use(0x5a5a5a, glow(0.22));
-  level(b, p, q, 0, -deep, floor, true);
+  level(b, p, q, back, floor, true);
   b.use(0xb4b4b4, glow(0.5));
-  level(b, p, q, 0, -deep, under[0], false, under[1]);
+  level(b, p, q, back, under[0], false, under[1]);
 
   // The back, in panels never quite the same twice.
   const bays = Math.max(1, Math.round((to - from0) / 2.4));
@@ -130,9 +134,9 @@ function room(
     const chance = roll(seed + i * 131);
     const front = from(s, 5, (floor + ceiling) / 2);
 
-    const [ls, le] = [i, i + 1].map((k) =>
-      over(from0 + ((to - from0) * k) / bays)
-    );
+    const [us, ue] = [i, i + 1].map((k) => from0 + ((to - from0) * k) / bays);
+    const [ls, le] = [over(us), over(ue)];
+    const [ds, de] = [-deepAt(us), -deepAt(ue)];
 
     for (const [y, top, last, tone, bright] of [
       [floor, rail, rail, 0.3 + 0.35 * chance, 0.42 + 0.3 * chance],
@@ -142,10 +146,10 @@ function room(
       b.use(grey(tone), glow(bright));
       b.quad(
         [2 * s.at[0] - front[0], front[1], 2 * s.at[1] - front[2]],
-        from(s, -deep, y),
-        from(e, -deep, y),
-        from(e, -deep, last),
-        from(s, -deep, top)
+        from(s, ds, y),
+        from(e, de, y),
+        from(e, de, last),
+        from(s, ds, top)
       );
     }
   }
@@ -153,9 +157,9 @@ function room(
   // Its ends, but for a corner that's glass both ways.
   b.use(0x9a9a9a, glow(0.45));
 
-  for (const [end, other, top, isOpen] of [
-    [p, q, under[0], open[0]],
-    [q, p, under[1], open[1]],
+  for (const [end, other, top, far, isOpen] of [
+    [p, q, under[0], back[0], open[0]],
+    [q, p, under[1], back[1], open[1]],
   ] as const) {
     if (isOpen) continue;
 
@@ -168,8 +172,8 @@ function room(
     b.quad(
       beyond,
       from(end, 0, floor),
-      from(end, -deep, floor),
-      from(end, -deep, top),
+      from(end, -far, floor),
+      from(end, -far, top),
       from(end, 0, top)
     );
   }
@@ -182,11 +186,11 @@ function room(
     const y = floor + 3.3;
     b.use(0x3a3a3a, glow(0.12));
     b.loft(
-      [p, q].map((s): Vec[] => [
+      [p, q].map((s, i): Vec[] => [
         from(s, -deep * 0.5, y),
         from(s, -deep * 0.5, y - 0.4),
-        from(s, -deep, y - 0.4),
-        from(s, -deep, y),
+        from(s, -back[i], y - 0.4),
+        from(s, -back[i], y),
       ])
     );
     b.use(0x8a8a8a, glow(0.3));
@@ -222,21 +226,27 @@ function room(
       const y = Math.min(over(u), over(u + 1.25)) - 0.1;
       board(
         b,
-        plan(station(u), -deep * share),
-        plan(station(Math.min(u + 1.25, to - 0.2)), -deep * share),
+        plan(station(u), -deepAt(u) * share),
+        plan(
+          station(Math.min(u + 1.25, to - 0.2)),
+          -deepAt(Math.min(u + 1.25, to - 0.2)) * share
+        ),
         [y - 0.05, y],
         0.12
       );
     }
 
   // Whatever's standing on the floor.
-  if (low - floor < 1.4 && deep > 2.4)
+  if (low - floor < 1.4)
     for (let i = 0; i < long / 2.2; i++) {
       const chance = (k: number) => roll(seed + 7919 * k + i * 37);
 
       if (chance(1) > 0.7) continue;
       const u = from0 + 0.5 + chance(2) * Math.max(long - 2.4, 0);
-      const d = -1 - chance(3) * (deep - 1.8);
+      const room = Math.min(deepAt(u), deepAt(u + 1.7));
+
+      if (room <= 2.4) continue;
+      const d = -1 - chance(3) * (room - 1.8);
       b.use(grey(0.18 + 0.4 * chance(4)), glow(0.16));
       board(
         b,

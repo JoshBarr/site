@@ -795,22 +795,11 @@ function gates(b: ModelBuilder) {
   }
 }
 
-/** The hotel over the pier's end: its signs, and the struts over its door. */
+/** The hotel over the pier's end: the struts over its door. */
 function hotel(b: ModelBuilder, glass: PaneBuilder) {
   const south = new Elevation(b, [43.5, 33.3], [118.3, 38.6]);
   const east = new Elevation(b, [118.3, 38.6], [119.72, 19.4]);
 
-  b.use(0x5a5a5a, 0xa0a0a0);
-  south.letters("RYDGES", [3.3, 23.3, 0.16], 1, {
-    weight: 0.2,
-    depth: 0.02,
-    flat: true,
-  });
-  east.letters("RYDGES", [9.6, 10.75, 0.75], 0.85, {
-    weight: 0.2,
-    depth: 0.02,
-    flat: true,
-  });
   b.use(0xb0b0b0);
 
   for (const [left, foot, right] of [

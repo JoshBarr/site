@@ -128,8 +128,8 @@ async function settled(time: Date, aircraft: Aircraft[] = []) {
       // In view of the camera, not just loaded.
       drawn("buildings")[0]?.children.some(shown) &&
       drawn("trees")[0]?.children.length > 0 &&
-      drawn("trains").length > 0 &&
-      drawn("buses").length > 0 &&
+      drawn("train FP Close").length > 0 &&
+      drawn("buses Close").length > 0 &&
       drawn("cars").length > 0 &&
       drawn("lakes").length > 0 &&
       drawn("rivers").length > 0 &&
@@ -209,10 +209,10 @@ describe("the scene", { timeout: 30_000 }, () => {
       "rail tunnels",
       "road tunnels",
       "tunnel cutaway",
-      "trains",
+      "train FP Close",
       "cable cars",
       "cable car tunnels",
-      "buses",
+      "buses Close",
       "ships",
       "jets",
       "turboprops",

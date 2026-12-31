@@ -74,14 +74,17 @@ def clear_structure(data, road, rows, offset, ground, scale):
     approach["rows"] = link.ravel().tolist()
 
 
-def walks(mesh, xy, half, height, paths, *, soffit=None):
+def walks(mesh, xy, half, height, paths, *, soffit=None, depth=0.38):
     # Extend the native fascias out to the WCC walkways. Both LODs keep
     # the outer parapet. Only the near view needs the kerb lip and joints.
     station = np.r_[0, np.linalg.norm(np.diff(xy, axis=0), axis=1).cumsum()]
     for sign in (-1, 1):
         edge = xy + sign * half
         normal = sign * half / np.linalg.norm(half, axis=1)[:, None]
-        width = (2 * g.distance(g.points(edge), paths)).clip(1.45, 2.25)
+        # Their width, or the middle of the surveyed ones to measure it from.
+        width = np.full(len(xy), paths) if np.isscalar(paths) else (
+            2 * g.distance(g.points(edge), paths)
+        ).clip(1.45, 2.25)
         level = height[:, 1 + sign]
 
         def band(dest, inner, outer, tone, joint=0):
@@ -101,10 +104,11 @@ def walks(mesh, xy, half, height, paths, *, soffit=None):
         for dest in (mesh.near, mesh.far):
             band(dest, (width, 0.16), (width, 1.08), 0.142)
             band(dest, (width, 1.08), (width + 0.17, 1.08), 0.22)
-            bottom = -0.38 if soffit is None else soffit - level
+            bottom = -depth if soffit is None else soffit - level
             band(dest, (width + 0.17, 1.08), (width + 0.17, bottom), 0.115)
-            if soffit is not None:
-                centre = -np.linalg.norm(half, axis=1)
+            if soffit is not None or depth > 0.38:
+                # The deck's own underside carries on from the kerb.
+                centre = 0 if soffit is None else -np.linalg.norm(half, axis=1)
                 band(dest, (width + 0.17, bottom), (centre, bottom), 0.084)
 
 
@@ -162,7 +166,7 @@ def fit_bridge(site, name, data, mesh, scale, ground):
         for p in f["geometry"]["paths"]
     ])
     assert paths.distance(axis.interpolate(0.5, normalized=True)) < 9
-    walks(mesh, xy, half, height * scale, paths)
+    walks(mesh, xy, half, height * scale, paths, depth=0.85)
     road["rows"] = rows.ravel().tolist()
     road["pilotWalks"] = True
     middle = mix == 1

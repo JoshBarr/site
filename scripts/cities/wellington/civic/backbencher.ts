@@ -615,19 +615,10 @@ function ladder(e: Elevation, u: number) {
 function signs(b: ModelBuilder, e: Elevation, side: Elevation) {
   // On the rail by the corner.
   const [l, r] = [-12.4, -10.1];
-  const middle = (l + r) / 2;
   b.use(WHITE, 0x1c1c1c);
   e.block([l, r], [LEDGE + 0.5, LEDGE + 0.94], 0.76, 0.71);
-  b.use(INK);
-  e.letters("FUNCTIONS ARE HERE", [middle, LEDGE + 0.7, 0.765], 0.15, {
-    flat: true,
-  });
 
-  // A line under it, too small to read from the street.
-  b.use(BANNER);
-  strip(e, [l + 0.3, r - 0.3], [LEDGE + 0.57, LEDGE + 0.61], 0.765);
-
-  // And its motto under the ledge, too small to read as well.
+  // And its motto under the ledge, too small to read.
   b.use(WHITE, 0x101010);
   e.block([-12.65, -11.45], [2.32, 2.56], 0.06, 0);
   b.use(INK);

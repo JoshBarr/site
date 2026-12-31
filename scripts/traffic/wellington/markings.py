@@ -66,11 +66,12 @@ def quad(c, u, v):
     return np.array([c - u - v, c + u - v, c - u + v, c + u + v])
 
 
-def crossings(seal):
+def mapped(seal):
+    """Each crossing that fits its road: where, which way traffic goes and which
+    way walkers do, from and to on either side of that and at its middle, m, and
+    whether it's a zebra."""
     axis = np.load(CACHE / "axis.npy")
     tree = cKDTree(axis[:, :2])
-    paint, posts, ramps = [], [], []
-    zebra_count = signal_count = 0
     offsets = np.arange(-16, 16.05, 0.1)
     for f in extract():
         tags = f["properties"].get("other_tags", "")
@@ -101,6 +102,19 @@ def crossings(seal):
         lo, hi = np.max(widths, axis=0)[0], np.min(widths, axis=0)[1]
         if hi - lo < 3 or np.ptp(widths, axis=0).max() > 2.6:
             continue
+        yield p, forward, across, (lo, hi), widths[1], zebra
+
+
+def spans(seal):
+    """The road each crossing takes up: its middle, which way and how far, m."""
+    for p, forward, across, ends, _, zebra in mapped(seal):
+        yield p + across * np.mean(ends), forward, 1.5 if zebra else 1.46
+
+
+def crossings(seal):
+    paint, posts, ramps = [], [], []
+    zebra_count = signal_count = 0
+    for p, forward, across, (lo, hi), middle, zebra in mapped(seal):
         if zebra:
             zebra_count += 1
             count = max(3, int((hi - lo) / 0.95))
@@ -123,7 +137,7 @@ def crossings(seal):
                             forward * 0.055,
                         )
                     )
-        for side, x in [(-1, widths[1][0]), (1, widths[1][1])]:
+        for side, x in zip((-1, 1), middle):
             q = p + across * x
             ramps.append(q)
             if zebra:

@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   BusRoutes,
   IndexedShape,
+  layChain,
 } from "../../src/components/scene/buses/routes";
 import { easedDistance } from "../../src/components/scene/buses/ease";
-import { follow } from "../../src/components/scene/buses/run";
+import { follow, roadAt } from "../../src/components/scene/buses/run";
+import { Roads } from "../../src/components/scene/traffic/roads";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import type { Point } from "../../src/components/scene/trains/network";
 import type { Bus } from "../../src/lib/buses";
@@ -19,24 +21,41 @@ type Place = [easting: number, northing: number, height: number];
 
 /**
  * routes.json's chains: decimetres, each point a step from the last, each
- * chain's first from the first of the chain before.
+ * chain's first from the first of the chain before. And how high they are at
+ * each point: how far along, decimetres, and centimetres, by steps too; the
+ * same both ways, or `over` higher coming back.
  */
-function encode(chains: Place[][]) {
-  let previous = [0, 0, 0];
+function encode(chains: Place[][], over = 0) {
+  let previous = [0, 0];
 
-  return chains.map((places) => {
-    let last = previous;
+  return {
+    chains: chains.map((places) => {
+      let last = previous;
 
-    return places.flatMap((place, k) => {
-      const q = place.map((v) => Math.round(v * 10));
-      const step = q.map((v, i) => v - last[i]);
+      return places.flatMap(([e, n], k) => {
+        const q = [Math.round(e * 10), Math.round(n * 10)];
+        const step = q.map((v, i) => v - last[i]);
 
-      if (k === 0) previous = q;
-      last = q;
+        if (k === 0) previous = q;
+        last = q;
 
-      return step;
-    });
-  });
+        return step;
+      });
+    }),
+    heights: chains.map((places) => {
+      let last = [0, 0, 0];
+      let s = 0;
+
+      return places.flatMap(([e, n, h], k) => {
+        if (k) s += Math.hypot(e - places[k - 1][0], n - places[k - 1][1]);
+        const q = [Math.round(s * 10), Math.round(h * 100), over * 100];
+        const step = q.map((v, i) => v - last[i]);
+        last = q;
+
+        return step;
+      });
+    }),
+  };
 }
 
 const along = (from: Place, to: Place, steps: number): Place[] =>
@@ -51,7 +70,7 @@ const ALONG_THE_TOP = along([0, 500, 20], [300, 500, 20], 3);
 
 const routes = new BusRoutes(
   {
-    chains: encode([UP_THE_ROAD, ALONG_THE_TOP]),
+    ...encode([UP_THE_ROAD, ALONG_THE_TOP]),
     // Chains by number from 1, each a step from the last; back is negative.
     shapes: [
       [1, 1],
@@ -115,6 +134,44 @@ describe("bus routes", () => {
     );
   });
 
+  it("are as high as the road is in the lane a bus takes", () => {
+    // A road that slopes across, 30 cm higher on the side buses come back.
+    const sloping = new BusRoutes(
+      {
+        ...encode([UP_THE_ROAD], 0.3),
+        shapes: [[1], [-1]],
+        routes: { "1": { name: "1", directions: [[0], [1]] } },
+      },
+      originIndex()
+    );
+
+    const [out] = sloping.shapesFor("1", 0);
+    const [back] = sloping.shapesFor("1", 1);
+
+    expect(out.points[0][1]).toBeCloseTo(10 * VERTICAL_SCALE, 6);
+    expect(back.points.at(-1)![1]).toBeCloseTo(10.3 * VERTICAL_SCALE, 6);
+    expect(back.points[0][1]).toBeCloseTo(20.3 * VERTICAL_SCALE, 6);
+  });
+
+  it("rise and fall between their points, not only at them", () => {
+    // 100 m of straight road in one step, over a hump two-fifths along; and
+    // on round a corner that has no height of its own.
+    const line = [0, 0, 100, 0, 100, 50];
+    const heights = [0, 1000, 0, 400, 300, 0, 1100, -200, 0];
+    const up = (h: number) => h * VERTICAL_SCALE;
+
+    expect(layChain(line, heights, false)).toEqual([
+      [0, up(10), 0],
+      [40, up(13), 0],
+      [100, expect.closeTo(up(13 - (2 * 60) / 110), 6), 0],
+      [100, up(11), 50],
+    ]);
+
+    expect(layChain(line, heights, true).map(([x]) => x)).toEqual([
+      100, 100, 40, 0,
+    ]);
+  });
+
   it("have no ways for a route that isn't known", () => {
     expect(routes.shapesFor("999", 0)).toEqual([]);
   });
@@ -122,7 +179,7 @@ describe("bus routes", () => {
   it("are put together a way at a time, for whoever can't wait for them all", () => {
     const fresh = new BusRoutes(
       {
-        chains: encode([UP_THE_ROAD, ALONG_THE_TOP]),
+        ...encode([UP_THE_ROAD, ALONG_THE_TOP]),
         shapes: [[1, 1], [1], [-2, 1]],
         routes: { "1": { name: "1", directions: [[0, 1], [2]] } },
       },
@@ -146,7 +203,7 @@ describe("where a bus says it's going", () => {
   // up the road to Johnsonville; and back to Island Bay.
   const signed = new BusRoutes(
     {
-      chains: encode([UP_THE_ROAD, ALONG_THE_TOP]),
+      ...encode([UP_THE_ROAD, ALONG_THE_TOP]),
       shapes: [[1, 1], [1], [-2, 1]],
       headsigns: ["Churton Park", "Johnsonville", "Island Bay"],
       routes: {
@@ -260,6 +317,7 @@ describe("a bus followed along its route", () => {
     expect(e?.arrived[on(200)]).toBeLessThan(21);
     expect(e?.left[on(200)]).toBe(e?.arrived[on(200)]);
     expect(e?.arrived[on(300)]).toBeCloseTo(30, 6);
+    expect(r?.offRoute).toBe(false);
     // Ten metres either side to stand on, when it wasn't there.
     expect(r?.s[0]).toBeCloseTo(90, 1);
     expect(r?.arrived[0]).toBeNaN();
@@ -380,6 +438,56 @@ describe("a bus followed along its route", () => {
       ]);
 
       expect(r?.points.every(([, y]) => y === 12)).toBe(true);
+      // Nothing's settled how high the road is there.
+      expect(r?.offRoute).toBe(true);
+    });
+
+    it("goes over the hill between them, not through it", () => {
+      const hill = (_: number, z: number) =>
+        12 + Math.max(0, 9 - Math.abs(z + 250));
+
+      const r = run(bus(detour), hill);
+
+      expect(Math.max(...r!.points.map(([, y]) => y))).toBeGreaterThan(16);
+      // It's still at each fix when it was there.
+      expect(r?.fixes.map(({ time }) => time)).toEqual([10, 30]);
+      expect(r!.fixes[1].s - r!.fixes[0].s).toBeGreaterThan(100);
+    });
+
+    it("stands on the road that's drawn there, not the ground under it", () => {
+      const street = { height: (_x: number, _z: number, y: number) => y + 0.4 };
+
+      // A highway going north over it, 5 m up at one end and 7 m at the other.
+      const highways = new Roads(
+        {
+          flags: { tunnel: 1, bridge: 2, twoWay: 4 },
+          junction: { joins: 1, leaves: 2 },
+          links: [],
+          legs: [],
+          carriageways: {
+            north: {
+              road: "SH1",
+              points: [0, 0, 5, 0, 100, 7],
+              spans: [[0, 2, 2, 0, 100]],
+              junctions: [],
+              links: [],
+              legs: [],
+            },
+          },
+        },
+        originIndex()
+      );
+
+      const [{ y }] = highways.carriageways;
+      const x = highways.carriageways[0].laneCentre(0, 0);
+
+      expect(roadAt(x, 7, -50, 0, -1, highways, street)).toBeCloseTo(
+        (y[0] + y[1]) / 2,
+        5
+      );
+      // Not one going the other way.
+      expect(roadAt(x, 7, -50, 0, 1, highways, street)).toBeCloseTo(7.4, 6);
+      expect(roadAt(0, 5, 0, 0, 1, null, null)).toBe(5);
     });
 
     it("is nowhere without the ground to put it on", () => {

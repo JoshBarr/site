@@ -141,6 +141,29 @@ const at = (
   road.z[i] + road.rightZ[i] * lateral,
 ];
 
+/**
+ * Where the survey's seal carries on from a highway's edge, by its name: for
+ * its left and then its right, which segment, from and to as shares of it, and
+ * 1 for a shoulder or 2 for a side street.
+ */
+export type Beside = Record<string, [number, number, number, number][][]>;
+
+const MOUTH = 2;
+
+/** Its edge eases down on to that seal, so far out and so far down, m. */
+const APRON = { out: 1, down: 0.12 };
+
+/**
+ * Whether it's off the ground from point i to the next. The seal's build reads
+ * it too (scripts/traffic/wellington/highways.mjs).
+ *
+ * @public
+ */
+export const onStructure = (roads: Roads, road: Carriageway, i: number) =>
+  (road.flags[i] & roads.flags.bridge) !== 0 ||
+  road.clear[i] > LIFTED ||
+  road.clear[i + 1] > LIFTED;
+
 /** How far down a deck's sides go at point i, m: to the ground, near it. */
 const sideDepth = (road: Carriageway, i: number) =>
   road.clear[i] < ABUTMENT ? Math.max(DECK, road.clear[i] + SUNK) : DECK;
@@ -213,16 +236,12 @@ function buildSegment(
   roads: Roads,
   { road, i }: Segment,
   median: Median,
-  merges?: RampMerges
+  merges?: RampMerges,
+  beside?: Beside
 ) {
-  const { bridge, twoWay } = roads.flags;
+  const { twoWay } = roads.flags;
   const j = i + 1;
-
-  const structure =
-    (road.flags[i] & bridge) !== 0 ||
-    road.clear[i] > LIFTED ||
-    road.clear[j] > LIFTED;
-
+  const structure = onStructure(roads, road, i);
   const b = structure ? decks : ground;
 
   // Move the seal, fascia and parapet together. The mainline's lane
@@ -270,6 +289,45 @@ function buildSegment(
     ];
   };
 
+  // Shares of the way along, for what's only beside some of it.
+  const [left, right] = beside?.[road.name] ?? [];
+  const alongLeft = left?.filter((l) => l[0] === i) ?? [];
+  const alongRight = right?.filter((l) => l[0] === i) ?? [];
+
+  const beyond = (sides: number[][], t: number) =>
+    sides.find(([, from, to]) => t > from && t < to)?.[3] ?? 0;
+
+  const place = (
+    li: number,
+    ui: number,
+    lj: number,
+    uj: number,
+    t: number
+  ): Point => {
+    const a = at(road, i, li, ui);
+
+    if (!t) return a;
+    const c = at(road, j, lj, uj);
+
+    if (t === 1) return c;
+    const mix = (k: number) => a[k] + (c[k] - a[k]) * t;
+
+    return [mix(0), mix(1), mix(2)];
+  };
+
+  const markOn = (li: number, lj: number, t: number, across?: number) => {
+    const a = markAt(i, li, ei.kerb);
+    const c = markAt(j, lj, ej.kerb);
+    const mark = a.map((v, k) => (t === 1 ? c[k] : v + (c[k] - v) * t));
+
+    if (across !== undefined) mark[0] = across;
+
+    return mark;
+  };
+
+  let from = 0;
+  let to = 1;
+
   const strip = (
     part: number,
     li: number,
@@ -279,24 +337,74 @@ function buildSegment(
     li2: number,
     ui2: number,
     lj2: number,
-    uj2: number
+    uj2: number,
+    across?: number
   ) =>
     b.quad(
       part,
-      at(road, i, li, ui),
-      at(road, j, lj, uj),
-      at(road, j, lj2, uj2),
-      at(road, i, li2, ui2),
+      place(li, ui, lj, uj, from),
+      place(li, ui, lj, uj, to),
+      place(li2, ui2, lj2, uj2, to),
+      place(li2, ui2, lj2, uj2, from),
       [
-        markAt(i, li, ei.kerb),
-        markAt(j, lj, ej.kerb),
-        markAt(j, lj2, ej.kerb),
-        markAt(i, li2, ei.kerb),
+        markOn(li, lj, from, across),
+        markOn(li, lj, to, across),
+        markOn(li2, lj2, to, across),
+        markOn(li2, lj2, from, across),
       ]
     );
 
-  // The surface.
-  strip(ASPHALT, ei.left, 0, ej.left, 0, ei.right, ei.up, ej.right, ej.up);
+  // The surface. There's no line along its edge across a side street: from half
+  // way over the lane there, it's all as far from one.
+  const cuts = [...alongLeft, ...alongRight].flatMap((l) => [l[1], l[2]]);
+  const stops = [...new Set([0, ...cuts, 1])].sort((p, q) => p - q);
+
+  const pieces = stops.slice(1).map((end, k) => {
+    const middle = (stops[k] + end) / 2;
+
+    return {
+      from: stops[k],
+      to: end,
+      left: beyond(alongLeft, middle),
+      right: joined ? 0 : beyond(alongRight, middle),
+    };
+  });
+
+  const surface = (l: number[], r: number[], across?: number) => {
+    // It leans evenly from one edge to the other.
+    const [li, lj, ri, rj] = [l[0], l[1], r[0], r[1]];
+    const ui = (x: number) => (ei.up * (x - ei.left)) / (ei.right - ei.left);
+    const uj = (x: number) => (ej.up * (x - ej.left)) / (ej.right - ej.left);
+    strip(ASPHALT, li, ui(li), lj, uj(lj), ri, ui(ri), rj, uj(rj), across);
+  };
+
+  for (const piece of pieces) {
+    ({ from, to } = piece);
+    let l = [ei.left, ej.left];
+    let r = [ei.right, ej.right];
+    const half = road.laneWidth[i] / 2;
+
+    if (piece.left === MOUTH) {
+      const inner = [ei.kerb + half, ej.kerb + half];
+      surface(l, inner, markAt(i, inner[0], ei.kerb)[0]);
+      l = inner;
+    }
+
+    if (piece.right === MOUTH) {
+      const inner = [ei, ej].map(
+        ({ kerb }, k) =>
+          kerb + road.pavedLanes[i + k] * road.laneWidth[i] - half
+      );
+
+      surface(inner, r, markAt(i, inner[0], ei.kerb)[0]);
+      r = inner;
+    }
+
+    surface(l, r);
+  }
+
+  from = 0;
+  to = 1;
 
   if (structure) {
     // Parapets on the outer edges, the deck's sides and underneath.
@@ -326,31 +434,42 @@ function buildSegment(
       -DECK
     );
   } else {
-    // Shoulders sloping down into the ground, so the road sits in it.
-    strip(
-      CONCRETE,
-      ei.left - SKIRT,
-      -SKIRT,
-      ej.left - SKIRT,
-      -SKIRT,
-      ei.left,
-      0,
-      ej.left,
-      0
-    );
+    // Shoulders sloping down into the ground, so the road sits in it, and into
+    // the streets' seal where that carries on.
+    for (const piece of pieces) {
+      ({ from, to } = piece);
 
-    if (!joined) {
-      strip(
-        CONCRETE,
-        ei.right,
-        ei.up,
-        ej.right,
-        ej.up,
-        ei.right + SKIRT,
-        -SKIRT,
-        ej.right + SKIRT,
-        -SKIRT
+      const [l, r] = [piece.left, piece.right].map((seal) =>
+        seal ? APRON : { out: SKIRT, down: SKIRT }
       );
+
+      strip(
+        piece.left ? ASPHALT : CONCRETE,
+        ei.left - l.out,
+        -l.down,
+        ej.left - l.out,
+        -l.down,
+        ei.left,
+        0,
+        ej.left,
+        0,
+        piece.left === MOUTH ? 0.5 : undefined
+      );
+
+      if (!joined) {
+        strip(
+          piece.right ? ASPHALT : CONCRETE,
+          ei.right,
+          ei.up,
+          ej.right,
+          ej.up,
+          ei.right + r.out,
+          piece.right ? ei.up - r.down : -r.down,
+          ej.right + r.out,
+          piece.right ? ej.up - r.down : -r.down,
+          piece.right === MOUTH ? 0.5 : undefined
+        );
+      }
     }
   }
 }
@@ -392,7 +511,8 @@ export function rampSurface(merges: RampMerges) {
 /** Every carriageway's surface out of the tunnels, in chunks. */
 export function createRoadChunks(
   roads: Roads,
-  merges?: RampMerges
+  merges?: RampMerges,
+  beside?: Beside
 ): RoadChunk[] {
   const { tunnel } = roads.flags;
 
@@ -451,7 +571,7 @@ export function createRoadChunks(
 
       for (const segment of segments) {
         const median = inside.get(segment.road)!;
-        buildSegment(ground, decks, roads, segment, median, merges);
+        buildSegment(ground, decks, roads, segment, median, merges, beside);
       }
 
       return { ground: ground.geometry(), decks: decks.geometry() };

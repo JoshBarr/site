@@ -161,7 +161,7 @@ async function bake(level, resolution, entry) {
     }
   }
 
-  prepareGround(index, tile, heights);
+  prepareGround(index, tile, heights, regional);
 
   // Preserve the relief, building mask and kerb field byte for byte.
   let edited = false;
