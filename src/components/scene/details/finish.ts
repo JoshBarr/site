@@ -1,5 +1,5 @@
 import {
-  BufferAttribute,
+  type BufferAttribute,
   DoubleSide,
   Group,
   InstancedBufferAttribute,
@@ -26,7 +26,6 @@ import { NEAR_SHADOW_LAYER } from "../environment";
 import { obstructionLights, pixelAngle, rotateY } from "../landmarks/common";
 import { track } from "../loading";
 import { blank, drawOnce, standIn } from "../pipelines";
-import { civic, glazing } from "./civic";
 import type { Detail } from "./types";
 
 type Finish = Detail["finish"];
@@ -118,23 +117,11 @@ const SHADERS: [Finish, () => Record<string, BufferAttribute>][] = [
     { type: "paving", map: "garden.png" },
     () => ({ ...surface(), uv: blank(2) }),
   ],
-  [
-    { type: "civic" },
-    () => ({
-      position: blank(3),
-      normal: new BufferAttribute(new Int8Array(12), 4, true),
-      tone: new BufferAttribute(new Uint16Array(6), 2, true),
-    }),
-  ],
-  [
-    { type: "glazing" },
-    () => ({ ...surface(), pane: blank(4), look: blank(4) }),
-  ],
 ];
 
-/** Lies on the ground, or lets the light through. */
+/** Lies on the ground. */
 export const castsNothing = ({ type }: Finish) =>
-  type === "decal" || type === "paving" || type === "glazing";
+  type === "decal" || type === "paving";
 
 /**
  * The details' materials, one for each finish, kept while the layer's there.
@@ -238,10 +225,6 @@ export class Finishes {
 
       case "tint":
         return createEquipmentMaterial();
-      case "civic":
-        return civic();
-      case "glazing":
-        return glazing();
       case "paint": {
         const material = new MeshStandardNodeMaterial({
           vertexColors: true,

@@ -1,22 +1,30 @@
 import {
+  HalfFloatType,
   Matrix4,
   type Node,
   type PerspectiveCamera,
+  type RTTNode,
   type TextureNode,
 } from "three/webgpu";
 import {
+  ceil,
+  clamp,
   float,
   Fn,
   If,
+  int,
   length,
+  Loop,
   max,
   min,
   mix,
+  rtt,
   screenSize,
   smoothstep,
   uniform,
   uv,
   vec2,
+  vec3,
   vec4,
 } from "three/tsl";
 
@@ -26,10 +34,11 @@ const START = 0.16;
 const FULL = 0.48;
 const SHUTTER = 1 / 32;
 
-// Keep the samples about two pixels apart at full stretch so lights make a
-// continuous streak in the half-size lens image. Reuse the centre sample.
+// Keep the samples about two pixels apart at any stretch so lights make a
+// continuous streak in the smaller lens image, and a short one doesn't read
+// the same texels over and over.
+const APART = 2;
 const PAIRS = 8;
-const SAMPLES = 2 * PAIRS + 1;
 const MAX_PIXELS = 33;
 
 /** WebGPU clip space, with depth in [0, 1]. Only the camera has history. */
@@ -39,6 +48,7 @@ export function createMotionBlur(camera: PerspectiveCamera) {
   const reproject = uniform(new Matrix4());
   const rate = uniform(0);
   let ready = false;
+  let streaks: RTTNode | null = null;
 
   function update(delta: number, enabled: boolean) {
     rate.value = 0;
@@ -67,52 +77,125 @@ export function createMotionBlur(camera: PerspectiveCamera) {
 
     previous.copy(camera.matrixWorldInverse);
     ready = true;
+
+    // Nothing reads them at rest.
+    if (streaks) streaks.autoUpdate = rate.value > 0;
   }
 
-  return { update, rate, reproject };
+  /**
+   * Draws the streaks only for a frame that has them, and for the first one:
+   * its pipeline would otherwise be built in the middle of a fast pan.
+   */
+  function draws(pass: RTTNode) {
+    streaks = pass;
+    pass.autoUpdate = false;
+  }
+
+  return { update, draws, rate, reproject };
 }
 
 export type MotionBlur = ReturnType<typeof createMotionBlur>;
 
-/** Reuse the lens's colour and the final draw's existing depth lookup. */
-export function blurMotion(
+/**
+ * How a surface moved since the frame before, in a picture of `size` pixels:
+ * its velocity, how far apart its samples are, and how much of them shows.
+ * Uses today's depth, so the orbit pivot stays sharp even when the foreground
+ * and sky move in opposite directions.
+ */
+function travel(
   { rate, reproject }: MotionBlur,
+  depth: Node<"float">,
+  size: Node<"vec2">
+) {
+  const ndc = uv().mul(vec2(2, -2)).add(vec2(-1, 1));
+  const before = reproject.mul(vec4(ndc, depth, 1)).toVar();
+
+  const velocity = before.xy
+    .div(max(before.w, 0.001))
+    .sub(ndc)
+    .mul(vec2(0.5, -0.5))
+    .mul(rate)
+    .toVar();
+
+  const pixels = length(velocity.mul(size)).toVar();
+  const speed = pixels.div(size.y);
+  const shutter = min(float(SHUTTER), float(MAX_PIXELS).div(pixels));
+  const reach = pixels.mul(shutter).div(2 * APART);
+  const pairs = clamp(ceil(reach.sub(0.5)), 1, PAIRS).toVar();
+  const samples = pairs.mul(2).add(1);
+
+  return {
+    moves: speed.greaterThan(START).and(before.w.greaterThan(0)),
+    pairs,
+    step: velocity.mul(shutter).div(samples),
+    // The centre sample is the sharp picture's own.
+    shows: smoothstep(START, FULL, speed).mul(samples.reciprocal().oneMinus()),
+  };
+}
+
+/**
+ * The streaks alone, less their centre sample, at the lens's own size: all
+ * the samples are of its picture, so at full size four or more pixels would
+ * each gather much the same ones (1.3 ms of a turning view against 0.3-0.5
+ * at 2880x1408 on an M1). `scale` is that size, of the canvas's each way.
+ */
+export function motionStreaks(
+  motion: MotionBlur,
+  depth: Node<"float">,
+  image: TextureNode,
+  scale: number
+) {
+  const streaks = Fn(() => {
+    const result = image.sample(uv()).level(float(0)).rgb.toVar();
+    const { moves, pairs, step } = travel(motion, depth, screenSize.div(scale));
+
+    If(moves, () => {
+      const by = step.toVar();
+      const sum = vec3(0).toVar();
+      const tap = (at: Node<"vec2">) => image.sample(at).level(float(0)).rgb;
+
+      Loop(
+        { start: int(1), end: int(pairs), type: "int", condition: "<=" },
+        ({ i }) => {
+          const off = by.mul(float(i)).toVar();
+          sum.addAssign(tap(uv().sub(off)).add(tap(uv().add(off))));
+        }
+      );
+
+      result.assign(sum.div(pairs.mul(2)));
+    });
+
+    return vec4(result, 1);
+  });
+
+  const pass = rtt(streaks(), null, null, {
+    type: HalfFloatType,
+    resolutionScale: scale,
+    depthBuffer: false,
+  });
+
+  pass.name = "Motion streaks";
+  motion.draws(pass);
+
+  return pass;
+}
+
+/** Lays the streaks over the sharp picture, by each pixel's own depth. */
+export function blurMotion(
+  motion: MotionBlur,
   color: Node<"vec4">,
   depth: Node<"float">,
-  image: TextureNode
+  streaks: TextureNode
 ) {
   return Fn(() => {
     const result = color.toVar();
 
-    If(rate.greaterThan(0), () => {
-      // Find this surface in the previous view. The orbit pivot stays
-      // sharp even when the foreground and sky move in opposite directions.
-      const ndc = uv().mul(vec2(2, -2)).add(vec2(-1, 1));
-      const before = reproject.mul(vec4(ndc, depth, 1));
+    If(motion.rate.greaterThan(0), () => {
+      const { moves, shows } = travel(motion, depth, screenSize);
 
-      const velocity = before.xy
-        .div(max(before.w, 0.001))
-        .sub(ndc)
-        .mul(vec2(0.5, -0.5))
-        .mul(rate);
-
-      const pixels = length(velocity.mul(screenSize));
-      const speed = pixels.div(screenSize.y);
-
-      If(speed.greaterThan(START).and(before.w.greaterThan(0)), () => {
-        const shutter = min(float(SHUTTER), float(MAX_PIXELS).div(pixels));
-        const step = velocity.mul(shutter).div(SAMPLES);
-
-        const tap = (i: number) =>
-          image.sample(uv().add(step.mul(i))).level(float(0)).rgb;
-
-        let sum = result.rgb;
-
-        for (let i = 1; i <= PAIRS; i++) sum = sum.add(tap(-i).add(tap(i)));
-
-        result.rgb.assign(
-          mix(result.rgb, sum.div(SAMPLES), smoothstep(START, FULL, speed))
-        );
+      If(moves, () => {
+        const streak = streaks.sample(uv()).level(float(0)).rgb;
+        result.rgb.assign(mix(result.rgb, streak, shows));
       });
     });
 

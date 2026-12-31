@@ -15,6 +15,7 @@ import {
   WebGPUCoordinateSystem,
   WebGPURenderer,
 } from "three/webgpu";
+import { rtt, vec4 } from "three/tsl";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   HEAD,
@@ -36,6 +37,7 @@ import * as wetLens from "../../src/components/scene/clouds/wetLens";
 import { REFLECTION_LAYER } from "../../src/components/scene/environment";
 import { FrameRenderer } from "../../src/components/scene/frame/FrameRenderer";
 import { createFrameGraph } from "../../src/components/scene/frame/graph";
+import { createMotionBlur } from "../../src/components/scene/frame/motionBlur";
 import { createFrameRunner } from "../../src/components/scene/frame/runFrame";
 import {
   createViewHistory,
@@ -203,6 +205,32 @@ it("keeps the orbit pivot sharp and projects near and far motion in opposite dir
     expect(shift(-100)).toBeLessThan(0);
   } finally {
     graph.dispose();
+  }
+});
+
+it("draws the streaks only for a frame that has some", () => {
+  const camera = new PerspectiveCamera();
+  const motion = createMotionBlur(camera);
+  const pass = rtt(vec4(0));
+  motion.draws(pass);
+
+  const pan = (metres: number, enabled = true) => {
+    camera.translateX(metres);
+    camera.updateMatrixWorld();
+    motion.update(delta, enabled);
+
+    return pass.autoUpdate;
+  };
+
+  try {
+    // Its first draw's still to come, and builds its pipeline.
+    expect(pass.textureNeedsUpdate).toBe(true);
+    expect(pan(0)).toBe(false);
+    expect(pan(5)).toBe(true);
+    expect(pan(0)).toBe(false);
+    expect(pan(5, false)).toBe(false);
+  } finally {
+    pass.dispose();
   }
 });
 

@@ -1,10 +1,15 @@
 import type { TileIndex } from "../terrain/manifest";
+import { VERTICAL_SCALE } from "../terrain/scale";
+import type { ModelEntry, ModelsManifest } from "./models";
 
 // Mirrors the published manifest from scripts/buildings/bake.mjs.
 
 // Tiles can be served from elsewhere (e.g. Vercel Blob) without code changes.
 const BUILDINGS_URL =
   process.env.NEXT_PUBLIC_BUILDINGS_URL ?? "/buildings-baked";
+
+/** The files of the buildings modelled by hand, by tile (./models.ts). */
+const MODELS_URL = "/scenery/buildings";
 
 interface EncodedRange {
   min: number;
@@ -77,6 +82,7 @@ export interface BuildingTile {
   maxGround: number;
   /** Tallest building above its ground. */
   maxRel: number;
+  /** Its own and its models'. */
   triangles: number;
   /** File size for independent tiles, or decoded bytes before skyline grouping. */
   bytes: number;
@@ -90,6 +96,8 @@ export interface BuildingTile {
    */
   hash: number;
   windows?: number;
+  /** Those in it that are modelled by hand. */
+  models?: ModelEntry;
   /** Shared skyline shell or a light-only tile. */
   page?: Slice;
   /** Additional point lights for a skyline tile with geometry. */
@@ -113,7 +121,7 @@ export class BuildingIndex {
   readonly roots: BuildingTile[];
   readonly maxLevel: number;
 
-  constructor(manifest: BuildingsManifest) {
+  constructor(manifest: BuildingsManifest, models?: ModelsManifest) {
     this.manifest = manifest;
     const levels = [...manifest.levels].sort((a, b) => a.level - b.level);
     this.maxLevel = levels[levels.length - 1].level;
@@ -144,6 +152,13 @@ export class BuildingIndex {
       }
     });
 
+    if (models) {
+      const at = new Map(levels.map(({ level }, i) => [level, byLevel[i]]));
+
+      for (const [key, entry] of Object.entries(models.tiles))
+        withModels(at.get(Number(key.split("/", 1)[0])), key, entry);
+    }
+
     // Link each level to the one above, adding placeholders where the
     // coarser level has nothing.
     for (let i = levels.length - 1; i > 0; i--) {
@@ -173,8 +188,20 @@ export class BuildingIndex {
     return BUILDINGS_URL + "/" + key + ".win?v=" + windows!.toString(36);
   }
 
+  /** Of a tile's models, or of what there is of them up close. */
+  modelsUrl({ key, models }: BuildingTile, closeUp = false) {
+    const name = key + (closeUp ? ".close.bin?v=" : ".bin?v=");
+
+    return MODELS_URL + "/" + name + (closeUp ? models!.closeUp : models!.hash);
+  }
+
   tileSize(level: number) {
     return this.manifest.rootSize / 2 ** level;
+  }
+
+  /** Whether there's any more in a tile than its models. */
+  hasOwn({ page, triangles, lights, models }: BuildingTile) {
+    return !!page || lights > 0 || triangles > (models?.triangles ?? 0);
   }
 
   /**
@@ -189,7 +216,8 @@ export class BuildingIndex {
       return BUILDINGS_URL + "/" + page.file + "?v=" + page.hash.toString(36);
     }
 
-    const { level, x, y, triangles, bytes, lights, hash } = tile;
+    const { level, x, y, bytes, lights, hash, models } = tile;
+    const triangles = tile.triangles - (models?.triangles ?? 0);
 
     return `${BUILDINGS_URL}/${level}/${x}/${y}.bin?v=${triangles}.${bytes}.${lights}.${hash.toString(36)}`;
   }
@@ -237,12 +265,51 @@ function createPlaceholder(
   level: number,
   x: number,
   y: number,
-  child: BuildingTile
+  { bounds }: Pick<BuildingTile, "bounds">
 ): BuildingTile {
   const tile = createTile(level, [x, y, 0, 0, 0, 0, 0, 0, 0, 0]);
-  tile.bounds = { ...child.bounds };
+  tile.bounds = { ...bounds };
 
   return tile;
+}
+
+/** Puts models in the tile they're for, or one of their own if there's none. */
+function withModels(
+  tiles: Map<string, BuildingTile> | undefined,
+  key: string,
+  models: ModelEntry
+) {
+  if (!tiles) throw Error("No buildings at the level of the models in " + key);
+  const [low, high] = models.bounds;
+  let tile = tiles.get(key);
+
+  if (!tile) {
+    const [level, x, y] = key.split("/").map(Number);
+    const ground = low[1] / VERTICAL_SCALE;
+
+    tile = createPlaceholder(level, x, y, {
+      bounds: {
+        minX: low[0],
+        minZ: low[2],
+        maxX: high[0],
+        maxZ: high[2],
+        minGround: ground,
+        maxGround: ground,
+        maxRel: 0,
+      },
+    });
+    tiles.set(key, tile);
+  }
+
+  const b = tile.bounds;
+  b.minX = Math.min(b.minX, low[0]);
+  b.minZ = Math.min(b.minZ, low[2]);
+  b.maxX = Math.max(b.maxX, high[0]);
+  b.maxZ = Math.max(b.maxZ, high[2]);
+  b.minGround = Math.min(b.minGround, low[1] / VERTICAL_SCALE);
+  b.maxRel = Math.max(b.maxRel, high[1] - b.maxGround * VERTICAL_SCALE);
+  tile.models = models;
+  tile.triangles += models.triangles;
 }
 
 /** Widens each tile's bounds to cover its descendants. */
@@ -278,19 +345,45 @@ export function loadBuildingIndex(terrain: TileIndex) {
   return pending;
 }
 
+/** Without the models there's a gap where each stands, and the rest. */
+async function readModels() {
+  const response = await fetch(MODELS_URL + "/manifest.json");
+
+  if (!response.ok) throw Error("building models manifest " + response.status);
+  const models: ModelsManifest = await response.json();
+
+  return models;
+}
+
 async function readIndex(): Promise<BuildingIndex> {
+  const reading = readModels().catch((error) => {
+    console.error("[buildings]", error);
+
+    return undefined;
+  });
+
   const response = await fetch(`${BUILDINGS_URL}/manifest.json`);
 
   if (!response.ok) {
     throw new Error(`buildings manifest: ${response.status}`);
   }
 
-  const manifest = await response.json();
+  const manifest: BuildingsManifest & { format: string; compression: string } =
+    await response.json();
 
   if (manifest.format !== "BLD4" || manifest.compression !== "br")
     throw Error(
       "Expected prepared buildings. Publish the output of npm run bake:buildings."
     );
 
-  return new BuildingIndex(manifest);
+  const models = await reading;
+
+  if (
+    models &&
+    (models.rootSize !== manifest.rootSize ||
+      models.origin.some((v, i) => v !== manifest.origin[i]))
+  )
+    throw Error("Buildings and their models are on different grids");
+
+  return new BuildingIndex(manifest, models);
 }

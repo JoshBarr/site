@@ -15,7 +15,7 @@ const NO_WASM = "./src/components/scene/sky/noWasm.ts";
 // Match only precompressed runtime assets. Survey inputs, ship byte ranges
 // and raw parking data must never receive this header.
 export const brotliPath =
-  /(?:buildings-baked\/.+\.(?:bin|win)|(?:trees\/(?:pages|understorey\/placed)|roads\/(?:streets\/(?:prepared|highways)|wellington\/prepared)|rail|tunnels|lakes|rivers|scenery\/(?:power|details\/\d+))\/.+\.bin|roads\/streets\/highways\.bin|scenery\/[^/]+\.bin)/;
+  /(?:buildings-baked\/.+\.(?:bin|win)|(?:trees\/(?:pages|understorey\/placed)|roads\/(?:streets\/(?:prepared|highways)|wellington\/prepared)|rail|tunnels|lakes|rivers|scenery\/(?:power|(?:details|buildings)\/\d+))\/.+\.bin|roads\/streets\/highways\.bin|scenery\/[^/]+\.bin)/;
 
 const config: NextConfig = {
   // The dev badge adds a compositing layer over the animated scene.
@@ -55,6 +55,10 @@ const config: NextConfig = {
       {
         source:
           "/:layer(terrain|terrain-baked|trees|buildings|buildings-baked)/:z/:x/:tile",
+        headers: [{ key: "Cache-Control", value: TILE_CACHE }],
+      },
+      {
+        source: "/scenery/buildings/:z/:x/:tile",
         headers: [{ key: "Cache-Control", value: TILE_CACHE }],
       },
     ];

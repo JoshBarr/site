@@ -392,7 +392,7 @@ function nearest(sites: Building[], [east, north]: [number, number]) {
   return best!;
 }
 
-/** Every tile's glass, about a place on it: `at` in the scene's metres. */
+/** Each building's glass in each tile, about a place on it, in the scene's metres. */
 export function publicGlass(
   [originEast, originNorth]: readonly number[],
   /** Buildings with panes and rooms of their own, by OpenStreetMap way. */
@@ -401,56 +401,69 @@ export function publicGlass(
   const tiles: Record<string, Opening[]> = read("glass.json");
   const sites: Building[] = read("public.json");
 
-  return Object.entries(tiles).map(([key, all]) => {
-    const solid = new ModelBuilder();
-    const glass = new PaneBuilder();
-    const [x, z] = all[0].at.map(Math.round);
-    const ground = Math.round(all[0].foot);
-
-    all.forEach((found, k) => {
+  return Object.entries(tiles).flatMap(([key, all]) => {
+    const placed = all.flatMap((found, k) => {
       const site = nearest(sites, [
         originEast + found.at[0],
         originNorth - found.at[1],
       ]);
 
-      if (without.has(site.osm)) return;
-      const { name, ring } = site;
-      const down = (y: number) => y - ground;
-
-      const opening: Opening = {
-        ...found,
-        at: [found.at[0] - x, found.at[1] - z],
-        foot: down(found.foot),
-        roof: [down(found.roof[0]), down(found.roof[1])],
-        panes: found.panes.map(([l, r, s, h]) => [l, r, down(s), down(h)]),
-        doors: found.doors.map(([l, r, s, h]) => [l, r, down(s), down(h)]),
-      };
-
-      const own = Math.round(ring[0][0] * 10);
-      const seed = own + k * 6007;
-
-      const corner = (u: number): [number, number] => [
-        found.at[0] + found.right[0] * u,
-        found.at[1] + found.right[1] * u,
-      ];
-
-      fill(solid, glass, opening, {
-        open: [
-          meets(corner(Math.min(...found.panes.map((p) => p[0]))), all, found),
-          meets(corner(Math.max(...found.panes.map((p) => p[1]))), all, found),
-        ],
-        lit: brightness(name, opening, [own, seed]),
-        seed,
-      });
+      return without.has(site.osm) ? [] : [{ found, k, site }];
     });
 
-    const at: Vec = [x, ground, z];
+    return [...Map.groupBy(placed, ({ site }) => site.osm)].map(
+      ([osm, own]) => {
+        const [{ found: first, site }] = own;
+        const solid = new ModelBuilder();
+        const glass = new PaneBuilder();
+        const [x, z] = first.at.map(Math.round);
+        const ground = Math.round(first.foot);
+        const down = (y: number) => y - ground;
 
-    return {
-      key,
-      at,
-      solid: solid.build(),
-      glass: glass.build(),
-    };
+        for (const { found, k } of own) {
+          const opening: Opening = {
+            ...found,
+            at: [found.at[0] - x, found.at[1] - z],
+            foot: down(found.foot),
+            roof: [down(found.roof[0]), down(found.roof[1])],
+            panes: found.panes.map(([l, r, s, h]) => [l, r, down(s), down(h)]),
+            doors: found.doors.map(([l, r, s, h]) => [l, r, down(s), down(h)]),
+          };
+
+          const seed = Math.round(site.ring[0][0] * 10);
+
+          const corner = (u: number): [number, number] => [
+            found.at[0] + found.right[0] * u,
+            found.at[1] + found.right[1] * u,
+          ];
+
+          fill(solid, glass, opening, {
+            open: [
+              meets(
+                corner(Math.min(...found.panes.map((p) => p[0]))),
+                all,
+                found
+              ),
+              meets(
+                corner(Math.max(...found.panes.map((p) => p[1]))),
+                all,
+                found
+              ),
+            ],
+            lit: brightness(site.name, opening, [seed, seed + k * 6007]),
+            seed: seed + k * 6007,
+          });
+        }
+
+        const at: Vec = [x, ground, z];
+
+        return {
+          id: "glass-" + key.replaceAll("/", "-") + "-" + osm,
+          at,
+          solid: solid.build(),
+          glass: glass.build(),
+        };
+      }
+    );
   });
 }

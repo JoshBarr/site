@@ -1,5 +1,7 @@
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import { meshesIn, type PackedMesh } from "../assets/packed";
 import type { BuildingTile } from "./manifest";
+import type { ModelPart } from "./models";
 import { VERTICAL_SCALE } from "../terrain/scale";
 import type { DecodeTimes } from "../world/readTrace";
 import { addFarIndex } from "./farIndex";
@@ -87,7 +89,15 @@ export interface PackedBuildingData extends Omit<BuildingData, "position"> {
   frame: [number, number, number, number];
 }
 
+/** Those of a tile's buildings that are modelled by hand (./models.ts). */
+export interface ModelData {
+  parts: ModelPart[];
+  meshes: Record<string, PackedMesh>;
+}
+
 export interface Decoded<T = BuildingData | PackedBuildingData> {
+  /** All there is in the answer to a CloseUpRequest. */
+  models?: ModelData;
   windows?: PackedLayout;
   times?: DecodeTimes;
   buildingCount: number;
@@ -105,6 +115,8 @@ export interface TileFrame {
   page?: BuildingTile["page"];
   pooled?: boolean;
   windows?: { url: string; hash: number };
+  /** Where its models are, if it has any. */
+  models?: string;
   minX: number;
   minZ: number;
   maxX: number;
@@ -345,9 +357,18 @@ export async function decodeTile(
 export interface TileRequest {
   id: number;
   trace?: boolean;
-  /** Absolute: a worker has no page to resolve it against. */
-  url: string;
+  /**
+   * Absolute: a worker has no page to resolve it against. None for a tile
+   * that has only models.
+   */
+  url?: string;
   tile: TileFrame;
+}
+
+/** What there is of a tile's models up close, also asked of the worker. */
+export interface CloseUpRequest {
+  id: number;
+  closeUp: string;
 }
 
 /** The worker's answer. */
@@ -355,8 +376,32 @@ export type TileAnswer =
   | ({ id: number } & Decoded)
   | { id: number; error: string };
 
-/** Fetches a tile's file and decodes it. */
+/** A pack of models, or of what there is of them up close. */
+export async function fetchModels(url: string): Promise<ModelData> {
+  const { meshes, metadata } = meshesIn<ModelPart[]>(await download(url));
+
+  return { meshes, parts: metadata };
+}
+
+/** Fetches a tile's files and decodes them. */
 export async function fetchTile(
+  url: string | undefined,
+  tile: TileFrame,
+  trace = false,
+  pages?: Map<string, Promise<ArrayBuffer>>
+): Promise<Decoded> {
+  const [built, models] = await Promise.all([
+    url
+      ? fetchCity(url, tile, trace, pages)
+      : { buildingCount: 0, data: null, lights: null },
+    // It has gaps for them: it's no use without.
+    tile.models ? fetchModels(tile.models) : undefined,
+  ]);
+
+  return models ? { ...built, models } : built;
+}
+
+async function fetchCity(
   url: string,
   tile: TileFrame,
   trace = false,
@@ -493,18 +538,35 @@ async function fetchBuildings(
   return result;
 }
 
+/** They're all views on their file. */
+const buffersOf = (meshes: ModelData["meshes"]) => [
+  ...new Set(Object.values(meshes).map(({ index }) => index.buffer)),
+];
+
 /**
  * The worker's whole job: a request to its answer, and the buffers in it to
  * hand over, not copy.
  */
 export async function answer(
-  { id, url, tile, trace }: TileRequest,
+  request: TileRequest | CloseUpRequest,
   pages?: Map<string, Promise<ArrayBuffer>>
 ): Promise<{
   message: TileAnswer;
   transfer: ArrayBuffer[];
 }> {
+  const { id } = request;
+
   try {
+    if ("closeUp" in request) {
+      const models = await fetchModels(request.closeUp);
+
+      return {
+        message: { id, buildingCount: 0, data: null, lights: null, models },
+        transfer: buffersOf(models.meshes),
+      };
+    }
+
+    const { url, tile, trace } = request;
     const decoded = await fetchTile(url, tile, trace, pages);
     const { data, lights } = decoded;
 
@@ -527,9 +589,12 @@ export async function answer(
 
     return {
       message: { id, ...decoded },
-      transfer: arrays.flatMap((array) =>
-        array?.buffer instanceof ArrayBuffer ? [array.buffer] : []
-      ),
+      transfer: [
+        ...arrays.flatMap((array) =>
+          array?.buffer instanceof ArrayBuffer ? [array.buffer] : []
+        ),
+        ...buffersOf(decoded.models?.meshes ?? {}),
+      ],
     };
   } catch (e) {
     return { message: { id, error: String(e) }, transfer: [] };

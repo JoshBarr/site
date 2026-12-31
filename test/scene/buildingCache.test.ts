@@ -12,6 +12,7 @@ import {
   BuildingIndex,
   type BuildingsManifest,
 } from "../../src/components/scene/buildings/manifest";
+import { ModelTiles } from "../../src/components/scene/buildings/modelTiles";
 import { BuildingCache } from "../../src/components/scene/buildings/tiles";
 import { Demand, Layer } from "../../src/components/scene/world/residency";
 import { ReadAdmission } from "../../src/components/scene/world/admission";
@@ -486,4 +487,123 @@ it("shares skyline downloads and attaches night lights without replacing daytime
     cache.dispose();
     vi.unstubAllGlobals();
   }
+});
+
+it("brings a tile's hand-made buildings in with it, and lets go of them together", async () => {
+  const index = new BuildingIndex(
+    {
+      origin: [0, 0],
+      rootSize: 2048,
+      attribution: "",
+      encoding: { rel: { min: 0, range: 1 }, ground: { min: 0, range: 1 } },
+      levels: [{ level: 7, error: 0, tiles: [] }],
+    },
+    {
+      origin: [0, 0],
+      rootSize: 2048,
+      tiles: {
+        "7/65/64": {
+          source: "",
+          hash: "abc",
+          bounds: [
+            [16, 0, 0],
+            [17, 1, 1],
+          ],
+          triangles: 1,
+        },
+      },
+    }
+  );
+
+  const mesh = (attributes: Record<string, number>, corners = 3) => ({
+    index: Uint32Array.from([0, 1, 2]),
+    corners,
+    attributes: {
+      position: new Float32Array(9),
+      normal: new Int8Array(12),
+      ...Object.fromEntries(
+        Object.entries(attributes).map(([name, size]) => [
+          name,
+          name === "tone"
+            ? new Uint16Array(3 * size)
+            : name === "pane"
+              ? new Float32Array(3 * size)
+              : new Uint8Array(3 * size),
+        ])
+      ),
+    },
+  });
+
+  const fetch = vi.spyOn(decode, "fetchTile").mockResolvedValue({
+    buildingCount: 0,
+    data: null,
+    lights: null,
+    models: {
+      parts: [
+        {
+          bounds: [
+            [0, 0, 0],
+            [1, 1, 1],
+          ],
+          limit: 40,
+          shell: [3, 3],
+          panes: [3, 3],
+        },
+      ],
+      meshes: {
+        shell: mesh({ tone: 2 }),
+        panes: mesh({ pane: 4, look: 4, behind: 4 }),
+      },
+    },
+  });
+
+  vi.stubGlobal("location", { href: "https://scene.test/", search: "" });
+
+  const models = new ModelTiles({
+    multiDraw: true,
+    mirrored: false,
+    changed: () => {},
+  });
+
+  const add = vi.spyOn(models, "add");
+  const remove = vi.spyOn(models, "remove");
+
+  const cache = new BuildingCache(
+    index,
+    new MeshBasicNodeMaterial(),
+    new SpriteNodeMaterial(),
+    { maxTriangles: 0, models }
+  );
+
+  const [tile] = index.roots;
+  expect(cache.ready(tile)).toBe(false);
+  cache.request(tile, 1);
+  cache.update(false);
+  await vi.waitFor(() => expect(cache.ready(tile)).toBe(true));
+
+  // There's no file of the city's to ask for.
+  expect(fetch).toHaveBeenCalledWith(
+    undefined,
+    expect.objectContaining({
+      models: expect.stringMatching(/\/scenery\/buildings\/7\/65\/64\.bin/),
+    }),
+    false,
+    expect.any(Map)
+  );
+  // By the tile's own corner, not its buildings'.
+  expect(add).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ level: 7, x: 16, z: 0, fetch: undefined })
+  );
+  const placed = cache.use(tile)!.models!;
+  expect(placed.ready).toBe(true);
+  expect(placed.box.min.x).toBe(16);
+
+  // Over its budget, and nobody's asked for it since.
+  cache.update(false);
+  cache.update(false);
+  expect(remove).toHaveBeenCalledWith(placed);
+  expect(cache.ready(tile)).toBe(false);
+  cache.dispose();
+  vi.unstubAllGlobals();
 });

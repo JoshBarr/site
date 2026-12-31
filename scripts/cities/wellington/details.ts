@@ -4,13 +4,11 @@ import {
 } from "../../../src/components/scene/landmarks/beacons";
 import { recreation } from "./park";
 import { reduced, steelLOD } from "../../models/lod";
-import { stepper } from "../../models/steps";
 import {
   Box3,
   InstancedBufferAttribute,
   MeshBasicMaterial,
   Vector3,
-  type BufferGeometry,
   type InstancedMesh,
 } from "three/webgpu";
 import { detailTiles } from "../../models/tiles";
@@ -65,11 +63,7 @@ import { ANCHOR } from "../../../src/components/scene/playground/site";
 import { yardGeometry } from "./yard";
 import { clearings, modelClearings, parkClearings } from "./clearings";
 import { playgroundPaint } from "./playground";
-import { publicGlass } from "./civic/glass";
-import { CIVIC } from "./civic";
 import { MONUMENTS } from "./monuments";
-import type { Monument } from "./monuments/types";
-import { UMBRELLAS } from "./umbrellas";
 
 function instances(mesh: InstancedMesh, start = 0, end = mesh.count) {
   const geometry = mesh.geometry.clone();
@@ -90,65 +84,6 @@ function instances(mesh: InstancedMesh, start = 0, end = mesh.count) {
   geometry.boundingBox = mesh.boundingBox!.clone();
 
   return geometry;
-}
-
-/** How far off a building's seen that the city's tiles leave out, m a pixel. */
-const WHOLE_LIMIT = 40;
-
-/**
- * And what's added to one, or behind its glass: as far as the finest tiles go,
- * which are what has the holes (Buildings.tsx's lodFactor, 2.6 km or so).
- */
-const PART_LIMIT = 5;
-
-/** An umbrella's two or three pixels wide by then. */
-const UMBRELLA_LIMIT = 1;
-
-/** Parts of buildings put together, so that a square of the city is one draw. */
-class Merged {
-  private readonly all: {
-    at: Point;
-    solid: BufferGeometry;
-    glass?: BufferGeometry;
-  }[] = [];
-
-  add(at: Point, solid: BufferGeometry, glass?: BufferGeometry) {
-    this.all.push({ at, solid, glass });
-  }
-
-  /** By the square `cell` says each is in, about the first one's place. */
-  *squares(cell: (v: number) => number) {
-    const groups = Map.groupBy(
-      this.all,
-      ({ at: [x, , z] }) => cell(x) + "-" + cell(z)
-    );
-
-    for (const [key, group] of groups) {
-      const [{ at }] = group;
-
-      const shapes = (kind: "solid" | "glass") =>
-        group.flatMap((part) => {
-          const shape = part[kind];
-
-          return shape?.getAttribute("position").count
-            ? [
-                shape
-                  .clone()
-                  .translate(
-                    part.at[0] - at[0],
-                    part.at[1] - at[1],
-                    part.at[2] - at[2]
-                  ),
-              ]
-            : [];
-        });
-
-      yield [
-        key,
-        { at, solid: shapes("solid"), glass: shapes("glass") },
-      ] as const;
-    }
-  }
 }
 
 export async function prepareDetails(index: TileIndex) {
@@ -417,101 +352,17 @@ export async function prepareDetails(index: TileIndex) {
     equipment
   );
 
-  // Public buildings, whole or in part. A whole one is there from any
-  // distance, as the tiles have none. So is a monument on a skyline.
-  const added = new Merged();
-
-  const step = await stepper("public/scenery/details");
-
-  /** All of these come down with distance. */
-  const stepped = (...made: Parameters<typeof step>) => {
-    if (!made[0].length) return;
-    const { detail, whole, near, far } = step(...made);
-    tiles.add(whole, detail, near, far);
-  };
-
-  const alone = ({ id, name, site, create }: Monument) => {
-    const { solid, glass } = create();
-    const position = place([...site]);
-
-    stepped([solid], { id, name, position, limit: WHOLE_LIMIT }, "civic");
-
-    if (glass)
-      stepped(
-        [glass],
-        {
-          id: id + "-glass",
-          name: name + " glass",
-          position,
-          limit: WHOLE_LIMIT,
-        },
-        "glazing"
-      );
-  };
-
-  const among = ({ site, create }: Monument) => {
-    const { solid, glass } = create();
-    added.add(place([...site]), solid, glass);
-  };
-
-  for (const civic of CIVIC)
-    if (civic.instead === "building") alone(civic);
-    else among(civic);
-
-  for (const monument of MONUMENTS) {
-    if (monument.far) alone(monument);
-    else among(monument);
-
-    if (!monument.clear) continue;
-    const [x, , z] = place([...monument.site]);
-    manifest.clearings.push([x, z, monument.clear]);
+  // Those are with the city's buildings (./buildings.ts).
+  for (const { site, clear } of MONUMENTS) {
+    if (!clear) continue;
+    const [x, , z] = place([...site]);
+    manifest.clearings.push([x, z, clear]);
   }
 
   for (const [e, n, r] of modelClearings) {
     const [x, , z] = place([e, n, 0]);
     manifest.clearings.push([x, z, r]);
   }
-
-  // Glass walls elsewhere, which the finest tiles have holes for.
-  const own = new Set(
-    CIVIC.flatMap(({ osm, instead }) => (instead ? [osm] : []))
-  );
-
-  for (const { at, solid, glass } of publicGlass(index.manifest.origin, own))
-    added.add(at, solid, glass);
-
-  for (const [key, { at, solid, glass }] of added.squares(cell))
-    for (const [shapes, type] of [
-      [solid, "civic"],
-      [glass, "glazing"],
-    ] as const)
-      stepped(
-        shapes,
-        {
-          id: type + "-" + key,
-          name: "Public buildings",
-          position: at,
-          limit: PART_LIMIT,
-        },
-        type
-      );
-
-  const umbrellas = new Merged();
-
-  for (const { site, create } of UMBRELLAS)
-    umbrellas.add(place([...site]), create().solid);
-
-  for (const [key, { at, solid }] of umbrellas.squares(cell))
-    stepped(
-      solid,
-      {
-        id: "umbrellas-" + key,
-        name: "Umbrellas",
-        position: at,
-        limit: UMBRELLA_LIMIT,
-      },
-      "civic"
-    );
 
   manifest.beacons = prepareLights(lights);
   const files = encode();

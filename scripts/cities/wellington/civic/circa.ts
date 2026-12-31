@@ -418,6 +418,29 @@ function canopy(b: ModelBuilder, wall: Front) {
     return wall.at(u, y, off);
   };
 
+  /**
+   * Hung round the curve. A loft faces away from its own middle, and a ribbon
+   * has none: rounding would say which way each part of it looked.
+   */
+  const ribbon = (
+    share: (i: number) => number,
+    foot: (i: number) => number,
+    top: number
+  ) => {
+    const inside = wall.at(middle, top, 0);
+
+    for (let i = 0; i < parts; i++) {
+      const next = i + 1;
+      b.quad(
+        inside,
+        rim(share(i), foot(i), i),
+        rim(share(i), top, i),
+        rim(share(next), top, next),
+        rim(share(next), foot(next), next)
+      );
+    }
+  };
+
   b.use(CAP);
   b.loft(
     Array.from({ length: parts + 1 }, (_, i) => [
@@ -428,12 +451,10 @@ function canopy(b: ModelBuilder, wall: Front) {
     ])
   );
   b.use(0xc0c0c0, 0x808080);
-  b.loft(
-    Array.from({ length: parts + 1 }, (_, i) => [
-      rim(1.022, 5.26, i),
-      rim(1.022, 5.3, i),
-    ]),
-    { caps: false, ring: false }
+  ribbon(
+    () => 1.022,
+    () => 5.26,
+    5.3
   );
 
   // The outer one's the palest, as there's least of it to see through.
@@ -449,13 +470,7 @@ function canopy(b: ModelBuilder, wall: Front) {
       share + (share > 0.9 ? 0 : 0.025) * Math.sin(i * 0.9);
 
     b.use(tone, 0x202020);
-    b.loft(
-      Array.from({ length: parts + 1 }, (_, i) => [
-        rim(fold(i), hem(i), i),
-        rim(fold(i), 5.24, i),
-      ]),
-      { caps: false, ring: false }
-    );
+    ribbon(fold, hem, 5.24);
   }
 
   // Arms out to the rim, posts under it, and rods up to the wall.

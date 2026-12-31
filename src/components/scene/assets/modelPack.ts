@@ -6,36 +6,9 @@ import {
   Sphere,
   Vector3,
 } from "three/webgpu";
+import { ARRAYS, type Bounds, INDEX, openPack } from "./packed";
 
-export type Point = [number, number, number];
-
-export type Bounds = [Point, Point];
-
-export interface ModelRecord {
-  bounds: Bounds;
-  attributes: {
-    name: string;
-    type:
-      | "Float32Array"
-      | "Uint32Array"
-      | "Uint16Array"
-      | "Uint8Array"
-      | "Int8Array";
-    offset: number;
-    count: number;
-    size: number;
-    normalized: boolean;
-    instance: boolean;
-    encoded?: { codec: string; bytes: number };
-  }[];
-}
-
-export interface ModelHeader<T> {
-  version: 1;
-  bytes: number;
-  models: Record<string, ModelRecord>;
-  metadata: T;
-}
+export type { Bounds, Point } from "./packed";
 
 /**
  * The box of a model as it's written in a pack's header. One with nothing in
@@ -51,14 +24,6 @@ export function boxOf([min, max]: Bounds) {
   return new Box3(new Vector3(...min), new Vector3(...max));
 }
 
-const types = {
-  Float32Array,
-  Uint32Array,
-  Uint16Array,
-  Uint8Array,
-  Int8Array,
-};
-
 export type AttributeDecoder = (
   codec: string,
   bytes: Uint8Array,
@@ -72,15 +37,7 @@ export function readPack<T = null>(
   bytes: ArrayBuffer,
   decode?: AttributeDecoder
 ) {
-  const length = new DataView(bytes).getUint32(0, true);
-  const base = Math.ceil((4 + length) / 4) * 4;
-
-  const header: ModelHeader<T> = JSON.parse(
-    new TextDecoder().decode(new Uint8Array(bytes, 4, length))
-  );
-
-  if (header.version !== 1 || base + header.bytes !== bytes.byteLength)
-    throw Error("Invalid scene model pack");
+  const { header, base } = openPack<T>(bytes);
 
   function geometry(id: string) {
     const model = header.models[id];
@@ -98,9 +55,9 @@ export function readPack<T = null>(
       instance,
       encoded,
     } of model.attributes) {
-      const ArrayType = types[type];
+      const ArrayType = ARRAYS[type];
 
-      if (!Object.hasOwn(types, type) || offset < 0 || size < 1 || count < 0)
+      if (!Object.hasOwn(ARRAYS, type) || offset < 0 || size < 1 || count < 0)
         throw Error("Invalid attribute in " + id);
 
       const array = encoded
@@ -119,7 +76,7 @@ export function readPack<T = null>(
         );
       }
 
-      if (name === "$index") shape.setIndex(attribute);
+      if (name === INDEX) shape.setIndex(attribute);
       else shape.setAttribute(name, attribute);
     }
 
@@ -129,7 +86,11 @@ export function readPack<T = null>(
     return shape;
   }
 
-  return { geometry, metadata: header.metadata };
+  return {
+    geometry,
+    ids: Object.keys(header.models),
+    metadata: header.metadata,
+  };
 }
 
 export type Models<T = null> = ReturnType<typeof readPack<T>>;

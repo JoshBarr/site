@@ -31,7 +31,7 @@ import {
 } from "three/tsl";
 import { switchedOff } from "./stats";
 import type { Keep } from "./owned";
-import { blurMotion, type MotionBlur } from "./frame/motionBlur";
+import { blurMotion, type MotionBlur, motionStreaks } from "./frame/motionBlur";
 
 /**
  * Lens blur taps, as three's dof node lays them out (Vogel's spiral, which
@@ -374,6 +374,9 @@ export function lensPasses(
   blurred.name = "Lens blur";
   bokeh.name = "Lens bokeh";
 
+  const streaks =
+    motion && keep(motionStreaks(motion, depthAt(uv()), bokeh, size));
+
   const through = (color: Node<"vec4">): Node<"vec4"> => {
     const soft = bokeh.sample(uv());
     const z = depthAt(uv());
@@ -388,7 +391,9 @@ export function lensPasses(
 
     const picture = vec4(amount.greaterThanEqual(1).select(soft.rgb, sharp), 1);
 
-    return motion ? blurMotion(motion, picture, z, bokeh) : picture;
+    return motion && streaks
+      ? blurMotion(motion, picture, z, streaks)
+      : picture;
   };
 
   return { through, bokeh };

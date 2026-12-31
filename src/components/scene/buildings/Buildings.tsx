@@ -30,6 +30,7 @@ import { canMultiDraw } from "../multiDraw";
 import { MIRROR_KEEP, MIRROR_WIDE } from "../ocean/keptMirror";
 import { isWebGPU, useRenderer } from "../renderer";
 import { hazeHeight } from "../haze";
+import { pixelAngle } from "../landmarks/common";
 import { setCityLights } from "../skyglow";
 import { switchedOff } from "../stats";
 import { drawnAssets } from "../sceneInfo";
@@ -46,6 +47,7 @@ import {
 import { blockDistance, nearestTo } from "./peaks";
 import { HAS_WINDOWS } from "./plainFirst";
 import { clearModelled, setModelled } from "./modelled";
+import { ModelTiles } from "./modelTiles";
 import { PooledBuildings, PoolRange, TileDraw } from "./pool";
 import { surroundings } from "../traffic/skyline";
 import { BuildingCache, selectTiles, tileBounds, TileObjects } from "./tiles";
@@ -77,6 +79,9 @@ const MIRRORED_EAVES_REACH = switchedOff("eavesreach") ? Infinity : 100;
 /** In view and within this, m, what casts has its roofs whole. */
 const CAST_WHOLE_REACH = switchedOff("eavesreach") ? Infinity : 100;
 
+/** Every hand-made building whole at any distance, to compare with. */
+const WHOLE = switchedOff("detaillod");
+
 interface BuildingViews {
   views: boolean;
   reflection: RefObject<Camera | null>;
@@ -101,8 +106,9 @@ export interface BuildingsQuality {
 export const BUILDINGS_DESKTOP: BuildingsQuality = {
   lodFactor: 1.65,
   // A whole turn anywhere needs 4.1M at most, over Newtown
-  // (scripts/buildings/shell.mjs took the finest level to 22.7M triangles).
-  maxTriangles: 5_000_000,
+  // (scripts/buildings/shell.mjs took the finest level to 22.7M triangles),
+  // and the ones modelled by hand (./models.ts) are up to 0.6M more.
+  maxTriangles: 5_600_000,
   reflections: true,
   // Keep the coarse skyline warm. Load level-five blocks only for active views.
   preloadLevel: 4,
@@ -111,8 +117,8 @@ export const BUILDINGS_DESKTOP: BuildingsQuality = {
 // Mobile keeps the detailed houses closer in.
 export const BUILDINGS_MOBILE: BuildingsQuality = {
   lodFactor: 1.2,
-  // As the desktop's: 2.6M at most.
-  maxTriangles: 2_800_000,
+  // As the desktop's: 2.6M at most, and the models.
+  maxTriangles: 3_200_000,
   reflections: false,
   preloadLevel: 4,
 };
@@ -232,6 +238,7 @@ function crossesEdge(view: Frustum, { min, max }: Box3) {
   return false;
 }
 
+const mirrorFrustum = viewFrustum();
 const nearFrustum = new Frustum();
 const midFrustum = new Frustum();
 const eye = new Vector3();
@@ -261,68 +268,84 @@ function BuildingTiles({
   const { grid, active } = localLightsFor(renderer);
   const spill = !switchedOff("windowspill");
 
-  const { cache, material, lightsMaterial, pool, lightPool, floodlights } =
-    useMemo(() => {
-      const pooled = canMultiDraw(renderer) && !switchedOff("buildingpool");
+  const {
+    cache,
+    material,
+    lightsMaterial,
+    pool,
+    lightPool,
+    floodlights,
+    models,
+  } = useMemo(() => {
+    const pooled = canMultiDraw(renderer) && !switchedOff("buildingpool");
 
-      const atlas =
-        switchedOff("streetwindows") || switchedOff("windows")
-          ? undefined
-          : new WindowAtlas(quality.reflections ? 256 : 128);
+    const atlas =
+      switchedOff("streetwindows") || switchedOff("windows")
+        ? undefined
+        : new WindowAtlas(quality.reflections ? 256 : 128);
 
-      const { material, shades, floodlights } = createBuildingMaterials(
-        index.manifest,
-        pooled,
-        atlas
-      );
+    const { material, shades, floodlights } = createBuildingMaterials(
+      index.manifest,
+      pooled,
+      atlas
+    );
 
-      const lightsMaterial = createLightsMaterial(index.manifest.encoding);
+    const lightsMaterial = createLightsMaterial(index.manifest.encoding);
 
-      // Every tile's buildings drawn as one object a pass (./pool.ts);
-      // ?off=buildingpool, or on the WebGL fallback, a mesh a tile.
-      const pool = pooled
-        ? new PooledBuildings(material, quality.reflections, shades)
+    // Every tile's buildings drawn as one object a pass (./pool.ts);
+    // ?off=buildingpool, or on the WebGL fallback, a mesh a tile.
+    const pool = pooled
+      ? new PooledBuildings(material, quality.reflections, shades)
+      : undefined;
+
+    const lightPool =
+      pool && !switchedOff("lightpool")
+        ? new PooledLights(
+            lightsMaterial,
+            quality.reflections,
+            index.manifest.levels.reduce(
+              (n, level) => n + level.tiles.length,
+              0
+            )
+          )
         : undefined;
 
-      const lightPool =
-        pool && !switchedOff("lightpool")
-          ? new PooledLights(
-              lightsMaterial,
-              quality.reflections,
-              index.manifest.levels.reduce(
-                (n, level) => n + level.tiles.length,
-                0
-              )
-            )
-          : undefined;
+    // Those modelled by hand (./modelTiles.ts).
+    const models = new ModelTiles({
+      multiDraw: canMultiDraw(renderer),
+      mirrored: quality.reflections,
+      changed: () => schedule.invalidate("near"),
+    });
 
-      const cache = new BuildingCache(index, material, lightsMaterial, {
-        atlas,
-        maxTriangles: quality.maxTriangles,
-        preloadLevel: quality.preloadLevel,
-        setup: ({ mesh, lights }) => {
-          if (mesh) {
-            castsNearShadow(mesh);
-            mesh.layers.enable(MID_SHADOW_LAYER);
-          }
+    const cache = new BuildingCache(index, material, lightsMaterial, {
+      atlas,
+      maxTriangles: quality.maxTriangles,
+      preloadLevel: quality.preloadLevel,
+      setup: ({ mesh, lights }) => {
+        if (mesh) {
+          castsNearShadow(mesh);
+          mesh.layers.enable(MID_SHADOW_LAYER);
+        }
 
-          // The lights are in the sea's mirror always; the buildings by the
-          // frame (see MIRRORED_UNTIL).
-          if (quality.reflections) lights?.layers.enable(REFLECTION_LAYER);
-        },
-        pool,
-        lightPool,
-      });
+        // The lights are in the sea's mirror always; the buildings by the
+        // frame (see MIRRORED_UNTIL).
+        if (quality.reflections) lights?.layers.enable(REFLECTION_LAYER);
+      },
+      pool,
+      lightPool,
+      models,
+    });
 
-      return {
-        cache,
-        material,
-        lightsMaterial,
-        pool,
-        lightPool,
-        floodlights,
-      };
-    }, [index, quality, renderer]);
+    return {
+      cache,
+      material,
+      lightsMaterial,
+      pool,
+      lightPool,
+      floodlights,
+      models,
+    };
+  }, [index, quality, renderer, schedule]);
 
   useEffect(
     () =>
@@ -707,7 +730,7 @@ function BuildingTiles({
         plan &&
         reflected &&
         cache.arrived(objects) &&
-        ((mirrored && (objects.mesh || objects.range)) ||
+        ((mirrored && (objects.mesh || objects.range || objects.models)) ||
           (lit && (objects.lights || objects.lightRange)))
       )
         schedule.invalidate("picture");
@@ -717,6 +740,14 @@ function BuildingTiles({
         : nearOn && main && nearFrustum.intersectsBox(bounds);
 
       if (seen) buildingCount += objects.buildingCount;
+
+      if (objects.models)
+        models.show(objects.models, {
+          main: seen,
+          near: drawNear && near,
+          mid: drawMid && mid,
+          mirror: mirrored && reflected,
+        });
 
       if (lit && objects.lightRange)
         lightPool?.draw(objects.lightRange, seen, reflected);
@@ -862,9 +893,20 @@ function BuildingTiles({
 
           // A placeholder covers an empty branch without using a draw slot.
           if (tile.triangles === 0) return true;
-          const range = cache.use(tile)?.range;
+          const objects = cache.use(tile);
 
-          if (!range) return false;
+          if (!objects) return false;
+          const { range } = objects;
+
+          if (objects.models)
+            models.show(objects.models, {
+              main: false,
+              near: false,
+              mid: true,
+              mirror: false,
+            });
+
+          if (!range) return !!objects.models;
 
           return pool.draw(range, {
             seen: false,
@@ -877,6 +919,18 @@ function BuildingTiles({
 
       pool.end();
     }
+
+    models.update(
+      eye,
+      pixelAngle.value,
+      {
+        main: cameraFrustum(camera),
+        near: drawNear ? nearFrustum : null,
+        mid: drawMid ? midFrustum : null,
+        mirror: reflection.current && mirrorFrustum(reflection.current),
+      },
+      WHOLE
+    );
 
     visible.current = next;
     cache.update(hasFirstViewLoaded(), !!plan, reads);

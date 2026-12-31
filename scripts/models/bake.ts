@@ -1,9 +1,10 @@
 import { runwayNumbers } from "./designators";
 import { city } from "../../src/city";
 import { MeshoptEncoder, MeshoptSimplifier } from "meshoptimizer";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { TileIndex } from "../../src/components/scene/terrain/manifest";
+import { prepareBuildings } from "../cities/wellington/buildings";
 import { prepareDetails } from "../cities/wellington/details";
 import { prepareWater } from "../cities/wellington/water";
 import { prepareHighways } from "../traffic/highways";
@@ -22,6 +23,29 @@ async function publish(path: string, bytes: Buffer) {
     throw Error("Rebuild " + file + " with npm run bake:models");
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, bytes);
+}
+
+/** The buildings modelled by hand, in the city's tiles. */
+const BUILDINGS = "scenery/buildings/";
+
+async function publishBuildings(index: TileIndex) {
+  const root = "public/" + BUILDINGS;
+  const { files, all } = await prepareBuildings(index, root);
+  const now = new Set(all);
+
+  const old = await readdir(root, { recursive: true }).catch(() => []);
+
+  for (const file of old) {
+    if (!file.endsWith(".bin") || now.has(file)) continue;
+
+    if (process.argv.includes("--check"))
+      throw Error("Nothing's in " + file + " now: npm run bake:models");
+    await rm(root + file);
+  }
+
+  for (const [path, bytes] of files) await publish(BUILDINGS + path, bytes);
+
+  return all.length;
 }
 
 async function bake() {
@@ -46,6 +70,7 @@ async function bake() {
 
   const models = await prepareModels(index);
   const details = await prepareDetails(index);
+  const buildings = await publishBuildings(index);
 
   if (city.airfield)
     await publish(
@@ -63,9 +88,10 @@ async function bake() {
   console.log(
     Object.keys(models).length,
     "animated model packs,",
-    [...details.keys()].filter((p) => /^\d+\/\d+\/\d+(-far)?\.bin$/.test(p))
-      .length,
+    [...details.keys()].filter((p) => /^\d+\/\d+\/\d+\.bin$/.test(p)).length,
     "detail tiles,",
+    buildings,
+    "files of buildings,",
     power.size - 1,
     "power tiles"
   );

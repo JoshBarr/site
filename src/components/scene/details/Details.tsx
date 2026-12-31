@@ -19,7 +19,7 @@ import { boxOf, type Models } from "../assets/modelPack";
 import { PreparedModels, useModels } from "../assets/PreparedModels";
 import { compileLOD } from "../assets/lod";
 import { viewFrustum } from "../geometryPool";
-import { MID_SHADOW_LAYER, seaLevel } from "../environment";
+import { seaLevel } from "../environment";
 import { castsNearShadow } from "../landmarks/nearShadow";
 import { pixelAngle } from "../landmarks/common";
 import { ObstructionLights } from "../landmarks/ObstructionLights";
@@ -98,8 +98,6 @@ function build(item: Detail, models: Models<Detail[]>, finishes: Finishes) {
 
   if (castsNothing(finish)) mesh.castShadow = false;
 
-  // In place of a building, whose shadow's in the map past the near one's.
-  if (finish.type === "civic") mesh.layers.enable(MID_SHADOW_LAYER);
   const bounds = geometry.boundingBox!.clone().applyMatrix4(mesh.matrix);
   const lod = detailLOD(item);
 

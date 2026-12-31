@@ -22,8 +22,10 @@ import { VERTICAL_SCALE } from "../terrain/scale";
 import { byDemand, type Claim, Demand, Layer } from "../world/residency";
 import {
   type BuildingData,
+  type CloseUpRequest,
   type Decoded,
   EXTRA_SIZE,
+  fetchModels,
   fetchTile,
   type TileAnswer,
   type TileFrame,
@@ -31,6 +33,7 @@ import {
 } from "./decode";
 import { createLights, type LightRange, type PooledLights } from "./lights";
 import { BuildingIndex, BuildingTile } from "./manifest";
+import type { ModelTile, ModelTiles } from "./modelTiles";
 import type { WindowAtlas } from "./windowAtlas";
 import { PooledBuildings, PoolRange } from "./pool";
 
@@ -81,7 +84,11 @@ class TileDecoder {
     }
   }
 
-  decode(url: string, tile: TileFrame, trace: boolean): Promise<Decoded> {
+  decode(
+    url: string | undefined,
+    tile: TileFrame,
+    trace: boolean
+  ): Promise<Decoded> {
     const slice = tile.page;
 
     if (slice && !this.requested.has(slice.page)) {
@@ -91,22 +98,36 @@ class TileDecoder {
 
     if (!this.workers.length) return fetchTile(url, tile, trace, this.pages);
 
-    const href = new URL(url, location.href).href;
+    return this.ask(
+      { url: url && new URL(url, location.href).href, tile, trace },
+      slice?.page
+    );
+  }
 
+  /** What there is of a tile's models up close. */
+  async closeUp(url: string) {
+    const closeUp = new URL(url, location.href).href;
+
+    const { models } = this.workers.length
+      ? await this.ask({ closeUp })
+      : { models: await fetchModels(closeUp) };
+
+    return models!.meshes;
+  }
+
+  private ask(
+    asked: Omit<TileRequest, "id"> | Omit<CloseUpRequest, "id">,
+    page?: number
+  ): Promise<Decoded> {
     return new Promise((resolve, reject) => {
-      const request: TileRequest = {
-        id: this.nextId++,
-        url: href,
-        tile,
-        trace,
-      };
-
-      this.waiting.set(request.id, { resolve, reject });
+      const id = this.nextId++;
+      this.waiting.set(id, { resolve, reject });
       // Keep every slice of a shared file on the same worker.
-      const worker = slice ? slice.page % this.workers.length : this.next;
-      this.workers[worker].postMessage(request);
+      const shared = page !== undefined;
+      const worker = shared ? page % this.workers.length : this.next;
+      this.workers[worker].postMessage({ ...asked, id });
 
-      if (!slice) this.next = (this.next + 1) % this.workers.length;
+      if (!shared) this.next = (this.next + 1) % this.workers.length;
     });
   }
 
@@ -152,6 +173,8 @@ export interface TileObjects {
   range?: PoolRange;
   lights?: Sprite;
   lightRange?: LightRange;
+  /** Those in it that are modelled by hand. */
+  models?: ModelTile;
 }
 
 interface Resident extends TileObjects {
@@ -166,6 +189,7 @@ interface Resident extends TileObjects {
 interface Started {
   windows?: TileObjects["windows"];
   range?: PoolRange;
+  models?: ModelTile;
   /** Bytes of its buildings there. */
   sent: number;
 }
@@ -213,6 +237,7 @@ export class BuildingCache {
   private readonly pool?: PooledBuildings;
   private readonly lightPool?: PooledLights;
   private readonly atlas?: WindowAtlas;
+  private readonly models?: ModelTiles;
   private readonly decoder = new TileDecoder();
 
   constructor(
@@ -227,6 +252,7 @@ export class BuildingCache {
       atlas,
       pool,
       lightPool,
+      models,
     }: {
       maxTriangles: number;
       atlas?: WindowAtlas;
@@ -237,6 +263,8 @@ export class BuildingCache {
       /** Where the tiles' buildings go, drawn as one; else a mesh a tile. */
       pool?: PooledBuildings;
       lightPool?: PooledLights;
+      /** Where those modelled by hand go. */
+      models?: ModelTiles;
     }
   ) {
     this.index = index;
@@ -267,18 +295,21 @@ export class BuildingCache {
     this.setup = setup;
     this.pool = pool;
     this.lightPool = lightPool;
+    this.models = models;
     this.group.matrixAutoUpdate = false;
 
     if (pool) this.group.add(pool.object);
 
     if (lightPool) this.group.add(lightPool.object);
+
+    if (models) this.group.add(models.object);
     this.keepHidden =
       typeof location !== "undefined" && switchedOff("tiledetach");
   }
 
   /** Tiles on their way for the view, not in the background. */
   get loading() {
-    let count = 0;
+    let count = this.models?.pending ?? 0;
 
     for (const { demand } of this.inFlight.values()) {
       if (demand < Demand.Secondary) count++;
@@ -510,7 +541,7 @@ export class BuildingCache {
       const { minX, minZ, maxX, maxZ } = tile;
 
       const decoded = await this.decoder.decode(
-        this.index.url(tile, page),
+        this.index.hasOwn(tile) ? this.index.url(tile, page) : undefined,
         {
           page,
           minX,
@@ -519,6 +550,10 @@ export class BuildingCache {
           maxZ,
           encoding: this.index.manifest.encoding,
           pooled: !!this.pool,
+          models:
+            this.models && tile.models && !existing
+              ? new URL(this.index.modelsUrl(tile), location.href).href
+              : undefined,
           windows:
             this.atlas && tile.windows
               ? {
@@ -546,10 +581,19 @@ export class BuildingCache {
           layout.packed.offsets.byteLength
         : 0;
 
-      const lights = decoded.lights;
+      const { lights, models } = decoded;
+
+      const modelBytes = Object.values(models?.meshes ?? {}).reduce(
+        (sum, { index, attributes }) =>
+          sum +
+          index.byteLength +
+          Object.values(attributes).reduce((n, a) => n + a.byteLength, 0),
+        0
+      );
 
       const upload =
         bytes +
+        modelBytes +
         texels +
         (lights ? lights.position.byteLength + lights.info.byteLength : 0);
 
@@ -566,8 +610,8 @@ export class BuildingCache {
         claim,
         bytes: upload,
         ahead:
-          this.pool && decoded.data
-            ? (bytes) => this.send(decoded, started, bytes)
+          (this.pool && decoded.data) || models
+            ? (bytes) => this.send(tile, decoded, started, bytes)
             : undefined,
         apply: () => {
           release?.();
@@ -596,11 +640,47 @@ export class BuildingCache {
 
   /**
    * Some of a decoded tile's windows and buildings to the pool, about `bytes`
-   * of them from where it's got to, and how many it was. Nothing draws them
-   * until it's placed.
+   * of them from where it's got to, and how many it was: its models once those
+   * are in. Nothing draws them until it's placed.
    */
-  private send({ data, windows }: Decoded, started: Started, bytes = Infinity) {
-    if (this.disposed || !this.pool || !data || !("frame" in data)) return 0;
+  private send(
+    tile: BuildingTile,
+    decoded: Decoded,
+    started: Started,
+    bytes = Infinity
+  ) {
+    if (this.disposed) return 0;
+    const sent = this.sendCity(decoded, started, bytes);
+    const { models } = decoded;
+
+    if (!models || !this.models || sent >= bytes) return sent;
+
+    if (!started.models) {
+      const { level, x, y } = tile;
+      const size = this.index.tileSize(level);
+      const half = this.index.manifest.rootSize / 2;
+      const above = `${level - 1}/${x >> 1}/${y >> 1}`;
+
+      started.models = this.models.add(models, {
+        level,
+        x: x * size - half,
+        z: y * size - half,
+        above: () => this.resident.get(above)?.models,
+        fetch: tile.models?.closeUp
+          ? () => this.decoder.closeUp(this.index.modelsUrl(tile, true))
+          : undefined,
+      });
+    }
+
+    return sent + this.models.fill(started.models, bytes - sent);
+  }
+
+  private sendCity(
+    { data, windows }: Decoded,
+    started: Started,
+    bytes: number
+  ) {
+    if (!this.pool || !data || !("frame" in data)) return 0;
     let sent = 0;
 
     // The windows write to the buildings' corners, so they're first.
@@ -652,7 +732,6 @@ export class BuildingCache {
 
       if (buildings && this.pool) {
         if (!("frame" in buildings)) throw Error("Missing building tile frame");
-        this.send(decoded, started);
       } else if (buildings) {
         if ("frame" in buildings)
           throw Error("Unexpected packed building positions");
@@ -660,7 +739,10 @@ export class BuildingCache {
         mesh = createTileMesh(buildings, this.material);
       }
 
-      const { windows, range } = started;
+      this.send(tile, decoded, started);
+
+      if (started.models) this.models!.place(started.models);
+      const { windows, range, models } = started;
 
       const lightRange = data ? this.lightPool?.add(data) : undefined;
 
@@ -715,6 +797,7 @@ export class BuildingCache {
         range,
         lights,
         lightRange,
+        models,
         level: tile.level,
         triangles: tile.triangles,
         lastUsed: this.frame,
@@ -725,6 +808,8 @@ export class BuildingCache {
       started.windows?.release();
 
       if (started.range) this.pool?.remove(started.range);
+
+      if (started.models) this.models?.remove(started.models);
       this.fail(tile, String(e), existing);
     } finally {
       this.landed(tile);
@@ -790,6 +875,7 @@ export class BuildingCache {
     storage.auxiliary += this.decoder.pageBytes;
     this.pool?.measureStorage(storage);
     this.lightPool?.measureStorage(storage);
+    this.models?.measureStorage(storage);
 
     if (this.atlas) storage.retain(this.atlas.map.image.data!);
 
@@ -824,6 +910,7 @@ export class BuildingCache {
     lights,
     lightRange,
     windows,
+    models,
   }: TileObjects) {
     windows?.release();
 
@@ -834,6 +921,8 @@ export class BuildingCache {
     if (range) this.pool?.remove(range);
 
     if (lightRange) this.lightPool?.remove(lightRange);
+
+    if (models) this.models?.remove(models);
   }
 
   dispose() {
@@ -844,6 +933,7 @@ export class BuildingCache {
     this.standalone = 0;
     this.pool?.dispose();
     this.lightPool?.dispose();
+    this.models?.dispose();
     this.atlas?.map.dispose();
     this.decoder.dispose();
   }

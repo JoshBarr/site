@@ -3,7 +3,8 @@ import type { BufferAttribute, BufferGeometry } from "three/webgpu";
 import type {
   ModelHeader,
   ModelRecord,
-} from "../../src/components/scene/assets/modelPack";
+} from "../../src/components/scene/assets/packed";
+import { INDEX } from "../../src/components/scene/assets/packed";
 
 // Preserve exact floats, topology and arbitrary shader attributes, including
 // instancing. A single Brotli stream compresses repeated colours and normals.
@@ -28,7 +29,7 @@ export function encodePack<T>(
     };
     const fields = { ...shape.attributes };
 
-    if (shape.index) fields.$index = shape.index;
+    if (shape.index) fields[INDEX] = shape.index;
 
     for (const [name, attr] of Object.entries(fields)) {
       if ("isInterleavedBufferAttribute" in attr)

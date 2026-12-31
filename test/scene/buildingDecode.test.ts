@@ -3,6 +3,7 @@ import { facade } from "../../scripts/cities/wellington/facade";
 import { prepareBuildingTile } from "../../scripts/buildings/prepare";
 import { nearestTo } from "../../src/components/scene/buildings/peaks";
 import { readFile } from "node:fs/promises";
+import { brotliDecompressSync } from "node:zlib";
 import {
   STYLE,
   FORM,
@@ -391,6 +392,72 @@ describe("a building tile decoded", () => {
       expect(transfer).toContain(message.lights.position.buffer);
       expect(transfer).toContain(message.lights.info.buffer);
     }
+  });
+
+  it("has the tile's models with it, or by themselves, and what's up close", async () => {
+    const { path, frame } = await largest();
+    const file = await prepareBuildingTile(await bytes(path), frame.encoding);
+    const root = "public/scenery/buildings/7/65/65";
+
+    const packs = await Promise.all(
+      [".bin", ".close.bin"].map(
+        async (name) =>
+          new Uint8Array(brotliDecompressSync(await readFile(root + name)))
+            .buffer
+      )
+    );
+
+    const at = "https://tiles.test/7/";
+
+    server.use(
+      http.get(at + "tile.bin", () => HttpResponse.arrayBuffer(file.slice(0))),
+      http.get(at + "models.bin", () =>
+        HttpResponse.arrayBuffer(packs[0].slice(0))
+      ),
+      http.get(at + "close.bin", () =>
+        HttpResponse.arrayBuffer(packs[1].slice(0))
+      ),
+      http.get(at + "none.bin", () => new HttpResponse(null, { status: 404 }))
+    );
+
+    const ask = async (request: Parameters<typeof answer>[0]) => {
+      const { message, transfer } = await answer(request);
+
+      if ("error" in message) throw Error(message.error);
+
+      return { ...message, transfer };
+    };
+
+    const tile = { ...frame, models: at + "models.bin" };
+    const both = await ask({ id: 1, url: at + "tile.bin", tile });
+    expect(both.data).not.toBeNull();
+    expect(both.models!.parts.length).toBeGreaterThan(5);
+    const { index, corners } = both.models!.meshes.shell;
+    expect(index.length).toBeGreaterThan(0);
+    expect(corners).toBeGreaterThan(0);
+    // Its meshes are all in the one buffer, handed over once.
+    expect(both.transfer.filter((b) => b === index.buffer)).toHaveLength(1);
+
+    const alone = await ask({ id: 2, tile });
+    expect(alone.data).toBeNull();
+    expect(alone.models!.parts).toEqual(both.models!.parts);
+
+    const close = await ask({ id: 3, closeUp: at + "close.bin" });
+    expect(Object.keys(close.models!.meshes).sort()).toEqual([
+      "panes",
+      "rooms",
+      "shell",
+    ]);
+    expect(close.transfer).toHaveLength(1);
+
+    // It has gaps where they go, so it's no good without them.
+    const { message } = await answer({
+      id: 4,
+      url: at + "tile.bin",
+      tile: { ...frame, models: at + "none.bin" },
+    });
+
+    expect(message).toMatchObject({ id: 4, error: expect.any(String) });
   });
 
   it("answers with the error where the tile can't be had", async () => {

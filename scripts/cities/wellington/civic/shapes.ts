@@ -95,7 +95,10 @@ export function straight(
   }));
 }
 
-/** How a pane looks: see glazing() in src/components/scene/details/civic.ts. */
+/**
+ * How a pane looks: see panes() in
+ * src/components/scene/buildings/modelMaterials.ts.
+ */
 export interface Look {
   /** Its own grey: what's printed on it or laminated in it. */
   tone: number;
@@ -207,7 +210,18 @@ export class PaneBuilder {
 
     const facing = [-(q[2] - p[2]) / width, 0, (q[0] - p[0]) / width];
 
-    for (const part of parts) {
+    // The stations can go round a building either way.
+    const inward =
+      facing[0] * (a.out[0] + b.out[0]) + facing[2] * (a.out[1] + b.out[1]) < 0;
+
+    if (inward) {
+      facing[0] *= -1;
+      facing[2] *= -1;
+    }
+
+    for (const outline of parts) {
+      const part = inward ? outline.toReversed() : outline;
+
       const middle = part.reduce(
         ([t, y], [u, v]) => [t + u / part.length, y + v / part.length],
         [0, 0]

@@ -140,8 +140,8 @@ it("has a stand-in for each shader the published details have", () => {
 
     expect(built, detail.id).toContain(wanted);
 
-    // What lies flat, or lets light through, has no shadow.
-    if (!["decal", "paving", "glazing"].includes(detail.finish.type))
+    // What lies flat has no shadow.
+    if (!["decal", "paving"].includes(detail.finish.type))
       expect(cast, detail.id).toContain(wanted);
     checked++;
   }

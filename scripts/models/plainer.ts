@@ -439,3 +439,70 @@ export function plainer(shape: BufferGeometry, width: number) {
 
   return shaped(plain);
 }
+
+/** The corners of a shape's triangles, three numbers each. */
+export function cornersOf(shape: BufferGeometry) {
+  const { array } = shape.getAttribute("position");
+  const index = shape.index?.array;
+
+  if (!index) return Float32Array.from(array);
+  const corners = new Float32Array(3 * index.length);
+
+  index.forEach((c, i) => {
+    for (let k = 0; k < 3; k++) corners[3 * i + k] = array[3 * c + k];
+  });
+
+  return corners;
+}
+
+/**
+ * How much of each of the triangles `behind` is hidden by what `plain` leaves
+ * out of `shape`, such as the bars of a window, and how grey that was there.
+ */
+export function leftOut(
+  shape: BufferGeometry,
+  plain: BufferGeometry | undefined,
+  behind: Float32Array,
+  width: number
+) {
+  const whole = merged(mergeVertices(shape, 1e-6));
+  const count = whole.place.length / 9;
+  const share = new Float64Array(behind.length / 9);
+  const grey = new Float64Array(behind.length / 9);
+
+  const joined = (first: Float32Array) => {
+    const all = new Float32Array(first.length + behind.length);
+    all.set(first);
+    all.set(behind, first.length);
+
+    return all;
+  };
+
+  const left = plain ? cornersOf(plain) : new Float32Array(0);
+  const [before, after] = [joined(whole.place), joined(left)];
+  const normal = joined(whole.normal);
+  normal.set(flatNormals(behind), whole.normal.length);
+  const mesh = { ...whole, normal };
+  const dots = new Float64Array(share.length);
+
+  for (const view of windows(before, width / 2)) {
+    const was = seen(before, view).triangle;
+    const is = seen(after, view).triangle;
+
+    for (let i = 0; i < is.length; i++) {
+      const pane = is[i] - 1 - left.length / 9;
+
+      if (!is[i] || pane < 0) continue;
+      dots[pane]++;
+      const old = was[i] - 1;
+
+      if (!was[i] || old >= count) continue;
+      share[pane]++;
+      grey[pane] +=
+        (whole.tone[3 * old] * lit(mesh, old, view)) /
+        lit(mesh, count + pane, view);
+    }
+  }
+
+  return { dots, share, grey };
+}

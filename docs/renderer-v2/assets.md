@@ -92,7 +92,28 @@ For thin features the inverse question is useful. Given a focal length in pixels
 
 ## Buildings modelled by hand
 
-The [detail tiles](../../src/components/scene/details/Details.tsx) carry up to three meshes of each building, monument and umbrella in [Wellington's list](../../scripts/buildings/facades.md#buildings-modelled-by-hand). The whole one is in the tile's own `.fine.bin` and is drawn below 0.3 m a CSS pixel. The next two are in the base file and take over at 0.3 and 1.5 m a pixel. The bake drops faces about a third and a fifth of a pixel wide at those distances and repaints the rest to match, so nothing moves or changes shade at a swap. Glass has at most one simpler mesh, with panes in line joined, and umbrellas have one, as they stop at 1 m a pixel. A step that would save under a tenth of the triangles is left out, as it is for most glass. Compare with `off=detaillod`.
+Each building, monument and umbrella in [Wellington's list](../../scripts/buildings/facades.md#buildings-modelled-by-hand) belongs to the city tile it stands in. The [models bake](../../scripts/cities/wellington/buildings.ts) writes a file for each tile beside the city's own, at the same three levels, in `public/scenery/buildings`. The [building index](../../src/components/scene/buildings/manifest.ts) joins the two, and a tile isn't ready until it has both. A model and the block it replaces therefore always change over together.
+
+[Model tiles](../../src/components/scene/buildings/modelTiles.ts) draws them. All resident tiles share one set of [indexed buffers](../../src/components/scene/indexedPool.ts) for what's solid and one for the glass, with one object per buffer chunk in each pass. The bake records where each building is in its tile's meshes (`shell` and `panes`), and no two share a corner. Every building can then be culled from each view by itself. Neighbours go as one draw. WebGL has a mesh per tile and pass instead.
+
+| Mesh                                | Drawn                    | Leaves out faces under |
+| ----------------------------------- | ------------------------ | ---------------------- |
+| Whole, from the tile's `.close.bin` | Below 0.45 m a CSS pixel |                        |
+| Level 7                             | From there               | 0.1 m                  |
+| Level 6                             | From 1.2 m a pixel       | 0.3 m                  |
+| Level 5                             | From 2 m a pixel         | 0.5 m                  |
+
+A level has one mesh of each building. The far side of a tile can be twice as far off as the near one, so past those distances a building is drawn from the tile above, where `above` in its record says which it is. The [tile walk](../../src/components/scene/buildings/views.ts) keeps those tiles loaded. If one isn't in, the building's own tile draws it. An earlier version had two meshes a level, and held most buildings three times over: 98 MB more of GPU buffers over Te Aro.
+
+What's left never moves, and takes the grey and glow of what went. Umbrellas stop at 1 m a pixel. Until a close file arrives the tile's own mesh stands in.
+
+### Rooms and glass
+
+Rooms are only drawn from close to. The bake [finds them](../../scripts/models/rooms.ts) by treating the glass as solid and looking for faces that nothing outside can see. A porch or an open doorway stays with the shell.
+
+Past a building's `open` distance its panes are opaque. Each carries the average grey and glow of the room behind it. The bake [cuts a sheet of glass](../../scripts/models/panes.ts) where one room gives way to the next, so lit windows keep their edges. It also cuts out the outline of anything flat within 0.6 m of the glass, such as a brace or the edge of a floor. Pieces in line that look the same are then [made one](../../scripts/models/inLine.ts), and the glass of levels 6 and 5 is cut and joined more coarsely. Nearer than that the rooms are drawn and the panes fade from opaque to clear, over the second half of the distance. `open` is where a room is ten CSS pixels high, 120 to 300 m off in a window 700 px tall. If the rooms are late the panes stay opaque. The mirror and the mid shadow map always have opaque panes.
+
+The [pane shader](../../src/components/scene/buildings/modelMaterials.ts) is the same for both. `ROOM` there is how bright a white room looks by day through opaque glass. Check it against the clear glass after changing how rooms are lit. Compare with `?off=detaillod`, which draws every model whole, with its rooms, at any distance.
 
 ## Bus shelters
 

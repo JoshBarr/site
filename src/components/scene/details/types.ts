@@ -13,9 +13,6 @@ type Finish =
   | { type: "decal"; map: string }
   | { type: "paving"; map: string; planting?: "wetland" }
   | { type: "cargo" }
-  /** A public building modelled by hand: what's solid of it, and its glass. */
-  | { type: "civic" }
-  | { type: "glazing" }
   | { type: "boxes"; sections?: Section[]; tidalDrop?: number };
 
 export interface Detail {
@@ -29,8 +26,6 @@ export interface Detail {
   /** Optional final silhouette in the base tile, before culling at limit. */
   farFrom?: number;
   toggle?: string;
-  /** What its simpler meshes were made from, for the bake to know them by. */
-  source?: string;
   post?: { base: Point; height: number; radius: number };
 }
 
