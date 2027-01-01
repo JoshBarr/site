@@ -17,9 +17,8 @@ const COVER = 0xc4c4c4;
 const WATER = 140.98;
 const TERRACE = 142.5;
 
-/** How far a floating deck's top is over the water. The drawn bank runs out
- * under it half a metre over the lake, and would cover a lower one. */
-const FREEBOARD = 0.72;
+/** How far a floating deck's top is over the water, m. */
+const FREEBOARD = 0.4;
 
 /** A walk's edges: `wide` m across, square to the way it goes. */
 function sides([a, b]: [Plan, Plan], wide: number): [Plan[], Plan[]] {
@@ -90,12 +89,13 @@ const dock: Monument = {
 const HEAD: Plan = [-2425, -887];
 const WALK_UP = 0.9;
 
-/** The boardwalk's bends, from the landing's side to the far shore. */
+/** The boardwalk's bends, from the landing's side to the far shore. Trees hide
+ * both ends, so those are OpenStreetMap's, and where the bank's as high. */
 const WALK: Plan[] = [
-  [-2430.3, -898.6],
+  [-2436.8, -899.1],
   [-2418.8, -894.8],
   [-2409, -871.4],
-  [-2400.4, -871.4],
+  [-2398.4, -871.4],
 ];
 
 /** The bend that's wide enough to stop at. */

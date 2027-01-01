@@ -5,15 +5,18 @@ import type {
   Detail,
   Finish,
 } from "../../../../src/components/scene/details/types";
+import type { Plan } from "../../../../src/components/scene/port/wharfPlan";
 import type { TileIndex } from "../../../../src/components/scene/terrain/manifest";
-import { reduced } from "../../../models/lod";
+import { reducedGround } from "../../../models/lod";
 import { clearingsFor, Standing } from "../street";
 import { FURNITURE } from "../street/furniture";
 import { LARGE } from "../street/park";
 import { stairs } from "../street/stairs";
 import type { Settled } from "../street/types";
 import { onCourt } from "./courts";
+import { footbridge, footbridgesIn } from "./footbridges";
 import { DrawnGround, laid, packable, readGround } from "./ground";
+import { bankSlide } from "./slides";
 import {
   along,
   type Court,
@@ -42,12 +45,14 @@ const LIMITS = {
   play: 0.35,
 };
 
-/** The plainer ground's drawn from here, m a pixel, and how far off it is. */
+/** The plainer ground's drawn from here, m a pixel. */
 const PLAINER = 0.31;
-const SLACK = 0.06;
 
-/** Close up, it's without what's flat to within this, m. */
-const FLAT = 0.02;
+/** How far off it each is, and how far under it at most, m: the ground it's on
+ * is only as far again below (LIFT in ./ground.ts). Close up, it's without what's
+ * flat. */
+const FLAT = [0.02, 0.03] as const;
+const SLACK = [0.06, 0.06] as const;
 
 /** With fewer corners than this, there's nothing in a plainer one. */
 const FEW = 1500;
@@ -111,6 +116,10 @@ export const suburbClearings = () =>
   SUBURBS.flatMap((suburb) => [
     ...clearingsFor(settledIn(suburb)),
     ...plansIn(suburb)
+      .flatMap(([, { slides = [] }]) => slides)
+      .flatMap(({ path }) => along(path, 1.5))
+      .map(({ at: [e, n] }): [number, number, number] => [e, n, 0.9]),
+    ...plansIn(suburb)
       .flatMap(([, plan]) => standing(plan))
       .flatMap(clearedBy),
   ]);
@@ -139,11 +148,11 @@ export async function suburbDetails(
     if (ground) {
       const plainer =
         ground.index!.count > FEW
-          ? packable(reduced(ground, SLACK).translate(0, 0.04, 0))
+          ? packable(reducedGround(ground, ...SLACK).translate(0, 0.04, 0))
           : undefined;
 
       entries.push([
-        packable(plainer ? reduced(ground, FLAT) : ground),
+        packable(plainer ? reducedGround(ground, ...FLAT) : ground),
         {
           ...item,
           id: "laid-" + id,
@@ -184,11 +193,24 @@ export async function suburbDetails(
     return own;
   };
 
-  const put = ([kind, e, n, facing, size]: Thing, y: number) => {
+  const heightAt = async ([e, n]: Plan) =>
+    (await drawn.over(x0 + e, z0 - n))(x0 + e, z0 - n);
+
+  const put = async ([kind, e, n, facing, size]: Thing, y: number) => {
     const sort = LARGE.includes(kind) ? "play" : "furniture";
     const own = block(sort, e, n);
+    const height = await drawn.over(x0 + e, z0 - n);
+    const turn = (facing * Math.PI) / 180;
+    const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
     own.stand([e, y, -n], facing);
-    FURNITURE[kind](own, size ?? 1);
+
+    // As Standing turns it.
+    FURNITURE[kind](
+      own,
+      size ?? 1,
+      (x, z) =>
+        height(x0 + e + x * cos - z * sin, z0 - n + x * sin + z * cos) + ON - y
+    );
   };
 
   const settled = settledIn(suburb);
@@ -198,8 +220,17 @@ export async function suburbDetails(
     stairs(block("stairs", e, n), flight);
   }
 
+  for (const row of footbridgesIn(suburb))
+    await footbridge(block("stairs", ...row[2][0]), row, heightAt);
+
+  for (const own of plans.flatMap(({ slides = [] }) => slides)) {
+    const b = block("play", ...own.path[0]);
+    b.stand([0, 0, 0], 0);
+    await bankSlide(b, own, heightAt);
+  }
+
   for (const [kind, e, n, y, facing, size] of settled.things)
-    if (!replaced([e, n])) put([kind, e, n, facing, size], y);
+    if (!replaced([e, n])) await put([kind, e, n, facing, size], y);
 
   const courts = (kept<Court[]>(suburb, "courts.json") ?? []).filter(
     ({ at }) => !replaced(at)
@@ -222,7 +253,7 @@ export async function suburbDetails(
       height(x, z - r)
     );
 
-    put(thing, lowest + ON);
+    await put(thing, lowest + ON);
   }
 
   for (const [key, own] of blocks) {

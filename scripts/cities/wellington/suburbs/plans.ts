@@ -81,6 +81,17 @@ export interface Steps {
   rails?: boolean;
 }
 
+/** A slide on a bank, or a long one. Those that go with a playground's tower, or
+ * stand on their own on the level, are things. */
+export interface Slide {
+  /** From its top to its foot. */
+  path: Plan[];
+  tube?: boolean;
+  /** Metres, if it's wider than the usual. A tube's as wide as they all are. */
+  wide?: number;
+  tone?: string;
+}
+
 /** The same thing over and over along a line: bollards round a field. */
 export interface Row {
   kind: FurnitureKind;
@@ -107,7 +118,11 @@ export interface ParkPlan {
   courts?: Court[];
   things?: Thing[];
   rows?: Row[];
+  slides?: Slide[];
   fences?: Fence[];
+  /** Rings round where the fences that are mapped aren't there, or are in the
+   * plan. */
+  unfenced?: Plan[][];
   steps?: Steps[];
   /** The ones the survey hasn't got: how high, and how far the crown goes out
    * from the trunk, m. The kinds are in src/components/scene/trees/species.ts. */
@@ -168,6 +183,14 @@ export const plannedFences = () =>
         height: tall,
         outline: path.map(([e, n]): Plan => [east + e, north + n]),
       }))
+    )
+  );
+
+/** Where the mapped ones give way to a plan, in NZTM, for the same. */
+export const unfenced = () =>
+  SUBURBS.flatMap((suburb) =>
+    plansIn(suburb).flatMap(([, { unfenced = [] }]) =>
+      unfenced.map((ring) => ring.map(([e, n]): Plan => [east + e, north + n]))
     )
   );
 

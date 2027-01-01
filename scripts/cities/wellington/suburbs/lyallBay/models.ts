@@ -1,6 +1,6 @@
 import type { Vec } from "../../../../../src/components/scene/models/builder";
 import type { Plan } from "../../../../../src/components/scene/port/wharfPlan";
-import { between, Shore } from "../../monuments/shore";
+import { between, chance, Shore } from "../../monuments/shore";
 import type { Monument } from "../../monuments/types";
 
 // What's at Lyall Bay that's only there. Where it is, and how big across, is
@@ -297,4 +297,201 @@ const outfall: Monument = {
   },
 };
 
-export const lyallBayModels: Monument[] = [ship, outfall];
+const KIOSK: Plan = [1212.7, -4887.2];
+
+/** How high the promenade is there, m. */
+const PROMENADE = 2.92;
+
+/** Its roof's corners: two along the high end, then two along the low one. */
+const EAVES: Plan[] = [
+  [1210.7, -4887.1],
+  [1211.7, -4889.1],
+  [1214.7, -4887.6],
+  [1213.7, -4885.3],
+];
+
+/** How far along its roof starts to fall, and how high it is at each place. */
+const FALLS = [
+  [0, 2.8],
+  [0.72, 2.7],
+  [1, 2.25],
+] as const;
+
+// That its roof's lower at the north east end is off its shadow. Which end it
+// serves from is a guess from that, and the people stood at the other.
+const kiosk: Monument = {
+  id: "lyallBayKiosk",
+  name: "the kiosk on Lyall Bay's promenade",
+  site: Shore.site(KIOSK),
+  create() {
+    const s = new Shore(KIOSK);
+
+    const across = (
+      along: number,
+      side: number,
+      [low, high]: readonly [number, number],
+      inset = 0
+    ): Vec[] => {
+      const t = inset + along * (1 - 2 * inset);
+
+      const [a, b] = [
+        between(EAVES[0], EAVES[3], t),
+        between(EAVES[1], EAVES[2], t),
+      ];
+
+      const [p, q] = [between(a, b, side), between(a, b, 1 - side)];
+
+      return [
+        s.at(p, PROMENADE, low),
+        s.at(q, PROMENADE, low),
+        s.at(q, PROMENADE, high),
+        s.at(p, PROMENADE, high),
+      ];
+    };
+
+    s.use(0x484848).b.loft(
+      FALLS.map(([t, up]) => across(t, 0.05, [-0.1, up - 0.08], 0.04))
+    );
+    s.use(0x5a5a5a).b.loft(
+      FALLS.map(([t, up]) => across(t, 0, [up - 0.1, up]))
+    );
+
+    // The hatch at its high end, with a shelf under it.
+    s.use(0x202020).b.loft(
+      [0.01, 0.05].map((t) => across(t, 0.16, [1.05, 2.15]))
+    );
+    s.use(0x8a8a8a).b.loft(
+      [-0.06, 0.05].map((t) => across(t, 0.12, [0.97, 1.03]))
+    );
+
+    // A board stood by its other end.
+    s.use(0x3a3a3a);
+
+    for (const lean of [-0.22, 0.22])
+      s.beam(
+        s.at([1214.95 + lean, -4886.35 + lean / 2], PROMENADE, 0),
+        s.at([1214.95, -4886.35], PROMENADE, 1),
+        0.6,
+        0.03
+      );
+
+    return s.build();
+  },
+};
+
+/** Across a slope of rocks: east and north of its top and of its foot, then how
+ * high the ground's drawn at both and at two places between, m. */
+type Across = number[];
+
+// The rocks tipped along the sea's edge, from the first ramp off the walk round
+// to the outfall, as they lie in the photo. The driftwood on them isn't there.
+const FIRST: Across[] = [
+  [1922.5, -4794.5, 1923, -4797.5, 2.86, 2.65, 2.42, 2.18],
+  [1935, -4795.5, 1936, -4801, 3.21, 2.85, 2.33, 1.82],
+  [1945, -4800, 1946, -4805.8, 2.44, 2.13, 1.92, 1.64],
+];
+
+const WALK: Across[] = [
+  [1960.5, -4802, 1960.5, -4807.3, 2.82, 2.61, 2.15, 1.62],
+  [1975, -4804.3, 1974, -4808.5, 2.64, 2.45, 2.01, 1.56],
+  [1990, -4809, 1988, -4813, 2.48, 2.18, 1.75, 1.41],
+  [2004, -4813, 2002, -4819, 2.6, 2.3, 1.92, 1.54],
+  [2015, -4815.5, 2006, -4822, 2.6, 2.37, 1.83, 1.24],
+  [2020.5, -4822.2, 2011.6, -4824.8, 2.35, 2.1, 1.7, 1.25],
+];
+
+const CARS: Across[] = [
+  [2022.5, -4826.6, 2014, -4829.2, 2.2, 1.8, 1.35, 1],
+  [2024, -4827.5, 2018, -4832, 2.22, 1.94, 1.48, 0.97],
+  [2034, -4834, 2024, -4837.5, 2.23, 2.02, 1.49, 0.79],
+  [2045.5, -4844, 2033.2, -4847, 2.15, 1.58, 0.78, 0.06],
+  [2055.7, -4852.8, 2041.5, -4856.5, 2.27, 1.45, 0.52, -0.15],
+  [2062.4, -4859.6, 2050.3, -4866, 2.29, 1.69, 0.58, -0.19],
+  [2069.2, -4870.4, 2057, -4876.8, 2.3, 1.76, 0.67, -0.15],
+  [2075.6, -4882.4, 2063.5, -4888.5, 2.39, 1.88, 0.71, -0.11],
+  [2079.6, -4894.4, 2069, -4899.5, 2.39, 2.1, 1.13, 0.37],
+  [2081, -4903.6, 2074.5, -4906, 2.04, 1.63, 1.13, 0.71],
+];
+
+/** Somewhere on a slope: `t` of the way from one line across it to the next,
+ * and `down` of the way to its foot. */
+function onSlope([a, b]: [Across, Across], t: number, down: number) {
+  const [from, to] = [a, b].map((own) => {
+    const i = Math.min(2, Math.floor(down * 3));
+    const [high, low] = own.slice(4 + i, 6 + i);
+
+    return [
+      own[0] + (own[2] - own[0]) * down,
+      own[1] + (own[3] - own[1]) * down,
+      high + (low - high) * (down * 3 - i),
+    ];
+  });
+
+  const [e, n, h] = from.map((v, i) => v + (to[i] - v) * t);
+
+  return { place: [e, n] satisfies Plan, h };
+}
+
+/** Rocks side by side all over a slope, about `size` m across. */
+function tipped(s: Shore, slope: Across[], size: number, any: () => number) {
+  const apart = (a: Plan, b: Plan) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+  slope.slice(1).forEach((to, k) => {
+    const on = (t: number, down: number) => onSlope([slope[k], to], t, down);
+
+    const count = (long: number) =>
+      Math.max(1, Math.round(long / (size * 0.82)));
+
+    const along = count(apart(on(0, 0.5).place, on(1, 0.5).place));
+    const down = count(apart(on(0.5, 0).place, on(0.5, 1).place));
+
+    for (let i = 0; i < along; i++)
+      for (let j = 0; j < down; j++) {
+        const { place, h } = on(
+          (i + 0.2 + 0.6 * any()) / along,
+          (j + 0.2 + 0.6 * any()) / down
+        );
+
+        s.boulder(place, h - 0.12, size * (0.7 + 0.7 * any()), any, h - 0.7);
+      }
+  });
+}
+
+const rocks = (
+  [id, name]: [id: string, name: string],
+  middle: Plan,
+  slopes: Across[][]
+): Monument => ({
+  id,
+  name,
+  site: Shore.site(middle),
+  create() {
+    const s = new Shore(middle);
+    const any = chance(Math.round(-middle[1]));
+
+    for (const slope of slopes) tipped(s, slope, 1.25, any);
+
+    return s.build();
+  },
+});
+
+export const lyallBayModels: Monument[] = [
+  ship,
+  outfall,
+  kiosk,
+  rocks(
+    ["lyallBayRocksByWalk", "the rocks under the walk at Lyall Bay"],
+    [1963, -4804],
+    [FIRST, WALK.slice(0, 4)]
+  ),
+  rocks(
+    ["lyallBayRocksByRamp", "the rocks by the ramp at Lyall Bay"],
+    [2028, -4834],
+    [WALK.slice(3), CARS.slice(0, 5)]
+  ),
+  rocks(
+    ["lyallBayRocksByCars", "the rocks below the surfers' cars at Lyall Bay"],
+    [2065, -4879],
+    [CARS.slice(4)]
+  ),
+];

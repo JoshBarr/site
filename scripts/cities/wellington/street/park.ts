@@ -16,6 +16,12 @@ const BRIGHT = 0xc2c2c2;
 const PANEL = 0x5e5e5e;
 const CONCRETE = 0x929292;
 
+/** How high the ground is round something, from where it's been stood, m: level,
+ * if nobody says. Only what's long enough to be off it asks. */
+export type Under = (x: number, z: number) => number;
+
+const LEVEL: Under = () => 0;
+
 const box = (b: ModelBuilder, [x, y, z]: Vec, [w, h, d]: Vec) =>
   b.box([x - w / 2, y, z - d / 2], [x + w / 2, y + h, z + d / 2]);
 
@@ -81,15 +87,19 @@ function nest(b: ModelBuilder) {
   );
 }
 
-/** A chute from `high` up, going away to the north. */
-function chute(b: ModelBuilder, at: Vec, high: number, wide = 0.5) {
+/** A chute from `high` up, going away to the north, to the ground there. */
+function chute(b: ModelBuilder, at: Vec, high: number, under = LEVEL) {
+  const wide = 0.5;
   const long = high * 1.55;
+  const over = (z: number) => under(at[0], at[2] + z) - at[1];
+  // It goes down, whatever the ground does.
+  const foot = Math.min(over(-long), high - 0.9);
 
-  const bed: [z: number, y: number][] = [
+  const bed = [
     [0, high],
     [-0.35, high - 0.03],
-    [-long * 0.82, 0.36],
-    [-long, 0.3],
+    [-long * 0.82, foot + 0.36],
+    [-long, foot + 0.3],
   ];
 
   b.use(BRIGHT);
@@ -115,13 +125,19 @@ function chute(b: ModelBuilder, at: Vec, high: number, wide = 0.5) {
 }
 
 /** One on its own, with a ladder. */
-function slide(b: ModelBuilder, size: number) {
+function slide(b: ModelBuilder, size: number, under = LEVEL) {
   const high = size > 1 ? size : 1.5;
-  chute(b, [0, 0, 0], high);
+  chute(b, [0, 0, 0], high, under);
   b.use(STEEL);
 
   for (const x of [-0.27, 0.27]) {
-    bar(b, [x, 0, 0.75], [x, high, 0.05], 0.03, 4);
+    bar(
+      b,
+      [x, Math.min(under(x, 0.75), high - 0.4), 0.75],
+      [x, high, 0.05],
+      0.03,
+      4
+    );
     bar(b, [x, high, 0.05], [x, high + 0.7, 0], 0.022, 4);
     bar(b, [x, high + 0.7, 0], [x, high, -0.5], 0.022, 4);
   }
@@ -133,28 +149,51 @@ function slide(b: ModelBuilder, size: number) {
     box(b, [0, high * t, 0.75 - 0.7 * t], [0.54, 0.03, 0.1]);
   }
 
+  // Halfway down the chute, to the middle of it.
+  const post = -high * 0.9;
+  const foot = Math.min(under(0, -high * 1.55), high - 0.9);
   b.use(STEEL);
-  bar(b, [0, 0, -high * 0.9], [0, high * 0.42, -high * 0.9], 0.03, 4);
+  bar(
+    b,
+    [0, under(0, post), post],
+    [0, high * 0.42 + foot * 0.55, post],
+    0.03,
+    4
+  );
 }
 
 /**
  * Decks on posts with a slide, a net and a ladder off them: `size` is how many
  * decks, in a row to the east.
  */
-function tower(b: ModelBuilder, size: number) {
+function tower(b: ModelBuilder, size: number, under = LEVEL) {
   const count = Math.max(1, Math.min(4, Math.round(size)));
   const [wide, apart] = [1.3, 2.9];
   const middle = ((count - 1) * apart) / 2;
+  const sides = [-wide / 2, wide / 2];
+
+  // Its decks are as high as they should be over the highest ground that's under
+  // one, and their posts go down to what there is.
+  const up = Math.max(
+    0,
+    ...Array.from({ length: count }, (_, i) => i * apart - middle).flatMap(
+      (x) => sides.flatMap((dx) => sides.map((dz) => under(x + dx, dz)))
+    )
+  );
 
   for (let i = 0; i < count; i++) {
     const x = i * apart - middle;
-    const deck = i % 2 ? 1.05 : 1.5;
+    const deck = up + (i % 2 ? 1.05 : 1.5);
     const roof = i % 2 === 0;
     b.use(TIMBER);
 
-    for (const dx of [-wide / 2, wide / 2])
-      for (const dz of [-wide / 2, wide / 2])
-        box(b, [x + dx, 0, dz], [0.1, roof ? 3.05 : deck + 0.95, 0.1]);
+    for (const dx of sides)
+      for (const dz of sides) {
+        const foot = Math.min(under(x + dx, dz), up);
+        const head = roof ? up + 3.05 : deck + 0.95;
+        box(b, [x + dx, foot, dz], [0.1, head - foot, 0.1]);
+      }
+
     b.use(PANEL);
     box(b, [x, deck - 0.06, 0], [wide, 0.08, wide]);
 
@@ -165,27 +204,27 @@ function tower(b: ModelBuilder, size: number) {
       box(b, [x, deck + 0.1, dz], [wide - 0.16, 0.66, 0.05]);
 
     if (roof) {
-      const top: Vec = [x, 3.75, 0];
+      const top: Vec = [x, up + 3.75, 0];
       const r = wide / 2 + 0.18;
 
       const eaves: Vec[] = [
-        [x - r, 3, -r],
-        [x + r, 3, -r],
-        [x + r, 3, r],
-        [x - r, 3, r],
+        [x - r, up + 3, -r],
+        [x + r, up + 3, -r],
+        [x + r, up + 3, r],
+        [x - r, up + 3, r],
       ];
 
       b.use(0x4e4e4e);
       eaves.forEach((own, k) => {
         const next = eaves[(k + 1) % 4];
-        b.triangle([x, 0, 0], own, next, top);
-        b.triangle([x, 9, 0], own, next, top);
+        b.triangle([x, up, 0], own, next, top);
+        b.triangle([x, up + 9, 0], own, next, top);
       });
     }
 
     if (i < count - 1) {
       // A bridge across to the next one.
-      const next = (i + 1) % 2 ? 1.05 : 1.5;
+      const next = up + ((i + 1) % 2 ? 1.05 : 1.5);
       const [from, to] = [x + wide / 2, x + apart - wide / 2];
       b.use(TIMBER);
       b.loft(
@@ -208,23 +247,25 @@ function tower(b: ModelBuilder, size: number) {
     }
   }
 
-  chute(b, [-middle, 0, -wide / 2], 1.5);
+  chute(b, [-middle, 0, -wide / 2], up + 1.5, under);
 
   // A net up to the far end.
-  const [x, high] = [middle + wide / 2, count % 2 ? 1.5 : 1.05];
+  const [x, high] = [middle + wide / 2, up + (count % 2 ? 1.5 : 1.05)];
+  const low = (z: number) => Math.min(under(x + 1.15, z), high - 0.5);
   b.use(DARK);
 
   for (let k = 0; k <= 4; k++) {
     const z = (k / 4 - 0.5) * 1.1;
-    bar(b, [x, high, z], [x + 1.15, 0, z], 0.015, 3);
+    bar(b, [x, high, z], [x + 1.15, low(z), z], 0.015, 3);
     const t = k / 4.5;
-    bar(
-      b,
-      [x + 1.15 * t, high * (1 - t), -0.55],
-      [x + 1.15 * t, high * (1 - t), 0.55],
-      0.015,
-      3
-    );
+
+    const rung = (side: number): Vec => [
+      x + 1.15 * t,
+      high + (low(side) - high) * t,
+      side,
+    ];
+
+    bar(b, rung(-0.55), rung(0.55), 0.015, 3);
   }
 }
 
@@ -900,7 +941,10 @@ export const PARK = {
   ramp,
   ledge,
   rail,
-} satisfies Record<string, (b: ModelBuilder, size: number) => void>;
+} satisfies Record<
+  string,
+  (b: ModelBuilder, size: number, under?: Under) => void
+>;
 
 /** What's big enough to be seen across a field, and not only across the road. */
 export const LARGE: readonly string[] = [

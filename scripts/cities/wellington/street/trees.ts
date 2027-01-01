@@ -6,7 +6,8 @@ import {
   TreeIndex,
   type TreesManifest,
 } from "../../../../src/components/scene/trees/manifest";
-import { crowdedOut, moveTrees, readFits } from "../../../trees/fits";
+import { readFits } from "../../../trees/fits";
+import { leftOut, readMeasured, stood } from "../../../trees/measured";
 import type { Spot, Seen } from "./types";
 
 // The street trees OpenStreetMap has that the scene doesn't: the lidar's
@@ -43,6 +44,7 @@ function drawn([east, north]: readonly [number, number]) {
     JSON.parse(readFileSync("public/roads/wellington/trees.json", "utf8"));
 
   const { fits } = readFits();
+  const changes = { ...readMeasured(manifest.version), fits };
   const found: [e: number, n: number, radius: number][] = [];
 
   for (const tile of new TreeIndex(manifest).tiles) {
@@ -56,7 +58,7 @@ function drawn([east, north]: readonly [number, number]) {
 
     const left = new Set([
       ...(manifest.roadExclusions[tile.key] ?? []),
-      ...crowdedOut(fits.tiles[tile.key]),
+      ...leftOut(tile.key, changes),
     ]);
 
     let start = 0;
@@ -67,11 +69,12 @@ function drawn([east, north]: readonly [number, number]) {
       if (end === start) continue;
       const bytes = readFileSync(`public/trees/${band}/${tile.key}.bin`);
 
-      const data = moveTrees(
-        new Uint16Array(new Uint8Array(bytes).buffer),
+      const data = stood(
+        bytes,
         start,
-        tile.size,
-        fits.tiles[tile.key]
+        tile,
+        changes,
+        manifest.encoding.kindBits
       );
 
       for (let i = 0; i < data.length; i += TREE_BYTES / 2) {

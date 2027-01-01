@@ -24,6 +24,16 @@ const TREAD = 0.27;
 const WIDE = 2;
 const NARROWEST = 1;
 
+/** As high as a riser gets so that a flight keeps up with the ground, m. */
+const HIGHEST = 0.215 * VERTICAL_SCALE;
+const STEEPEST = 0.34;
+
+/** How far under the ground a step can be before that's tried, m. */
+const SUNK = 0.06;
+
+/** And how far out from where it's mapped it may start, m. */
+const FURTHER = 2;
+
 /** Less than this isn't worth a step, m. */
 const LOWEST = 0.3;
 
@@ -58,6 +68,63 @@ const beside = ([e, n]: Spot, [x, y]: Spot, left: number): Spot => [
 
 const two = (v: number) => Math.round(v * 100) / 100;
 
+/**
+ * So many steps up `heights`, each where the ground comes up to the one below
+ * it, with room to tread. And how far under the ground any of them has to be for
+ * that, m.
+ */
+function tread(heights: number[], wanted: number) {
+  const last = heights.length - 1;
+  const foot = heights.find(Number.isFinite) ?? 0;
+
+  const count = Math.min(
+    Math.max(1, wanted),
+    Math.max(1, Math.floor((last * PACE) / TREAD))
+  );
+
+  const riser = (heights[last] - foot) / count;
+  const room = TREAD / PACE;
+
+  const places = Array.from({ length: count }, (_, k) =>
+    heights.findIndex((y) => y >= foot + k * riser + 0.01)
+  );
+
+  for (let k = count - 1; k >= 0; k--)
+    places[k] = Math.min(places[k], (places[k + 1] ?? last) - room);
+
+  for (let k = 0; k < count; k++)
+    places[k] = Math.round(Math.max(places[k], k ? places[k - 1] + room : 0));
+
+  const sunk = Math.max(
+    ...places.map(
+      (_, k) =>
+        heights[Math.min(places[k + 1] ?? last, last)] - foot - (k + 1) * riser
+    )
+  );
+
+  return { places, riser, sunk };
+}
+
+/** The ground a flight would cross if it started `out` m before it does. */
+function footpath(
+  [{ at, ahead }]: ReturnType<typeof along>,
+  out: number,
+  look: (spot: Spot) => Seen
+) {
+  const ground = look(at).y;
+
+  return Array.from({ length: Math.floor(out / PACE) }, (_, i) => {
+    const back = (Math.floor(out / PACE) - i) * PACE;
+    const spot: Spot = [at[0] - ahead[0] * back, at[1] - ahead[1] * back];
+
+    return { at: spot, ahead };
+  }).filter((own) => {
+    const seen = look(own.at);
+
+    return !seen.road && !seen.blocked && Math.abs(seen.y - ground) < LOWEST;
+  });
+}
+
 export function climb(
   { id, path, wide, steps, rails }: Mapped,
   look: (spot: Spot) => Seen
@@ -87,7 +154,7 @@ export function climb(
   let top = -Infinity;
 
   const heights = line.map(({ at, ahead }) => {
-    const here = [-0.35, 0, 0.35].map((side) =>
+    const here = [-0.5, 0, 0.5].map((side) =>
       look(beside(at, ahead, side * across))
     );
 
@@ -101,36 +168,43 @@ export function climb(
   const rise = heights.at(-1)! - foot;
 
   if (!(rise > LOWEST)) return { why: "level" };
-  const most = Math.max(1, Math.floor(((line.length - 1) * PACE) / TREAD));
   const counted = steps && rise / steps > 0.1 && rise / steps < 0.26;
-  const count = Math.min(most, counted ? steps : Math.round(rise / RISER));
-  const riser = rise / count;
+  const wanted = counted ? steps : Math.round(rise / RISER);
+  let found = { ...tread(heights, wanted), line };
+
+  // Where it climbs faster than that they'd be under the ground, kept back by
+  // the room each has to have. So its steps are higher and there are fewer, or
+  // it starts further out from the bank.
+  for (let out = 0; out <= FURTHER && found.sunk > SUNK; out += FURTHER / 4) {
+    const before = footpath(line, out, look);
+
+    if (before.length < Math.floor(out / PACE)) break;
+
+    const under = [...before.map(() => foot), ...heights];
+
+    for (let count = wanted; count > 0 && found.sunk > SUNK; count--) {
+      if (rise / count > HIGHEST && count < wanted) break;
+      const next = tread(under, count);
+
+      if (next.sunk < found.sunk - 0.01)
+        found = { ...next, line: [...before, ...line] };
+    }
+  }
+
+  const { places, riser } = found;
 
   // Steeper than any stairs: a wall, or a flight the survey's smoothed away.
-  if (riser > 0.34) return { why: "too steep" };
+  if (riser > STEEPEST) return { why: "too steep" };
+  const last = found.line.length - 1;
 
-  // Each where the ground comes up to the step below it, with room to tread.
-  const places = Array.from({ length: count }, (_, k) =>
-    heights.findIndex((y) => y >= foot + k * riser + 0.01)
-  );
-
-  const room = TREAD / PACE;
-  const last = line.length - 1;
-
-  for (let k = count - 1; k >= 0; k--)
-    places[k] = Math.min(places[k], (places[k + 1] ?? last) - room);
-
-  for (let k = 0; k < count; k++)
-    places[k] = Math.round(Math.max(places[k], k ? places[k - 1] + room : 0));
-
-  const spot = (i: number) => line[Math.min(i, last)];
+  const spot = (i: number) => found.line[Math.min(i, last)];
 
   // The top one may have been pushed right to the end, and has a tread too.
   const { at, ahead } = spot(places.at(-1)!);
 
   const end: Spot =
     places.at(-1)! < last
-      ? line[last].at
+      ? found.line[last].at
       : [at[0] + ahead[0] * TREAD, at[1] + ahead[1] * TREAD];
 
   return {

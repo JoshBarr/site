@@ -6,7 +6,8 @@ lines, and what's in the parks' own plans, cut up to lie on the terrain.
 OpenStreetMap has where they are (osm.py), and LINZ's aerial photo of 2025 how
 pale. A plan (<suburb>/plans/*.json, as plans.ts has them) goes over that, or
 takes its place. The streets' seal and footpaths are left out: they're
-drawn already.
+drawn already. The drives of schools, parks and yards aren't, and those are laid
+as wide as the photo has them, and the paths where it has them (seen.py).
 
 Writes <suburb>/ground.bin for ./ground.ts to stand on what's drawn: for each tile
 its column and row and how many greys there are, and for each of those whether
@@ -33,6 +34,8 @@ from scipy import ndimage
 HERE = Path(__file__).resolve().parent
 for folder in (HERE, HERE.parents[2] / "gardens"):
     sys.path.insert(0, str(folder))
+# Last, as what's here goes by the same names.
+sys.path.append(str(HERE.parents[2] / "traffic/wellington"))
 
 import courts  # noqa: E402
 import osm  # noqa: E402
@@ -41,6 +44,10 @@ from where import LIST, suburbs_at  # noqa: E402
 
 STREETS = osm.ROOT / ".cache/traffic/wellington"
 CITY = np.array([1748000, 5428000])
+# Where the paths and drives are, as seen.py has them.
+SEEN = osm.ROOT / ".cache/suburbs/seen.json"
+# What's drawn of the streets past the council's survey, kept for the workers.
+OTHERS = osm.ROOT / ".cache/suburbs/streets.wkb"
 # A detail tile's side, and the terrain's finest squares, m. Both are counted
 # from the middle of the city.
 TILE, CELL = 512, 2
@@ -64,11 +71,16 @@ WAYS = {
     "footway": (1.8, ASPHALT), "path": (1.2, SOIL), "cycleway": (2.6, ASPHALT),
     "track": (2.6, SOIL), "pedestrian": (3.5, ASPHALT),
 }
+# A path that's only been worn is no wider than this, if it doesn't say, m.
+TRODDEN = 1
 # The streets step draws these, and the photos' survey the drives.
 DRAWN = {"sidewalk", "crossing", "traffic_island", "access_aisle"}
 WHITE = 0.42
-# A bay's line, and how long a stretch of path goes to one suburb, m.
-BAY, STRETCH = 0.1, 40
+# A bay's line, and how long a stretch of path goes to one suburb, m, and of a
+# drive.
+BAY, STRETCH, DRIVE = 0.1, 40, 20
+# A plan with this much of a stretch of drive has the drive in it.
+TRACED = 0.5
 # Mapped ground with less than this of a court's own size isn't that court. A
 # school's netball ones are often smaller than the game's.
 SMALL = {"netball": 0.6, "bowls": 0, "nets": 0}
@@ -156,9 +168,9 @@ def mapped_courts():
             yield own
 
 
-def stretches(line):
+def stretches(line, longest=STRETCH):
     """A line in lengths short enough to be in one suburb."""
-    count = max(1, math.ceil(line.length / STRETCH))
+    count = max(1, math.ceil(line.length / longest))
     ends = np.linspace(0, line.length, count + 1)
     return [g.ops.substring(line, a, b) for a, b in zip(ends, ends[1:])] if count > 1 else [line]
 
@@ -169,6 +181,38 @@ def width(tags, usual):
         return own if 0.5 <= own <= 12 else usual
     except ValueError:
         return usual
+
+
+def walked(tags, line):
+    """Whether a way's one of the paths that are laid."""
+    way = tags["highway"]
+    if way not in WAYS or not osm.outdoors(tags) or tags.get("bridge") not in (None, "no"):
+        return False
+    if tags.get("footway") in DRAWN or tags.get("cycleway") in DRAWN or tags.get("surface") == "grass":
+        return False
+    # A jetty's over the water. What's laid is the ground, and that's the bottom.
+    if tags.get("man_made") == "pier":
+        return False
+    return tags.get("area") != "yes" and not (way == "pedestrian" and line.is_ring)
+
+
+@lru_cache(1)
+def measured():
+    """Where the photo has the paths and drives, off seen.py."""
+    return json.loads(SEEN.read_text()) if SEEN.exists() else []
+
+
+def kept(own, length):
+    """From where to where a way's laid: not where the photo has grass."""
+    at = 0
+    for a, b in own["gone"] if own else []:
+        # It's that far along the line as it was mapped.
+        a, b = (np.interp(v, own["at"], np.linspace(0, length, len(own["at"]))) for v in (a, b))
+        if a - at > 1:
+            yield at, a
+        at = b
+    if length - at > 1:
+        yield at, length
 
 
 def mapped():
@@ -185,25 +229,51 @@ def mapped():
             ground = osm.shape(item)
             if ground.area > 10 and tags.get("surface") != "grass":
                 yield 1, SURFACES.get(tags.get("surface"), CONCRETE), ground
-    for item in osm.elements("ways"):
-        tags = item["tags"]
-        way = tags["highway"]
-        if way not in WAYS or not osm.outdoors(tags) or tags.get("bridge") not in (None, "no"):
+    seen = {own["id"]: own for own in measured() if own["sort"] == "path"}
+    for way, tags, line, _ in osm.paths():
+        if not walked(tags, line):
             continue
-        if tags.get("footway") in DRAWN or tags.get("cycleway") in DRAWN or tags.get("surface") == "grass":
-            continue
-        if tags.get("area") == "yes" or (way == "pedestrian" and len(item["geometry"]) > 3 and item["geometry"][0] == item["geometry"][-1]):
-            continue
-        usual, made = WAYS[way]
-        line = osm.shape(item)
-        line = line if line.geom_type == "LineString" else g.LineString(line.exterior.coords)
+        usual, made = WAYS[tags["highway"]]
         made = SURFACES.get(tags.get("surface"), made)
-        for part in stretches(line):
-            yield 1, made, part.buffer(width(tags, usual) / 2, quad_segs=3, cap_style="round")
+        # One that's only been worn is as wide as who goes along it.
+        usual = min(usual, TRODDEN) if made is SOIL and tags["highway"] != "track" else usual
+        own = seen.get(way)
+        if own:
+            line = g.LineString(own["path"])
+            usual = 2 * own["half"][0] if own["half"] else usual
+        for a, b in kept(own, line.length):
+            for part in stretches(g.ops.substring(line, a, b)):
+                yield 1, made, part.buffer(width(tags, usual) / 2, quad_segs=3, cap_style="round")
     for item in osm.elements("parks"):
         tags = item["tags"]
         if tags.get("leisure") == "playground" and osm.outdoors(tags) and item["type"] != "node":
             yield 2, None, osm.shape(item)
+
+
+def drives():
+    """What each stretch of the service roads is made of, and its ground. Where
+    there's a car park that's over them."""
+    lots = [shape for order, _, shape in mapped() if order == 0]
+    parks = g.STRtree(lots)
+    for own in measured():
+        # The ones past the photo's edge are farms' and the wind farm's, and stay as the terrain has them.
+        if own["sort"] != "drive" or not own["half"]:
+            continue
+        line, half = g.LineString(own["path"]), np.array(own["half"])
+        at = g.line_locate_point(line, g.points(own["path"]))
+        made = (own["pale"],) * 3 if own["pale"] else ASPHALT
+        for a, b in kept(own, line.length):
+            stops = np.linspace(a, b, max(1, math.ceil((b - a) / DRIVE)) + 1)
+            for start, end in zip(stops, stops[1:]):
+                along = np.r_[start, at[(at > start + 0.05) & (at < end - 0.05)], end]
+                # Each narrows or widens to the next, and they're round at a bend.
+                discs = g.buffer(g.line_interpolate_point(line, along), np.interp(along, at, half), quad_segs=3)
+                shape = g.union_all(g.convex_hull(g.union(discs[:-1], discs[1:])))
+                near = parks.query(shape, predicate="intersects")
+                if len(near):
+                    shape = shape.difference(g.union_all([lots[i] for i in near]))
+                if shape.area > 1:
+                    yield made, shape.simplify(0.05)
 
 
 def plans(suburb):
@@ -219,15 +289,27 @@ def shade(albedo):
     return round(255 * (1.055 * albedo ** (1 / 2.4) - 0.055))
 
 
+def others():
+    """The streets the council's survey hasn't got, and the highways."""
+    import regional
+
+    shapes = [regional.streets()[1], g.from_wkb((STREETS / "highway.wkb").read_bytes())]
+    OTHERS.write_bytes(g.to_wkb(g.multipolygons([part for own in shapes for part in g.get_parts(own)])))
+
+
 @lru_cache(1)
 def streets():
-    """The council's seal, and its footpaths back to what's behind them."""
+    """All of the streets' asphalt, and their footpaths back to what's behind
+    them."""
     move = CITY - osm.ORIGIN
-    seal = g.transform(g.from_wkb((STREETS / "seal.wkb").read_bytes()), lambda xy: xy + move)
+    seal = np.concatenate([
+        g.get_parts(g.transform(g.from_wkb(path.read_bytes()), lambda xy: xy + move))
+        for path in (STREETS / "seal.wkb", OTHERS) if path.exists()
+    ])
     walks = np.load(STREETS / "walks.npz")
     xy, out, a, b = walks["xy"] + move, walks["normal"] * walks["end"][:, None], walks["a"], walks["b"]
     strips = g.polygons(np.stack([xy[a], xy[b], xy[b] + out[b], xy[a] + out[a]], axis=1))
-    parts = np.concatenate([g.get_parts(seal), strips])
+    parts = np.concatenate([seal, strips])
     return parts, g.STRtree(parts)
 
 
@@ -452,8 +534,20 @@ def sheet_of(plan):
     return {"outline": ring(plan["outline"]), "areas": areas, "lines": lines, "over": plan.get("over", False), "whole": plan.get("whole", False)}
 
 
+def untraced(laid, sheets):
+    """The stretches of drive that no plan has in it: not the edges that would be
+    left down the sides of one that's been traced."""
+    traced = g.union_all([
+        shape for own in sheets for shape in ([own["outline"]] if own["whole"] else [area for _, area in own["areas"]])
+    ])
+    return [(made, shape) for made, shape in laid if shape.intersection(traced).area < TRACED * shape.area]
+
+
 def build(wanted):
+    others()
     known = list(mapped())
+    roads = list(drives())
+    driven = suburbs_at(g.get_coordinates(g.centroid([own[1] for own in roads])) + osm.ORIGIN) if roads else []
     middles = g.get_coordinates(g.centroid([own[2] for own in known])) + osm.ORIGIN
     homes = suburbs_at(middles)
     played = list(mapped_courts())
@@ -472,6 +566,7 @@ def build(wanted):
         ])
         own = [known[i] for i in np.flatnonzero(homes == suburb)]
         own = [(made, shape) for _, made, shape in sorted(own, key=lambda a: a[0])]
+        own += untraced([roads[i] for i in np.flatnonzero(driven == suburb)] if roads else [], sheets)
         mine = [played[i] for i in np.flatnonzero(grounds == suburb)]
         mine = [court for court in mine if not gone.contains(g.Point(court["at"]))]
         (HERE / suburb / "courts.json").write_text(json.dumps(mine))
@@ -493,7 +588,8 @@ def build(wanted):
                 [b for b in marks if box.contains(g.Point(b[:2]))],
             ))
     found = {suburb: [] for suburb in wanted}
-    with ProcessPoolExecutor(3) as pool:
+    # A worker takes over 1 GB, so there's one.
+    with ProcessPoolExecutor(1) as pool:
         for job, data in zip(jobs, pool.map(tile, jobs, chunksize=2)):
             found[job[0]].append(data)
     for suburb, parts in found.items():

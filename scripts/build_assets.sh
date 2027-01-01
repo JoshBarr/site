@@ -53,7 +53,9 @@
 #              each tree's kind, from the land cover (LCDB) and
 #              OpenStreetMap's named trees (build_species.py). The few in
 #              scripts/trees/traced.json are by hand, and go in as the pages
-#              are packed, in place of the survey's. Low plant
+#              are packed, in place of the survey's. From Tawa south, the
+#              ones in the open are then put where a finer lidar has them, as
+#              wide as it has them (measure.py). Low plant
 #              pages use the canopy, garden photos and LCDB (build_shrubs.py).
 #              The bush floor between and under the trees comes last
 #              (build_understorey.py): it keeps clear of the drawn streets,
@@ -90,7 +92,9 @@
 #   suburbs    scripts/cities/wellington/suburbs: the same from Tawa to the south
 #              coast, with the parks' paths, car parks, courts and playgrounds,
 #              off OpenStreetMap, the 2025 aerial photos and what's been traced
-#              in each suburb's own plans. When only some plans have changed,
+#              in each suburb's own plans. Where the paths and drives really run
+#              is measured off the photo (seen.py, a few GB of it the first time).
+#              When only some plans have changed,
 #              ground.py and settle.ts take the suburbs' names, and then the
 #              models, turf, fences and plants want baking again
 #   farland    public/farland: South Island and Tararua Range meshes from
@@ -323,6 +327,9 @@ if wants wellington || wants streets || wants shelters || wants traffic || wants
 fi
 if wants trains || wants streets || wants wellington || wants traffic || wants terrain; then
   run terrain-surface node scripts/traffic/bake_terrain.mjs --if-needed
+  # Under the courts and steps, from the ground with the streets cut into it.
+  run level-ground "$PY" -I scripts/terrain/level_ground.py
+  run terrain-levelled node scripts/traffic/bake_terrain.mjs --if-needed
   run sidings npx jiti scripts/trains/settle.ts
 fi
 if wants models || wants trees || wants shelters || wants traffic || wants trains || wants tunnels || wants power || wants lakes || wants rivers || wants venues || wants berths || wants wellington || wants streets || wants airport || wants terrain || wants landmarks || wants port || wants playground || wants cablecar; then
@@ -335,14 +342,23 @@ fi
 if wants buildings || wants heroes || wants wellington || wants shelters || wants streets || wants traffic || wants trains; then
   run prepared-buildings node scripts/buildings/bake.mjs
 fi
-if wants fences || wants wellington || wants streets || wants traffic; then
+if wants fences || wants wellington || wants streets || wants traffic || wants terrain; then
   run fences node scripts/details/build_fences.mjs
 fi
 if wants yards || wants wellington; then
   run yards "$PY" -I scripts/terrain/build_yards.py
 fi
+# How wide the city's trees are, off finer lidar: an hour, and it picks up where it stopped.
+if wants trees; then
+  run tree-seeds npx jiti scripts/trees/found.ts seeds
+  run tree-crowns "$PY" -I scripts/trees/measure.py look
+  run tree-sizes "$PY" -I scripts/trees/measure.py write
+fi
 if wants trees || wants streets || wants wellington || wants buildings || wants traffic || wants trains; then
   run tree-fit npx jiti scripts/trees/fit.ts
+fi
+if wants trees; then
+  run tree-found npx jiti scripts/trees/found.ts again
 fi
 if wants street || wants parking || wants trees || wants streets || wants wellington || wants buildings || wants traffic || wants trains; then
   run street-things "$PY" -I scripts/cities/wellington/street/collect.py
@@ -350,6 +366,9 @@ if wants street || wants parking || wants trees || wants streets || wants wellin
 fi
 if wants suburbs || wants yards || wants street || wants parking || wants trees || wants streets || wants wellington || wants buildings || wants traffic || wants trains; then
   run suburb-things "$PY" -I scripts/cities/wellington/suburbs/collect.py
+  # Where the photo has the paths and drives: half an hour or more if the ways have changed.
+  run suburb-ways "$PY" -I scripts/cities/wellington/suburbs/seen.py
+  run footbridges "$PY" -I scripts/cities/wellington/suburbs/footbridges.py
   run suburb-ground "$PY" -I scripts/cities/wellington/suburbs/ground.py
   run suburbs npx jiti scripts/cities/wellington/suburbs/settle.ts
   run suburb-yards "$PY" -I scripts/terrain/build_suburb_yards.py --fresh

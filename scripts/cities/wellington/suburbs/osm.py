@@ -73,6 +73,25 @@ def shape(item):
     return outer.difference(inner)
 
 
+def paths():
+    """Each way that's mapped: its name, its tags, its line, and if that's been
+    put there by hand. Where the photo has one somewhere else, or nothing there,
+    ways.json says so: a `line` is all of it, `wide` how wide it is, m, and it's
+    not there from the one place to the other of `without`."""
+    put = json.loads((Path(__file__).with_name("ways.json")).read_text())
+    for item in elements("ways"):
+        own = put.get(str(item["id"]), {})
+        line = g.LineString(own.get("line") or local(item["geometry"]))
+        tags = {**item["tags"], "width": str(own["wide"])} if "wide" in own else item["tags"]
+        if "without" not in own:
+            yield item["id"], tags, line, "line" in own
+            continue
+        a, b = sorted(line.project(g.Point(place)) for place in own["without"])
+        for name, start, end in ((item["id"], 0, a), (f"{item['id']}b", b, line.length)):
+            if end - start > 1:
+                yield name, tags, g.ops.substring(line, start, end), "line" in own
+
+
 def outdoors(tags):
     return (
         tags.get("indoor") != "yes"

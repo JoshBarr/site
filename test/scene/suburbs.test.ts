@@ -13,6 +13,10 @@ import {
   replaces,
   SUBURBS,
 } from "../../scripts/cities/wellington/suburbs/plans";
+import {
+  bankSlide,
+  slideBed,
+} from "../../scripts/cities/wellington/suburbs/slides";
 import { suburbAt } from "../../scripts/cities/wellington/suburbs/where";
 import { FURNITURE } from "../../scripts/cities/wellington/street/furniture";
 import type { Plan } from "../../src/components/scene/port/wharfPlan";
@@ -38,6 +42,7 @@ const flat = (plan: ParkPlan): Plan[] => [
   ...(plan.things ?? []).map(([, e, n]): Plan => [e, n]),
   ...(plan.rows ?? []).flatMap(({ path }) => path),
   ...(plan.steps ?? []).flatMap(({ path }) => path),
+  ...(plan.slides ?? []).flatMap(({ path }) => path),
   ...(plan.trees ?? []).map(([e, n]): Plan => [e, n]),
 ];
 
@@ -53,6 +58,7 @@ describe.each(PLANS)("the plan %s", (id, plan) => {
       ...plan.areas.filter(({ lawn }) => !lawn).map((own) => own.tone),
       ...(plan.lines ?? []).map((own) => own.tone),
       ...(plan.courts ?? []).flatMap(({ tone }) => tone ?? []),
+      ...(plan.slides ?? []).flatMap(({ tone }) => tone ?? []),
     ])
       expect(tone).toMatch(GREY);
   });
@@ -98,6 +104,72 @@ describe("what stands in parks", () => {
     expect(Number.isFinite(min.x + max.x + min.y + max.y)).toBe(true);
     expect(min.y).toBeLessThan(0.2);
     expect(max.y).toBeGreaterThan(0.1);
+  });
+
+  it.each(["slide", "tower"] as const)("puts a %s's feet on a bank", (kind) => {
+    const b = new ModelBuilder();
+
+    // It falls 40 cm in a metre, the way the slide goes.
+    FURNITURE[kind](b, 1, (_, z) => z * 0.4);
+    const at = b.build().getAttribute("position");
+    const feet = new Map<number, number>();
+
+    for (let i = 0; i < at.count; i++) {
+      const row = Math.round(at.getZ(i) * 2);
+      const over = at.getY(i) - at.getZ(i) * 0.4;
+      feet.set(row, Math.min(feet.get(row) ?? Infinity, over));
+    }
+
+    // Under nothing by more than a post's own width, and its chute's end is
+    // where somebody can get off it.
+    expect(Math.min(...feet.values())).toBeGreaterThan(-0.2);
+    expect(feet.get(Math.min(...feet.keys()))).toBeLessThan(0.4);
+  });
+
+  it("runs a slide down its bank, and up to a deck where there's none", () => {
+    const along = Array.from({ length: 11 }, (_, i) => i * 0.7);
+
+    // A dip halfway, which it goes over.
+    const bank = along.map(
+      (at) => 10 - at * 0.5 - (at > 3 && at < 4 ? 0.5 : 0)
+    );
+
+    const bed = slideBed(along, bank);
+
+    for (const [i, h] of bed.entries()) {
+      expect(h).toBeGreaterThan(bank[i] + 0.09);
+
+      if (i) expect(h).toBeLessThanOrEqual(bed[i - 1]);
+    }
+
+    expect(bed[0]).toBeCloseTo(10.35);
+    expect(
+      slideBed(
+        along,
+        along.map(() => 3)
+      )[0]
+    ).toBeGreaterThan(5.5);
+  });
+
+  it("builds a slide from one end of its line to the other", async () => {
+    for (const tube of [false, true]) {
+      const b = new ModelBuilder();
+
+      const path: Plan[] = [
+        [0, 0],
+        [4, 3],
+        [9, 3],
+      ];
+
+      await bankSlide(b, { path, tube }, async ([e]) => 20 - e * 0.5);
+      const shape = b.build();
+      shape.computeBoundingBox();
+      const { min, max } = shape.boundingBox!;
+      expect(max.x).toBeCloseTo(9, 1);
+      expect(min.x).toBeLessThan(0);
+      expect(min.y).toBeGreaterThan(15.3);
+      expect(max.y).toBeLessThan(22.5);
+    }
   });
 
   it("puts a court's hoops over its ends, facing in", () => {
