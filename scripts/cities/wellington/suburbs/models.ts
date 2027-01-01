@@ -4,6 +4,7 @@ import { khandallahModels } from "./khandallah/models";
 import { mountCookModels } from "./mountCook/models";
 import { newlandsModels } from "./newlands/models";
 import { tawaModels } from "./tawa/models";
+import { thorndonModels } from "./thorndon/models";
 import type { Monument } from "../monuments/types";
 
 // What's in the suburbs' parks that's only in the one place, and so is modelled
@@ -17,4 +18,5 @@ export const SUBURB_MODELS: readonly Monument[] = [
   ...mountCookModels,
   ...newlandsModels,
   ...tawaModels,
+  ...thorndonModels,
 ];
