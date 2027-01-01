@@ -17,13 +17,20 @@ import {
   modelWorldMatrix,
   normalGeometry,
   positionGeometry,
+  smoothstep,
   texture,
   transformNormalToView,
+  varying,
   vec3,
   vec4,
 } from "three/tsl";
 import { NEAR_SHADOW_LAYER } from "../environment";
-import { obstructionLights, pixelAngle, rotateY } from "../landmarks/common";
+import {
+  devicePixelAngle,
+  obstructionLights,
+  pixelAngle,
+  rotateY,
+} from "../landmarks/common";
 import { track } from "../loading";
 import { blank, drawOnce, standIn } from "../pipelines";
 import type { Finish } from "./types";
@@ -44,6 +51,57 @@ function fattened() {
   const widen = max(float(1), pixel.mul(MIN_PIXELS).div(thickness));
 
   return positionGeometry.add(spread.mul(widen.sub(1)));
+}
+
+/** The widest half of a line there is, m, as its corners tell it, and the
+ * metres to a pixel where lines have faded out: both as they're baked
+ * (scripts/cities/wellington/suburbs). */
+const WIDEST = 0.5;
+export const LINES_END = 0.3;
+
+/**
+ * Painted lines, no thinner than a pixel: one that would be is widened to it
+ * and thinned out instead, or it breaks into dots. A pixel's longer on the
+ * ground along the way it's looked at, so a line across that is widened more.
+ */
+function createLineMaterial() {
+  const material = new MeshStandardNodeMaterial({
+    roughness: 0.94,
+    alphaToCoverage: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
+  });
+
+  const paint = attribute<"vec3">("color", "vec3");
+  const out = paint.yz.mul(2).sub(1).mul(WIDEST);
+  const half = max(out.length(), 1e-3);
+  const way = out.div(half);
+
+  const world = modelWorldMatrix.mul(vec4(positionGeometry, 1)).xyz;
+  const sight = world.sub(cameraPosition);
+  const far = sight.length();
+  const pixel = far.mul(devicePixelAngle);
+  const flat = sight.xz.div(max(sight.xz.length(), 1e-3));
+  const steep = max(sight.y.abs().div(far), 0.15);
+  const along = way.dot(flat);
+
+  const needed = pixel
+    .mul(0.5)
+    .mul(
+      along.mul(along).mul(steep.mul(steep).reciprocal().sub(1)).add(1).sqrt()
+    );
+
+  const wide = max(half, needed);
+  const over = way.mul(wide.sub(half));
+  material.positionNode = positionGeometry.add(vec3(over.x, 0, over.y));
+  material.colorNode = vec3(paint.x);
+
+  const fade = smoothstep(LINES_END, LINES_END * 0.6, far.mul(pixelAngle));
+
+  material.opacityNode = varying(half.div(wide).mul(fade));
+
+  return material;
 }
 
 /** The equipment's material: each part's colour as its grey, like the scene. */
@@ -238,18 +296,17 @@ export class Finishes {
         return material;
       }
 
-      case "laid": {
-        // Over the terrain, and the lines over that.
-        const over = finish.line ? 2 : 1;
+      // Over the terrain, and the lines over that.
+      case "laid":
+        if (finish.line) return createLineMaterial();
 
         return new MeshStandardNodeMaterial({
           vertexColors: true,
           roughness: 0.94,
           polygonOffset: true,
-          polygonOffsetFactor: -over,
-          polygonOffsetUnits: -2 * over,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -2,
         });
-      }
 
       case "boxes": {
         const material = new MeshStandardNodeMaterial({ roughness: 0.86 });

@@ -627,6 +627,68 @@ function shelter(b: ModelBuilder, size: number) {
   box(b, [0, -0.1, 0], [wide + 0.2, 0.16, deep + 0.2]);
 }
 
+/** A shade sail on four posts, `size` m between them: two corners high and two
+ * low, and its edges drawn in. */
+function sail(b: ModelBuilder, size: number) {
+  const half = (size > 2 ? size : 6) / 2;
+  const [high, low, cells] = [3.9, 2.8, 4];
+  b.use(STEEL);
+
+  for (const [x, z] of [
+    [-1, -1],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+  ]) {
+    const top = x * z > 0 ? high : low;
+    bar(
+      b,
+      [x * (half + 0.35), 0, z * (half + 0.35)],
+      [x * (half + 0.35), top + 0.15, z * (half + 0.35)],
+      0.06
+    );
+  }
+
+  const at = (i: number, j: number): Vec => {
+    const [u, v] = [(i / cells) * 2 - 1, (j / cells) * 2 - 1];
+    const pulled = 0.12 * half;
+
+    return [
+      u * (half - pulled * (1 - v * v)),
+      (high + low) / 2 + ((high - low) / 2) * u * v,
+      v * (half - pulled * (1 - u * u)),
+    ];
+  };
+
+  b.use(0x8c8c8c);
+
+  for (let i = 0; i < cells; i++)
+    for (let j = 0; j < cells; j++) {
+      const corners = [at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)];
+      b.polygon([0, 0, 0], corners);
+      b.polygon([0, 9, 0], corners);
+    }
+}
+
+/** Posts and beams with laths across them, `size` m square, and no roof. */
+function pergola(b: ModelBuilder, size: number) {
+  const half = (size > 2 ? size : 4) / 2;
+  const laths = Math.max(3, Math.round((half * 2) / 0.7));
+  b.use(TIMBER);
+
+  for (const x of [-half, half]) {
+    for (const z of [-half, half]) box(b, [x, 0, z], [0.14, 2.3, 0.14]);
+    box(b, [x, 2.3, 0], [0.09, 0.19, half * 2 + 0.8]);
+  }
+
+  for (let i = 0; i <= laths; i++)
+    box(
+      b,
+      [0, 2.49, ((i / laths) * 2 - 1) * half],
+      [half * 2 + 0.8, 0.12, 0.06]
+    );
+}
+
 function bbq(b: ModelBuilder) {
   b.use(CONCRETE);
   box(b, [0, 0, 0], [1.5, 0.84, 0.8]);
@@ -824,6 +886,8 @@ export const PARK = {
   floodlight,
   lamp,
   shelter,
+  sail,
+  pergola,
   bbq,
   board,
   gate,
@@ -855,6 +919,8 @@ export const LARGE: readonly string[] = [
   "posts",
   "floodlight",
   "shelter",
+  "sail",
+  "pergola",
   "bleachers",
   "screen",
   "ramp",

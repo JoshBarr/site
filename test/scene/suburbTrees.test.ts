@@ -6,6 +6,7 @@ import { suburbAt } from "../../scripts/cities/wellington/suburbs/where";
 import {
   goneFrom,
   goneTrees,
+  isClear,
   suburbTrees,
   type Gone,
   type Row,
@@ -109,6 +110,24 @@ it("plants the plans' trees at a tree's size", () => {
         radius <= 16
     )
   ).toEqual([]);
+});
+
+it("clears a court that's turned, and not the hedge along it", () => {
+  const turn = Math.PI / 6;
+
+  const on = isClear([
+    {
+      x: 50,
+      z: 80,
+      radius: 20,
+      court: { cos: Math.cos(turn), sin: Math.sin(turn), long: 16, wide: 7.5 },
+    },
+  ]);
+
+  // 15 m along it, which is north of east: north is down in z.
+  expect(on(50 + 15 * Math.cos(turn), 80 - 15 * Math.sin(turn))).toBe(true);
+  expect(on(50 + 15 * Math.cos(turn), 80 + 15 * Math.sin(turn))).toBe(false);
+  expect(on(50 - 8 * Math.sin(turn), 80 - 8 * Math.cos(turn))).toBe(false);
 });
 
 it("takes out the trees within a cleared place, and no others", () => {

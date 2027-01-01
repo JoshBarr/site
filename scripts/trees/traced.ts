@@ -15,7 +15,7 @@
 // ../cities/wellington/suburbs: trees.json has the ones to put in, and gone.json
 // the survey's to take out. found.ts wrote them, off the photos. planted.json has
 // the ones in the parks' own plans, which are surer.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import {
   TREE_BYTES,
   type TreeEncoding,
@@ -24,6 +24,12 @@ import {
 import { speciesOf } from "../../src/components/scene/trees/speciesOf";
 import { WATERFRONT_ORIGIN } from "../../src/components/scene/port/wharfPlan";
 import { SQUARE_PLANS } from "../cities/wellington/squares/plans";
+import {
+  type Court,
+  kept,
+  plansIn,
+  SUBURBS,
+} from "../cities/wellington/suburbs/plans";
 import { SPECIES } from "../../src/components/scene/trees/species";
 
 /**
@@ -62,15 +68,14 @@ export type Row = [
 /** Where trees have been cleared since the survey: every trunk within so far. */
 export type Gone = [east: number, north: number, radius: number];
 
-const SUBURBS = "scripts/cities/wellington/suburbs/";
+/** The sports that are on grass, and where a goal's all there is. */
+const ON_GRASS = new Set(["football", "rugby", "league", "cricket", "croquet"]);
 
 /** One sort of file for every suburb that has it, in order of their names. */
 function bySuburb<T>(file: string): T[] {
-  return readdirSync(SUBURBS)
-    .toSorted()
-    .map((id) => [SUBURBS, id, "/", file].join(""))
-    .filter((path) => existsSync(path))
-    .map((path): T => JSON.parse(readFileSync(path, "utf8")));
+  return SUBURBS.toSorted()
+    .map((id) => kept<T>(id, file))
+    .filter((own) => own !== null);
 }
 
 /** The parks' plans', from ../cities/wellington/suburbs/settle.ts. */
@@ -105,6 +110,60 @@ export const goneTrees = ([east, north]: [number, number]) =>
     ...bySuburb<Gone[]>("gone.json").flat(),
     ...plannedTrees().flatMap(({ gone }) => gone),
   ].map(([e, n, radius]) => ({ x: e - east, z: north - n, radius }));
+
+/** How far in from a court's edge nothing grows, m: a hedge can be on it. */
+const EDGE = 1;
+
+/** Somewhere that's clear of trees: round, or a court, which is oblong. */
+export interface Clear {
+  x: number;
+  z: number;
+  radius: number;
+  court?: { cos: number; sin: number; long: number; wide: number };
+}
+
+const clears = ({ x, z, radius, court }: Clear, px: number, pz: number) => {
+  const [dx, dz] = [px - x, pz - z];
+
+  return (
+    Math.hypot(dx, dz) < radius &&
+    (!court ||
+      (Math.abs(dx * court.cos - dz * court.sin) < court.long &&
+        Math.abs(dx * court.sin + dz * court.cos) < court.wide))
+  );
+};
+
+/** The suburbs' hard courts, in metres from `origin`. What the lidar saw on one
+ * is its nets and lights, or a tree that hangs over it. */
+export function clearCourts([east, north]: [number, number]): Clear[] {
+  const [e0, n0] = WATERFRONT_ORIGIN;
+
+  return SUBURBS.flatMap((suburb) => [
+    ...(kept<Court[]>(suburb, "courts.json") ?? []),
+    ...plansIn(suburb).flatMap(([, { courts = [] }]) => courts),
+  ]).flatMap(({ kind, at: [e, n], size, turn = 0, grass }): Clear[] => {
+    if (!size || grass || ON_GRASS.has(kind)) return [];
+    const radians = (turn * Math.PI) / 180;
+    const [long, wide] = [size[0] / 2 - EDGE, size[1] / 2 - EDGE];
+
+    return [
+      {
+        x: e0 + e - east,
+        z: north - n0 - n,
+        radius: Math.hypot(long, wide),
+        court: {
+          cos: Math.cos(radians),
+          sin: Math.sin(radians),
+          long,
+          wide,
+        },
+      },
+    ];
+  });
+}
+
+export const isClear = (places: readonly Clear[]) => (x: number, z: number) =>
+  places.some((own) => clears(own, x, z));
 
 /** What's been traced by hand, or mapped: the centre's. In NZTM. */
 export function centreTrees(): Row[] {
@@ -182,18 +241,18 @@ export function replacedBy(
 
 /** The survey's trees in a tile that have gone, off where each is drawn. */
 export function goneFrom(
-  places: ReturnType<typeof goneTrees>,
+  places: readonly Clear[],
   data: Uint16Array,
   tile: TreeTile
 ) {
+  const gone = isClear(places);
   const found: number[] = [];
 
   for (let i = 0; i < data.length; i += TREE_BYTES / 2) {
     const x = tile.minX + (data[i] * tile.size) / 65535;
     const z = tile.minZ + (data[i + 1] * tile.size) / 65535;
 
-    if (places.some((own) => Math.hypot(own.x - x, own.z - z) < own.radius))
-      found.push(i / (TREE_BYTES / 2));
+    if (gone(x, z)) found.push(i / (TREE_BYTES / 2));
   }
 
   return found;

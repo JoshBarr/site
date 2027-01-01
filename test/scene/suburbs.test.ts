@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { onCourt } from "../../scripts/cities/wellington/suburbs/courts";
-import { readGround } from "../../scripts/cities/wellington/suburbs/ground";
+import {
+  outward,
+  readGround,
+} from "../../scripts/cities/wellington/suburbs/ground";
 import { SUBURB_MODELS } from "../../scripts/cities/wellington/suburbs/models";
 import {
   along,
@@ -166,4 +169,28 @@ it("knows the suburbs, and leaves out the centre", () => {
 it("has small hand models with names of their own", () => {
   const ids = SUBURB_MODELS.map(({ id }) => id);
   expect(new Set(ids).size).toBe(ids.length);
+});
+
+it("says which way is out of a painted line, and how far", () => {
+  // 10 m of line going east, 8 cm wide, and a round of paint too big to be one.
+  const position = [0, 0, 0, 10, 0, 0, 10, 0, 0.08, 0, 0, 0.08];
+  const index = [0, 2, 1, 0, 3, 2];
+  const disc = position.length / 3;
+
+  for (let i = 0; i < 12; i++) {
+    const turn = (i * Math.PI) / 6;
+    position.push(30 + 3 * Math.cos(turn), 0, 3 * Math.sin(turn));
+    if (i > 1) index.push(disc, disc + i, disc + i - 1);
+  }
+
+  const way = outward(position, index);
+  const metres = (i: number) => way(i).map((v) => v * 0.5);
+
+  for (const [i, side] of [-1, -1, 1, 1].entries()) {
+    expect(metres(i)[1]).toBeCloseTo(0.04 * side, 2);
+    expect(Math.abs(metres(i)[0])).toBeLessThan(0.002);
+  }
+
+  // So wide there's nothing to widen.
+  expect(Math.hypot(...metres(disc + 3))).toBeCloseTo(0.5, 2);
 });

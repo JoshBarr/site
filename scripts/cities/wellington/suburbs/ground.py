@@ -69,6 +69,11 @@ DRAWN = {"sidewalk", "crossing", "traffic_island", "access_aisle"}
 WHITE = 0.42
 # A bay's line, and how long a stretch of path goes to one suburb, m.
 BAY, STRETCH = 0.1, 40
+# Mapped ground with less than this of a court's own size isn't that court. A
+# school's netball ones are often smaller than the game's.
+SMALL = {"netball": 0.6, "bowls": 0, "nets": 0}
+# The least there is past a court's lines, at both ends and both sides of it, m.
+RUN = 6, 3.6
 
 
 def sports(tags):
@@ -129,11 +134,17 @@ def mapped_courts():
             at = middle + along * wide * ((i + 0.5) / rows - 0.5)
             own = {"kind": kind, "at": at.round(2).tolist(), "turn": round(turn, 1)}
             if kind not in courts.FIELDS:
-                least = courts.GROUND.get(kind, (0, 0))
                 sides = long, wide / rows
-                # One that's drawn round its lines has ground outside them.
-                if sides[0] < x + 2 and sides[1] < y + 2 and kind in courts.GROUND:
-                    sides = least
+                fit = min(sides[0] / x, sides[1] / y)
+                if fit < SMALL.get(kind, 0.8):
+                    # Too small to be one: a hoop in a yard, or the kind's wrong.
+                    if kind == "basketball":
+                        own["kind"] = "halfcourt"
+                    else:
+                        own["plain"] = own["empty"] = True
+                elif sides[0] < x + 2 and sides[1] < y + 2 and kind in courts.GROUND:
+                    # It's drawn round its lines, and there's ground outside them.
+                    sides = x + RUN[0], y + RUN[1]
                 own["size"] = [round(float(v), 2) for v in sides]
             elif kind in ("football", "rugby", "league"):
                 own["size"] = [round(float(min(long, x)), 1), round(float(min(wide, y)), 1)]

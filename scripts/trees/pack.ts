@@ -15,9 +15,11 @@ import { crowdedOut, moveTrees, readFits } from "./fits";
 import { packRecords } from "./records";
 import {
   TRACED_BAND,
+  clearCourts,
   goneFrom,
   goneTrees,
   inTile,
+  isClear,
   replacedBy,
   tracedRecord,
   tracedTrees,
@@ -49,21 +51,24 @@ if (fits.version !== survey.version)
 /** Trees traced by hand: their records by tile, and the survey's they're for. */
 const traced = new Map<string, { records: number[]; replaced: number[] }>();
 
-/** How far a tree that's gone can be over the edge of its tile, m. */
-const OVER = 20;
+const courts = clearCourts(manifest.origin);
+const onCourt = isClear(courts);
 
-const planted = tracedTrees(manifest.origin);
-const gone = goneTrees(manifest.origin);
+const planted = tracedTrees(manifest.origin).filter(
+  ({ x, z }) => !onCourt(x, z)
+);
+
+const gone = [...goneTrees(manifest.origin), ...courts];
 
 for (const tile of new TreeIndex(survey).tiles) {
   const trees = planted.filter((t) => inTile(t, tile));
 
   const cleared = gone.filter(
-    ({ x, z }) =>
-      x > tile.minX - OVER &&
-      x < tile.minX + tile.size + OVER &&
-      z > tile.minZ - OVER &&
-      z < tile.minZ + tile.size + OVER
+    ({ x, z, radius }) =>
+      x > tile.minX - radius &&
+      x < tile.minX + tile.size + radius &&
+      z > tile.minZ - radius &&
+      z < tile.minZ + tile.size + radius
   );
 
   if (!trees.length && !cleared.length) continue;

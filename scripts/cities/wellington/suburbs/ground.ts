@@ -220,6 +220,76 @@ export function packable(shape: BufferGeometry) {
   return out;
 }
 
+/** What a line's half width is told in, m: one that's wider is never thin. */
+const WIDEST = 0.5;
+
+/**
+ * Which way is out from the middle of a line at each of its corners, as far as
+ * it's wide that way, in metres over WIDEST: finish.ts widens what's too thin to
+ * see. `position` is x, y and z, and `index` is the lines' triangles.
+ */
+export function outward(position: number[], index: number[]) {
+  const count = position.length / 3;
+  const own = Array.from({ length: count }, (_, i) => i);
+
+  const root = (i: number) => {
+    while (own[i] !== i) i = own[i] = own[own[i]];
+
+    return i;
+  };
+
+  const edges = new Map<number, number>();
+  const area = new Float64Array(count);
+  const round = new Float64Array(count);
+  const out = new Float64Array(count * 2);
+
+  for (let k = 0; k < index.length; k += 3) {
+    const corners = index.slice(k, k + 3);
+
+    for (const [i, a] of corners.entries()) {
+      const b = corners[(i + 1) % 3];
+      own[root(b)] = root(a);
+      // Each is gone round the same way, so what's beside it has it backwards.
+      const beside = b * count + a;
+
+      if (!edges.delete(beside)) edges.set(a * count + b, k);
+    }
+  }
+
+  for (let k = 0; k < index.length; k += 3) {
+    const [a, b, c] = index.slice(k, k + 3).map((i) => i * 3);
+
+    area[root(index[k])] +=
+      Math.abs(
+        (position[b] - position[a]) * (position[c + 2] - position[a + 2]) -
+          (position[b + 2] - position[a + 2]) * (position[c] - position[a])
+      ) / 2;
+  }
+
+  // The edges nothing's beside are a line's own sides and ends.
+  for (const key of edges.keys()) {
+    const [a, b] = [Math.floor(key / count), key % count];
+    const x = position[b * 3] - position[a * 3];
+    const z = position[b * 3 + 2] - position[a * 3 + 2];
+    round[root(a)] += Math.hypot(x, z);
+
+    // Longer sides say more: an end's only as long as the line is wide.
+    for (const i of [a, b]) {
+      out[i * 2] -= z;
+      out[i * 2 + 1] += x;
+    }
+  }
+
+  return (i: number): [number, number] => {
+    const long = Math.hypot(out[i * 2], out[i * 2 + 1]);
+    // A strip's area over half of what's round it.
+    const wide = (2 * area[root(i)]) / (round[root(i)] || 1);
+    const scale = long && Math.min(wide / 2, WIDEST) / WIDEST / long;
+
+    return [out[i * 2] * scale, out[i * 2 + 1] * scale];
+  };
+}
+
 /** A tile's ground or its lines as one mesh, in metres from its corner. */
 export async function laid(
   { east, north, parts }: GroundTile,
@@ -285,6 +355,15 @@ export async function laid(
       for (const at of turn > 0 ? [a, b, c] : [a, c, b])
         index.push(vertex(places[at], places[at + 1]));
     }
+  }
+
+  // Its paint's grey, so the other two are free to say which way is out.
+  if (sort === "line") {
+    const way = outward(position, index);
+
+    for (let i = 0; i < position.length / 3; i++)
+      for (const [k, v] of way(i).entries())
+        color[i * 3 + 1 + k] = Math.round((v * 0.5 + 0.5) * 512) / 512;
   }
 
   const shape = new BufferGeometry();

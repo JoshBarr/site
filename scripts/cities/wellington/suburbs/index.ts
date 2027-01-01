@@ -1,3 +1,4 @@
+import { LINES_END } from "../../../../src/components/scene/details/finish";
 import type { BufferGeometry } from "three/webgpu";
 import type { Point } from "../../../../src/components/scene/assets/modelPack";
 import type {
@@ -35,7 +36,7 @@ const BLOCK = 128;
 const LIMITS = {
   // The terrain has its tones from further off (../../../terrain).
   ground: 0.8,
-  line: 0.22,
+  line: LINES_END,
   stairs: 0.4,
   furniture: 0.14,
   play: 0.35,
