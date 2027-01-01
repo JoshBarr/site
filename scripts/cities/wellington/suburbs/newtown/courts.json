@@ -1,0 +1,10 @@
+[
+  { "kind": "croquet", "at": [644.11, -2779.01], "turn": 101.8, "plain": true },
+  { "kind": "croquet", "at": [605.25, -2788.82], "turn": 102.5, "plain": true },
+  {
+    "kind": "tennis",
+    "at": [235.01, -2242.57],
+    "turn": 102.3,
+    "size": [29.77, 14.57]
+  }
+]
