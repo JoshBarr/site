@@ -1,6 +1,7 @@
 import { hataitaiModels } from "./hataitai/models";
 import { johnsonvilleModels } from "./johnsonville/models";
 import { khandallahModels } from "./khandallah/models";
+import { maupuiaModels } from "./maupuia/models";
 import { mountCookModels } from "./mountCook/models";
 import { mountVictoriaModels } from "./mountVictoria/models";
 import { newlandsModels } from "./newlands/models";
@@ -17,6 +18,7 @@ export const SUBURB_MODELS: readonly Monument[] = [
   ...hataitaiModels,
   ...johnsonvilleModels,
   ...khandallahModels,
+  ...maupuiaModels,
   ...mountCookModels,
   ...mountVictoriaModels,
   ...newlandsModels,
