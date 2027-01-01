@@ -25,7 +25,8 @@
 // what the photos show there as a fence is left out: it's mostly steps, ramps
 // and hedges. So it is inside the campuses that have such models
 // (campuses.json, OpenStreetMap's outlines), where it's paths and shadows more
-// than fences. None are drawn along the waterfront where its walls and rails
+// than fences, and inside the suburbs' parks and schools, whose plans have
+// their own. None are drawn along the waterfront where its walls and rails
 // are modelled by hand (scripts/cities/wellington/waterfront/modelled.ts).
 // A retaining wall's height is the step the lidar's ground makes
 // across it. Those the photos show in the suburbs' parks that aren't mapped are
@@ -60,7 +61,9 @@ import { createGroundSampler, toNztm } from "../lib/geo.mjs";
 const load = createJiti(import.meta.url);
 const { CIVIC } = load("../cities/wellington/civic/index.ts");
 const { MODELLED } = load("../cities/wellington/waterfront/modelled.ts");
-const { plannedFences } = load("../cities/wellington/suburbs/plans.ts");
+const { plannedFences, plannedGrounds } = load(
+  "../cities/wellington/suburbs/plans.ts"
+);
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 
 const ROOT = path.resolve(
@@ -704,6 +707,14 @@ async function main() {
   const grounds = await loadPublic();
   const publicGrid = gridOf(grounds);
   const campuses = JSON.parse(await readFile(CAMPUSES, "utf8"));
+  const parks = gridOf(plannedGrounds());
+
+  /** Whether what the photos show at a point is in a park, not a yard. */
+  const inPark = (point) =>
+    onCampus(
+      point,
+      near(parks, ...point, 0).map((ring) => ({ ring }))
+    );
 
   const ways = osm.elements.filter(
     (e) => e.type === "way" && e.geometry?.length > 1 && e.tags?.barrier
@@ -721,7 +732,7 @@ async function main() {
   /** Pieces of line, each in one chunk: { chunk, kind, height, points }. */
   const pieces = [];
   const tally = {};
-  const skipped = { building: 0, sea: 0, steep: 0, grounds: 0 };
+  const skipped = { building: 0, sea: 0, steep: 0, grounds: 0, parks: 0 };
 
   /** Cuts a line into chunks, by each piece's middle; a point on a chunk's
    * edge starts the next one too, so the line stays whole. */
@@ -820,6 +831,11 @@ async function main() {
       continue;
     }
 
+    if (inPark(middle)) {
+      skipped.parks++;
+      continue;
+    }
+
     tally.yard++;
     const points = [];
 
@@ -847,6 +863,12 @@ async function main() {
 
   for (const row of await rowsOf(BUILT, 8)) {
     const [kind, x, y, width, depth, turn, height, deck] = row;
+
+    if (inPark([x + origin[0], y + origin[1]])) {
+      skipped.parks++;
+      continue;
+    }
+
     const points = [];
 
     for (const [px, py] of corners([x, y], width, depth, turn)) {

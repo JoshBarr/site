@@ -180,6 +180,7 @@ it("says which way is out of a painted line, and how far", () => {
   for (let i = 0; i < 12; i++) {
     const turn = (i * Math.PI) / 6;
     position.push(30 + 3 * Math.cos(turn), 0, 3 * Math.sin(turn));
+
     if (i > 1) index.push(disc, disc + i, disc + i - 1);
   }
 

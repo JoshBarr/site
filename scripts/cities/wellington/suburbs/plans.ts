@@ -171,6 +171,14 @@ export const plannedFences = () =>
     )
   );
 
+/** Every plan's outline, in NZTM, for the same. */
+export const plannedGrounds = () =>
+  SUBURBS.flatMap((suburb) =>
+    plansIn(suburb).map(([, { outline }]) =>
+      outline.map(([e, n]): Plan => [east + e, north + n])
+    )
+  );
+
 /** Places every `gap` along a line, from its start. */
 export function along(path: readonly Plan[], gap: number) {
   const places: { at: Plan; ahead: Plan }[] = [];
