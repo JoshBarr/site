@@ -89,13 +89,18 @@ function errors(source: Uint8Array, decoded: Uint8Array) {
 // A light search for repeats (rdo). More of it shows as blocks, and saves
 // little: the pictures are already near as small as they get.
 const FORMAT = ["-uastc", "-uastc_level", "3", "-uastc_rdo_l", "0.5"];
+const DRAFT = ["-uastc", "-uastc_level", "0"];
 
-/** Compress an atlas and its mip levels. Working files go in `cache`. */
+/**
+ * Compress an atlas and its mip levels. Working files go in `cache`. A `draft`
+ * is ten times as quick, rougher and unchecked: to look at, not to ship.
+ */
 export async function encodeKtx2(
   levels: Uint8Array[],
   width: number,
   height: number,
-  cache: string
+  cache: string,
+  draft = false
 ) {
   mkdirSync(cache, { recursive: true });
   const source = join(cache, "atlas.dds");
@@ -104,9 +109,19 @@ export async function encodeKtx2(
 
   execFileSync(
     "basisu",
-    ["-file", source, ...FORMAT, "-linear", "-ktx2", "-output_file", out],
+    [
+      "-file",
+      source,
+      ...(draft ? DRAFT : FORMAT),
+      "-linear",
+      "-ktx2",
+      "-output_file",
+      out,
+    ],
     { stdio: ["ignore", "ignore", "inherit"] }
   );
+
+  if (draft) return readFileSync(out);
 
   // What the browser gets: transcoded to BC7 (desktops), ASTC (Apple's and
   // most phones) and ETC2 (the rest), each unpacked.

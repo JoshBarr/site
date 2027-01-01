@@ -98,6 +98,7 @@ import { switchedOff } from "../stats";
 import { bushFloorAt, bushFloorEnds } from "../trees/floor";
 import { thatchAt } from "../grass/standing";
 import { createTurfMap } from "../grass/turfMap";
+import { createYards, loadYards } from "./yards";
 
 /** Must match ROAD_ZERO and ROAD_UNIT in build_tiles.py. */
 const ROAD_ZERO = 128;
@@ -120,6 +121,8 @@ export interface TerrainQuality {
   slots: number;
   lodFactor: number;
   maxNodes: number;
+  /** The central city's ground a metre a texel, not half. */
+  smallYards?: boolean;
 }
 
 export const TERRAIN_DESKTOP: TerrainQuality = {
@@ -137,6 +140,7 @@ export const TERRAIN_MOBILE: TerrainQuality = {
   slots: 96,
   lodFactor: 1.6,
   maxNodes: 400,
+  smallYards: true,
 };
 
 /**
@@ -792,7 +796,9 @@ function createPatches(
  * Land cover, detail and airfield textures. All are created empty and filled
  * in when they arrive, so the material doesn't wait on them.
  */
-function useSurfaceMaps(index: TileIndex) {
+function useSurfaceMaps(index: TileIndex, smallYards = false) {
+  const renderer = useRenderer();
+
   const maps = useMemo(() => {
     const landcoverBounds = createLandcoverBounds();
     const info = index.manifest.landcover;
@@ -855,7 +861,21 @@ function useSurfaceMaps(index: TileIndex) {
 
     const turf = createTurfMap();
 
-    return { landcover, landcoverBounds, detail, tone, sward, airfield, turf };
+    // ?off=yards leaves the central city's ground one tone.
+    const yards = switchedOff("yards")
+      ? undefined
+      : createYards(index.manifest);
+
+    return {
+      landcover,
+      landcoverBounds,
+      detail,
+      tone,
+      sward,
+      airfield,
+      turf,
+      yards,
+    };
   }, [index]);
 
   useEffect(() => {
@@ -884,6 +904,22 @@ function useSurfaceMaps(index: TileIndex) {
     };
   }, [maps]);
 
+  useEffect(() => {
+    const { yards } = maps;
+
+    if (!yards) return;
+    let live = true;
+
+    loadYards(yards, renderer, smallYards, () => live).catch((error) =>
+      console.error("[terrain] Could not load the city's ground", error)
+    );
+
+    return () => {
+      live = false;
+      yards.map.value.dispose();
+    };
+  }, [maps, renderer, smallYards]);
+
   return maps;
 }
 
@@ -908,7 +944,7 @@ export function Terrain({
   const reads = admissionFor(camera);
 
   const renderer = useRenderer();
-  const surface = useSurfaceMaps(index);
+  const surface = useSurfaceMaps(index, quality.smallYards);
 
   const batches = useMemo(() => {
     const cache = new TileCache(index, quality.slots);
@@ -925,6 +961,7 @@ export function Terrain({
         surface: {
           ...surface,
           airfield: airfield ? surface.airfield : undefined,
+          yards: airfield ? undefined : surface.yards,
           ground: cache.ground,
           roads: cache.roads,
         },

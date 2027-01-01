@@ -37,29 +37,26 @@ interface Hung {
   seed?: number;
 }
 
-/** Glass over a whole wall, `storeys` equal ones from `low` to `high`. */
-export function hung(
+/** The rooms behind a wall of glass, `v` m out, in `storeys` equal ones. */
+export function rooms(
   wall: Elevation,
-  glass: PaneBuilder,
   [l, r]: Span,
   [low, high]: Span,
   storeys: number,
   {
-    v = 0.09,
+    v = 0.04,
     panes,
     room = 3,
     lit = 0.4,
     glow = 0xa0,
     behind = 0x3a,
     wall: under = 0,
-    look = OFFICE,
     seed = l * 11 + low * 17,
-  }: Hung
+  }: Omit<Hung, "look">
 ) {
   const { b } = wall;
   const rise = (high - low) / storeys;
   const wide = (r - l) / panes;
-  const back = v - 0.05;
 
   for (let k = 0; k < storeys; k++) {
     const foot = low + k * rise;
@@ -76,24 +73,38 @@ export function hung(
         : 0x0c;
     };
 
-    const rooms = Math.ceil(panes / room);
+    const count = Math.ceil(panes / room);
 
-    for (let i = 1; i <= rooms; i++) {
-      if (i < rooms && state(i) === state(from)) continue;
+    for (let i = 1; i <= count; i++) {
+      if (i < count && state(i) === state(from)) continue;
       b.use(behind * 0x010101, state(from) * 0x010101);
       patch(
         wall,
         [l + from * room * wide, Math.min(r, l + i * room * wide)],
         [sill, foot + rise],
-        back
+        v
       );
       from = i;
     }
 
     if (!under) continue;
     b.use(Math.round(behind * 0.9) * 0x010101);
-    patch(wall, [l, r], [foot, sill], back);
+    patch(wall, [l, r], [foot, sill], v);
   }
+}
+
+/** Glass over a whole wall, `storeys` equal ones from `low` to `high`. */
+export function hung(
+  wall: Elevation,
+  glass: PaneBuilder,
+  [l, r]: Span,
+  [low, high]: Span,
+  storeys: number,
+  { v = 0.09, look = OFFICE, ...inside }: Hung
+) {
+  const { panes } = inside;
+  const rise = (high - low) / storeys;
+  rooms(wall, [l, r], [low, high], storeys, { ...inside, v: v - 0.05 });
 
   const stations = straight(wall.place(l, v), wall.place(r, v), panes);
 

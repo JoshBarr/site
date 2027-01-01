@@ -3,6 +3,8 @@ import {
   type ObstructionLight,
 } from "../../../src/components/scene/landmarks/beacons";
 import { recreation } from "./park";
+import { squarePaving } from "./squares/paving";
+import { streetDetails } from "./street";
 import { waterfrontPaving } from "./waterfront/paving";
 import { reduced, steelLOD } from "../../models/lod";
 import {
@@ -65,6 +67,9 @@ import { yardGeometry } from "./yard";
 import { clearings, modelClearings, parkClearings } from "./clearings";
 import { playgroundPaint } from "./playground";
 import { MONUMENTS } from "./monuments";
+
+/** A square's own sheet is drawn up to this many metres a pixel. */
+const SQUARE_LIMIT = 0.8;
 
 function instances(mesh: InstancedMesh, start = 0, end = mesh.count) {
   const geometry = mesh.geometry.clone();
@@ -319,11 +324,14 @@ export async function prepareDetails(index: TileIndex) {
     reduced(surface, 0.09).translate(0, 0.06, 0)
   );
 
-  const [{ full, equipment, paving, beds, parking, image }, sheets] =
+  const [{ full, equipment, paving, beds, parking, image }, quays, squares] =
     await Promise.all([
       recreation(index, origin),
       waterfrontPaving(index, origin),
+      squarePaving(index, origin),
     ]);
+
+  const sheets = [...quays, ...squares];
 
   for (const { id, name, map, surface } of sheets)
     tiles.add(
@@ -332,12 +340,15 @@ export async function prepareDetails(index: TileIndex) {
         id,
         name,
         position: origin,
-        limit: 2.6,
+        // The terrain has the squares' own tones from further off.
+        limit: id.startsWith("square-") ? SQUARE_LIMIT : 2.6,
         fineBelow: 0.31,
         finish: { type: "paving", map },
       },
       reduced(surface, 0.06).translate(0, 0.04, 0)
     );
+
+  for (const [shape, item] of streetDetails(origin)) tiles.add(shape, item);
 
   for (const [e, s, r] of parkClearings)
     manifest.clearings.push([x + e, z + s, r]);

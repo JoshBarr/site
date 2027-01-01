@@ -26,6 +26,7 @@ import { pointJerningham } from "./pointJerningham";
 import { quayCanopy } from "./quayCanopy";
 import { queenVictoria } from "./queenVictoria";
 import { seddonMemorial } from "./seddonMemorial";
+import { SQUARES } from "../squares";
 import { skyBlues } from "./skyBlues";
 import { towerOfLight } from "./towerOfLight";
 import { tripod } from "./tripod";
@@ -78,4 +79,5 @@ export const MONUMENTS: readonly Monument[] = [
   ...freybergWharf,
   freybergHeadland,
   freybergKiosk,
+  ...SQUARES,
 ];

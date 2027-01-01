@@ -1,0 +1,21 @@
+{
+  "west": 1748044,
+  "north": 5429216,
+  "across": 1824,
+  "down": 2368,
+  "palest": 0.3,
+  "large": {
+    "name": "yards.ktx2",
+    "file": "ab09708264ae",
+    "width": 3648,
+    "height": 4736,
+    "levels": 8
+  },
+  "small": {
+    "name": "yards-small.ktx2",
+    "file": "0d82d2b4862d",
+    "width": 1824,
+    "height": 2368,
+    "levels": 7
+  }
+}

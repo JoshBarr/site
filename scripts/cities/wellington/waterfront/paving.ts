@@ -5,6 +5,7 @@ import type { Point } from "../../../../src/components/scene/assets/modelPack";
 import type { TileIndex } from "../../../../src/components/scene/terrain/manifest";
 import { type Bounds, drape, groundUnder } from "../drape";
 import { chance } from "../monuments/shore";
+import type { Area } from "../squares/plans";
 import { beachCarPark, freybergBoards } from "./freybergPaving";
 
 // The waterfront's concrete, brick and asphalt from the railway station to
@@ -16,16 +17,6 @@ import { beachCarPark, freybergBoards } from "./freybergPaving";
 // it's listed. Its tone is by eye from the photo. scripts/terrain/build_turf.py
 // reads them as well, so no grass grows through. Slabs are about as big as the
 // photo has them, and which are darker than the rest is made up.
-
-interface Area {
-  name: string;
-  tone: string;
-  ring: Plan[];
-  /** Laid in squares: how big, m, and turned how far from east, degrees. */
-  slabs?: [size: number, turn: number];
-  /** Joints or drains straight across: how far apart, m, and which way. */
-  bands?: [gap: number, turn: number];
-}
 
 interface Sheet {
   id: string;
@@ -121,13 +112,13 @@ const grey = (tone: number) => {
 };
 
 /** An area's outline, or a line, on a canvas that's in metres east and south. */
-function trace(ctx: SKRSContext2D, ring: readonly Plan[]) {
+export function trace(ctx: SKRSContext2D, ring: readonly Plan[]) {
   ctx.beginPath();
 
   for (const [e, n] of ring) ctx.lineTo(e, -n);
 }
 
-function pave(ctx: SKRSContext2D, area: Area, any: () => number) {
+export function pave(ctx: SKRSContext2D, area: Area, any: () => number) {
   const { ring, tone, slabs, bands } = area;
   const base = parseInt(tone.slice(1, 3), 16);
   trace(ctx, ring);
@@ -187,7 +178,12 @@ function pave(ctx: SKRSContext2D, area: Area, any: () => number) {
   ctx.restore();
 }
 
-function line(ctx: SKRSContext2D, path: Plan[], tone: string, width: number) {
+export function line(
+  ctx: SKRSContext2D,
+  path: Plan[],
+  tone: string,
+  width: number
+) {
   trace(ctx, path);
   ctx.strokeStyle = tone;
   ctx.lineWidth = width;

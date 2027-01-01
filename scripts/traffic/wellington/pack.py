@@ -33,6 +33,7 @@ from model import (
     street_slice,
 )
 from scipy.spatial import cKDTree
+from squares import paved_over
 
 
 def caps_for_tiles(areas, vertices, index):
@@ -184,7 +185,9 @@ def run():
     surface = landings.Seal(vertices, mesh["faces"], seal)
     # Nor does one run on over a highway.
     paved = highways.paved(seal)
-    g.prepare(paved)
+    # Nor where there's a square now.
+    covered = paved | paved_over()
+    g.prepare(covered)
     offset = 0
     changed = []
     squares, paths = {}, {}
@@ -216,7 +219,7 @@ def run():
             bridge = caps.setdefault(file.stem, Mesh(np.zeros(2)))
             bridge.offset = np.zeros(2)
             overbridges.underside(bridge, xyz, block["faces"], raised, SCALE)
-        trim(data, paved, vertices, index, surface)
+        trim(data, covered, vertices, index, surface)
         after += sum(len(r["rows"]) // 9 - 1 for r in data["roads"])
         for road in data["roads"]:
             if road["id"] in paths and road.get("deck"):

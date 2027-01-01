@@ -3,15 +3,16 @@
 // placed from a survey (trees, fences) is checked against this, since the
 // surveys disagree with each other by a metre or more.
 import { existsSync, readFileSync } from "node:fs";
-import { brotliDecompressSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
-import type { BufferGeometry } from "three/webgpu";
+import { Box3, type BufferGeometry } from "three/webgpu";
 import { readPack } from "../../src/components/scene/assets/modelPack";
 import type { BuildingData } from "../../src/components/scene/buildings/decode";
 import {
   FROM_CENTRE,
   TWO_WAY,
 } from "../../src/components/scene/traffic/geometry";
+import { edgePage } from "../../src/components/scene/traffic/edgeProfile";
 import { decodeRoadAttribute } from "../../src/components/scene/traffic/roadPack";
 import type {
   HighwayData,
@@ -432,4 +433,86 @@ export function squares(): [number, number][] {
         add(x, z);
 
   return [...found.values()].sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+}
+
+/** The council's kerbs and footpaths come in pages this size, m. */
+const EDGE_PAGE = 256;
+
+/** A length of surveyed kerb: its middle and the way out from the road. */
+export interface Kerb {
+  x: number;
+  z: number;
+  out: [x: number, z: number];
+}
+
+/**
+ * How high the surveyed footpaths are over a square, as drawn, m, NONE off
+ * them, and the kerbs they're behind. The profile's the one edgeShader puts
+ * together (../../src/components/scene/traffic/edgeProfile.ts).
+ */
+export function footpaths(plan: Plan) {
+  const top = new Float32Array(plan.cells ** 2).fill(NONE);
+  const kerbs: Kerb[] = [];
+
+  const put = (cell: number, y: number) => {
+    if (y > top[cell]) top[cell] = y;
+  };
+
+  const first = (v: number) => Math.floor(v / EDGE_PAGE);
+
+  for (let i = first(plan.minX); i <= first(plan.minX + plan.side); i++)
+    for (let j = first(plan.minZ); j <= first(plan.minZ + plan.side); j++) {
+      const file = `public/roads/wellington/edges/${i}_${j}.bin`;
+
+      if (!existsSync(file)) continue;
+      const bytes = new Uint8Array(gunzipSync(readFileSync(file)));
+      const { profile } = edgePage(bytes.buffer, i, j, new Box3());
+
+      const read = (name: string, k: number, end: string) => {
+        const values = profile.getAttribute(name + end);
+
+        return [0, 1, 2, 3].map((c) => values.getComponent(k, c));
+      };
+
+      for (let k = 0; k < profile.instanceCount; k++) {
+        const reach = read("edgeInfo", k, "");
+
+        const ends = ["A", "B"].map((end, e) => {
+          const [x, y, z, rise] = read("edgeOrigin", k, end);
+          const [dx, dz, start, back] = read("edgeDirection", k, end);
+          const [inner, foot, toe] = read("edgeHeights", k, end);
+
+          const profile = [
+            [0.018, rise],
+            [Math.min(0.2, start), rise],
+            [start, inner],
+            [back, foot],
+            [reach[e], toe],
+          ].map(([out, up]) => [x + dx * out, y + up, z + dz * out]);
+
+          return { x, z, out: [dx, dz], profile };
+        });
+
+        const [a, b] = ends;
+        kerbs.push({
+          x: (a.x + b.x) / 2,
+          z: (a.z + b.z) / 2,
+          out: [a.out[0] + b.out[0], a.out[1] + b.out[1]],
+        });
+
+        for (let s = 1; s < a.profile.length; s++) {
+          const corners = [
+            a.profile[s - 1],
+            a.profile[s],
+            b.profile[s - 1],
+            b.profile[s],
+          ].flat();
+
+          plan.triangle(corners, 0, 1, 2, put);
+          plan.triangle(corners, 2, 1, 3, put);
+        }
+      }
+    }
+
+  return { top, kerbs };
 }

@@ -24,6 +24,7 @@ from build_tiles import (  # noqa: E402
 
 CELL = 2
 PAVING = ROOT_DIR / "scripts/cities/wellington/waterfront/paving.json"
+SQUARES = PAVING.parents[1] / "squares/plans"
 # Oriental Parade's promenade, which scripts/traffic/wellington/parade.py lays.
 PARADE = PAVING.with_name("parade.json")
 # How far its lanes come from the line down its middle, m.
@@ -127,6 +128,14 @@ def waterfront():
     ]
 
 
+def squares():
+    """The central city's squares, in NZTM: their paving, and the lawns in it."""
+    for path in sorted(SQUARES.glob("*.json")):
+        for area in json.loads(path.read_text())["areas"]:
+            ring = Polygon([(1749000 + e, 5428000 + n) for e, n in area["ring"]])
+            yield ring.buffer(0), LAWN if area.get("lawn") else HARD
+
+
 def build():
     # Rasterize a tile at a time. Most of the region has no sports grounds.
     w, s, e, n = LANDCOVER_BOUNDS
@@ -140,23 +149,27 @@ def build():
         )
         for item in osm_elements(name, query)
     ]
-    shapes = [(polygons(item), kind) for item, kind in found if kind]
-    for shape, kind in shapes + [(shape, HARD) for shape in waterfront()]:
+    shapes = [(polygons(item), kind, False) for item, kind in found if kind]
+    shapes += [(shape, HARD, False) for shape in waterfront()]
+    shapes += [(shape, kind, True) for shape, kind in squares()]
+    for shape, kind, traced in shapes:
         if shape is None or shape.is_empty:
             continue
         x0, y0, x1, y1 = shape.bounds
         for row in range(int((n - min(n, y1)) // side), int((n - max(s, y0)) // side) + 1):
             for col in range(int((max(w, x0) - w) // side), int((min(e, x1) - w) // side) + 1):
-                tiles[row, col].append((shape, kind))
+                tiles[row, col].append((shape, kind, traced))
 
     # Only store occupied 64 m squares. Each has its signed grid coordinates
     # then two 32 x 32 bit masks, west to east from the north-west corner.
     data = bytearray()
     for (row, col), shapes in sorted(tiles.items()):
         west, north = int(w + col * side), int(n - row * side)
-        # Paint what's hard last, over the parks it's in.
+        # Paint what's hard last, over the parks it's in, and then the traced
+        # squares, which are in order already.
+        order = sorted(shapes, key=lambda own: (own[2], 0 if own[2] else -own[1]))
         grid = rasterize(
-            sorted(shapes, key=lambda pair: -pair[1]),
+            [(shape, kind) for shape, kind, _ in order],
             out_shape=(side // CELL, side // CELL),
             transform=from_origin(west, north, CELL, CELL),
             dtype=np.int16,

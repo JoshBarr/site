@@ -420,7 +420,9 @@ describe("a building the scene has a model of", () => {
     expect(leavePartsOut(tile, parts, frame)).toBe(true);
     const share = tile.index.length / before;
     expect(share).toBeLessThan(1);
-    expect(share).toBeGreaterThan(0.92);
+    // Most of it is Civic Square's terrace, steps and pyramid: one block of the
+    // council's, and modelled by hand now.
+    expect(share).toBeGreaterThan(0.87);
     expect(leavePartsOut(tile, parts, frame)).toBe(false);
   });
 

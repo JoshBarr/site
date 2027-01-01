@@ -17,6 +17,9 @@ import {
 import type { DetailManifest } from "../../src/components/scene/details/types";
 import type { Shelter } from "../../src/components/scene/traffic/busShelters";
 import { SITE, POOL } from "../cities/wellington/bucket";
+import { SQUARE_OUTLINES } from "../cities/wellington/squares/plans";
+import { streetClearings } from "../cities/wellington/street";
+import { WATERFRONT_ORIGIN } from "../../src/components/scene/port/wharfPlan";
 import { nztmToWorld } from "../../src/components/scene/terrain/manifest";
 
 const root = "public/trees/";
@@ -47,6 +50,27 @@ const shelters: Shelter[] = json(survey + "manifest.json").survey.shelters;
 for (const [, x, , z, , width, depth] of shelters)
   clearings.push([x, z, Math.hypot(width, depth) / 2]);
 
+const [e0, n0] = WATERFRONT_ORIGIN;
+
+for (const [e, n, r] of streetClearings) {
+  const [x, z] = nztmToWorld(index.manifest, e0 + e, n0 + n);
+  clearings.push([x, z, r]);
+}
+
+/** The city's squares, whose own models have their planting. */
+const squares = SQUARE_OUTLINES.map((outline) =>
+  outline.map(([e, n]) => nztmToWorld(index.manifest, e, n))
+);
+
+const crosses = (x: number, z: number, [a, b]: number[], [c, d]: number[]) =>
+  b > z !== d > z && x < ((c - a) * (z - b)) / (d - b) + a;
+
+const within = (outline: number[][], x: number, z: number) =>
+  outline.filter((p, i) => crosses(x, z, p, outline[(i + 1) % outline.length]))
+    .length %
+    2 ===
+  1;
+
 type Ground = Awaited<ReturnType<typeof groundSampler>>;
 
 // Two byte planes per tile, one for measured shrubs and one for clumps.
@@ -67,6 +91,15 @@ function chunk(
 
   const nearby = areas.filter(
     ([x, z, r]) => Math.hypot(x0 + 32 - x, z0 + 32 - z) < r + 51
+  );
+
+  const beside = squares.filter((outline) =>
+    [0, 1].every((k) => {
+      const all = outline.map((p) => p[k]);
+      const from = k ? z0 : x0;
+
+      return Math.min(...all) < from + 64 && Math.max(...all) > from;
+    })
   );
 
   const rail = network.candidates(x0 + 32, z0 + 32, null, 64).length > 0;
@@ -109,6 +142,8 @@ function chunk(
         )
       )
         continue;
+
+      if (beside.some((outline) => within(outline, x, z))) continue;
 
       if (
         rail &&
@@ -202,7 +237,7 @@ async function bake() {
     survey + "shrubs.bin",
   ])
     recipe.update(await readFile(path));
-  recipe.update(JSON.stringify(clearings));
+  recipe.update(JSON.stringify([clearings, squares]));
 
   if (!check) await mkdir(out, { recursive: true });
   let changed = 0;

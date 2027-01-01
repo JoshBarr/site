@@ -57,6 +57,7 @@ import {
   shrubMap,
   type SurfaceMaps,
 } from "../terrain/surface";
+import { wateredTone, yardAt } from "../terrain/yards";
 import { treeWind } from "../trees/material";
 import { MAX_WIND } from "../vegetation/wind";
 import { clumpTexture } from "./clump";
@@ -269,17 +270,26 @@ export function createTufts(maps: SurfaceMaps, level: GrassLevel) {
         open: float(1),
       });
 
-      const { forest, urban, steep, shore, uv } = cover;
+      const { urban, steep, uv } = cover;
+
+      // The central city's own paving, beds and lawns go over the rest.
+      const yard = maps.yards
+        ? yardAt(maps.yards, world)
+        : { hard: float(0), lawn: float(0), watered: float(0) };
+
+      const wild = yard.hard.add(yard.lawn).oneMinus();
+      const forest = cover.forest.mul(wild);
+      const shore = cover.shore.mul(wild);
 
       // Use the finer park boundaries even where a small lawn disappears
       // in the urban map. Leave woodland and steep banks as they were.
-      const lawn = smoothstep(0.3, 0.7, here.w).mul(
+      const lawn = max(smoothstep(0.3, 0.7, here.w), yard.lawn).mul(
         smoothstep(0.84, 0.94, normal.y)
       );
 
       const grassy: any = [
         forest,
-        urban.mul(lawn.oneMinus()),
+        max(urban.mul(lawn.oneMinus()), yard.hard),
         steep,
         shore,
       ].reduce(
@@ -292,16 +302,17 @@ export function createTufts(maps: SurfaceMaps, level: GrassLevel) {
       const location = word(packUnorm2x16(at.div(CHUNK)));
       const own = hash(location);
 
-      const wild = smoothstep(0.3, 0.8, long)
+      const rough = smoothstep(0.3, 0.8, long)
         .mul(mix(0.55, 1.35, patches))
         .mul(mix(0.6, 1.3, own))
         .mul(HEIGHT);
 
       const cut = mix(0.8, 1.2, own).mul(MOWN_HEIGHT);
-      const height = smoothstep(0.35, 0.75, grassy).mul(mix(wild, cut, lawn));
+      const height = smoothstep(0.35, 0.75, grassy).mul(mix(rough, cut, lawn));
 
       const tone = openGround(cover, shrubMap(maps.detail, world))
         .mul(mix(growthTone(patches), 1, lawn))
+        .mul(wateredTone(yard.watered.mul(cover.scrub.oneMinus())))
         .mul(reliefTone(relief));
 
       const sky = mix(0.3, 1, smoothstep(0.1, 0.6, relief));

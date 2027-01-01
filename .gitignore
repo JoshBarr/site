@@ -88,4 +88,4 @@ __pycache__/
 .alchemy/
 .vercel
 .env*
-plans
+/plans

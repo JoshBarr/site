@@ -363,6 +363,7 @@ import { auroraCentre } from "./auroraCentre";
 import { defenceHouse } from "./defenceHouse";
 import { fergusson } from "./fergusson";
 import { healthMolesworth } from "./healthMolesworth";
+import { molesworth55 } from "./molesworth55";
 import { freybergBuilding } from "./freybergBuilding";
 import { justiceCentre } from "./justiceCentre";
 import { hekeRua } from "./hekeRua";
@@ -984,6 +985,7 @@ export const CIVIC: readonly Civic[] = [
   defenceHouse,
   fergusson,
   healthMolesworth,
+  molesworth55,
   freybergBuilding,
   justiceCentre,
   hekeRua,

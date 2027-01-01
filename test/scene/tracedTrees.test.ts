@@ -26,9 +26,11 @@ const pines = trees.filter(({ kind }) => kind === NORFOLK);
 
 it("lines Oriental Parade with Norfolk Island pines, 20 m apart or so", () => {
   expect(pines.length).toBeGreaterThan(40);
+  // They're the first of them, with two rounder trees in the row.
+  const row = trees.slice(0, trees.indexOf(pines.at(-1)!) + 1);
 
-  trees.slice(1).forEach(({ x, z }, i) => {
-    const apart = Math.hypot(x - trees[i].x, z - trees[i].z);
+  row.slice(1).forEach(({ x, z }, i) => {
+    const apart = Math.hypot(x - row[i].x, z - row[i].z);
 
     expect(apart).toBeGreaterThan(14);
     expect(apart).toBeLessThan(34);
@@ -47,8 +49,14 @@ it("packs each where it is, at its size and in its shape", () => {
 
     expect(tile.minX + (x / 65535) * tile.size).toBeCloseTo(tree.x, 0);
     expect(tile.minZ + (z / 65535) * tile.size).toBeCloseTo(tree.z, 1);
-    expect(height).toBeCloseTo(tree.height);
-    expect(radius).toBeCloseTo(tree.radius);
+    const within = (step: number) => step / 2 + 1e-6;
+
+    expect(Math.abs(height - tree.height)).toBeLessThan(
+      within(encoding.heightStep)
+    );
+    expect(Math.abs(radius - tree.radius)).toBeLessThan(
+      within(encoding.radiusStep)
+    );
     expect(kindOf(word, encoding)).toBe(tree.kind);
     expect(tree.ground - groundOf(word, encoding)).toBeGreaterThanOrEqual(0);
     expect(tree.ground - groundOf(word, encoding)).toBeLessThan(0.26);

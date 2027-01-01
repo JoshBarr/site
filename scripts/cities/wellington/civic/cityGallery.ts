@@ -14,9 +14,9 @@ import type { Civic } from "./types";
 // The two worn ones at the right, COMMERCE and HISTORY, are my reading.
 // Heights are off the photo between the great windows and the roof.
 //
-// Guessed: that the board on the paving with the gallery's name is there
-// still, and which small windows the ends have. What's on the banners
-// changes, so they're plain.
+// Guessed: which small windows the ends have. What's on the banners changes, so
+// they're plain. The board with the gallery's name that stood on the paving
+// isn't in photos of the square since it opened again in March 2026.
 
 const STONE = 0xb6b6b6;
 const PALE = 0xc6c6c6;
@@ -339,25 +339,6 @@ function entrance(b: ModelBuilder, side: Side) {
   }
 }
 
-/** The board out on the paving with the gallery's name. */
-function board(b: ModelBuilder, side: Side) {
-  const [U, OUT, HALF] = [36, 7.5, 1.05];
-  const [low, high] = [-0.8, 4];
-  b.use(DARK);
-  block(b, side, [U - HALF, U + HALF], [low, high], OUT + 0.12, {
-    top: true,
-    back: OUT - 0.12,
-  });
-  panel(b, side, [U - HALF, U + HALF], [low, high], OUT - 0.12);
-  b.use(METAL, 0x9a9a9a);
-
-  for (const [i, text] of ["City", "Gallery", "Wellington"].entries())
-    sign(b, text, side.at(U - 0.88, OUT + 0.125, 3.3 - i * 0.34), side.way, {
-      size: 0.27,
-      depth: 0.01,
-    });
-}
-
 /** An end wall: its great window's left open. */
 function end(b: ModelBuilder, side: Side, across: Span, up: Span) {
   b.use(STONE, 0x0a0a0a);
@@ -392,7 +373,6 @@ function create() {
   stone(b, front);
   carving(b, front);
   entrance(b, front);
-  board(b, front);
   end(b, new Side([17.6, 29.8], [25.4, 12.2]), [3.56, 7.32], [0.12, 5.22]);
   end(b, new Side([-25.3, -10.7], [-33.3, 7.4]), [11.98, 15.78], [-0.08, 5.02]);
 

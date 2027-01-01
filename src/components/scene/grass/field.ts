@@ -79,7 +79,11 @@ export function createField(
   // Last frame's runs of tufts, to send them again only when they've changed.
   const runs: number[] = [];
 
-  void track(renderer.compileComputeAsync(tufts.plant)).then(() => {
+  // They're toned as they're planted, so not before the city's lawns are known.
+  void Promise.all([
+    track(renderer.compileComputeAsync(tufts.plant)),
+    maps.yards?.ready,
+  ]).then(() => {
     ready = true;
   });
 

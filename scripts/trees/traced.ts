@@ -17,6 +17,8 @@ import {
   type TreeTile,
 } from "../../src/components/scene/trees/manifest";
 import { speciesOf } from "../../src/components/scene/trees/speciesOf";
+import { WATERFRONT_ORIGIN } from "../../src/components/scene/port/wharfPlan";
+import { SQUARE_PLANS } from "../cities/wellington/squares/plans";
 import { SPECIES } from "../../src/components/scene/trees/species";
 
 /**
@@ -58,9 +60,20 @@ export function tracedTrees([east, north]: [number, number]): TracedTree[] {
     readFileSync("scripts/trees/traced.json", "utf8")
   );
 
-  return Object.values(rows)
-    .flat()
-    .map(([e, n, ground, height, radius, name, variant]) => {
+  const [e0, n0] = WATERFRONT_ORIGIN;
+
+  const planted = SQUARE_PLANS.flatMap(([, { trees = [] }]) =>
+    trees.map(([e, n, ...rest]): Row => [e0 + e, n0 + n, ...rest])
+  );
+
+  // The street trees that are mapped and not surveyed
+  // (scripts/cities/wellington/street/settle.ts).
+  const street: Row[] = JSON.parse(
+    readFileSync("scripts/trees/street.json", "utf8")
+  );
+
+  return [...Object.values(rows).flat(), ...planted, ...street].map(
+    ([e, n, ground, height, radius, name, variant]) => {
       const kind = SPECIES.findIndex((species) => species.name === name);
 
       if (kind < 0) throw Error("No kind of tree called " + name);
@@ -74,7 +87,8 @@ export function tracedTrees([east, north]: [number, number]): TracedTree[] {
         kind,
         variant,
       };
-    });
+    }
+  );
 }
 
 export const inTile = ({ x, z }: TracedTree, tile: TreeTile) =>

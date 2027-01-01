@@ -53,6 +53,9 @@ from scipy import ndimage
 from yards import OUT as YARD
 
 OUT = photos.ROOT_DIR / "public" / "trees" / "gardens"
+CITY = photos.ROOT_DIR / "scripts" / "cities" / "wellington"
+# What the squares' plans and the stairs are measured from: wharfPlan.ts's.
+WATERFRONT = np.array([1749000, 5428000])
 ORIGIN = frontage.ORIGIN
 WORKERS = 4
 # Built a lidar tile at a time, four of the published ones, m.
@@ -136,8 +139,21 @@ def cars():
     yield g.buffer(g.linestrings(np.stack([middle - along, middle + along], axis=1)), 1.2, quad_segs=1)
 
 
+def squares():
+    """The city's squares, whose own models have their planting, and its stairs."""
+    plans = [json.loads(path.read_text()) for path in sorted((CITY / "squares/plans").glob("*.json"))]
+    yield np.array([g.Polygon(np.array(plan["outline"]) + WATERFRONT).buffer(0) for plan in plans])
+    flights = json.loads((CITY / "street/settled.json").read_text())["flights"]
+    steps = [np.array([(e, n) for e, n, _ in own["steps"]]) for own in flights]
+    yield np.concatenate([
+        g.buffer(g.points(at + WATERFRONT), own["wide"] / 2 + WALK, quad_segs=1)
+        for at, own in zip(steps, flights)
+    ])
+
+
 def drawn():
     """Everything on the ground a plant can't stand on, in NZTM."""
+    yield from squares()
     yield g.buffer(detect.buildings(0), WALL, quad_segs=1)
     yield g.buffer(local(shrubs.roads()), ROAD, quad_segs=1)
     yield detect.play()

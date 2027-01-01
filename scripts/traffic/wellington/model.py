@@ -81,6 +81,7 @@ def source():
     import bridges
     import joints
     import outline
+    import squares
 
     axes = {a["carr_way_no"]: (a, p) for a, p in lines("axis") if a["carr_way_no"]}
     polygons, waypoints, ends = [], [], []
@@ -148,7 +149,7 @@ def source():
     network = overbridges.separate(network, lower)
     network = outline.finish(bridges.cut_back(network, ground))
     # Last, for the seal to end square where a deck begins.
-    network = joints.join(network)
+    network = joints.join(squares.paved(network))
     np.save(CACHE / "mouths.npy", np.asarray(mouths).reshape(-1, 2))
     np.save(CACHE / "links.npy", np.asarray(links).reshape(-1, 5))
     print("simplified", g.get_num_coordinates(network), network.area, flush=True)

@@ -10,6 +10,7 @@ import kelburn
 import numpy as np
 import overbridges
 import shapely as g
+import squares
 from model import (
     CACHE,
     ORIGIN,
@@ -170,6 +171,7 @@ def terrain(xyz, faces):
             np.minimum.at(grid, tuple(p[:, :2].T), p[:, 2])
     level, relief = fronts.level(xyz, faces, start, grid.shape)
     bridges.dig(level, start)
+    unpainted = squares.unpainted(start, grid.shape)
     output = OUT / "cuts"
     output.mkdir(parents=True, exist_ok=True)
     files = []
@@ -200,6 +202,8 @@ def terrain(xyz, faces):
                 held[part] = level[around]
             lie = np.zeros(tuple(hi-lo), np.uint8)
             lie[part] = relief[around]
+            bare = np.zeros(tuple(hi-lo), bool)
+            bare[part] = unpainted[around]
             coords = (np.arange(259) - 1) * scale + pad
             sel = np.ix_(coords, coords)
             radius = 1 if scale == 1 else scale
@@ -215,7 +219,7 @@ def terrain(xyz, faces):
             cap = np.where(low < 32767, cap, 32767)
             cap = np.minimum(cap, held[sel].T)
             change = cap < h
-            mask = minimum_filter(sample, size=5)[sel].T < 32767
+            mask = (minimum_filter(sample, size=5)[sel].T < 32767) | bare[sel].T
             lie = lie[sel].T
             # Half of the tile's third byte is the relief.
             lie[lie <= rgb[:259, :, 2] >> 1] = 0

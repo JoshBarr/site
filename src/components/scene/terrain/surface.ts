@@ -25,6 +25,7 @@ import {
   GRASS_SLOPE,
   GRASS_TONE,
 } from "./grassDetail";
+import { wateredTone, yardAt, type Yards } from "./yards";
 
 // Ground cover for the terrain, in greys: what grows there from the land
 // cover map, its texture from a tiling detail map, ridges lit and gullies
@@ -106,6 +107,7 @@ export interface SurfaceMaps {
   /** Long grass from above (grassDetail.ts). */
   sward: DataTexture;
   turf?: ReturnType<typeof createTurfMap>;
+  yards?: Yards;
   airfield?: AirfieldMaps;
 }
 
@@ -242,6 +244,7 @@ export function shadeSurface(
     sward,
     airfield,
     turf,
+    yards,
   }: SurfaceMaps,
   { world, height, normal, relief, building, kerb, cell, close }
 ) {
@@ -256,20 +259,36 @@ export function shadeSurface(
     broad,
     fine,
     uv,
-    forest,
+    forest: trees,
     urban: town,
-    scrub,
-    steep,
-    shore,
+    scrub: shrubby,
+    steep: bare,
+    shore: beach,
   } = landCover(
     { landcover, landcoverBounds, tone },
     { world, height, normal, relief, open }
   );
 
+  // The central city's squares, yards and lawns go over all of that. Not in
+  // the lit airport material, which already uses all 16 fragment textures.
+  const yard = yards
+    ? yardAt(yards, world)
+    : {
+        tone: float(URBAN),
+        hard: float(0),
+        lawn: float(0),
+        watered: float(0),
+      };
+
+  const wild = float(1).sub(yard.hard).sub(yard.lawn);
+  const forest = trees.mul(wild);
+  const scrub = shrubby.mul(wild);
+  const steep = bare.mul(yard.hard.oneMinus());
+  const shore = beach.mul(wild);
+
   // Small pitches can disappear in the 23 m town map. Read the same
-  // survey as the blades at terrain vertices. The lit airport material
-  // already uses all 16 fragment textures.
-  const lawn =
+  // survey as the blades at terrain vertices.
+  const turfed =
     turf && close
       ? varying(
           texture(turf.map, world.sub(turf.centre).div(TURF_SPAN).add(0.5)).r,
@@ -279,7 +298,8 @@ export function shadeSurface(
           .mul(smoothstep(0.84, 0.94, normal.y))
       : float(0);
 
-  const urban = town.mul(lawn.oneMinus());
+  const lawn = max(turfed.mul(yard.hard.oneMinus()), yard.lawn);
+  const urban = max(town.mul(lawn.oneMinus()), yard.hard);
 
   // Streets. The kerb distance is exact only at the samples, so edges are
   // softened by the sample spacing as well as the pixel's footprint: far
@@ -290,10 +310,12 @@ export function shadeSurface(
 
   const road = smoothstep(blur, blur.negate(), kerb).mul(open);
 
-  // Footpaths in town, while they're wider than the blur.
+  // Footpaths in town, while they're wider than the blur, where there's no
+  // map of them.
   const footpath = smoothstep(blur.negate(), blur, kerb)
     .mul(smoothstep(blur, blur.negate(), kerb.sub(FOOTPATH)))
     .mul(urban)
+    .mul(wild)
     .mul(smoothstep(FOOTPATH, FOOTPATH * 0.5, blur));
 
   const paved = road.add(footpath);
@@ -462,10 +484,21 @@ export function shadeSurface(
 
   // Tone: grass, overgrown by scrub and forest, built over, bared on cliffs
   // and at the shore.
-  let albedo: any = ground.x.mul(grass.x);
+  let albedo: any = ground.x
+    .mul(grass.x)
+    .mul(wateredTone(yard.watered.mul(scrub.oneMinus())));
+
   // Canopy over the town: the lidar finds bush and back-yard trees inside
   // land OpenStreetMap calls residential.
-  albedo = mix(albedo, float(URBAN).mul(mix(0.8, 1.2, fine)), urban);
+  albedo = mix(
+    albedo,
+    mix(
+      float(URBAN).mul(mix(0.8, 1.2, fine)),
+      yard.tone.mul(mix(0.92, 1.08, fine)),
+      yard.hard
+    ),
+    urban
+  );
   albedo = mix(albedo, wooded.x, forest);
   albedo = mix(albedo, float(ROCK).mul(mix(0.8, 1.1, fine)), steep);
   albedo = mix(albedo, float(SAND), shore);

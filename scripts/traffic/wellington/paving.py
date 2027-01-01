@@ -14,6 +14,7 @@ import overbridges
 import parade
 import quays
 import shapely as g
+import squares
 from model import BASE, CACHE, ORIGIN, Ground, islands, read, unit
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
@@ -327,6 +328,7 @@ def openings(xyz, a, b, elevated, seal):
     # A wharf has a coping and a face of its own.
     keep &= ~quays.beside(mid)
     keep &= ~parade.retired(mid)
+    keep &= ~squares.flush(mid)
     # Narrow islands cannot accommodate opposing six-band strips.
     # Their caps and vertical sides are part of the parent street tile.
     caps = g.union_all([p.buffer(0.04) for p in islands(seal)])
@@ -364,6 +366,7 @@ def survey(mesh, seal, elevated):
             distance = np.minimum(distance, length + distance[step])
         ends.append(distance)
     path |= ends[0] + ends[1] < 32
+    path &= ~squares.verge(xy)
     start = np.where(path, (path_d - 0.77).clip(0.24, 1.85), 0.24)
     # The mapped path often continues straight through a missing side
     # street. Follow its new kerb instead of widening the verge mid-turn.

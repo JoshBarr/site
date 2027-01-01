@@ -2,6 +2,7 @@ import {
   type Plan,
   WATERFRONT_ORIGIN,
 } from "../../../../src/components/scene/port/wharfPlan";
+import { SQUARE_OUTLINES } from "../squares/plans";
 import { GROUNDS } from "./freyberg";
 import parade from "./parade.json";
 
@@ -83,7 +84,8 @@ for (const [i, { kind, line: own }] of parade.wall.entries()) {
 
 const [east, north] = WATERFRONT_ORIGIN;
 
-/** The same in NZTM. */
-export const MODELLED = RINGS.map((ring) =>
-  ring.map(([e, n]): Plan => [east + e, north + n])
-);
+/** The same in NZTM, and the city's squares. */
+export const MODELLED = [
+  ...RINGS.map((ring) => ring.map(([e, n]): Plan => [east + e, north + n])),
+  ...SQUARE_OUTLINES,
+];
