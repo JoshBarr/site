@@ -13,6 +13,7 @@
     "src/blog/**",
     "package-lock.json",
     "scripts/buildings/fronts/glass.json",
+    "scripts/buildings/since.json",
     "scripts/buildings/tower_patterns.json"
   ]
 }

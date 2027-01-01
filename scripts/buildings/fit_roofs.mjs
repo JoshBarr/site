@@ -36,6 +36,7 @@ import {
   riseAt,
   wingsOf,
 } from "./roofs.mjs";
+import { BUILT } from "./since.mjs";
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -194,8 +195,11 @@ function fit(features, heights) {
 }
 
 async function main() {
-  const { buildings } = JSON.parse(await readFile(FOOTPRINTS, "utf8"));
+  const { buildings: mapped } = JSON.parse(await readFile(FOOTPRINTS, "utf8"));
   const roofs = {};
+
+  // And what's been built since, but for those newer than the lidar.
+  const buildings = [...mapped, ...BUILT.filter(([, , , roof]) => !roof)];
 
   const counts = {
     unread: 0,

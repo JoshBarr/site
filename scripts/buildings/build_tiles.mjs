@@ -136,6 +136,7 @@ import { windowRows, encodeWindows } from "./window_tiles.mjs";
 import { recoveryFor, sourceShell } from "./roof_recovery.mjs";
 import { everyWall, withWalls } from "./open_roof.mjs";
 import { mappedWall, towerWall } from "./openings.mjs";
+import { BUILT, isGone, withoutLost } from "./since.mjs";
 import { closeMesh, createNeighbours } from "./close_mesh.mjs";
 import { TRIM, TRIM_END } from "./shell.mjs";
 import { closeMeshes } from "./close_pool.mjs";
@@ -711,7 +712,7 @@ function withoutCranes(positions, roof) {
  * One building's roof (triangles facing up, wound counter-clockwise from
  * above) and stats, from its source triangles, less any crane in it.
  */
-function prepareBuilding({ id, soup }) {
+function prepareBuilding({ id, soup, lost = false }) {
   const { positions, index } = weld(soup);
   let base = Infinity;
   let top = -Infinity;
@@ -722,7 +723,7 @@ function prepareBuilding({ id, soup }) {
   }
 
   const roof = [];
-  let edited = false;
+  let edited = lost;
 
   for (let t = 0; t < index.length; t += 3) {
     let [a, b, c] = [index[t], index[t + 1], index[t + 2]];
@@ -1453,6 +1454,7 @@ async function loadFootprints(modelled) {
 
   const { buildings } = JSON.parse(await readFile(FOOTPRINTS, "utf8"));
   const found = [];
+  const mapped = buildings.length;
 
   // Their roofs, read from the lidar by fit_roofs.mjs; flat where it isn't
   // run, or found none.
@@ -1464,7 +1466,9 @@ async function loadFootprints(modelled) {
     console.log("no roofs: run fit_roofs.mjs for pitched footprints");
   }
 
-  for (const [id, height, flat] of buildings) {
+  const all = [...buildings, ...BUILT];
+
+  for (const [k, [id, height, flat, roof]] of all.entries()) {
     const ring = [];
 
     for (let i = 0; i < flat.length; i += 2) {
@@ -1493,12 +1497,14 @@ async function loadFootprints(modelled) {
     if (Math.abs(area) < 1) continue;
     const centre = [o.x + ce / area, o.y + cn / area];
 
-    if (covered.has(cell(...centre))) continue;
+    // What's been built since stands beside the models, not under them.
+    if (k < mapped && covered.has(cell(...centre))) continue;
 
     found.push({
       id,
       ring,
-      fitted: roofs[`${id}@${Math.round(flat[0])},${Math.round(flat[1])}`],
+      fitted:
+        roof ?? roofs[`${id}@${Math.round(flat[0])},${Math.round(flat[1])}`],
       height,
       area: Math.abs(area),
       centre,
@@ -1508,7 +1514,8 @@ async function loadFootprints(modelled) {
   }
 
   console.log(
-    `footprints: ${found.length} of ${buildings.length} past the models`
+    `footprints: ${found.length - BUILT.length} of ${mapped} past the ` +
+      `models, ${BUILT.length} built since`
   );
 
   return found;
@@ -2270,7 +2277,7 @@ function highwayStructure(b, highways) {
  * prepareBuilding's. Null when the outline won't triangulate.
  */
 function raiseFootprint(b) {
-  const pitched = b.fitted && pitchedRoof(b);
+  const pitched = b.fitted?.[0] && pitchedRoof(b);
 
   if (pitched) return pitched;
   const top = b.ground + b.height;
@@ -2671,7 +2678,16 @@ async function main() {
     // where their building is in its tile, and their lights go by the number.
     for (const [k, node] of leaves.entries()) {
       for (const raw of leafBuildings(node, files[k])) {
-        const building = prepareBuilding(raw);
+        const soup = withoutLost(
+          keyOf({ id: raw.id, positions: raw.soup }),
+          raw.soup
+        );
+
+        const building = prepareBuilding({
+          ...raw,
+          soup,
+          lost: soup !== raw.soup,
+        });
 
         if (!building) continue;
 
@@ -2817,6 +2833,11 @@ async function main() {
   const unpowered = buildings.filter((b) => !pylon(b));
   console.log(`${buildings.length - unpowered.length} power towers`);
   buildings = unpowered;
+
+  // And what's been taken down since.
+  const standing = buildings.filter((b) => !isGone(keyOf(b)));
+  console.log(`${buildings.length - standing.length} taken down since`);
+  buildings = standing;
 
   // Anything else over the lanes, or the railway's tracks, gets a deck
   // there, not walls.
