@@ -1,4 +1,5 @@
 import { hataitaiModels } from "./hataitai/models";
+import { johnsonvilleModels } from "./johnsonville/models";
 import { mountCookModels } from "./mountCook/models";
 import { tawaModels } from "./tawa/models";
 import type { Monument } from "../monuments/types";
@@ -9,6 +10,7 @@ import type { Monument } from "../monuments/types";
 /** In order of their suburbs. */
 export const SUBURB_MODELS: readonly Monument[] = [
   ...hataitaiModels,
+  ...johnsonvilleModels,
   ...mountCookModels,
   ...tawaModels,
 ];
