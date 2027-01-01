@@ -35,7 +35,10 @@ from pathlib import Path
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent / "traffic" / "wellington"), str(HERE.parent / "trees")]
+sys.path[:0] = [
+    str(HERE), str(HERE.parent / "traffic" / "wellington"), str(HERE.parent / "trees"),
+    str(HERE.parent / "cities" / "wellington" / "suburbs"),
+]
 
 import build_trees as trees
 import build_understorey as understorey
@@ -45,6 +48,7 @@ import numpy as np
 import photos
 import shapely as g
 import shrubs
+from laid import laid
 from model import CACHE as SURVEY
 from PIL import Image
 from rasterio.features import rasterize
@@ -139,21 +143,32 @@ def cars():
     yield g.buffer(g.linestrings(np.stack([middle - along, middle + along], axis=1)), 1.2, quad_segs=1)
 
 
+def flights(path):
+    """Where a settled file's stairs are."""
+    return np.array([
+        g.MultiPoint(np.array([step[:2] for step in own["steps"]]) + WATERFRONT).buffer(own["wide"] / 2 + WALK, quad_segs=1)
+        for own in json.loads(path.read_text())["flights"]
+    ], object)
+
+
 def squares():
     """The city's squares, whose own models have their planting, and its stairs."""
     plans = [json.loads(path.read_text()) for path in sorted((CITY / "squares/plans").glob("*.json"))]
     yield np.array([g.Polygon(np.array(plan["outline"]) + WATERFRONT).buffer(0) for plan in plans])
-    flights = json.loads((CITY / "street/settled.json").read_text())["flights"]
-    steps = [np.array([(e, n) for e, n, _ in own["steps"]]) for own in flights]
-    yield np.concatenate([
-        g.buffer(g.points(at + WATERFRONT), own["wide"] / 2 + WALK, quad_segs=1)
-        for at, own in zip(steps, flights)
-    ])
+    yield flights(CITY / "street/settled.json")
+
+
+def suburbs():
+    """What's laid in the suburbs' parks, and their stairs."""
+    yield g.buffer(laid(), 0.15, quad_segs=1)
+    for path in sorted((CITY / "suburbs").glob("*/settled.json")):
+        yield flights(path)
 
 
 def drawn():
     """Everything on the ground a plant can't stand on, in NZTM."""
     yield from squares()
+    yield from suburbs()
     yield g.buffer(detect.buildings(0), WALL, quad_segs=1)
     yield g.buffer(local(shrubs.roads()), ROAD, quad_segs=1)
     yield detect.play()

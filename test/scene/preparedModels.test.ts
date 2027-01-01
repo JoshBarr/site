@@ -19,6 +19,8 @@ import { detailTiles } from "../../scripts/models/tiles";
 import { city } from "../../src/city";
 import type { Projection } from "../../src/city/config";
 import { boxOf, readPack } from "../../src/components/scene/assets/modelPack";
+import { decodeRoadAttribute } from "../../src/components/scene/traffic/roadPack";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { detailLOD } from "../../src/components/scene/details/Details";
 import type {
   DetailManifest,
@@ -34,8 +36,11 @@ const load = <T = null>(file: string) =>
   readPack<T>(
     new Uint8Array(
       brotliDecompressSync(readFileSync("public/scenery/" + file + ".bin"))
-    ).buffer
+    ).buffer,
+    decodeRoadAttribute
   );
+
+await MeshoptDecoder.ready;
 
 const manifest: DetailManifest = JSON.parse(
   readFileSync("public/scenery/details/manifest.json", "utf8")

@@ -1,0 +1,7 @@
+import type { Monument } from "../monuments/types";
+
+// What's in the suburbs' parks that's only in the one place, and so is modelled
+// by hand: a list to a suburb, in <suburb>/models.ts.
+
+/** In order of their suburbs. */
+export const SUBURB_MODELS: readonly Monument[] = [];

@@ -18,8 +18,9 @@ export interface Bounds {
 }
 
 interface GroundInput {
-  /** The fine tiles it's on, by their corners. */
-  tiles: { x: number; z: number; heights: Uint8Array }[];
+  /** The fine tiles it's on, by their corners. One that isn't as fine has
+   * its own size. */
+  tiles: { x: number; z: number; heights: Uint8Array; size?: number }[];
   size: number;
   cells: number;
   apron: number;
@@ -38,16 +39,47 @@ export function tiledGround({
 
   return (x, z) => {
     const tile =
-      tiles.find(
-        (own) =>
-          x >= own.x && x < own.x + size && z >= own.z && z < own.z + size
-      ) ?? tiles.at(-1)!;
+      tiles.find((own) => {
+        const side = own.size ?? size;
 
-    const u = ((x - tile.x) / size) * cells + apron;
-    const v = ((z - tile.z) / size) * cells + apron;
+        return x >= own.x && x < own.x + side && z >= own.z && z < own.z + side;
+      }) ?? tiles.at(-1)!;
+
+    const u = ((x - tile.x) / (tile.size ?? size)) * cells + apron;
+    const v = ((z - tile.z) / (tile.size ?? size)) * cells + apron;
     const h = sampleHeight(tile.heights, samples, u, v);
 
     return (h / encoding.scale - encoding.offset) * VERTICAL_SCALE;
+  };
+}
+
+/**
+ * The finest tile there is, as it was just baked, over one of the finest level:
+ * past the city there are only coarser ones.
+ */
+export async function finestTile(index: TileIndex, i: number, j: number) {
+  let level = index.maxLevel;
+  const up = () => index.maxLevel - level;
+
+  while (level > 0 && !index.get(level, i >> up(), j >> up())) level--;
+  const [column, row] = [i >> up(), j >> up()];
+
+  const { data, info } = await sharp(
+    [".cache/terrain/surface/terrain-baked", level, column, row].join("/") +
+      ".webp"
+  )
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const heights = Uint8Array.from(
+    { length: index.samples ** 2 * 2 },
+    (_, k) => data[Math.floor(k / 2) * info.channels + (k % 2)]
+  );
+
+  return {
+    heights,
+    origin: index.tileOrigin(level, column, row),
+    size: index.tileSize(level),
   };
 }
 
@@ -68,21 +100,9 @@ export async function groundUnder(
 
   const tiles = await Promise.all(
     wanted.map(async ([i, j]) => {
-      const [tx, tz] = index.tileOrigin(level, i, j);
+      const { heights, origin, size } = await finestTile(index, i, j);
 
-      const { data, info } = await sharp(
-        [".cache/terrain/surface/terrain-baked", level, i, j].join("/") +
-          ".webp"
-      )
-        .raw()
-        .toBuffer({ resolveWithObject: true });
-
-      const heights = Uint8Array.from(
-        { length: index.samples ** 2 * 2 },
-        (_, k) => data[Math.floor(k / 2) * info.channels + (k % 2)]
-      );
-
-      return { heights, x: tx - x, z: tz - z };
+      return { heights, x: origin[0] - x, z: origin[1] - z, size };
     })
   );
 

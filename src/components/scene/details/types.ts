@@ -6,12 +6,14 @@ export interface Section {
   levels: { limit: number; count: number }[];
 }
 
-type Finish =
+export type Finish =
   | { type: "paint"; roughness: number; doubleSided?: boolean }
   | { type: "steel"; colour: string }
   | { type: "tint" }
   | { type: "decal"; map: string }
   | { type: "paving"; map: string; planting?: "wetland" }
+  /** Ground cut to lie on the terrain, and the lines painted on that. */
+  | { type: "laid"; line?: boolean }
   | { type: "cargo" }
   | { type: "boxes"; sections?: Section[]; tidalDrop?: number };
 

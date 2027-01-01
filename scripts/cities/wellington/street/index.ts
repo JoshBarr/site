@@ -18,14 +18,19 @@ const settled: Settled = JSON.parse(
 );
 
 /** Where nothing grows for them, in metres east and north of the origin. */
-export const streetClearings = [
-  ...settled.things.map(([, e, n]): [number, number, number] => [e, n, 0.9]),
-  ...settled.flights.flatMap(({ steps, wide }) =>
+export const clearingsFor = ({
+  things,
+  flights,
+}: Pick<Settled, "things" | "flights">) => [
+  ...things.map(([, e, n]): [number, number, number] => [e, n, 0.9]),
+  ...flights.flatMap(({ steps, wide }) =>
     steps
       .filter((_, k) => k % 3 === 0)
       .map(([e, n]): [number, number, number] => [e, n, wide / 2 + 0.5])
   ),
 ];
+
+export const streetClearings = clearingsFor(settled);
 
 /** Metres a side. */
 const BLOCK = 128;
@@ -44,8 +49,8 @@ const LIMITS = { stairs: 0.4, furniture: 0.14, bays: 0.16 };
 
 type Sort = keyof typeof LIMITS;
 
-/** What `draw` adds, turned to face a bearing and stood somewhere. */
-class Standing extends ModelBuilder {
+/** A builder whose next model's turned to face a bearing and stood somewhere. */
+export class Standing extends ModelBuilder {
   private place: [x: number, y: number, z: number, cos: number, sin: number] = [
     0, 0, 0, 1, 0,
   ];

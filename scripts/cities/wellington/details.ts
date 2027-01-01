@@ -5,6 +5,7 @@ import {
 import { recreation } from "./park";
 import { squarePaving } from "./squares/paving";
 import { streetDetails } from "./street";
+import { suburbsDetails } from "./suburbs";
 import { waterfrontPaving } from "./waterfront/paving";
 import { reduced, steelLOD } from "../../models/lod";
 import {
@@ -349,6 +350,9 @@ export async function prepareDetails(index: TileIndex) {
     );
 
   for (const [shape, item] of streetDetails(origin)) tiles.add(shape, item);
+
+  for (const [shape, item, plainer] of await suburbsDetails(index, origin))
+    tiles.add(shape, item, plainer);
 
   for (const [e, s, r] of parkClearings)
     manifest.clearings.push([x + e, z + s, r]);

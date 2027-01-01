@@ -28,7 +28,8 @@
 // than fences. None are drawn along the waterfront where its walls and rails
 // are modelled by hand (scripts/cities/wellington/waterfront/modelled.ts).
 // A retaining wall's height is the step the lidar's ground makes
-// across it. Segments inside a building's footprint (OSM), or over the sea,
+// across it. Those the photos show in the suburbs' parks that aren't mapped are
+// in the parks' plans (scripts/cities/wellington/suburbs). Segments inside a building's footprint (OSM), or over the sea,
 // are left out. One along the edge of a road the scene draws is moved off it,
 // and one across a road is cut there (kerbside.ts), so the streets and the
 // models have to be baked first.
@@ -59,6 +60,7 @@ import { createGroundSampler, toNztm } from "../lib/geo.mjs";
 const load = createJiti(import.meta.url);
 const { CIVIC } = load("../cities/wellington/civic/index.ts");
 const { MODELLED } = load("../cities/wellington/waterfront/modelled.ts");
+const { plannedFences } = load("../cities/wellington/suburbs/plans.ts");
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 
 const ROOT = path.resolve(
@@ -744,15 +746,23 @@ async function main() {
     }
   }
 
-  for (const way of grounded) {
-    const outline = way.geometry.map(({ lat, lon }) => toNztm(lat, lon));
+  // Those in the suburbs' parks that aren't mapped say what they are.
+  const barriers = [
+    ...grounded.map(({ tags, geometry }) => ({
+      tags,
+      outline: geometry.map(({ lat, lon }) => toNztm(lat, lon)),
+    })),
+    ...plannedFences(),
+  ];
+
+  for (const { tags, outline, ...planned } of barriers) {
     const [me, mn] = outline[Math.floor(outline.length / 2)];
     const town = near(buildings, me, mn, TOWN_REACH).length > 0;
 
     const grand =
       town && grounds.some((ring) => beside(outline, ring, PUBLIC_REACH));
 
-    const { kind, height } = classify(way.tags, town, grand);
+    const { kind, height } = tags ? classify(tags, town, grand) : planned;
     const points = densify(outline, STEP);
 
     // Ground under every point.

@@ -1,0 +1,311 @@
+{
+  "suburbs": {
+    "tawa": {
+      "name": "Tawa",
+      "seeds": [
+        [1753079, 5440970],
+        [1753931, 5442162],
+        [1752630, 5439778],
+        [1754386, 5441392],
+        [1753290, 5439422],
+        [1753199, 5441941],
+        [1753200, 5440000]
+      ]
+    },
+    "grenadaNorth": {
+      "name": "Grenada North",
+      "seeds": [[1754142, 5438944]]
+    },
+    "takapuValley": {
+      "name": "Takapu Valley",
+      "seeds": [[1755874, 5441445]]
+    },
+    "glenside": {
+      "name": "Glenside",
+      "seeds": [[1751958, 5436780]]
+    },
+    "churtonPark": {
+      "name": "Churton Park",
+      "seeds": [[1751505, 5436474]]
+    },
+    "grenadaVillage": {
+      "name": "Grenada Village",
+      "seeds": [[1752744, 5436498]]
+    },
+    "ohariu": {
+      "name": "Ohariu",
+      "seeds": [[1748709, 5436454]]
+    },
+    "johnsonville": {
+      "name": "Johnsonville",
+      "seeds": [
+        [1751217, 5435000],
+        [1751345, 5434173],
+        [1751801, 5434884]
+      ]
+    },
+    "paparangi": {
+      "name": "Paparangi",
+      "seeds": [[1752298, 5435804]]
+    },
+    "woodridge": {
+      "name": "Woodridge",
+      "seeds": [[1753623, 5435593]]
+    },
+    "newlands": {
+      "name": "Newlands",
+      "seeds": [[1752764, 5434784]]
+    },
+    "horokiwi": {
+      "name": "Horokiwi",
+      "seeds": [[1754781, 5437293]]
+    },
+    "broadmeadows": {
+      "name": "Broadmeadows",
+      "seeds": [[1750561, 5433714]]
+    },
+    "khandallah": {
+      "name": "Khandallah",
+      "seeds": [
+        [1750031, 5432306],
+        [1751277, 5432182],
+        [1749600, 5432000]
+      ]
+    },
+    "ngauranga": {
+      "name": "Ngauranga",
+      "seeds": [[1751996, 5432516]]
+    },
+    "kaiwharawhara": {
+      "name": "Kaiwharawhara",
+      "seeds": [[1749929, 5430969]]
+    },
+    "ngaio": {
+      "name": "Ngaio",
+      "seeds": [[1748998, 5432156]]
+    },
+    "croftonDowns": {
+      "name": "Crofton Downs",
+      "seeds": [
+        [1747648, 5431157],
+        [1747380, 5430668]
+      ]
+    },
+    "wilton": {
+      "name": "Wilton",
+      "seeds": [
+        [1747623, 5430049],
+        [1746900, 5430200]
+      ]
+    },
+    "wadestown": {
+      "name": "Wadestown",
+      "seeds": [
+        [1749026, 5430330],
+        [1749347, 5430717]
+      ]
+    },
+    "northland": {
+      "name": "Northland",
+      "seeds": [
+        [1747167, 5428411],
+        [1746800, 5429100]
+      ]
+    },
+    "karori": {
+      "name": "Karori",
+      "seeds": [
+        [1745605, 5428196],
+        [1744293, 5427809],
+        [1745300, 5428000],
+        [1743600, 5427500]
+      ]
+    },
+    "makara": {
+      "name": "Mākara",
+      "seeds": [
+        [1742921, 5430189],
+        [1743657, 5435419],
+        [1742500, 5429300]
+      ]
+    },
+    "highbury": {
+      "name": "Highbury",
+      "seeds": [[1747038, 5427251]]
+    },
+    "kelburn": {
+      "name": "Kelburn",
+      "seeds": [
+        [1747573, 5427640],
+        [1747900, 5428250]
+      ]
+    },
+    "aroValley": {
+      "name": "Aro Valley",
+      "seeds": [
+        [1747909, 5426948],
+        [1747143, 5426864]
+      ]
+    },
+    "thorndon": {
+      "name": "Thorndon",
+      "seeds": [
+        [1748715, 5429245],
+        [1749479, 5428975],
+        [1748150, 5429000]
+      ]
+    },
+    "teAro": {
+      "name": "Te Aro",
+      "seeds": [[1748949, 5427242]]
+    },
+    "mountVictoria": {
+      "name": "Mount Victoria",
+      "seeds": [[1749650, 5426726]]
+    },
+    "orientalBay": {
+      "name": "Oriental Bay",
+      "seeds": [[1750207, 5427294]]
+    },
+    "roseneath": {
+      "name": "Roseneath",
+      "seeds": [[1750834, 5427074]]
+    },
+    "hataitai": {
+      "name": "Hataitai",
+      "seeds": [
+        [1750418, 5425907],
+        [1749850, 5426150]
+      ]
+    },
+    "kilbirnie": {
+      "name": "Kilbirnie",
+      "seeds": [
+        [1750500, 5424532],
+        [1750400, 5424950]
+      ]
+    },
+    "lyallBay": {
+      "name": "Lyall Bay",
+      "seeds": [[1750490, 5423520]]
+    },
+    "rongotai": {
+      "name": "Rongotai",
+      "seeds": [[1751078, 5423864]]
+    },
+    "moaPoint": {
+      "name": "Moa Point",
+      "seeds": [[1751607, 5421825]]
+    },
+    "strathmorePark": {
+      "name": "Strathmore Park",
+      "seeds": [[1752338, 5423223]]
+    },
+    "miramar": {
+      "name": "Miramar",
+      "seeds": [
+        [1752045, 5424522],
+        [1752600, 5425300]
+      ]
+    },
+    "maupuia": {
+      "name": "Maupuia",
+      "seeds": [[1752387, 5426104]]
+    },
+    "karakaBay": {
+      "name": "Karaka Bay",
+      "seeds": [[1753226, 5425873]]
+    },
+    "seatoun": {
+      "name": "Seatoun",
+      "seeds": [
+        [1753441, 5423703],
+        [1752732, 5424208]
+      ]
+    },
+    "breakerBay": {
+      "name": "Breaker Bay",
+      "seeds": [[1752946, 5422518]]
+    },
+    "newtown": {
+      "name": "Newtown",
+      "seeds": [
+        [1749125, 5425064],
+        [1749200, 5424150]
+      ]
+    },
+    "mountCook": {
+      "name": "Mount Cook",
+      "seeds": [[1748363, 5426361]]
+    },
+    "berhampore": {
+      "name": "Berhampore",
+      "seeds": [
+        [1748475, 5423838],
+        [1748500, 5423600]
+      ]
+    },
+    "melrose": {
+      "name": "Melrose",
+      "seeds": [
+        [1749782, 5423631],
+        [1749200, 5423500]
+      ]
+    },
+    "houghtonBay": {
+      "name": "Houghton Bay",
+      "seeds": [[1749590, 5422153]]
+    },
+    "southgate": {
+      "name": "Southgate",
+      "seeds": [
+        [1749090, 5422400],
+        [1748950, 5421850]
+      ]
+    },
+    "islandBay": {
+      "name": "Island Bay",
+      "seeds": [
+        [1748251, 5422838],
+        [1748160, 5421620]
+      ]
+    },
+    "owhiroBay": {
+      "name": "Ōwhiro Bay",
+      "seeds": [
+        [1747183, 5421922],
+        [1747039, 5422973]
+      ]
+    },
+    "kingston": {
+      "name": "Kingston",
+      "seeds": [[1747694, 5423960]]
+    },
+    "mornington": {
+      "name": "Mornington",
+      "seeds": [[1748062, 5424556]]
+    },
+    "vogeltown": {
+      "name": "Vogeltown",
+      "seeds": [[1747838, 5425034]]
+    },
+    "brooklyn": {
+      "name": "Brooklyn",
+      "seeds": [[1747531, 5425711]]
+    }
+  },
+  "outside": [
+    [1756905, 5435574],
+    [1757495, 5434567],
+    [1756511, 5443938],
+    [1753833, 5443079],
+    [1755251, 5444167],
+    [1754417, 5444578],
+    [1757625, 5436689],
+    [1758492, 5437130],
+    [1758959, 5427162],
+    [1758509, 5435541],
+    [1756500, 5419500]
+  ],
+  "done": [1748044, 5426848, 1749868, 5429216]
+}

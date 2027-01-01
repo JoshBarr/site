@@ -125,6 +125,14 @@ export function climb(
 
   const spot = (i: number) => line[Math.min(i, last)];
 
+  // The top one may have been pushed right to the end, and has a tread too.
+  const { at, ahead } = spot(places.at(-1)!);
+
+  const end: Spot =
+    places.at(-1)! < last
+      ? line[last].at
+      : [at[0] + ahead[0] * TREAD, at[1] + ahead[1] * TREAD];
+
   return {
     id,
     wide: two(across),
@@ -136,7 +144,7 @@ export function climb(
 
       return [two(at[0]), two(at[1]), [two(ahead[0]), two(ahead[1])]];
     }),
-    end: [two(line[last].at[0]), two(line[last].at[1])],
+    end: [two(end[0]), two(end[1])],
     sides: [...places, last].map((i) => {
       const { at, ahead } = spot(i);
 

@@ -19,6 +19,9 @@ import type { Shelter } from "../../src/components/scene/traffic/busShelters";
 import { SITE, POOL } from "../cities/wellington/bucket";
 import { SQUARE_OUTLINES } from "../cities/wellington/squares/plans";
 import { streetClearings } from "../cities/wellington/street";
+import { suburbClearings } from "../cities/wellington/suburbs";
+import { hardGround } from "../cities/wellington/suburbs/ground";
+import { SUBURBS } from "../cities/wellington/suburbs/plans";
 import { WATERFRONT_ORIGIN } from "../../src/components/scene/port/wharfPlan";
 import { nztmToWorld } from "../../src/components/scene/terrain/manifest";
 
@@ -52,10 +55,13 @@ for (const [, x, , z, , width, depth] of shelters)
 
 const [e0, n0] = WATERFRONT_ORIGIN;
 
-for (const [e, n, r] of streetClearings) {
+for (const [e, n, r] of [...streetClearings, ...suburbClearings()]) {
   const [x, z] = nztmToWorld(index.manifest, e0 + e, n0 + n);
   clearings.push([x, z, r]);
 }
+
+/** The suburbs' paths, courts and car parks. */
+const laid = hardGround(SUBURBS);
 
 /** The city's squares, whose own models have their planting. */
 const squares = SQUARE_OUTLINES.map((outline) =>
@@ -143,7 +149,8 @@ function chunk(
       )
         continue;
 
-      if (beside.some((outline) => within(outline, x, z))) continue;
+      if (laid(x, z) || beside.some((outline) => within(outline, x, z)))
+        continue;
 
       if (
         rail &&

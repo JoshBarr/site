@@ -6,17 +6,20 @@ import { fetchPack, type Models } from "./modelPack";
  * its siblings intact. Children own the meshes they create from the pack. */
 export function PreparedModels<T = null>({
   url,
+  load,
   children,
 }: {
   url: string;
+  load?: typeof fetchPack;
   children: (models: Models<T>) => ReactNode;
 }) {
-  const loaded = useModels<T>(url);
+  const loaded = useModels<T>(url, load);
 
   return loaded ? children(loaded) : null;
 }
 
-export function useModels<T = null>(url?: string) {
+/** `load` is for a pack with something in it that has to be decoded. */
+export function useModels<T = null>(url?: string, load = fetchPack) {
   const [loaded, setLoaded] = useState<{
     url: string;
     models: Models<T>;
@@ -32,7 +35,7 @@ export function useModels<T = null>(url?: string) {
     const controller = new AbortController();
     const { signal } = controller;
 
-    track(fetchPack<T>(url, signal)).then(
+    track(load<T>(url, signal)).then(
       (models) => {
         if (!signal.aborted) setLoaded({ url, models });
       },
@@ -42,7 +45,7 @@ export function useModels<T = null>(url?: string) {
     );
 
     return () => controller.abort();
-  }, [url]);
+  }, [url, load]);
 
   return loaded && loaded.url === url ? loaded.models : null;
 }

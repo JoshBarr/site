@@ -12,15 +12,18 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from shapely import LineString, Polygon
 from shapely.ops import substring
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+for folder in (".", "../cities/wellington/suburbs"):
+    sys.path.insert(0, str((Path(__file__).parent / folder).resolve()))
 from build_tiles import (  # noqa: E402
     LANDCOVER_BOUNDS, ORIGIN, OSM_QUERY, ROOT_DIR, osm_elements, stitch, to_nztm,
 )
+from laid import laid  # noqa: E402
 
 CELL = 2
 PAVING = ROOT_DIR / "scripts/cities/wellington/waterfront/paving.json"
@@ -32,6 +35,8 @@ LANES = 7
 # Where the bay ends, along that line, and how far out from it the rocks are, m.
 BAY, ROCKS = 1408, 32
 LAWN, HARD = 1, -1
+# Long grass grows where there's less bush or town than this in the land cover.
+OPEN = 0.5
 FIELD_SPORTS = {
     "american_football", "baseball", "bowls", "cricket", "croquet",
     "multi", "rugby", "rugby_league", "rugby_union", "soccer", "softball",
@@ -136,6 +141,21 @@ def squares():
             yield ring.buffer(0), LAWN if area.get("lawn") else HARD
 
 
+def open_ground():
+    """Whether any of a 64 m square's open country, by its corner in NZTM."""
+    cover = np.asarray(Image.open(ROOT_DIR / "public/terrain/landcover.png").convert("RGB"))
+    bare = cover[..., [0, 2]].max(axis=2) < OPEN * 255
+    w, _, _, n = LANDCOVER_BOUNDS
+    pixel = (LANDCOVER_BOUNDS[2] - w) / bare.shape[1]
+
+    def at(west, north):
+        row, col = int((n - north) / pixel), int((west - w) / pixel)
+        size = int(64 / pixel) + 2
+        return bare[max(row - 1, 0) : row + size, max(col - 1, 0) : col + size].any()
+
+    return at
+
+
 def build():
     # Rasterize a tile at a time. Most of the region has no sports grounds.
     w, s, e, n = LANDCOVER_BOUNDS
@@ -150,7 +170,7 @@ def build():
         for item in osm_elements(name, query)
     ]
     shapes = [(polygons(item), kind, False) for item, kind in found if kind]
-    shapes += [(shape, HARD, False) for shape in waterfront()]
+    shapes += [(shape, HARD, False) for shape in (*waterfront(), *laid())]
     shapes += [(shape, kind, True) for shape, kind in squares()]
     for shape, kind, traced in shapes:
         if shape is None or shape.is_empty:
@@ -162,6 +182,7 @@ def build():
 
     # Only store occupied 64 m squares. Each has its signed grid coordinates
     # then two 32 x 32 bit masks, west to east from the north-west corner.
+    grows = open_ground()
     data = bytearray()
     for (row, col), shapes in sorted(tiles.items()):
         west, north = int(w + col * side), int(n - row * side)
@@ -177,7 +198,10 @@ def build():
         for j in range(0, len(grid), 32):
             for i in range(0, len(grid), 32):
                 square = grid[j:j + 32, i:i + 32]
-                if not square.any():
+                # What's hard only matters where there'd be grass.
+                if not (square == LAWN).any() and not (
+                    square.any() and grows(west + i * CELL, north - j * CELL)
+                ):
                     continue
                 x = (west - ORIGIN[0] + i * CELL) // 64
                 z = (ORIGIN[1] - north + j * CELL) // 64

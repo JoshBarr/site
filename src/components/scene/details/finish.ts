@@ -26,9 +26,7 @@ import { NEAR_SHADOW_LAYER } from "../environment";
 import { obstructionLights, pixelAngle, rotateY } from "../landmarks/common";
 import { track } from "../loading";
 import { blank, drawOnce, standIn } from "../pipelines";
-import type { Detail } from "./types";
-
-type Finish = Detail["finish"];
+import type { Finish } from "./types";
 
 /** Members are drawn at least this many pixels thick. */
 const MIN_PIXELS = 1;
@@ -78,6 +76,8 @@ function keyOf(finish: Finish) {
       return finish.type + finish.colour;
     case "paint":
       return [finish.type, finish.roughness, !!finish.doubleSided].join();
+    case "laid":
+      return finish.type + !!finish.line;
     case "decal":
     case "paving":
       return finish.type + finish.map;
@@ -117,11 +117,13 @@ const SHADERS: [Finish, () => Record<string, BufferAttribute>][] = [
     { type: "paving", map: "garden.png" },
     () => ({ ...surface(), uv: blank(2) }),
   ],
+  [{ type: "laid" }, () => ({ ...surface(), color: blank(3) })],
+  [{ type: "laid", line: true }, () => ({ ...surface(), color: blank(3) })],
 ];
 
 /** Lies on the ground. */
 export const castsNothing = ({ type }: Finish) =>
-  type === "decal" || type === "paving";
+  type === "decal" || type === "paving" || type === "laid";
 
 /**
  * The details' materials, one for each finish, kept while the layer's there.
@@ -234,6 +236,19 @@ export class Finishes {
         if (finish.doubleSided) material.side = DoubleSide;
 
         return material;
+      }
+
+      case "laid": {
+        // Over the terrain, and the lines over that.
+        const over = finish.line ? 2 : 1;
+
+        return new MeshStandardNodeMaterial({
+          vertexColors: true,
+          roughness: 0.94,
+          polygonOffset: true,
+          polygonOffsetFactor: -over,
+          polygonOffsetUnits: -2 * over,
+        });
       }
 
       case "boxes": {

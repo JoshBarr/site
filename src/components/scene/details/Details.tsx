@@ -25,6 +25,7 @@ import { pixelAngle } from "../landmarks/common";
 import { ObstructionLights } from "../landmarks/ObstructionLights";
 import { addFocusSubjects } from "../lens";
 import { track } from "../loading";
+import { fetchRoadPack } from "../traffic/roadPack";
 import { switchedOff } from "../stats";
 import type { TileIndex } from "../terrain/manifest";
 
@@ -202,7 +203,7 @@ function Page({
   finishes: Finishes;
   refine?: string;
 }) {
-  const extra = useModels(refine);
+  const extra = useModels(refine, fetchRoadPack);
   const view = useMemo(() => new Frustum(), []);
 
   const items = useMemo(
@@ -350,6 +351,7 @@ function Pages({
         <PreparedModels<Detail[]>
           key={key}
           url={root + "/" + key + ".bin?v=" + revision}
+          load={fetchRoadPack}
         >
           {(models) => (
             <Page

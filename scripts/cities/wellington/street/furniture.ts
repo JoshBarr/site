@@ -2,6 +2,7 @@ import {
   ModelBuilder,
   type Vec,
 } from "../../../../src/components/scene/models/builder";
+import { PARK } from "./park";
 
 // Street furniture, as plain as it can be and still be told apart from across
 // the road. Each stands at the origin on the ground, facing north (-z), in
@@ -200,6 +201,7 @@ type Maker = (b: ModelBuilder, size: number) => void;
 
 /** What goes up for each kind of thing that's mapped. */
 export const FURNITURE = {
+  ...PARK,
   bench,
   bin,
   racks,

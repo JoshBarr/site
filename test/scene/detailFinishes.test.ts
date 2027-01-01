@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { brotliDecompressSync } from "node:zlib";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   type BufferGeometry,
@@ -15,6 +16,7 @@ import type {
   DetailManifest,
 } from "../../src/components/scene/details/types";
 import { NEAR_SHADOW_LAYER } from "../../src/components/scene/environment";
+import { decodeRoadAttribute } from "../../src/components/scene/traffic/roadPack";
 
 const ROOT = "public/scenery/details/";
 
@@ -24,8 +26,11 @@ const manifest: DetailManifest = JSON.parse(
 
 const load = (file: string) =>
   readPack<Detail[]>(
-    new Uint8Array(brotliDecompressSync(readFileSync(ROOT + file))).buffer
+    new Uint8Array(brotliDecompressSync(readFileSync(ROOT + file))).buffer,
+    decodeRoadAttribute
   );
+
+await MeshoptDecoder.ready;
 
 const details = manifest.pages.flatMap(({ key }) => {
   const models = load(key + ".bin");
@@ -149,7 +154,7 @@ it("has a stand-in for each shader the published details have", () => {
     expect(built, detail.id).toContain(wanted);
 
     // What lies flat has no shadow.
-    if (!["decal", "paving"].includes(detail.finish.type))
+    if (!["decal", "paving", "laid"].includes(detail.finish.type))
       expect(cast, detail.id).toContain(wanted);
     checked++;
   }

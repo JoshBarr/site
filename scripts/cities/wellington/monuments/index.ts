@@ -27,6 +27,7 @@ import { quayCanopy } from "./quayCanopy";
 import { queenVictoria } from "./queenVictoria";
 import { seddonMemorial } from "./seddonMemorial";
 import { SQUARES } from "../squares";
+import { SUBURB_MODELS } from "../suburbs/models";
 import { skyBlues } from "./skyBlues";
 import { towerOfLight } from "./towerOfLight";
 import { tripod } from "./tripod";
@@ -80,4 +81,5 @@ export const MONUMENTS: readonly Monument[] = [
   freybergHeadland,
   freybergKiosk,
   ...SQUARES,
+  ...SUBURB_MODELS,
 ];

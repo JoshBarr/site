@@ -13,7 +13,8 @@ export function encodePack<T>(
   metadata: T,
   encode?: (
     name: string,
-    attr: BufferAttribute
+    attr: BufferAttribute,
+    id: string
   ) => { codec: string; data: Uint8Array } | undefined
 ) {
   const header: ModelHeader<T> = { version: 1, bytes: 0, models: {}, metadata };
@@ -45,7 +46,7 @@ export function encodePack<T>(
         type !== "Int8Array"
       )
         throw Error("Unsupported model attribute " + type);
-      const packed = encode?.(name, attr);
+      const packed = encode?.(name, attr, id);
       const data = packed?.data ?? array;
       attributes.push({
         encoded: packed && { codec: packed.codec, bytes: data.byteLength },

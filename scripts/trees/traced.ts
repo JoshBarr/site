@@ -10,7 +10,12 @@
 // three pines by their place in the row, the thin one at 1750243 and the
 // last two, in planters; and two rounder trees in it, a broadleaf each by its
 // shape.
-import { readFileSync } from "node:fs";
+//
+// The rest of the city's are a file to a suburb, in
+// ../cities/wellington/suburbs: trees.json has the ones to put in, and gone.json
+// the survey's to take out. found.ts wrote them, off the photos. planted.json has
+// the ones in the parks' own plans, which are surer.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import {
   TREE_BYTES,
   type TreeEncoding,
@@ -44,7 +49,7 @@ export interface TracedTree {
   variant?: number;
 }
 
-type Row = [
+export type Row = [
   east: number,
   north: number,
   ground: number,
@@ -54,8 +59,55 @@ type Row = [
   variant?: number,
 ];
 
-/** Every traced tree, in the world whose corner's at `origin`. */
-export function tracedTrees([east, north]: [number, number]): TracedTree[] {
+/** Where trees have been cleared since the survey: every trunk within so far. */
+export type Gone = [east: number, north: number, radius: number];
+
+const SUBURBS = "scripts/cities/wellington/suburbs/";
+
+/** One sort of file for every suburb that has it, in order of their names. */
+function bySuburb<T>(file: string): T[] {
+  return readdirSync(SUBURBS)
+    .toSorted()
+    .map((id) => [SUBURBS, id, "/", file].join(""))
+    .filter((path) => existsSync(path))
+    .map((path): T => JSON.parse(readFileSync(path, "utf8")));
+}
+
+/** The parks' plans', from ../cities/wellington/suburbs/settle.ts. */
+const plannedTrees = () =>
+  bySuburb<{ trees: Row[]; gone: Gone[] }>("planted.json");
+
+/** How near a tree found in the photos is the one in a plan: in its crown. */
+const same = (radius: number) => Math.max(radius, OWN_LEAST);
+
+/** The trees in the suburbs the survey hasn't got, in NZTM. */
+export function suburbTrees(): Row[] {
+  const plans = plannedTrees();
+  const planted = plans.flatMap(({ trees }) => trees);
+
+  const sure: Gone[] = [
+    ...planted.map(([e, n, , , radius]): Gone => [e, n, same(radius)]),
+    ...plans.flatMap(({ gone }) => gone),
+  ];
+
+  const found = bySuburb<Row[]>("trees.json")
+    .flat()
+    .filter(
+      ([e, n]) => !sure.some(([x, y, r]) => Math.hypot(x - e, y - n) < r)
+    );
+
+  return [...found, ...planted];
+}
+
+/** And the ones it has that aren't there now, in metres from `origin`. */
+export const goneTrees = ([east, north]: [number, number]) =>
+  [
+    ...bySuburb<Gone[]>("gone.json").flat(),
+    ...plannedTrees().flatMap(({ gone }) => gone),
+  ].map(([e, n, radius]) => ({ x: e - east, z: north - n, radius }));
+
+/** What's been traced by hand, or mapped: the centre's. In NZTM. */
+export function centreTrees(): Row[] {
   const rows: Record<string, Row[]> = JSON.parse(
     readFileSync("scripts/trees/traced.json", "utf8")
   );
@@ -72,26 +124,32 @@ export function tracedTrees([east, north]: [number, number]): TracedTree[] {
     readFileSync("scripts/trees/street.json", "utf8")
   );
 
-  return [...Object.values(rows).flat(), ...planted, ...street].map(
-    ([e, n, ground, height, radius, name, variant]) => {
-      const kind = SPECIES.findIndex((species) => species.name === name);
-
-      if (kind < 0) throw Error("No kind of tree called " + name);
-
-      return {
-        x: e - east,
-        z: north - n,
-        ground,
-        height,
-        radius,
-        kind,
-        variant,
-      };
-    }
-  );
+  return [...Object.values(rows).flat(), ...planted, ...street];
 }
 
-export const inTile = ({ x, z }: TracedTree, tile: TreeTile) =>
+/** Every traced tree, in the world whose corner's at `origin`. */
+export function tracedTrees(
+  [east, north]: [number, number],
+  rows = [...centreTrees(), ...suburbTrees()]
+): TracedTree[] {
+  return rows.map(([e, n, ground, height, radius, name, variant]) => {
+    const kind = SPECIES.findIndex((species) => species.name === name);
+
+    if (kind < 0) throw Error("No kind of tree called " + name);
+
+    return {
+      x: e - east,
+      z: north - n,
+      ground,
+      height,
+      radius,
+      kind,
+      variant,
+    };
+  });
+}
+
+export const inTile = ({ x, z }: Pick<TracedTree, "x" | "z">, tile: TreeTile) =>
   x >= tile.minX &&
   x < tile.minX + tile.size &&
   z >= tile.minZ &&
@@ -116,6 +174,25 @@ export function replacedBy(
           Math.max(tree.radius * OWN, OWN_LEAST)
       )
     )
+      found.push(i / (TREE_BYTES / 2));
+  }
+
+  return found;
+}
+
+/** The survey's trees in a tile that have gone, off where each is drawn. */
+export function goneFrom(
+  places: ReturnType<typeof goneTrees>,
+  data: Uint16Array,
+  tile: TreeTile
+) {
+  const found: number[] = [];
+
+  for (let i = 0; i < data.length; i += TREE_BYTES / 2) {
+    const x = tile.minX + (data[i] * tile.size) / 65535;
+    const z = tile.minZ + (data[i + 1] * tile.size) / 65535;
+
+    if (places.some((own) => Math.hypot(own.x - x, own.z - z) < own.radius))
       found.push(i / (TREE_BYTES / 2));
   }
 

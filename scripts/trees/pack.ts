@@ -15,6 +15,8 @@ import { crowdedOut, moveTrees, readFits } from "./fits";
 import { packRecords } from "./records";
 import {
   TRACED_BAND,
+  goneFrom,
+  goneTrees,
   inTile,
   replacedBy,
   tracedRecord,
@@ -47,22 +49,36 @@ if (fits.version !== survey.version)
 /** Trees traced by hand: their records by tile, and the survey's they're for. */
 const traced = new Map<string, { records: number[]; replaced: number[] }>();
 
-for (const tile of new TreeIndex(survey).tiles) {
-  const trees = tracedTrees(manifest.origin).filter((t) => inTile(t, tile));
+/** How far a tree that's gone can be over the edge of its tile, m. */
+const OVER = 20;
 
-  if (!trees.length) continue;
+const planted = tracedTrees(manifest.origin);
+const gone = goneTrees(manifest.origin);
+
+for (const tile of new TreeIndex(survey).tiles) {
+  const trees = planted.filter((t) => inTile(t, tile));
+
+  const cleared = gone.filter(
+    ({ x, z }) =>
+      x > tile.minX - OVER &&
+      x < tile.minX + tile.size + OVER &&
+      z > tile.minZ - OVER &&
+      z < tile.minZ + tile.size + OVER
+  );
+
+  if (!trees.length && !cleared.length) continue;
 
   const whole = Buffer.concat(
     manifest.bands.map((_, band) => surveyed(tile, band).data)
   );
 
+  const data = new Uint16Array(new Uint8Array(whole).buffer);
+  const replaced = replacedBy(trees, data, tile);
+  const moved = moveTrees(data, 0, tile.size, fits.tiles[tile.key]);
+
   traced.set(tile.key, {
     records: trees.flatMap((t) => tracedRecord(t, tile, manifest.encoding)),
-    replaced: replacedBy(
-      trees,
-      new Uint16Array(new Uint8Array(whole).buffer),
-      tile
-    ),
+    replaced: [...replaced, ...goneFrom(cleared, moved, tile)],
   });
 
   const row = manifest.tiles.find(([x, y]) => x === tile.x && y === tile.y)!;

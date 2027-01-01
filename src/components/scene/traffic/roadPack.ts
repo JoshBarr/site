@@ -19,6 +19,10 @@ export const decodeRoadAttribute: AttributeDecoder = (
       MeshoptDecoder.decodeIndexSequence(output, count, stride, bytes);
 
       return;
+    case "triangles":
+      MeshoptDecoder.decodeIndexBuffer(output, count, stride, bytes);
+
+      return;
     case "vertex":
       MeshoptDecoder.decodeVertexBuffer(output, count, stride, bytes);
 
