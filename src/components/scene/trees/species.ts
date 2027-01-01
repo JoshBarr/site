@@ -6,8 +6,10 @@
 // (scripts/trees/build_species.py): from the land cover, kānuka over
 // mānuka/kānuka and scrub land and tree ferns among native forest's small
 // trees, and from OpenStreetMap's tagged trees, Norfolk Island pines and
-// the rest by name. Some are traced by hand: scripts/trees/traced.json. Otherwise a tree's the kind its proportions fit: tall
-// and narrow a pine, wider than it's tall a pōhutukawa, the rest māhoe.
+// the rest by name. Some are traced by hand: scripts/trees/traced.json. The
+// palms all are, as nothing the build reads has them. Otherwise a tree's the
+// kind its proportions fit: tall and narrow a pine, wider than it's tall a
+// pōhutukawa, the rest māhoe.
 
 export type Detail = "close" | "mid" | "far" | "bake";
 
@@ -42,6 +44,8 @@ export const RADIATA = 6;
 export const MACROCARPA = 7;
 export const RIMU = 8;
 export const POPLAR = 9;
+export const DATE_PALM = 10;
+export const NIKAU = 11;
 
 /** In the order the build numbers them (build_species.py). */
 export const SPECIES: Species[] = [
@@ -55,6 +59,8 @@ export const SPECIES: Species[] = [
   { name: "macrocarpa", aspect: 0.49, girth: 0.56 },
   { name: "rimu", aspect: 0.29, girth: 0.34 },
   { name: "poplar", aspect: 0.16, girth: 0.19 },
+  { name: "date palm", aspect: 0.46, girth: 0.53 },
+  { name: "nīkau", aspect: 0.27, girth: 0.31 },
 ];
 
 /** Distinct shapes per species. */

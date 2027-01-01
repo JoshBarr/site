@@ -52,7 +52,8 @@ TREES_DIR = ROOT_DIR / "public" / "trees"
 CACHE_DIR = ROOT_DIR / ".cache" / "trees" / "species"
 SPECIES_TS = ROOT_DIR / "src" / "components" / "scene" / "trees" / "species.ts"
 
-# Kinds, as species.ts numbers them.
+# Kinds, as species.ts numbers them. The palms after these aren't told here:
+# they're all placed by hand.
 MAHOE, PINE, POHUTUKAWA, KANUKA, FERN, NORFOLK, RADIATA, MACROCARPA, RIMU, POPLAR = range(10)
 KIND_NAMES = ["māhoe", "pine", "pōhutukawa", "kānuka", "tree fern", "Norfolk Island pine", "mature radiata", "macrocarpa", "rimu", "poplar"]
 

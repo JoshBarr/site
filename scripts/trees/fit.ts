@@ -4,7 +4,7 @@
 //
 //   npx jiti scripts/trees/fit.ts [--check]
 //
-// Run it after the trees, buildings or streets steps, then pack.ts. Writes
+// Run it after the trees, buildings or streets steps, or measure.py, then pack.ts. Writes
 // fits.json.br beside this, and leaves the surveyed tiles alone.
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -32,6 +32,7 @@ import {
 } from "../placement/drawn";
 import { inParts } from "../placement/parts";
 import { LEVEL, deckBeside, fit, readFits, writeFits } from "./fits";
+import { measure, partsIn, readMeasured } from "./measured";
 
 /** A crown can reach this far out of its tile, m. */
 const MARGIN = 16;
@@ -41,6 +42,7 @@ const manifest: TreesManifest & { roadExclusions: Record<string, number[]> } =
 
 const { encoding, bands } = manifest;
 const index = new TreeIndex(manifest);
+const { tiles: measured } = readMeasured(manifest.version).measured;
 
 const tiles = new Map(
   index.tiles.map((t) => [t.minX / SQUARE + "_" + t.minZ / SQUARE, t])
@@ -60,7 +62,12 @@ async function look(mine: [number, number][]): Promise<Found> {
     models(plan, top);
     const seal = await roads(plan);
     railway(plan, seal);
-    const gone = new Set(manifest.roadExclusions[tile.key]);
+
+    const gone = new Set([
+      ...(manifest.roadExclusions[tile.key] ?? []),
+      ...partsIn(measured[tile.key]),
+    ]);
+
     const rows: number[] = [];
     let last = 0;
     let start = 0;
@@ -69,22 +76,30 @@ async function look(mine: [number, number][]): Promise<Found> {
       const end = bandEnd(tile.count, fraction);
 
       if (end === start) continue;
-      const data = readFileSync(`public/trees/${band}/${tile.key}.bin`);
+      const bytes = readFileSync(`public/trees/${band}/${tile.key}.bin`);
+
+      const data = measure(
+        new Uint16Array(new Uint8Array(bytes).buffer),
+        start,
+        tile,
+        measured[tile.key],
+        encoding.kindBits
+      );
 
       for (let i = 0; i < end - start; i++) {
         const tree = start + i;
 
         if (gone.has(tree)) continue;
-        const at = i * TREE_BYTES;
-        const word = data.readUInt16LE(at + 4);
+        const at = (i * TREE_BYTES) / 2;
+        const word = data[at + 2];
         const base = groundOf(word, encoding) * VERTICAL_SCALE;
 
         const stand = {
-          x: tile.minX + (data.readUInt16LE(at) * tile.size) / 65535,
-          z: tile.minZ + (data.readUInt16LE(at + 2) * tile.size) / 65535,
+          x: tile.minX + (data[at] * tile.size) / 65535,
+          z: tile.minZ + (data[at + 1] * tile.size) / 65535,
           ground: base,
-          height: data[at + 7] * encoding.heightStep,
-          radius: data[at + 6] * encoding.radiusStep,
+          height: (data[at + 3] >> 8) * encoding.heightStep,
+          radius: (data[at + 3] & 0xff) * encoding.radiusStep,
         };
 
         const room = fit(stand, {

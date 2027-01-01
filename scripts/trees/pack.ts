@@ -11,10 +11,12 @@ import {
 } from "../../src/components/scene/trees/manifest";
 import { treePages, pageLayout } from "../../src/components/scene/trees/pages";
 import { clearRoads } from "./clearRoads";
-import { crowdedOut, moveTrees, readFits } from "./fits";
+import { readFits } from "./fits";
+import { leftOut, readMeasured, stood } from "./measured";
 import { packRecords } from "./records";
 import {
   TRACED_BAND,
+  byHand,
   clearCourts,
   goneFrom,
   goneTrees,
@@ -48,6 +50,12 @@ const { fits, source: fitted } = readFits();
 if (fits.version !== survey.version)
   throw Error("Tree survey changed. Run npx jiti scripts/trees/fit.ts");
 
+const { measured, source: measures } = readMeasured(survey.version);
+
+/** What's been done to the survey's, a list to each tile. */
+const changes = { measured, fits };
+const { kindBits } = manifest.encoding;
+
 /** Trees traced by hand: their records by tile, and the survey's they're for. */
 const traced = new Map<string, { records: number[]; replaced: number[] }>();
 
@@ -58,10 +66,13 @@ const planted = tracedTrees(manifest.origin).filter(
   ({ x, z }) => !onCourt(x, z)
 );
 
+const surer = byHand(manifest.origin);
 const gone = [...goneTrees(manifest.origin), ...courts];
 
 for (const tile of new TreeIndex(survey).tiles) {
   const trees = planted.filter((t) => inTile(t, tile));
+
+  const instead = surer.filter((t) => inTile(t, tile));
 
   const cleared = gone.filter(
     ({ x, z, radius }) =>
@@ -78,12 +89,14 @@ for (const tile of new TreeIndex(survey).tiles) {
   );
 
   const data = new Uint16Array(new Uint8Array(whole).buffer);
-  const replaced = replacedBy(trees, data, tile);
-  const moved = moveTrees(data, 0, tile.size, fits.tiles[tile.key]);
+  const now = stood(whole, 0, tile, changes, kindBits);
 
   traced.set(tile.key, {
     records: trees.flatMap((t) => tracedRecord(t, tile, manifest.encoding)),
-    replaced: [...replaced, ...goneFrom(cleared, moved, tile)],
+    replaced: [
+      ...replacedBy(instead, [data, now], tile),
+      ...goneFrom(cleared, [data, now], tile),
+    ],
   });
 
   const row = manifest.tiles.find(([x, y]) => x === tile.x && y === tile.y)!;
@@ -97,20 +110,21 @@ const version = createHash("sha256")
   .update(pageLayout)
   .update(source)
   .update(fitted)
+  .update(measures)
   .update(JSON.stringify([...traced]))
   .digest("hex")
   .slice(0, 12);
 
 const index = new TreeIndex({ ...manifest, version, counts });
 
-/** Trees left out of a tile: on the roads, or where there's no room. */
+/** Trees left out of a tile: on the roads, where there's no room, or no trees. */
 const left = new Map(
   index.tiles.map(({ key }) => [
     key,
     [
       ...new Set([
         ...(roadExclusions[key] ?? []),
-        ...crowdedOut(fits.tiles[key]),
+        ...leftOut(key, changes),
         ...(traced.get(key)?.replaced ?? []),
       ]),
     ].sort((a, b) => a - b),
@@ -153,12 +167,7 @@ function records(tile: TreeTile, band: number) {
   const { start, data } = surveyed(tile, band);
 
   const kept = clearRoads(
-    moveTrees(
-      new Uint16Array(new Uint8Array(data).buffer),
-      start,
-      tile.size,
-      fits.tiles[key]
-    ),
+    stood(data, start, tile, changes, kindBits),
     start,
     left.get(key)
   );

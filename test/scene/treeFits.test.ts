@@ -28,6 +28,17 @@ it("leaves a crown that hangs over a low roof", () => {
   expect(fit(tree, block([1.5, -20, 20, 20], 3))).toBeNull();
 });
 
+it("lets a crown's edge over a roof its middle couldn't be over", () => {
+  // Its leaves start 3.3 m up by the trunk, and 5.2 at the edge.
+  const wide = { ...tree, height: 12, radius: 5.5 };
+  expect(fit(wide, block([4, -20, 20, 20], 4))).toBeNull();
+
+  const under = fit(wide, block([2, -20, 20, 20], 4.3))!;
+  const beside = fit(wide, block([2, -20, 20, 20], 12))!;
+  expect(under.radius).toBeGreaterThan(5);
+  expect(under.dx).toBeGreaterThan(beside.dx + 1);
+});
+
 it("moves a tree the lidar saw in a building out of it, trimmed to fit", () => {
   const found = fit(tree, block([-1, -20, 20, 20], 12))!;
   expect(found.dx).toBeLessThan(-1.5);

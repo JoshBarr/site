@@ -138,7 +138,7 @@ it("takes out the trees within a cleared place, and no others", () => {
   expect(
     goneFrom(
       [{ x: 300, z: 700, radius: 0.6 }],
-      data,
+      [data],
       // SAFETY: only where the tile is and how wide are read.
       tile as Parameters<typeof goneFrom>[2]
     )

@@ -1,10 +1,12 @@
 import { barkLayer, SPRAY_ASPECT, sprayLayer } from "./foliage";
 import {
+  DATE_PALM,
   type Detail,
   FERN,
   KANUKA,
   MAHOE,
   MACROCARPA,
+  NIKAU,
   RADIATA,
   RIMU,
   POPLAR,
@@ -25,10 +27,13 @@ import {
 // impostors' atlas (impostor.ts), for every tree past those.
 
 const FOLIAGE = [
-  0.085, 0.045, 0.06, 0.07, 0.075, 0.054, 0.047, 0.041, 0.057, 0.091,
+  0.085, 0.045, 0.06, 0.07, 0.075, 0.054, 0.047, 0.041, 0.057, 0.091, 0.068,
+  0.066,
 ];
 
-const BARK = [0.1, 0.045, 0.055, 0.085, 0.035, 0.06, 0.05, 0.049, 0.06, 0.09];
+const BARK = [
+  0.1, 0.045, 0.055, 0.085, 0.035, 0.06, 0.05, 0.049, 0.06, 0.09, 0.05, 0.085,
+];
 
 type Point = [number, number, number];
 
@@ -234,6 +239,53 @@ class Grower {
       this.spray(foot, toward, outward, length * this.between(0.8, 1.15));
     }
   }
+}
+
+/** A frond off the top of a trunk. */
+interface Frond {
+  from: Point;
+  /** Its bearing, and how far up from level it sets out, radians. */
+  angle: number;
+  up: number;
+  /** How far it's turned down by its tip. */
+  over: number;
+  length: number;
+  tone: number;
+  pieces?: number;
+  /** How far it's rolled over onto one edge. */
+  roll?: number;
+}
+
+/** Arches a frond up, out and over. */
+function arch(
+  grower: Grower,
+  kind: number,
+  { from, angle, up, over, length, tone, pieces = 6, roll = 0 }: Frond
+) {
+  const [c, s] = [Math.cos(angle), Math.sin(angle)];
+  const spine: Point[] = [from];
+  let at = from;
+
+  for (let i = 0; i < pieces; i++) {
+    const tilt = up - over * ((i + 0.5) / pieces) ** 1.4;
+    const step = length / pieces;
+
+    at = [
+      at[0] + c * Math.cos(tilt) * step,
+      at[1] + Math.sin(tilt) * step,
+      at[2] + s * Math.cos(tilt) * step,
+    ];
+    spine.push(at);
+  }
+
+  grower.cards.push({
+    spine,
+    right: [-s * Math.cos(roll), Math.sin(roll), c * Math.cos(roll)],
+    half: length / SPRAY_ASPECT[kind] / 2,
+    face: UP,
+    tone,
+    rank: grower.random(),
+  });
 }
 
 /**
@@ -688,64 +740,31 @@ function fern(grower: Grower): Plan {
     3
   );
 
-  const frond = (
-    angle: number,
-    up: number,
-    over: number,
-    length: number,
-    tone: number
-  ) => {
-    const [c, s] = [Math.cos(angle), Math.sin(angle)];
-    const pieces = 6;
-    const spine: Point[] = [head];
-    let at = head;
-
-    // It sets out `up` radians above level and has turned `over` by its tip.
-    for (let i = 0; i < pieces; i++) {
-      const tilt = up - over * ((i + 0.5) / pieces) ** 1.4;
-      const step = length / pieces;
-
-      at = [
-        at[0] + c * Math.cos(tilt) * step,
-        at[1] + Math.sin(tilt) * step,
-        at[2] + s * Math.cos(tilt) * step,
-      ];
-      spine.push(at);
-    }
-
-    grower.cards.push({
-      spine,
-      right: [-s, 0, c],
-      half: length / SPRAY_ASPECT[FERN] / 2,
-      face: UP,
-      tone,
-      rank: random(),
-    });
-  };
-
   const fronds = 17;
 
   for (let i = 0; i < fronds; i++) {
     // Round and round, the youngest steepest, in the middle.
     const young = i / (fronds - 1);
 
-    frond(
-      i * 2.4 + phase + grower.between(-0.2, 0.2),
-      mix(0.35, 1.2, young ** 1.5) + grower.between(-0.08, 0.08),
-      mix(1.25, 0.9, young) + grower.between(-0.1, 0.15),
-      R * mix(1.25, 0.8, young ** 2) * grower.between(0.9, 1.05),
-      grower.between(0.9, 1.2)
-    );
+    arch(grower, FERN, {
+      from: head,
+      angle: i * 2.4 + phase + grower.between(-0.2, 0.2),
+      up: mix(0.35, 1.2, young ** 1.5) + grower.between(-0.08, 0.08),
+      over: mix(1.25, 0.9, young) + grower.between(-0.1, 0.15),
+      length: R * mix(1.25, 0.8, young ** 2) * grower.between(0.9, 1.05),
+      tone: grower.between(0.9, 1.2),
+    });
   }
 
   for (let i = 0; i < 6; i++) {
-    frond(
-      i * 1.05 + phase + grower.between(-0.3, 0.3),
-      grower.between(-0.5, -0.2),
-      grower.between(0.8, 1),
-      R * grower.between(0.7, 0.95),
-      0.45
-    );
+    arch(grower, FERN, {
+      from: head,
+      angle: i * 1.05 + phase + grower.between(-0.3, 0.3),
+      up: grower.between(-0.5, -0.2),
+      over: grower.between(0.8, 1),
+      length: R * grower.between(0.7, 0.95),
+      tone: 0.45,
+    });
   }
 
   return {
@@ -887,6 +906,108 @@ const PLUME = [
   [Math.PI - 0.25, 0.9],
 ] as const;
 
+/**
+ * A Canary Island date palm: a trunk as thick as a barrel, rough with the
+ * stubs of old fronds and swollen under the head, and a ball of long stiff
+ * ones, from straight up to hanging, each bending over at its tip. The second
+ * shape's a young one, all head on a short trunk.
+ */
+function datePalm(grower: Grower, _seed: number, variant: number): Plan {
+  const R = SPECIES[DATE_PALM].aspect;
+  const phase = grower.random() * Math.PI * 2;
+  const top = variant === YOUNG ? 0.46 : 0.62;
+  const thick = variant === YOUNG ? 0.055 : 0.042;
+
+  grower.stems.push({
+    points: [
+      [0, -STEM_ROOT, 0],
+      [0, 0.03, 0],
+      [0, top - 0.17, 0],
+      [0, top - 0.06, 0],
+      [0, top + 0.02, 0],
+    ],
+    radii: [thick * 1.35, thick * 1.05, thick, thick * 1.45, thick * 0.6],
+    order: 0,
+  });
+
+  const fronds = 74;
+
+  for (let i = 0; i < fronds; i++) {
+    const young = i / (fronds - 1);
+
+    arch(grower, DATE_PALM, {
+      from: [0, mix(top - 0.05, top + 0.02, young), 0],
+      angle: i * 2.4 + phase + grower.between(-0.15, 0.15),
+      up: mix(-0.6, 1.45, young ** 0.9) + grower.between(-0.08, 0.08),
+      over: mix(0.75, 1.15, young) + grower.between(-0.1, 0.15),
+      length: R * mix(1.02, 0.9, young) * grower.between(0.93, 1.05),
+      tone: mix(0.7, 1.15, young ** 0.5) * grower.between(0.9, 1.1),
+      pieces: 4,
+      roll: grower.between(-0.6, 0.6),
+    });
+  }
+
+  return {
+    stems: grower.stems,
+    cards: grower.cards,
+    crown: { middle: top, across: R, deep: 0.4 },
+    thins: false,
+    few: { mid: [0.6, 1.4], far: [0.34, 2] },
+  };
+}
+
+/** Which of a palm's shapes is the young one. */
+const YOUNG = 1;
+
+/**
+ * A nīkau: a slim ringed trunk, the smooth bulb of its fronds' bases on top,
+ * and a shuttlecock of them, steep and close, leaning out at their tips.
+ * They fall when they die, so none hang. The second shape's a young one.
+ */
+function nikau(grower: Grower, _seed: number, variant: number): Plan {
+  const R = SPECIES[NIKAU].aspect;
+  const phase = grower.random() * Math.PI * 2;
+  const top = variant === YOUNG ? 0.5 : 0.66;
+  const thick = variant === YOUNG ? 0.017 : 0.0135;
+
+  grower.stems.push({
+    points: [
+      [0, -STEM_ROOT, 0],
+      [0, 0.02, 0],
+      [0, top - 0.09, 0],
+      [0, top - 0.055, 0],
+      [0, top + 0.01, 0],
+    ],
+    radii: [thick * 1.5, thick * 1.1, thick, thick * 2.1, thick * 0.9],
+    order: 0,
+  });
+
+  const fronds = 20;
+
+  for (let i = 0; i < fronds; i++) {
+    const young = i / (fronds - 1);
+
+    arch(grower, NIKAU, {
+      from: [0, top, 0],
+      angle: i * 2.4 + phase + grower.between(-0.2, 0.2),
+      up: mix(0.6, 1.45, young) + grower.between(-0.06, 0.06),
+      over: mix(1.15, 0.5, young) + grower.between(-0.1, 0.1),
+      length: (1 - top) * mix(1.12, 1, young) * grower.between(0.92, 1.05),
+      tone: grower.between(0.85, 1.15),
+      pieces: 5,
+      roll: grower.between(-0.35, 0.35),
+    });
+  }
+
+  return {
+    stems: grower.stems,
+    cards: grower.cards,
+    crown: { middle: top + 0.1, across: R, deep: 0.3 },
+    thins: false,
+    few: { mid: [0.75, 1.25], far: [0.5, 1.7] },
+  };
+}
+
 const PLANS: ((grower: Grower, seed: number, variant: number) => Plan)[] = [
   mahoe,
   pine,
@@ -987,6 +1108,8 @@ const PLANS: ((grower: Grower, seed: number, variant: number) => Plan)[] = [
       },
       seed
     ),
+  datePalm,
+  nikau,
 ];
 
 /**

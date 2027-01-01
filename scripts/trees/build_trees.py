@@ -138,7 +138,11 @@ def open_sources(source, bounds):
 
 
 def read_dsm():
-    """The DSM on the level 7 mosaic's grid (NODATA where there's none)."""
+    """The DSM on the level 7 mosaic's grid (NODATA where there's none).
+
+    The mosaic's samples are at odd metres and the DSM's 2 m averages line up to
+    even ones, so what's on it lies a metre west of where it is. The mosaic's the
+    same. measure.py puts the city's open trees right."""
     cache = CACHE_DIR / f"dsm_{LEVEL}.npy"
     if cache.exists():
         return np.load(cache, mmap_mode="r")

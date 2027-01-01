@@ -1,5 +1,6 @@
 // Splits a look over the whole region between processes: this machine's cores,
-// less a few for whatever else is on.
+// less a few for whatever else is on, or PARTS of them. Each has a gigabyte or so
+// of tiles in hand.
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
@@ -33,7 +34,11 @@ export async function inParts<Item, Answer>(
     return;
   }
 
-  const parts = Math.max(1, Math.min(5, availableParallelism() - 3));
+  const parts = Math.max(
+    1,
+    Number(process.env.PARTS) || Math.min(5, availableParallelism() - 3)
+  );
+
   const folder = await mkdtemp(join(tmpdir(), "placement-"));
 
   try {

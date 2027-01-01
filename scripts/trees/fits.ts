@@ -39,6 +39,20 @@ const SHARE = 0.05;
 /** And it can touch one by this much, m. */
 const TOUCH = 0.4;
 
+/**
+ * How far down a crown its lowest leaves are, over the trunk and at its edge,
+ * as shares of its depth: they curve up between. There are a few lower, which
+ * can brush a roof.
+ */
+const MIDST = 0.8;
+const EDGE = 0.6;
+
+/**
+ * So a low roof can reach in under the edge. How much wider than its way to
+ * the trunk a crown can be over one, for the roofs it's told apart by.
+ */
+const OVERHANGS = [1, 1.3, 1.8];
+
 /** A roof this far over the ground is a building a trunk can't be in, m. */
 const LOW = 0.8;
 
@@ -97,8 +111,14 @@ export function fit(tree: Stand, around: Surroundings): Fit | null {
   const { x, z, ground, height, radius } = tree;
   const { cell } = around;
   const crown = depth(height, radius);
-  // Its lowest leaves are few, and can brush a roof.
-  const foot = ground + height - crown * 0.8;
+  const foot = ground + height - crown * MIDST;
+
+  /** How far over the ground its leaves start, some share of the way out. */
+  const under = (out: number) =>
+    ground +
+    height -
+    crown * (EDGE + (MIDST - EDGE) * Math.sqrt(Math.max(1 - out * out, 0)));
+
   const reach = Math.ceil(radius / cell);
   let within = 0;
   let blocked = 0;
@@ -106,12 +126,14 @@ export function fit(tree: Stand, around: Surroundings): Fit | null {
 
   for (let j = -reach; j <= reach; j++)
     for (let i = -reach; i <= reach; i++) {
-      if (Math.hypot(i, j) * cell > radius) continue;
+      const away = Math.hypot(i, j) * cell;
+
+      if (away > radius) continue;
       within++;
 
       const roof = around.roof(x + i * cell, z + j * cell);
 
-      if (roof > foot) blocked++;
+      if (roof > foot && roof > under(away / radius)) blocked++;
       highest = Math.max(highest, roof);
     }
 
@@ -128,15 +150,29 @@ export function fit(tree: Stand, around: Surroundings): Fit | null {
   const furthest = Math.min(FURTHEST, radius + 1);
   const half = Math.ceil((furthest + radius) / cell) + 1;
   const side = 2 * half + 1;
-  const clear = new Float32Array(side * side).fill(Infinity);
+
+  // Over the lower ones it can be wider than that.
+  const clears = OVERHANGS.map(() =>
+    new Float32Array(side * side).fill(Infinity)
+  );
+
+  const heights = OVERHANGS.map((wider) => under(1 / wider));
 
   for (let j = 0; j < side; j++)
     for (let i = 0; i < side; i++) {
-      if (around.roof(x + (i - half) * cell, z + (j - half) * cell) > foot)
-        clear[j * side + i] = 0;
+      const roof = around.roof(x + (i - half) * cell, z + (j - half) * cell);
+
+      if (roof <= foot) continue;
+      const over = heights.findLastIndex((from) => roof <= from);
+      clears[Math.max(over, 0)][j * side + i] = 0;
     }
 
-  const sweep = (from: number, to: number, step: number) => {
+  const sweep = (
+    clear: Float32Array,
+    from: number,
+    to: number,
+    step: number
+  ) => {
     for (let j = from; j !== to; j += step)
       for (let i = from; i !== to; i += step) {
         const at = j * side + i;
@@ -156,8 +192,16 @@ export function fit(tree: Stand, around: Surroundings): Fit | null {
       }
   };
 
-  sweep(0, side, 1);
-  sweep(side - 1, -1, -1);
+  for (const clear of clears) {
+    sweep(clear, 0, side, 1);
+    sweep(clear, side - 1, -1, -1);
+  }
+
+  const widest = (at: number) =>
+    clears.reduce(
+      (most, clear, n) => Math.min(most, clear[at] * OVERHANGS[n]),
+      Infinity
+    );
 
   const most = Math.floor(furthest / cell);
   const least = Math.max(LEAST, radius * LEFT, height * SLENDER);
@@ -174,7 +218,7 @@ export function fit(tree: Stand, around: Surroundings): Fit | null {
 
         const room = Math.min(
           radius,
-          clear[(j + half) * side + i + half] - cell / 2 + TOUCH
+          widest((j + half) * side + i + half) - cell / 2 + TOUCH
         );
 
         const worth = room - moved * MOVE;

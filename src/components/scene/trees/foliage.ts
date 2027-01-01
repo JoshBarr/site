@@ -35,7 +35,7 @@ export const SHADE_SCALE = 2;
 
 /** How long a spray's card is to how wide, by kind: its picture's stretched to it. */
 export const SPRAY_ASPECT = [
-  1.15, 1.1, 1.1, 1.2, 2.5, 3.1, 1.1, 1.2, 1.45, 1.1,
+  1.15, 1.1, 1.1, 1.2, 2.5, 3.1, 1.1, 1.2, 1.45, 1.1, 4.8, 3.1,
 ];
 
 const SIZE = FOLIAGE_SIZE;
@@ -419,6 +419,39 @@ const norfolk: Draw = (picture, random) => {
 };
 
 /**
+ * A palm's frond: a stout pale midrib, and narrow leaflets off both sides of
+ * it, pointing on toward the tip. It's `bare` up to the first of them, and
+ * they're shortest at each end.
+ */
+const frond =
+  (pairs: number, bare: number, turn: number): Draw =>
+  (picture, random) => {
+    picture.line(0.5, 0, 0.5, 0.97, 5, 1.25);
+
+    for (let i = 0; i < pairs; i++) {
+      const t = (i + 0.5) / pairs;
+      const up = bare + t * (0.97 - bare);
+
+      const reach =
+        0.46 * Math.min(0.35 + t / 0.3, 1) * (1 - 0.72 * t ** 3.2) +
+        random() * 0.02;
+
+      // The card's longer than it's wide (SPRAY_ASPECT), so a leaflet half way
+      // to the tip's way is drawn nearly level, and thin.
+      for (const side of [-1, 1])
+        picture.leaf(
+          0.5,
+          up,
+          side * (turn + random() * 0.07),
+          reach,
+          0.62 / pairs,
+          0.75 + random() * 0.5,
+          { point: 0.55, rib: -0.2, fold: 0.18 }
+        );
+    }
+  };
+
+/**
  * Astelia, flax and the bush sedges: long blades fanning from one foot, each
  * folded along a pale rib. The ones behind go down first, darker.
  */
@@ -568,6 +601,8 @@ const SPRAYS: Draw[] = [
   kanuka,
   kanuka,
   poplar,
+  frond(38, 0.07, 1.3),
+  frond(30, 0.03, 1.22),
 ];
 
 /**
@@ -613,6 +648,21 @@ const BARKS: Bark[] = [
   (_u, _v, noise) => 1 + 0.45 * noise(16, 2, 1) + 0.3 * noise(24, 5, 2),
   (_u, _v, noise) => 1 + 0.4 * noise(9, 6, 0) + 0.25 * noise(21, 7, 1),
   (_u, _v, noise) => 1 + 0.3 * noise(20, 2, 2) + 0.2 * noise(8, 4, 0),
+  // A date palm: the cut ends of its old fronds, like a pineapple's scales.
+  (u, v, noise) => {
+    const row = v * 8;
+    const across = u * 6 + (Math.floor(row) % 2) * 0.5;
+    const [fu, fv] = [across - Math.floor(across) - 0.5, (row % 1) - 0.5];
+    const scale = Math.max(1 - (Math.abs(fu) + Math.abs(fv)) * 1.5, 0);
+
+    return 0.6 + 1.1 * scale + 0.25 * noise(24, 16, 0);
+  },
+  // A nīkau: smooth, with a thin dark ring where each frond was.
+  (_u, v, noise) =>
+    1.1 -
+    0.5 *
+      Math.max(Math.cos(v * Math.PI * 2 * 9 + noise(3, 2, 0) * 0.6), 0) ** 8 +
+    0.15 * noise(18, 12, 1),
 ];
 
 /** Mip levels of each layer the bake reads from (the scene's are the GPU's). */

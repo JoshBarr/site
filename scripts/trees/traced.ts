@@ -11,6 +11,22 @@
 // last two, in planters; and two rounder trees in it, a broadleaf each by its
 // shape.
 //
+// The date palms from Tawa to the coast, and a few in the Hutt, are ones whose
+// fronds can be counted in those photographs, each looked at by eye: their places
+// and tops are off the lidar, and how wide they are off both. Small ones, and
+// any in deep shade, will have been missed. The low ones are the young shape.
+// A nīkau is told by its few stiff fronds, brown at the edges, like the one
+// that's on the council's list of notable trees at 1750146 east: the others are
+// likenesses, so guesses.
+//
+// The falseHills were under the ground. Where the survey took a clump of trees
+// for a hill (../terrain/false_hills.json), these are the tops its surface has
+// over the land there now. How wide each is, and its kind, are guesses, off how
+// far apart they are and what's near.
+//
+// The last few are by a path or a school, outside its plan: Ōtari's walkway goes
+// between five, whose crowns the survey has as two.
+//
 // The rest of the city's are a file to a suburb, in
 // ../cities/wellington/suburbs: trees.json has the ones to put in, and gone.json
 // the survey's to take out. found.ts wrote them, off the photos. planted.json has
@@ -85,8 +101,9 @@ const plannedTrees = () =>
 /** How near a tree found in the photos is the one in a plan: in its crown. */
 const same = (radius: number) => Math.max(radius, OWN_LEAST);
 
-/** The trees in the suburbs the survey hasn't got, in NZTM. */
-export function suburbTrees(): Row[] {
+/** The trees in the suburbs the survey hasn't got, in NZTM: what the photos
+ * showed, and what's in the parks' plans. */
+export function treesInSuburbs() {
   const plans = plannedTrees();
   const planted = plans.flatMap(({ trees }) => trees);
 
@@ -101,8 +118,19 @@ export function suburbTrees(): Row[] {
       ([e, n]) => !sure.some(([x, y, r]) => Math.hypot(x - e, y - n) < r)
     );
 
+  return { found, planted };
+}
+
+export function suburbTrees(): Row[] {
+  const { found, planted } = treesInSuburbs();
+
   return [...found, ...planted];
 }
+
+/** The ones placed by hand, which go in place of the survey's. What the photos
+ * showed isn't any of those: found.ts saw to it. */
+export const byHand = (origin: [number, number]) =>
+  tracedTrees(origin, [...centreTrees(), ...treesInSuburbs().planted]);
 
 /** And the ones it has that aren't there now, in metres from `origin`. */
 export const goneTrees = ([east, north]: [number, number]) =>
@@ -214,49 +242,52 @@ export const inTile = ({ x, z }: Pick<TracedTree, "x" | "z">, tile: TreeTile) =>
   z >= tile.minZ &&
   z < tile.minZ + tile.size;
 
-/** The survey's trees a tile loses to traced ones, by their places in it. */
-export function replacedBy(
-  trees: TracedTree[],
-  data: Uint16Array,
+/** The survey's trees in a tile that are `there`, off where each is: as it was
+ * surveyed, as it's drawn, or both, which are as many lists of the same trees. */
+function placed(
+  there: (x: number, z: number) => boolean,
+  lists: readonly Uint16Array[],
   tile: TreeTile
 ) {
   const found: number[] = [];
 
-  for (let i = 0; i < data.length; i += TREE_BYTES / 2) {
-    const x = tile.minX + (data[i] * tile.size) / 65535;
-    const z = tile.minZ + (data[i + 1] * tile.size) / 65535;
-
+  for (let i = 0; i < lists[0].length; i += TREE_BYTES / 2)
     if (
+      lists.some((data) =>
+        there(
+          tile.minX + (data[i] * tile.size) / 65535,
+          tile.minZ + (data[i + 1] * tile.size) / 65535
+        )
+      )
+    )
+      found.push(i / (TREE_BYTES / 2));
+
+  return found;
+}
+
+/** The survey's trees a tile loses to traced ones, by their places in it. */
+export const replacedBy = (
+  trees: readonly TracedTree[],
+  lists: readonly Uint16Array[],
+  tile: TreeTile
+) =>
+  placed(
+    (x, z) =>
       trees.some(
         (tree) =>
           Math.hypot(tree.x - x, tree.z - z) <
           Math.max(tree.radius * OWN, OWN_LEAST)
-      )
-    )
-      found.push(i / (TREE_BYTES / 2));
-  }
+      ),
+    lists,
+    tile
+  );
 
-  return found;
-}
-
-/** The survey's trees in a tile that have gone, off where each is drawn. */
-export function goneFrom(
+/** And the ones that have gone. */
+export const goneFrom = (
   places: readonly Clear[],
-  data: Uint16Array,
+  lists: readonly Uint16Array[],
   tile: TreeTile
-) {
-  const gone = isClear(places);
-  const found: number[] = [];
-
-  for (let i = 0; i < data.length; i += TREE_BYTES / 2) {
-    const x = tile.minX + (data[i] * tile.size) / 65535;
-    const z = tile.minZ + (data[i + 1] * tile.size) / 65535;
-
-    if (gone(x, z)) found.push(i / (TREE_BYTES / 2));
-  }
-
-  return found;
-}
+) => placed(isClear(places), lists, tile);
 
 /** A traced tree's record in its tile. */
 export function tracedRecord(

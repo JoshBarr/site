@@ -81,5 +81,5 @@ it("takes the survey's tree out from under one, and no others", () => {
 
   const data = Uint16Array.from([...at(1.5), ...at(tree.radius + 2), ...at(0)]);
 
-  expect(replacedBy([tree], data, tile)).toEqual([0, 2]);
+  expect(replacedBy([tree], [data], tile)).toEqual([0, 2]);
 });
