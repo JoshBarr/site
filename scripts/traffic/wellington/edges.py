@@ -10,6 +10,7 @@ import kerbside
 import markings
 import numpy as np
 import overbridges
+import parade
 import paving
 import posts
 import shapely as g
@@ -123,7 +124,7 @@ def furniture(xyz, a, b, normal, rise, seal, mouths):
                 lamps, xy, rows[:, :2] * [0.1, -0.1], rows[:, 2:4] * [0.1, -0.1],
                 rows[:, 4:7] * (SCALE / 100) + 0.19, SCALE, walk=False,
             )
-    posts.lamps(lamps, posts.Roads()).tofile(OUT / "lamps.bin")
+    parade.lamps(posts.lamps(lamps, posts.Roads())).tofile(OUT / "lamps.bin")
     cars = np.fromfile(PUBLIC / "roads/parking.bin", dtype="i4,i4,u2,u1,i1,i1")
     parking = np.c_[cars["f0"], cars["f1"]] * [0.1, -0.1]
     close = tree.query(parking)[0] < 4.7
@@ -145,7 +146,7 @@ def furniture(xyz, a, b, normal, rise, seal, mouths):
         )
         xy = (origin + data[:, :2] * (size / 65535)) * [1, -1]
         close = tree.query(xy, distance_upper_bound=1.35)[0] < 1.35
-        idx = np.flatnonzero(close | g.contains_xy(seal, *xy.T))
+        idx = np.flatnonzero(close | g.contains_xy(seal, *xy.T) | parade.planted(xy))
         if len(idx):
             key = f"{x}/{z}"
             old = manifest["roadExclusions"].get(key, [])
@@ -176,6 +177,12 @@ def run():
     drives = cKDTree(np.vstack([drive, ramps])).query(xy)[0]
     drop = ((drives - 1.05) / 1.3).clip(0, 1)
     rise = np.where(kerb, 0.145, 0.055) * (0.13 + 0.87 * drop)
+
+    def lowered(p):
+        """How far the kerb's dropped by a place, m."""
+        near = cKDTree(ramps).query(p)[0]
+        return 0.145 * 0.87 * (1 - ((near - 1.05) / 1.3).clip(0, 1))
+
     y = xyz[:, 2] * SCALE
     draw_in(xy, a, b, y + rise, way, start, end, reach, ground, elevated)
     bridges.clear_lanes(xyz, way, start, end, reach, elevated)
@@ -211,6 +218,8 @@ def run():
     details = [
         road.lines(crossing_paint, 620),
         road.lines(lines, 457),
+        *parade.paint(road, seal),
+        *parade.details(mesh, seal, ground, lowered),
         *rails,
         markings.poles(posts, ground),
         *frontage.surfaces(survey, sections, ground),

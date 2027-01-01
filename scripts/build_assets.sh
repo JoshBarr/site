@@ -51,7 +51,9 @@
 #              clears the highways' lanes and the railway's bridges, so
 #              reads roads.json and the trains step's network.json); then
 #              each tree's kind, from the land cover (LCDB) and
-#              OpenStreetMap's named trees (build_species.py). Low plant
+#              OpenStreetMap's named trees (build_species.py). The few in
+#              scripts/trees/traced.json are by hand, and go in as the pages
+#              are packed, in place of the survey's. Low plant
 #              pages use the canopy, garden photos and LCDB (build_shrubs.py).
 #              The bush floor between and under the trees comes last
 #              (build_understorey.py): it keeps clear of the drawn streets,

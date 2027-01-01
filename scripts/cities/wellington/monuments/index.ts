@@ -1,14 +1,28 @@
 import { akauTangiPoles } from "./akauTangiPoles";
 import { ataturkMemorial } from "./ataturkMemorial";
 import { australianMemorial } from "./australianMemorial";
+import { boatshedSteps } from "./boatshedSteps";
 import { byrdMemorial } from "./byrdMemorial";
 import { carParkLights } from "./carParkLights";
 import { cenotaph } from "./cenotaph";
+import { cityToSeaBridge } from "./cityToSeaBridge";
 import { denisMcGrathBridge } from "./denisMcGrathBridge";
 import { divingPlatform } from "./divingPlatform";
+import { frankKittsWall } from "./frankKittsWall";
+import { freybergHeadland } from "./freybergHeadland";
+import { freybergKiosk } from "./freybergKiosk";
+import { freybergShore } from "./freybergShore";
+import { freybergWharf } from "./freybergWharf";
 import { hawkinsHillRadar } from "./hawkinsHillRadar";
 import { kupeStatue } from "./kupeStatue";
+import { lagoonFootbridge } from "./lagoonFootbridge";
+import { lagoonNorth } from "./lagoonNorth";
+import { lagoonSouth } from "./lagoonSouth";
+import { lagoonWest } from "./lagoonWest";
 import { masseyMemorial } from "./masseyMemorial";
+import { odlinsPlaza } from "./odlinsPlaza";
+import { orientalWall } from "./orientalWall";
+import { pointJerningham } from "./pointJerningham";
 import { quayCanopy } from "./quayCanopy";
 import { queenVictoria } from "./queenVictoria";
 import { seddonMemorial } from "./seddonMemorial";
@@ -16,8 +30,10 @@ import { skyBlues } from "./skyBlues";
 import { towerOfLight } from "./towerOfLight";
 import { tripod } from "./tripod";
 import { trubyKingMausoleum } from "./trubyKingMausoleum";
+import { tugboat } from "./tugboat";
 import type { Monument } from "./types";
 import { wahineMast } from "./wahineMast";
+import { waterWhirler } from "./waterWhirler";
 import { wellingtonSign } from "./wellingtonSign";
 import { wellNgtonSign } from "./wellNgtonSign";
 import { zephyrometer } from "./zephyrometer";
@@ -46,4 +62,20 @@ export const MONUMENTS: readonly Monument[] = [
   quayCanopy,
   carParkLights,
   denisMcGrathBridge,
+  waterWhirler,
+  ...frankKittsWall,
+  lagoonFootbridge,
+  lagoonNorth,
+  lagoonWest,
+  cityToSeaBridge,
+  lagoonSouth,
+  boatshedSteps,
+  odlinsPlaza,
+  ...pointJerningham,
+  ...orientalWall,
+  tugboat,
+  ...freybergShore,
+  ...freybergWharf,
+  freybergHeadland,
+  freybergKiosk,
 ];

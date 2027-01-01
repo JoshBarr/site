@@ -43,7 +43,33 @@ const NOT_AFLOAT = new Map([
   [1117296503, "the walk at Waitangi Park, and the marina's yard"],
   [1221117501, "Clyde Quay Wharf's boardwalk"],
   [1117296499, "gone from the end of Clyde Quay Wharf"],
+  // These are modelled (scripts/cities/wellington/monuments/freyberg*.ts).
+  [626174710, "Freyberg Beach's breakwater"],
+  [1022527528, "Freyberg Beach's headland"],
+  [626174709, "Freyberg Beach's wharf"],
+  [999012712, "the tug's gangway"],
+  [999012713, "the tug's other gangway"],
 ]);
+
+/**
+ * How high each breakwater's top is, m, by its OpenStreetMap id: nine tenths of
+ * it is lower in LINZ's 1 m lidar.
+ */
+const CRESTS = new Map([
+  [86483306, 2],
+  [86483307, 1.25],
+  [90070458, 1.9],
+  [90070483, 1.45],
+  [200528898, 1.4],
+  [200528900, 1.8],
+  [625265088, 0.4],
+  [1000187515, 1.9],
+  [1042136146, 1.2],
+  [1042136147, 1.9],
+]);
+
+/** For one that's been mapped since: about the middle of those, m. */
+const CREST = 1.6;
 
 /** Of a pen's length, how far its finger reaches. */
 const FINGER_REACH = 0.8;
@@ -310,7 +336,8 @@ export async function buildMarinas(osm, groundHeight, pens) {
     const [outer] = rings;
     const meanWidth = width ?? Math.abs(signedArea(outer)) / perimeter(outer);
     const rock = tags.material === "rock" || meanWidth > ROCK_WIDTH;
-    breakwaters.push({ id: element.id, rock, rings });
+    const crest = CRESTS.get(element.id) ?? CREST;
+    breakwaters.push({ rock, crest, rings });
     console.log(
       `  breakwater ${element.id}: ${rock ? "rock" : "wall"}, ground ${ground.toFixed(1)} m, ${meanWidth.toFixed(1)} m wide`
     );
@@ -362,8 +389,9 @@ export async function buildMarinas(osm, groundHeight, pens) {
 
   return {
     pontoons: pontoons.map(flat),
-    breakwaters: breakwaters.map(({ rock, rings }) => ({
+    breakwaters: breakwaters.map(({ rock, crest, rings }) => ({
       rock,
+      crest,
       rings: flat(rings),
     })),
     fingers,

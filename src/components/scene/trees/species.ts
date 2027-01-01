@@ -6,7 +6,7 @@
 // (scripts/trees/build_species.py): from the land cover, kānuka over
 // mānuka/kānuka and scrub land and tree ferns among native forest's small
 // trees, and from OpenStreetMap's tagged trees, Norfolk Island pines and
-// the rest by name. Otherwise a tree's the kind its proportions fit: tall
+// the rest by name. Some are traced by hand: scripts/trees/traced.json. Otherwise a tree's the kind its proportions fit: tall
 // and narrow a pine, wider than it's tall a pōhutukawa, the rest māhoe.
 
 export type Detail = "close" | "mid" | "far" | "bake";
@@ -50,7 +50,7 @@ export const SPECIES: Species[] = [
   { name: "pōhutukawa", aspect: 0.75, girth: 0.85 },
   { name: "kānuka", aspect: 0.32, girth: 0.36 },
   { name: "tree fern", aspect: 0.42, girth: 0.5 },
-  { name: "Norfolk Island pine", aspect: 0.2, girth: 0.24 },
+  { name: "Norfolk Island pine", aspect: 0.28, girth: 0.32 },
   { name: "mature radiata", aspect: 0.24, girth: 0.28 },
   { name: "macrocarpa", aspect: 0.49, girth: 0.56 },
   { name: "rimu", aspect: 0.29, girth: 0.34 },

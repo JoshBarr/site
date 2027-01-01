@@ -1,0 +1,140 @@
+// Trees known better than the lidar has them: each one's place, ground, size,
+// kind and shape, by hand (traced.json). Where one stands, the survey's own trees
+// go, and the page packer (pack.ts) puts it in their place.
+//
+// Oriental Parade's Norfolk Island pines, from Freyberg Beach to the last of
+// the oval planters: trunks and crowns off LINZ's 2025 aerial photographs, and
+// heights the top of the 1 m lidar surface over each. The survey's are up to
+// 9 m short, since a smoothed canopy loses a spire. Guesses: the heights of
+// two planted since the lidar, off their shadows (1750132 and 1750204 east);
+// three pines by their place in the row, the thin one at 1750243 and the
+// last two, in planters; and two rounder trees in it, a broadleaf each by its
+// shape.
+import { readFileSync } from "node:fs";
+import {
+  TREE_BYTES,
+  type TreeEncoding,
+  type TreeTile,
+} from "../../src/components/scene/trees/manifest";
+import { speciesOf } from "../../src/components/scene/trees/speciesOf";
+import { SPECIES } from "../../src/components/scene/trees/species";
+
+/**
+ * They're the last of this band: all drawn out to 10 km, where a survey tree
+ * of a kind this easily missed from a row could be gone at 3.
+ */
+export const TRACED_BAND = 1;
+
+/** A survey tree within this share of a traced one's crown is that tree. */
+const OWN = 0.8;
+const OWN_LEAST = 2.5;
+
+export interface TracedTree {
+  /** World metres. */
+  x: number;
+  z: number;
+  /** Metres, unscaled. */
+  ground: number;
+  height: number;
+  radius: number;
+  kind: number;
+  /** Which of its kind's shapes, if it matters. */
+  variant?: number;
+}
+
+type Row = [
+  east: number,
+  north: number,
+  ground: number,
+  height: number,
+  radius: number,
+  kind: string,
+  variant?: number,
+];
+
+/** Every traced tree, in the world whose corner's at `origin`. */
+export function tracedTrees([east, north]: [number, number]): TracedTree[] {
+  const rows: Record<string, Row[]> = JSON.parse(
+    readFileSync("scripts/trees/traced.json", "utf8")
+  );
+
+  return Object.values(rows)
+    .flat()
+    .map(([e, n, ground, height, radius, name, variant]) => {
+      const kind = SPECIES.findIndex((species) => species.name === name);
+
+      if (kind < 0) throw Error("No kind of tree called " + name);
+
+      return {
+        x: e - east,
+        z: north - n,
+        ground,
+        height,
+        radius,
+        kind,
+        variant,
+      };
+    });
+}
+
+export const inTile = ({ x, z }: TracedTree, tile: TreeTile) =>
+  x >= tile.minX &&
+  x < tile.minX + tile.size &&
+  z >= tile.minZ &&
+  z < tile.minZ + tile.size;
+
+/** The survey's trees a tile loses to traced ones, by their places in it. */
+export function replacedBy(
+  trees: TracedTree[],
+  data: Uint16Array,
+  tile: TreeTile
+) {
+  const found: number[] = [];
+
+  for (let i = 0; i < data.length; i += TREE_BYTES / 2) {
+    const x = tile.minX + (data[i] * tile.size) / 65535;
+    const z = tile.minZ + (data[i + 1] * tile.size) / 65535;
+
+    if (
+      trees.some(
+        (tree) =>
+          Math.hypot(tree.x - x, tree.z - z) <
+          Math.max(tree.radius * OWN, OWN_LEAST)
+      )
+    )
+      found.push(i / (TREE_BYTES / 2));
+  }
+
+  return found;
+}
+
+/** A traced tree's record in its tile. */
+export function tracedRecord(
+  { x, z, ground, height, radius, kind, variant }: TracedTree,
+  tile: TreeTile,
+  encoding: TreeEncoding
+) {
+  const bits = encoding.kindBits ?? 0;
+  const place = (at: number) => Math.round((at / tile.size) * 65535);
+  const zq = place(z - tile.minZ);
+  let xq = place(x - tile.minX);
+
+  // A tree's shape comes from its place, so one that should have a certain
+  // shape is moved on a step or two, 2 cm each, to where it has it.
+  const shape = (at: number) => speciesOf(at, zq, height, radius, kind).variant;
+
+  while (variant !== undefined && xq < 65535 && shape(xq) !== variant) xq++;
+
+  const up = Math.max(
+    Math.floor((ground + encoding.ground.offset) * encoding.ground.scale),
+    0
+  );
+
+  return [
+    xq,
+    zq,
+    (kind << (16 - bits)) | up,
+    (Math.round(height / encoding.heightStep) << 8) |
+      Math.round(radius / encoding.radiusStep),
+  ];
+}

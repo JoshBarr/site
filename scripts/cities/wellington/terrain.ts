@@ -1,16 +1,85 @@
 import world from "../../../src/city/wellington/world.json";
 import {
+  BOATSHED_REACH,
+  BOATSHED_STEPS,
   DIVING_INLET,
+  NORTH_STEPS,
   offQuay,
+  PLATFORM,
   type Plan,
   QUAYS,
   TE_PAPA_OPENING,
+  terraced,
   WATERFRONT_ORIGIN,
 } from "../../../src/components/scene/port/wharfPlan";
 import type {
   TileIndex,
   TileInfo,
 } from "../../../src/components/scene/terrain/manifest";
+import { CUT } from "./waterfront/freyberg";
+
+/** What's under a flight of steps: from `back` m past its top out to `reach`. */
+const under = (top: Plan[], back: number, reach: number): Plan[][] =>
+  top.slice(1).map((b, i) => {
+    const a = top[i];
+    const long = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    // The water's on the right of whoever goes along the top.
+    const [e, n] = [(b[1] - a[1]) / long, (a[0] - b[0]) / long];
+
+    const out = ([x, y]: Plan, off: number): Plan => [x + e * off, y + n * off];
+
+    return [out(a, back), out(b, back), out(b, reach), out(a, reach)];
+  });
+
+/** Round Whairepo Lagoon: the models of these stand on nothing but the bed. */
+const stepped: Plan[][] = [
+  ...under(BOATSHED_STEPS, 0.5, BOATSHED_REACH + 2),
+  [...NORTH_STEPS[0], ...NORTH_STEPS[1].toReversed()],
+  // The terraces, and between them and the wide ramp.
+  [
+    terraced(218, -283),
+    terraced(235.6, -283),
+    terraced(235.6, -313.6),
+    terraced(222.4, -317.4),
+    terraced(218, -317.4),
+  ],
+  // The round platform's front.
+  Array.from({ length: 9 }, (_, i): Plan => {
+    const angle = Math.PI * (1.02 + (i / 8) * 0.96);
+    const [e, n] = PLATFORM.at;
+
+    return [
+      e + Math.cos(angle) * (PLATFORM.step + 0.5),
+      n + Math.sin(angle) * (PLATFORM.step + 0.5),
+    ];
+  }),
+  // The boat ramp.
+  [
+    [-67, -257.6],
+    [-49.5, -256.6],
+    [-49.5, -265],
+    [-67, -265],
+  ],
+];
+
+/** Point Jerningham's steps, which the lidar has as a mound over the slabs. */
+const SLABS: Plan[] = [
+  [2011.5, -59.4],
+  [2018.5, -59.4],
+  [2018.5, -62.6],
+  [2011.5, -62.6],
+];
+
+/** A ring the way round that the openings are read. */
+function clockwise(ring: Plan[]) {
+  const turn = ring.reduce((sum, [a, b], i) => {
+    const [c, d] = ring[(i + 1) % ring.length];
+
+    return sum + a * d - c * b;
+  }, 0);
+
+  return turn > 0 ? ring.toReversed() : ring;
+}
 
 // The survey fills the tidal openings to about mean sea level and
 // interpolates a bank up the museum wall in the ornamental lagoon.
@@ -32,6 +101,13 @@ const openings = [
     margin: 0.3,
     floor: 1,
   },
+  ...stepped.map((ring) => ({ ring: clockwise(ring), margin: 0, floor: -2.6 })),
+  { ring: clockwise(SLABS), margin: 0, floor: 1.2 },
+  ...CUT.map(({ ring, floor }) => ({
+    ring: clockwise(ring),
+    margin: 0,
+    floor,
+  })),
 ].map(({ ring, margin, floor = -3 }) => ({
   ring,
   margin,

@@ -407,98 +407,24 @@ function queens(w: Wharf) {
       w.post([x + 3.2 - end * 0.1, n + end, -2], 3.25, 0.45, PILE);
   }
 
-  // The cantilever overlooking the harbour at Frank Kitts Park.
-  w.walkway([-15, -78], [7, -88], 2.88, 3.08, 5);
-
-  for (const end of [-1, 1]) w.post([4, -86 + end * 1.6, -2], 2.85, 0.55, PILE);
+  // The sea wall at Frank Kitts Park and the Water Whirler off it are
+  // monuments (scripts/cities/wellington).
 }
 
+// Whairepo Lagoon's steps, its footbridge and the City to Sea Bridge are
+// monuments (scripts/cities/wellington).
 function lagoon(w: Wharf) {
-  // Split paths at the lagoon mouth. Match the WCC landings, keeping
-  // the timber walk on the harbour side lower than the inner arch.
-  const { at, length } = span([9.55, -245.95], [48.4, -289.75]);
+  // The landing stage, out under the footbridge from the inlet.
+  w.walkway([33.7, -282.9], [56, -279.6], 0.75, 0.75, 2.9, false);
+  w.walkway([20, -283.4], [34, -282.4], 1.86, 0.98, 1.5);
 
-  const stations = [
-    [0, 3, 3],
-    [8, 3.6, 3.85],
-    [28, 3.95, 5.1],
-    [49, 3.8, 4.35],
-    [length, 3.65, 3.65],
-  ];
-
-  for (let i = 1; i < stations.length; i++) {
-    const [a, h, k] = stations[i - 1],
-      [b, u, v] = stations[i];
-
-    for (const [side, start, end] of [
-      [-2, h, u],
-      [2, k, v],
-    ]) {
-      w.beam(
-        at(a, side, start - 0.16),
-        at(b, side, end - 0.16),
-        4,
-        0.32,
-        TIMBER
-      );
-      w.rail(at(a, side * 1.94, start), at(b, side * 1.94, end), true);
-      w.beam(
-        at(a, side * 2, start - 0.45),
-        at(b, side * 2, end - 0.45),
-        0.24,
-        0.86,
-        IRON
-      );
-    }
-
-    w.beam(at(a, 0, k + 0.37), at(b, 0, v + 0.37), 0.18, 1.45, 0x787878);
-    // The fascia follows the upper path to close the step between decks.
-    w.beam(at(a, 0, k - 0.64), at(b, 0, v - 0.64), 0.23, 1.3, PILE);
-    w.beam(at(a, 0, k + 1.14), at(b, 0, v + 1.14), 0.2, 0.12, IRON);
-  }
-
-  for (const d of [10, 46]) {
-    for (const side of [-3, 3]) w.post(at(d, side, -2), 3.35, 0.66, PILE);
-    w.beam(at(d, -4, 3.21), at(d, 4, 3.21), 0.9, 0.78, IRON);
-  }
-
-  for (const d of [12, 30, 46]) {
-    w.post(at(d, 0, 4), 9.6, 0.16, IRON);
-    w.beam(at(d, 0, 9.5), at(d, -1.75, 9.5), 0.18, 0.18, IRON);
-    w.post(at(d, -1.65, 9.25), 9.45, 0.34, PAINT, 2);
-  }
-
-  w.walkway([21, -283], [56, -279.6], 1.55, 1.55, 2.35, false);
-
-  for (const e of [35, 54]) w.post([e, -285 + e * 0.1, -2], 2.2, 0.6, PILE);
-
-  // Terraced rowing landings, and the steps along the north of the lagoon.
-  for (let i = 0; i < 6; i++) {
-    const y = 0.45 + i * 0.4;
-    w.beam([1 + i, -302, y - 0.4], [4 + i, -344, y - 0.4], 1.04, 0.8, TIMBER);
-    w.beam([4 + i, -344, y - 0.4], [-4 + i, -361, y - 0.4], 1.1, 0.8, TIMBER);
-    w.beam(
-      [-62, -260 + i, y - 0.4],
-      [0, -254 + i, y - 0.4],
-      1.04,
-      0.8,
-      CONCRETE
-    );
-  }
+  for (const [e, n] of [
+    [35.4, -283.4],
+    [54.4, -281.4],
+  ])
+    w.post([e, n, -2], 2.6, 0.7, PILE);
 
   // High-level crossing from the park. The WCC model carries its deck.
-  // Broad timber rail and stanchions along the City to Sea overlook.
-  w.rail([-67, -313, 8.58], [-64, -337, 8.58]);
-
-  for (let i = 0; i <= 8; i++) {
-    const e = -67 + 0.375 * i,
-      n = -313 - i * 3;
-
-    w.post([e, n, 8.4], 10.2 + 0.3 * Math.cos(i), 0.42, TIMBER);
-  }
-
-  w.beam([-67, -313, 9.78], [-64, -337, 9.78], 0.37, 0.31, TIMBER);
-
   for (const side of [-1, 1]) {
     w.rail(
       [-101, -251.5 + side * 1.45, 8.15],
@@ -1023,8 +949,6 @@ function clyde(w: Wharf) {
     w.beam([...a, 0.1], [...b, 0.1], width, 0.8, CONCRETE);
 
   w.walkway([826.9, -613], [825, -609.4], 1.6, 0.6, 1.2);
-  w.walkway([842, -532], [835, -518], 3.05, 1.3, 2.1);
-  w.walkway([852, -526], [846, -514], 3.05, 1.3, 2.1);
 }
 
 // The long wharves can stretch hundreds of metres out of shot. Group by
@@ -1032,7 +956,8 @@ function clyde(w: Wharf) {
 export function createWaterfront(material: Material, origin = new Vector3()) {
   const wharf = new Wharf();
 
-  for (const quay of Object.values(QUAYS).flat()) wharf.quay(quay);
+  for (const quay of Object.values(QUAYS).flat())
+    if (!quay.shore) wharf.quay(quay);
 
   for (const draw of [station, queens, lagoon, taranaki, waitangi, clyde])
     draw(wharf);

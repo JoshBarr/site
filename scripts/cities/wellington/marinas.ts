@@ -18,17 +18,14 @@ import {
 // walkways and fingers the moored boats (Moored.tsx) lie alongside, which
 // float, and the breakwaters round them the terrain's too coarse to have,
 // Clyde Quay's thin concrete walls and the rock mounds at Seaview, Evans Bay
-// and Mana. Heights are guesses, from photos.
+// and Mana. A breakwater's crest is off LINZ's lidar, and the rest of the
+// heights are guesses, from photos.
 
 /** A pontoon's float below the water, m. */
 const DRAUGHT = 0.6;
 
-/** A concrete breakwater's top above mean sea level, m, and its foot. */
-const WALL_CREST = 2.2;
+/** A concrete breakwater's foot, and a rock one's, m. */
 const WALL_FOOT = -3;
-
-/** A rock breakwater's crest and its foot, m. */
-const ROCK_CREST = 3;
 const ROCK_FOOT = -2;
 
 /**
@@ -83,9 +80,9 @@ export function prepareMarinas(index: TileIndex) {
   );
 
   const breakwaters = clusters(
-    BREAKWATERS.map(({ rock, outline }) => ({
+    BREAKWATERS.map(({ rock, crest, outline }) => ({
       outline,
-      top: (rock ? ROCK_CREST : WALL_CREST) * scale,
+      top: crest * scale,
       bottom: (rock ? ROCK_FOOT : WALL_FOOT) * scale,
       batter: rock ? ROCK_SPREAD : 0,
       tone: rock ? ROCK_TONE : WALL_TONE,

@@ -309,7 +309,7 @@ def placements():
         if distance < 3.4:
             height = max(height, kerb[2] * SCALE + 0.16)
         footing = height - samples.min() + 0.12
-        if footing > 1.65 or np.ptp(samples) > 1.93:
+        if footing > 1.65 or np.ptp(samples) > 1.96:
             print("Skipping steep bank", oid)
             continue
         yaw = np.arctan2(axis[1], axis[0])

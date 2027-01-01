@@ -142,6 +142,8 @@ def place():
     obstacles = [line for _, line in ways("details/osm_barriers.json")]
     # The painted Te Papa bays have their own layout in waitangi/parking.ts.
     obstacles.append(geom.box(1200, 430, 1600, 720))
+    # As have Freyberg Beach's, in cities/wellington/waterfront/freyberg.ts.
+    obstacles.append(geom.box(1800, 508, 1908, 608))
     homes = []
     for _, height, ring in json.loads((CACHE / "buildings/footprints.json").read_bytes())["buildings"]:
         building = geom.Polygon((np.reshape(ring, (-1, 2)) - [E, N]) * [1, -1])

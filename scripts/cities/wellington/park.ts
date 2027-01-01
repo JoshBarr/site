@@ -1,59 +1,20 @@
 import { createCanvas } from "@napi-rs/canvas";
 import { BufferGeometry, Float32BufferAttribute } from "three/webgpu";
 import { planting } from "./waitangi/gardens";
-import { paint, parkSurface } from "./waitangi/surface";
+import { PARK, paint, parkSurface } from "./waitangi/surface";
 import { parkedCars } from "./waitangi/parking";
 import { VERTICAL_SCALE } from "../../../src/components/scene/terrain/scale";
-import sharp from "sharp";
+import { groundUnder } from "./drape";
+import { freybergCars } from "./waterfront/freybergCars";
 import type { TileIndex } from "../../../src/components/scene/terrain/manifest";
 import type { Point } from "../../../src/components/scene/assets/modelPack";
-import { parkGround } from "./waitangi/prepare";
 import { createRecreation } from "./waitangi/recreation";
 
 // The skate park follows the two adjoining DEM tiles. Its fixtures and the
 // relief in the concrete lie outside the street edits in the survey.
-export async function recreation(index: TileIndex, [x, , z]: Point) {
-  const { tileCells: cells, apron, encoding, rootSize } = index.manifest;
-  const level = index.maxLevel;
-  const size = index.tileSize(level);
-  const cell = (v: number) => Math.floor((v + rootSize / 2) / size);
-
-  const tiles = await Promise.all(
-    [440, 554].map(async (e) => {
-      const i = cell(x + e);
-      const j = cell(z + 640);
-      const [tx, tz] = index.tileOrigin(level, i, j);
-
-      const { data, info } = await sharp(
-        ".cache/terrain/surface/terrain-baked" +
-          "/" +
-          level +
-          "/" +
-          i +
-          "/" +
-          j +
-          ".webp"
-      )
-        .raw()
-        .toBuffer({ resolveWithObject: true });
-
-      const heights = Uint8Array.from(
-        { length: index.samples ** 2 * 2 },
-        (_, k) => data[Math.floor(k / 2) * info.channels + (k % 2)]
-      );
-
-      return { heights, x: tx - x, z: tz - z };
-    })
-  );
-
-  const ground = parkGround({
-    tiles,
-    size,
-    cells,
-    apron,
-    encoding,
-  });
-
+export async function recreation(index: TileIndex, origin: Point) {
+  const [x, , z] = origin;
+  const ground = await groundUnder(index, origin, PARK);
   const sites = planting();
 
   function draw(scale: number) {
@@ -90,7 +51,10 @@ export async function recreation(index: TileIndex, [x, , z]: Point) {
   );
 
   // Same 128 m cell ordering and 13 byte records as build_parking.py.
-  const cars = parkedCars(ground).map((c) => ({
+  const cars = [
+    ...parkedCars(ground),
+    ...(await freybergCars(index, origin)),
+  ].map((c) => ({
     ...c,
     x: c.x + x,
     z: c.z + z,

@@ -25,7 +25,9 @@
 // what the photos show there as a fence is left out: it's mostly steps, ramps
 // and hedges. So it is inside the campuses that have such models
 // (campuses.json, OpenStreetMap's outlines), where it's paths and shadows more
-// than fences. A retaining wall's height is the step the lidar's ground makes
+// than fences. None are drawn along the waterfront where its walls and rails
+// are modelled by hand (scripts/cities/wellington/waterfront/modelled.ts).
+// A retaining wall's height is the step the lidar's ground makes
 // across it. Segments inside a building's footprint (OSM), or over the sea,
 // are left out. One along the edge of a road the scene draws is moved off it,
 // and one across a road is cut there (kerbside.ts), so the streets and the
@@ -56,6 +58,7 @@ import { createGroundSampler, toNztm } from "../lib/geo.mjs";
 
 const load = createJiti(import.meta.url);
 const { CIVIC } = load("../cities/wellington/civic/index.ts");
+const { MODELLED } = load("../cities/wellington/waterfront/modelled.ts");
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 
 const ROOT = path.resolve(
@@ -772,6 +775,13 @@ async function main() {
           return false;
         }
 
+        // What's there has its own walls and rails.
+        if (MODELLED.some((ring) => inside(ring, e, n))) {
+          skipped.grounds++;
+
+          return false;
+        }
+
         return true;
       }
     );
@@ -791,7 +801,11 @@ async function main() {
     const own = near(publicGrid, ...middle, GROUNDS_REACH);
     const others = near(buildings, ...middle, GROUNDS_REACH);
 
-    if (inGrounds(middle, own, others) || onCampus(middle, campuses)) {
+    if (
+      inGrounds(middle, own, others) ||
+      onCampus(middle, campuses) ||
+      MODELLED.some((ring) => inside(ring, ...middle))
+    ) {
       skipped.grounds++;
       continue;
     }

@@ -338,10 +338,13 @@ export const PONTOONS: Outline[] = [
 ${pontoons.map((shape) => `  ${rings(shape)},`).join("\n")}
 ];
 
-/** Breakwaters: \`rock\`, a mound of it; or else a concrete wall. */
+/**
+ * Breakwaters: \`rock\`, a mound of it; or else a concrete wall. \`crest\` is how
+ * high its top is, m, off LINZ's lidar.
+ */
 // prettier-ignore
-export const BREAKWATERS: { rock: boolean; outline: Outline }[] = [
-${breakwaters.map(({ rock, rings: shape }) => `  { rock: ${rock}, outline: ${rings(shape)} },`).join("\n")}
+export const BREAKWATERS: { rock: boolean; crest: number; outline: Outline }[] = [
+${breakwaters.map(({ rock, crest, rings: shape }) => `  { rock: ${rock}, crest: ${crest}, outline: ${rings(shape)} },`).join("\n")}
 ];
 `
 );

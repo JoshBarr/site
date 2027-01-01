@@ -120,6 +120,72 @@ describe("the trees' models", () => {
   });
 });
 
+describe("a Norfolk Island pine", () => {
+  it("has leaf to see on every branch, from both sides and above", () => {
+    const { at, index, solid } = leafyTree(NORFOLK, 0, "close");
+    const corner = (i: number) => [0, 1, 2].map((k) => at[index[i] * 3 + k]);
+    // A branch is four combs of three lengths, two triangles each.
+    const branch = 4 * 3 * 2 * 3;
+    // All but the leader's.
+    const last = index.length - 3 * 2 * 3;
+    expect((last - solid) % branch).toBe(0);
+
+    for (let from = solid; from < last; from += branch) {
+      const [x, , z] = corner(from + branch - 1);
+      const away = Math.hypot(x, z);
+
+      for (const up of [-0.5, 0, 0.5, 1.5]) {
+        // Square on to the branch, and `up` from level.
+        const eye = [
+          (-z / away) * Math.cos(up),
+          Math.sin(up),
+          (x / away) * Math.cos(up),
+        ];
+
+        let seen = 0;
+        let whole = 0;
+
+        for (let f = from; f < from + branch; f += 3) {
+          const [a, b, c] = [corner(f), corner(f + 1), corner(f + 2)];
+          const p = b.map((v, k) => v - a[k]);
+          const q = c.map((v, k) => v - a[k]);
+
+          const normal = [
+            p[1] * q[2] - p[2] * q[1],
+            p[2] * q[0] - p[0] * q[2],
+            p[0] * q[1] - p[1] * q[0],
+          ];
+
+          whole += Math.hypot(...normal);
+          seen += Math.abs(normal.reduce((sum, v, k) => sum + v * eye[k], 0));
+        }
+
+        expect(seen / whole).toBeGreaterThan(0.3);
+      }
+    }
+  });
+
+  it("stands its branches in tiers, with sky between the upper ones", () => {
+    const { at, index, solid } = leafyTree(NORFOLK, 0, "close");
+    const out = new Set<number>();
+
+    // Where there's leaf well out from the trunk, by height.
+    for (let f = solid; f < index.length; f++) {
+      const v = index[f] * 3;
+      const up = at[v + 1];
+
+      if (up > 0.5 && up < 0.9 && Math.hypot(at[v], at[v + 2]) < 0.03)
+        out.add(Math.round(up * 200));
+    }
+
+    const levels = [...out].sort((a, b) => a - b);
+
+    const gaps = levels.slice(1).filter((up, i) => up - levels[i] > 4);
+
+    expect(gaps.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
 describe("the leaves' and barks' pictures", () => {
   it("hold a spray with sky round it, and bark all over", () => {
     const bytes = foliageBytes();

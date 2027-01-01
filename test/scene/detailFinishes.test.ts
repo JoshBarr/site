@@ -88,8 +88,16 @@ it("keeps one material for a finish, however often its page comes and goes", () 
 
     expect(again).toEqual(first);
     first.forEach((each, i) => expect(again[i]).toBe(each));
+
     // Each picture's fetched the once, and not before it's wanted.
-    expect(decoded).toHaveBeenCalledTimes(2);
+    const pictures = new Set(
+      details.flatMap(({ detail: { finish } }) =>
+        "map" in finish ? [finish.map] : []
+      )
+    );
+
+    expect(pictures.size).toBeGreaterThan(1);
+    expect(decoded).toHaveBeenCalledTimes(pictures.size);
   } finally {
     Image.prototype.decode = decode;
     finishes.dispose();

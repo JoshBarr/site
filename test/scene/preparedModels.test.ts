@@ -1,3 +1,4 @@
+import { BAYS } from "../../scripts/cities/wellington/waterfront/freyberg";
 import type { StadiumData } from "../../src/components/scene/events/Stadium";
 import type { Boat } from "../../src/components/scene/vessels/Moored";
 import type { MarinaGroups } from "../../src/components/scene/vessels/Marinas";
@@ -298,8 +299,10 @@ it("publishes the park beds and parking alongside the other detail tiles", () =>
     .getAttribute("position");
 
   expect(beds.count).toBeGreaterThan(4000);
+  // Waitangi Park's cars, and the ones by Freyberg Beach.
+  const cars = 60 + BAYS.filter(({ taken }) => taken).length;
   expect(readFileSync("public/scenery/details/parking.bin").length).toBe(
-    60 * 13
+    cars * 13
   );
 });
 

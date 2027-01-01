@@ -10,6 +10,7 @@ import json
 import struct
 
 import numpy as np
+import parade
 import shapely as g
 from model import CACHE, OUT, PUBLIC, STREETS
 from PIL import Image
@@ -67,6 +68,7 @@ def roads():
     mesh = np.load(CACHE / "surface.npz")
     seal = mesh["xyz"][:, :2][mesh["faces"]] * [1, -1]
     pieces = g.polygons(seal), g.polygons(np.concatenate(list(ribbons())))
+    pieces += ([g.transform(parade.outline(), lambda p: p * [1, -1])],)
     return np.concatenate(pieces)
 
 

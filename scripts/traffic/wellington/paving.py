@@ -11,6 +11,7 @@ import highways
 import kelburn
 import numpy as np
 import overbridges
+import parade
 import quays
 import shapely as g
 from model import BASE, CACHE, ORIGIN, Ground, islands, read, unit
@@ -325,6 +326,7 @@ def openings(xyz, a, b, elevated, seal):
     keep &= ~highways.inside(mid)
     # A wharf has a coping and a face of its own.
     keep &= ~quays.beside(mid)
+    keep &= ~parade.retired(mid)
     # Narrow islands cannot accommodate opposing six-band strips.
     # Their caps and vertical sides are part of the parent street tile.
     caps = g.union_all([p.buffer(0.04) for p in islands(seal)])
@@ -381,6 +383,10 @@ def survey(mesh, seal, elevated):
     way, start, end, reach, kept, met = lay(
         xy, a, b, normal, start, end, lambda p: g.contains_xy(seal, *p.T)
     )
+    alone = parade.bare(xy)
+    start[alone] = np.minimum(start[alone], 0.24)
+    end[alone] = np.minimum(end[alone], start[alone] + 0.06)
+    reach[alone] = end[alone] + 0.05
     return {
         "a": a[kept],
         "b": b[kept],
@@ -413,4 +419,5 @@ def strips():
     back[:, :2] += laid["way"] * laid["end"][:, None]
     n = len(xyz)
     faces = np.r_[np.c_[a, b, a + n], np.c_[b, b + n, a + n]]
-    return np.r_[xyz, back], faces
+    promenade, panels = parade.cut(mesh, seal)
+    return np.r_[xyz, back, promenade], np.r_[faces, panels + 2 * n]

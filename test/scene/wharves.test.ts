@@ -74,16 +74,23 @@ describe("the ground at a wharf", () => {
   });
 
   it("is left alone where rocks or a beach stand against a wall", () => {
-    const { path } = QUAYS.clyde.find(({ bank }) => bank)!;
-    const [[a, b], [c, d]] = path;
-    const long = Math.hypot(c - a, d - b);
+    const banks = Object.values(QUAYS)
+      .flat()
+      .filter(({ bank }) => bank);
 
-    const out: Plan = [
-      (a + c) / 2 - (2 * (d - b)) / long,
-      (b + d) / 2 + (2 * (c - a)) / long,
-    ];
+    expect(banks.length).toBeGreaterThan(0);
 
-    expect(offQuay(path, out)).toBeCloseTo(2);
-    expect(wharfGround(out, 0.8)).toBe(0.8);
+    for (const { path } of banks) {
+      const [[a, b], [c, d]] = path;
+      const long = Math.hypot(c - a, d - b);
+
+      const out: Plan = [
+        (a + c) / 2 - (2 * (d - b)) / long,
+        (b + d) / 2 + (2 * (c - a)) / long,
+      ];
+
+      expect(offQuay(path, out)).toBeCloseTo(2);
+      expect(wharfGround(out, 0.8)).toBe(0.8);
+    }
   });
 });

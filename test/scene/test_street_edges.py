@@ -1,4 +1,5 @@
 """Kerb, paving, lane and post checks. Run with .venv-terrain/bin/python -I test/scene/test_street_edges.py."""
+import json
 import os
 import sys
 import unittest
@@ -11,6 +12,7 @@ sys.path.insert(0, str(ROOT / "scripts/traffic/wellington"))
 import highways
 import numpy as np
 import outline
+import parade
 import paving
 import posts
 import sections
@@ -200,6 +202,61 @@ class Tracks(unittest.TestCase):
         across = [line.interpolate(0.5, normalized=True).y for line in (ours, theirs)]
         self.assertLess(across[0], 0.2)
         self.assertGreater(across[0] - across[1], 1.8)
+
+
+class Parade(unittest.TestCase):
+    """Oriental Parade, by how far along it and how far to the left."""
+
+    def test_a_place_goes_to_the_map_and_back(self):
+        s, v = np.array([200.0, 700, 1300, 1850]), np.array([-4.0, 0, 6, 8])
+        there, left, _ = parade.line().of(parade.line().at(s, v))
+        np.testing.assert_allclose(there, s, atol=0.6)
+        np.testing.assert_allclose(left, v, atol=0.1)
+
+    def test_the_sea_is_to_the_left(self):
+        # North of the road, all along Oriental Bay.
+        road, sea = parade.line().at([500, 900, 1200], 0), parade.line().at([500, 900, 1200], 10)
+        self.assertTrue((sea[:, 1] > road[:, 1]).all())
+
+    def test_a_line_of_paint_keeps_its_width_round_a_bend(self):
+        quads = parade.along([(1100, 3), (1500, 3)], 0.12)
+        wide = np.linalg.norm(quads[:, 0] - quads[:, 1], axis=1)
+        np.testing.assert_allclose(wide, 0.12, atol=0.01)
+        np.testing.assert_allclose(quads[1:, 0], quads[:-1, 2], atol=1e-6)
+
+    def test_dashes_leave_their_gaps(self):
+        found = list(parade.dashes([(100, 0), (130, 0)], 0.1, 3, 7))
+        self.assertEqual(len(found), 3)
+        self.assertAlmostEqual(np.linalg.norm(found[0][0, 0] - found[0][-1, 2]), 3, 1)
+
+    def test_a_car_keeps_to_the_lane_on_its_own_left(self):
+        p = parade.line().at([700, 700], 0)
+        way = np.diff(parade.line().at([699, 701], 0), axis=0)[0]
+        way /= np.linalg.norm(way)
+        left = np.array([-way[1], way[0]])
+        to, here = parade.sides(p, np.array([left, -left]))
+        self.assertTrue(here.all())
+        self.assertTrue((to > 0.5).all(), to)
+
+    def test_point_jerninghams_inner_wall_is_at_the_cycle_paths_edge(self):
+        with open("scripts/cities/wellington/waterfront/jerningham.json") as file:
+            edge = np.array(json.load(file)["edge"])[:, :2]
+        s, v, _ = parade.line().of(edge + parade.WATERFRONT - parade.ORIGIN)
+        np.testing.assert_allclose(v, parade.table("walk", s), atol=0.1)
+        np.testing.assert_allclose(s[[0, -1]], parade.WALLED, atol=0.6)
+
+    def test_panels_that_meet_are_lifted_together(self):
+        flat = lambda s: [[s, 0, 1], [s, 2, 1], [s + 3, 0, 1], [s + 3, 2, 1]]
+        face = [[0, 2, 1], [0, 2, 2], [3, 2, 1], [3, 2, 2]]
+        quads = np.array([flat(0), flat(3), flat(6), face], float)
+        level = np.array([True, True, True, False])
+        up = parade.eased(quads, level, np.array([0.0, 0.09, 0.0]))
+        np.testing.assert_allclose(up[:3], [[0, 0, 0.09, 0.09], [0.09] * 4, [0.09, 0.09, 0, 0]])
+        # The face goes up where it's under them, and not at its top.
+        np.testing.assert_allclose(up[3], [0, 0, 0.09, 0])
+
+    def test_nothing_grows_on_the_cycle_path_but_the_bay_keeps_its_trees(self):
+        self.assertEqual(parade.planted(parade.line().at([1500, 700], 6.5)).tolist(), [True, False])
 
 
 class Highways(unittest.TestCase):

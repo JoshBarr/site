@@ -35,7 +35,7 @@ export const SHADE_SCALE = 2;
 
 /** How long a spray's card is to how wide, by kind: its picture's stretched to it. */
 export const SPRAY_ASPECT = [
-  1.15, 1.1, 1.1, 1.2, 2.5, 2.6, 1.1, 1.2, 1.45, 1.1,
+  1.15, 1.1, 1.1, 1.2, 2.5, 3.1, 1.1, 1.2, 1.45, 1.1,
 ];
 
 const SIZE = FOLIAGE_SIZE;
@@ -168,6 +168,8 @@ class Picture {
 type Draw = (picture: Picture, random: () => number) => void;
 
 const TWIG = 0.55;
+
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
 /**
  * A branchlet of a broadleaved tree: a twig up the picture with side twigs
@@ -382,25 +384,36 @@ const fern: Draw = (picture, random) => {
 
 /**
  * A Norfolk Island pine's branch: the branch itself, and close-set
- * branchlets like lengths of rope swept forward off both its sides.
+ * branchlets like lengths of rope swept forward off both its sides, longest
+ * a third of the way along and shorter to the tip.
  */
 const norfolk: Draw = (picture, random) => {
-  picture.line(0.5, 0, 0.5, 0.97, 3.5, TWIG);
+  picture.line(0.5, 0, 0.5, 0.97, 3, TWIG);
 
-  const pairs = 22;
+  const pairs = 25;
 
   for (let i = 0; i < pairs; i++) {
     const t = (i + 0.5) / pairs;
-    const up = 0.03 + t * 0.9;
-    const reach = (0.32 + random() * 0.08) * (1 - t ** 3 * 0.6);
+    const up = t * 0.93;
+
+    const reach =
+      (0.37 + random() * 0.09) *
+      mix(0.55, 1, Math.min(t / 0.25, 1)) *
+      (1 - 0.8 * t ** 2.6);
 
     for (const side of [-1, 1]) {
-      const tone = 0.8 + random() * 0.45;
-      const [x1, y1] = [0.5 + side * reach, up + reach * 0.16];
+      const tone = 0.78 + random() * 0.45;
+      // Curving forward: the card's longer than it's wide (SPRAY_ASPECT),
+      // so that's less up the picture than it is along the branch.
+      const [x1, y1] = [0.5 + side * reach * 0.6, up + reach * 0.1];
 
-      picture.line(0.5, up, x1, y1, 5.5, tone);
-      // The scales' shade along its lower edge.
-      picture.line(0.5, up - 0.006, x1, y1 - 0.006, 2, tone * 0.65);
+      const [x2, y2] = [0.5 + side * reach, Math.min(up + reach * 0.27, 0.995)];
+
+      // The scales' shade along its lower edge goes down first.
+      picture.line(0.5, up - 0.007, x1, y1 - 0.007, 4.5, tone * 0.55);
+      picture.line(x1, y1 - 0.007, x2, y2 - 0.007, 3.5, tone * 0.55);
+      picture.line(0.5, up, x1, y1, 4.5, tone);
+      picture.line(x1, y1, x2, y2, 3.5, tone * 1.15);
     }
   }
 };

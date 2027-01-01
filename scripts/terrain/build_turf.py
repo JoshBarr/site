@@ -5,6 +5,7 @@ Uses the same OpenStreetMap extract, bounds and origin as the terrain bake.
 """
 
 import gzip
+import json
 import struct
 import sys
 from collections import defaultdict
@@ -13,7 +14,8 @@ from pathlib import Path
 import numpy as np
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
-from shapely import Polygon
+from shapely import LineString, Polygon
+from shapely.ops import substring
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_tiles import (  # noqa: E402
@@ -21,6 +23,13 @@ from build_tiles import (  # noqa: E402
 )
 
 CELL = 2
+PAVING = ROOT_DIR / "scripts/cities/wellington/waterfront/paving.json"
+# Oriental Parade's promenade, which scripts/traffic/wellington/parade.py lays.
+PARADE = PAVING.with_name("parade.json")
+# How far its lanes come from the line down its middle, m.
+LANES = 7
+# Where the bay ends, along that line, and how far out from it the rocks are, m.
+BAY, ROCKS = 1408, 32
 LAWN, HARD = 1, -1
 FIELD_SPORTS = {
     "american_football", "baseball", "bowls", "cricket", "croquet",
@@ -89,6 +98,35 @@ def polygons(element):
         return shape
 
 
+def waterfront():
+    """
+    What's bare along the waterfront, in NZTM: the painted paving, Oriental
+    Parade, and the sand and the rocks below it. The ground's own road mask is
+    cleared under the council's streets, so tufts would come up through the
+    parade's lanes.
+    """
+    sheets = json.loads(PAVING.read_text())
+    parade = json.loads(PARADE.read_text())
+    place = lambda points: [(1749000 + e, 5428000 + n) for e, n in points]
+    rings = [area["ring"] for sheet in sheets.values() for area in sheet]
+    promenade = Polygon(place(parade["ring"])).buffer(0)
+    lanes = LineString(place(parade["line"]))
+    # Past the bay there's only rock between it and the sea, on its left.
+    rocks = substring(lanes, BAY, lanes.length).buffer(ROCKS, single_sided=True)
+    sand = [
+        polygons(item)
+        for item in osm_elements("osm", OSM_QUERY)
+        if item.get("tags", {}).get("natural") == "beach"
+    ]
+    return [
+        *(Polygon(place(ring)).buffer(0) for ring in rings),
+        promenade,
+        lanes.buffer(LANES),
+        rocks.buffer(0),
+        *(beach for beach in sand if beach is not None and beach.distance(promenade) < 5),
+    ]
+
+
 def build():
     # Rasterize a tile at a time. Most of the region has no sports grounds.
     w, s, e, n = LANDCOVER_BOUNDS
@@ -102,10 +140,8 @@ def build():
         )
         for item in osm_elements(name, query)
     ]
-    for item, kind in found:
-        if not kind:
-            continue
-        shape = polygons(item)
+    shapes = [(polygons(item), kind) for item, kind in found if kind]
+    for shape, kind in shapes + [(shape, HARD) for shape in waterfront()]:
         if shape is None or shape.is_empty:
             continue
         x0, y0, x1, y1 = shape.bounds

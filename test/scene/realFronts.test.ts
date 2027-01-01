@@ -407,7 +407,8 @@ describe("a building the scene has a model of", () => {
     expect(leaveOut(tile, rings, frame)).toBe(false);
   });
 
-  // The Town Hall's scaffolding, from the year it was surveyed.
+  // The Town Hall's scaffolding, from the year it was surveyed, and the
+  // council's own City to Sea Bridge, which is 3% of the finer tile.
   it.each([
     [7, "65/64"],
     [6, "32/32"],
@@ -419,7 +420,7 @@ describe("a building the scene has a model of", () => {
     expect(leavePartsOut(tile, parts, frame)).toBe(true);
     const share = tile.index.length / before;
     expect(share).toBeLessThan(1);
-    expect(share).toBeGreaterThan(0.95);
+    expect(share).toBeGreaterThan(0.92);
     expect(leavePartsOut(tile, parts, frame)).toBe(false);
   });
 

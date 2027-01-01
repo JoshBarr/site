@@ -125,6 +125,14 @@ describe("the marinas' outlines", () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
+  it("has each breakwater as low as the lidar", () => {
+    // They were all drawn at a guessed 3 m, or 2.2 m for a wall.
+    for (const { crest } of BREAKWATERS) {
+      expect(crest).toBeGreaterThan(0);
+      expect(crest).toBeLessThanOrEqual(2);
+    }
+  });
+
   it("winds each outside anticlockwise and each hole clockwise", () => {
     const area = (ring: number[]) => {
       let sum = 0;

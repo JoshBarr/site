@@ -3,6 +3,7 @@ import {
   type ObstructionLight,
 } from "../../../src/components/scene/landmarks/beacons";
 import { recreation } from "./park";
+import { waterfrontPaving } from "./waterfront/paving";
 import { reduced, steelLOD } from "../../models/lod";
 import {
   Box3,
@@ -318,10 +319,25 @@ export async function prepareDetails(index: TileIndex) {
     reduced(surface, 0.09).translate(0, 0.06, 0)
   );
 
-  const { full, equipment, paving, beds, parking, image } = await recreation(
-    index,
-    origin
-  );
+  const [{ full, equipment, paving, beds, parking, image }, sheets] =
+    await Promise.all([
+      recreation(index, origin),
+      waterfrontPaving(index, origin),
+    ]);
+
+  for (const { id, name, map, surface } of sheets)
+    tiles.add(
+      surface,
+      {
+        id,
+        name,
+        position: origin,
+        limit: 2.6,
+        fineBelow: 0.31,
+        finish: { type: "paving", map },
+      },
+      reduced(surface, 0.06).translate(0, 0.04, 0)
+    );
 
   for (const [e, s, r] of parkClearings)
     manifest.clearings.push([x + e, z + s, r]);
@@ -367,6 +383,8 @@ export async function prepareDetails(index: TileIndex) {
   manifest.beacons = prepareLights(lights);
   const files = encode();
   files.set("garden.png", image);
+
+  for (const { map, image } of sheets) files.set(map, image);
   files.set("parking.bin", parking);
   files.set("rubber.png", await playgroundPaint());
 

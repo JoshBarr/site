@@ -5,6 +5,7 @@ import subprocess
 from functools import cached_property
 
 import numpy as np
+import parade
 import shapely as g
 from frontage import polygons
 from model import CACHE, ORIGIN, OUT, SCALE, STREETS, unit
@@ -240,7 +241,10 @@ def bays(seal):
                 # towards the kerb, using the actual road polygon as the test.
                 side = g.contains_xy(seal, *(c + out * 2.3))
                 candidates.append([*c, *(-along if side else along)])
-    return np.array(lines), np.array(candidates)
+    # The angled ones on the parade are closer together.
+    angled = list(parade.parked(rng))
+    apart = np.r_[np.full(len(candidates), 5.5), np.full(len(angled), 2.4)]
+    return np.array(lines), np.c_[np.array(candidates + angled), apart]
 
 
 def parked(poses, road, ramps, drive):
@@ -281,6 +285,8 @@ def parked(poses, road, ramps, drive):
     ]:
         keep &= cKDTree(points).query(samples)[0].min(axis=1) > r
     i, j = cKDTree(xy).query_pairs(5.5, output_type="ndarray").T
+    close = np.linalg.norm(xy[i] - xy[j], axis=1) < np.minimum(poses[i, 4], poses[j, 4])
+    i, j = i[close], j[close]
     keep[j[keep[i]]] = False
     new = np.empty(keep.sum(), dtype=cars.dtype)
     for k, data in enumerate(

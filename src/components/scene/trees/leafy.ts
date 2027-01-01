@@ -25,7 +25,7 @@ import {
 // impostors' atlas (impostor.ts), for every tree past those.
 
 const FOLIAGE = [
-  0.085, 0.045, 0.06, 0.07, 0.075, 0.042, 0.047, 0.041, 0.057, 0.091,
+  0.085, 0.045, 0.06, 0.07, 0.075, 0.054, 0.047, 0.041, 0.057, 0.091,
 ];
 
 const BARK = [0.1, 0.045, 0.055, 0.085, 0.035, 0.06, 0.05, 0.049, 0.06, 0.09];
@@ -90,6 +90,8 @@ interface Card {
   tone: number;
   /** 0..1, at random: the plainer models keep the cards under a share. */
   rank: number;
+  /** Only the half of it out along `right`, from its spine. */
+  halved?: boolean;
 }
 
 interface Plan {
@@ -102,6 +104,11 @@ interface Plan {
    * of sprays), or keep them all (a few fronds or branches, each one seen).
    */
   thins: boolean;
+  /**
+   * For one that doesn't: the share of its cards a plainer model has all the
+   * same, and how much wider they are for it.
+   */
+  few?: Partial<Record<Detail, [share: number, wider: number]>>;
 }
 
 /** A seeded random number generator: 0..1. */
@@ -746,86 +753,111 @@ function fern(grower: Grower): Plan {
     cards: grower.cards,
     crown: { middle: top, across: R, deep: 0.3 },
     thins: false,
+    few: { far: [0.55, 1.45] },
   };
 }
 
 /**
- * A Norfolk Island pine: a straight trunk to the top, and whorls of level
- * branches in tiers with sky between them, shorter up to a spire; each
- * branch a trough of rope-like branchlets swept up off its two sides.
+ * A Norfolk Island pine: a straight trunk to the top, and whorls of branches
+ * in tiers with sky between them. Each is a plume of rope-like branchlets
+ * swept up off it, that goes out level and turns up at its tip. Drawn from
+ * photographs of Oriental Parade's, which come in two forms. The young ones
+ * are open cones, every tier a star. The old ones have a longer bare trunk,
+ * boughs that hang more and are bare near it, and a blunter head.
  */
-function norfolk(grower: Grower): Plan {
+function norfolk(grower: Grower, _seed: number, variant: number): Plan {
   const R = SPECIES[NORFOLK].aspect;
+  const old = variant === NORFOLK_OLD;
   const { random } = grower;
   const phase = random() * Math.PI * 2;
-  const tiers = 11;
-  const tip: Point = [0, 0.95, 0];
+  const tiers = old ? 15 : 14;
+  const low = old ? 0.2 : 0.13;
 
-  grower.stem([0, -STEM_ROOT, 0], tip, UP, 0.021, 0.003, 0, 4);
+  grower.stem([0, -STEM_ROOT, 0], [0, 0.97, 0], UP, 0.018, 0.0025, 0, 5);
 
   for (let tier = 0; tier < tiers; tier++) {
     const t = tier / (tiers - 1);
-    const up = mix(0.2, 0.93, t ** 0.92);
-    const reach = R * mix(1.1, 0.16, t ** 1.15) * grower.between(0.93, 1);
-    const branches = tier > tiers - 3 ? 4 : 5;
+    const up = mix(low, 0.955, t ** 0.95);
+
+    // Widest a few tiers up: the lowest are in the others' shade.
+    const spread =
+      (old ? (1 - t ** 1.9) ** 0.8 : 1 - t ** 1.12) *
+      mix(old ? 0.72 : 0.86, 1, smoothstep(0, 0.2, t));
+
+    const reach = R * mix(0.1, 1, spread);
+    const branches = tier > tiers - 4 ? 5 : 6;
 
     for (let b = 0; b < branches; b++) {
+      // Old ones have lost a few.
+      if (old && t < 0.8 && random() < 0.1) continue;
+
       const angle =
-        ((b + grower.between(-0.12, 0.12)) / branches) * Math.PI * 2 +
+        ((b + grower.between(-0.16, 0.16)) / branches) * Math.PI * 2 +
         phase +
         tier * 0.63;
 
       const [c, s] = [Math.cos(angle), Math.sin(angle)];
-      const from: Point = [0, up, 0];
-      // Level, sagging a touch under its own weight, the tip turned up.
-      const lift = reach * mix(0.02, 0.3, t);
+      const far = reach * grower.between(old ? 0.74 : 0.84, 1.04);
+      const sag = (old ? 0.12 : 0.05) * grower.between(0.6, 1.4);
+      const turn = (old ? 0.13 : 0.2) * grower.between(0.7, 1.3);
+      // Out level, or up toward the top, sagging, and its tip turned up.
+      const rise = mix(0.02, 0.5, t ** 1.6);
 
-      const middle: Point = [
-        c * reach * 0.55,
-        up - reach * 0.03,
-        s * reach * 0.55,
+      const along = (out: number): Point => [
+        c * far * out,
+        up +
+          far * (rise * out - sag * Math.sin(Math.PI * out) + turn * out ** 4),
+        s * far * out,
       ];
 
-      const to: Point = [c * reach, up + lift, s * reach];
-      const spine = [from, middle, to];
-
       grower.stems.push({
-        points: spine,
-        radii: [mix(0.006, 0.003, t), 0.003, 0.0012],
-        order: 1,
+        points: [along(0), along(0.55), along(0.92)],
+        radii: [mix(0.0055, 0.0025, t), mix(0.0035, 0.002, t), 0.001],
+        // An old one's bare boughs are seen, so the plainest model has them.
+        order: old ? 1 : 2,
       });
 
-      // Two cards along it, leaning apart like a V.
-      for (const side of [-1, 1]) {
-        const tilt = side * 0.5;
+      const foot = old ? mix(0.3, 0.05, t) : 0.06;
 
-        const across: Point = [
-          -s * Math.cos(tilt),
-          Math.sin(tilt) * side,
-          c * Math.cos(tilt),
-        ];
+      const spine = [foot, mix(foot, 1, 0.45), mix(foot, 1, 0.77), 1].map(
+        along
+      );
+
+      const half =
+        ((far * (1 - foot)) / SPRAY_ASPECT[NORFOLK] / 2) *
+        mix(1, 1.9, t) *
+        grower.between(0.9, 1.15);
+
+      const tone = grower.between(0.85, 1.15);
+
+      // Four combs of branchlets along it: a trough, and two steeper.
+      for (const [lean, rank] of PLUME) {
+        const level = Math.cos(lean) * (b % 2 ? 1 : -1);
 
         grower.cards.push({
           spine,
-          right: across,
-          half: (reach / SPRAY_ASPECT[NORFOLK] / 2) * mix(1, 1.5, t),
+          right: [-s * level, Math.sin(lean), c * level],
+          half,
           face: UP,
-          tone: grower.between(0.85, 1.15),
-          rank: random(),
+          tone: tone * (rank < 0.5 ? 1.1 : 0.95),
+          rank,
+          halved: true,
         });
       }
     }
   }
 
-  // The spire: a few short branches straight up round the leader.
+  // The leader: a few short branchlets straight up round it.
   for (let i = 0; i < 3; i++) {
     const angle = phase + i * 2.1;
-    const from: Point = [0, 0.9, 0];
 
     grower.cards.push({
-      spine: [from, [0, 1, 0]],
+      spine: [
+        [0, 0.93, 0],
+        [0, 1, 0],
+      ],
       right: [Math.cos(angle), 0, Math.sin(angle)],
-      half: 0.02,
+      half: 0.011,
       face: [-Math.sin(angle), 0.3, Math.cos(angle)],
       tone: 1,
       rank: 0,
@@ -835,12 +867,27 @@ function norfolk(grower: Grower): Plan {
   return {
     stems: grower.stems,
     cards: grower.cards,
-    crown: { middle: 0.55, across: R, deep: 0.45 },
+    crown: { middle: 0.5, across: R, deep: 0.5 },
     thins: false,
+    few: { mid: [0.8, 1.08], far: [0.5, 1.35] },
   };
 }
 
-const PLANS: ((grower: Grower, seed: number) => Plan)[] = [
+/** Which of a Norfolk Island pine's shapes is the old one. */
+const NORFOLK_OLD = 1;
+
+/**
+ * How steeply each comb of a branch's plume stands, radians, and its rank:
+ * the steep pair, seen from the side, is the last to go.
+ */
+const PLUME = [
+  [1.05, 0.2],
+  [Math.PI - 1.05, 0.3],
+  [0.25, 0.7],
+  [Math.PI - 0.25, 0.9],
+] as const;
+
+const PLANS: ((grower: Grower, seed: number, variant: number) => Plan)[] = [
   mahoe,
   pine,
   pohutukawa,
@@ -982,7 +1029,7 @@ export function leafyModels(
 ): TreeModel[] {
   const seed = kind * 31 + variant * 57;
   const random = seeded(kind * 7919 + variant * 104_729 + 17);
-  const plan = PLANS[kind](new Grower(kind, random), seed);
+  const plan = PLANS[kind](new Grower(kind, random), seed, variant);
 
   return details.map((detail) => meshTree(kind, plan, detail));
 }
@@ -1071,13 +1118,18 @@ function meshTree(kind: number, plan: Plan, detail: Detail): TreeModel {
   }
 
   const solid = index.length;
-  // Fronds and branches that are each seen aren't made longer, only fewer
-  // and wider, and only in the plainest model.
-  const few = !plan.thins && detail === "far";
-  const [share, larger] = plan.thins ? [keep, grow] : [few ? 0.55 : 1, 1];
-  const wider = plan.thins ? grow : few ? 1.45 : 1;
 
-  for (const { spine, right, half, face, tone, rank } of plan.cards) {
+  // Fronds and branches that are each seen aren't made longer, only fewer
+  // and wider.
+  const [share, wider] = plan.thins
+    ? [keep, grow]
+    : (plan.few?.[detail] ?? [1, 1]);
+
+  const larger = plan.thins ? grow : 1;
+
+  for (const card of plan.cards) {
+    const { spine, right, half, face, tone, rank, halved } = card;
+
     if (rank > share) continue;
 
     const first = at.length / 3;
@@ -1110,7 +1162,7 @@ function meshTree(kind: number, plan: Plan, detail: Detail): TreeModel {
 
       const v = level / (spine.length - 1);
 
-      for (const side of [-1, 1]) {
+      for (const side of halved ? [0, 1] : [-1, 1]) {
         at.push(...add(placed, right, side * half * wider));
         facing.push(...normal);
         paint.push(

@@ -12,7 +12,7 @@ import {
   type Roadbed,
 } from "../../src/components/scene/terrain/roadbed";
 import { selectNodes } from "../../src/components/scene/terrain/quadtree";
-import { parkGround } from "../../scripts/cities/wellington/waitangi/prepare";
+import { tiledGround } from "../../scripts/cities/wellington/drape";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import { TileCache } from "../../src/components/scene/terrain/TileCache";
 
@@ -156,7 +156,7 @@ it("returns a terrain buffer to the worker only after copying all three layers",
     expect(cache.idle).toBe(true);
 
     // A worker gets independent layers with the same sampling at the seam.
-    const ground = parkGround({
+    const ground = tiledGround({
       tiles: [a, b].map((tile, i) => ({
         x: i * 8,
         z: 0,

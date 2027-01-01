@@ -12,6 +12,7 @@ Its times don't change, so a car still meets its lights as it did.
 from collections import defaultdict
 
 import numpy as np
+import parade
 import shapely as g
 from scipy.ndimage import convolve1d, maximum_filter1d
 from scipy.spatial import cKDTree
@@ -29,6 +30,8 @@ CELL = 128.0
 # What a metre over costs, squared: a kerb, a car that's coming, what's left clear
 # of either, and the mapped lane. And a metre sideways in 2 m.
 KERB, MEET, SPARE, LANE, TURN = 60.0, 60.0, 4.0, 0.15, 30.0
+# And a lane that's known, on Oriental Parade.
+KNOWN = 6.0
 
 
 def journeys(squares):
@@ -239,7 +242,10 @@ def settle(squares, paved, height):
     print(round(STEP * tight.sum() / 1000), "km of car tracks too near a kerb")
     if not tight.any():
         return
-    use = spread(tight)
+    # Along Oriental Parade the lanes themselves are known.
+    wish, known = parade.sides(xy, left)
+    known &= here
+    use = spread(tight | known)
     # And whoever comes the other way along the same road.
     tree = cKDTree(xy)
     other = facing(tree, xy, left, np.flatnonzero(use))[1]
@@ -248,7 +254,9 @@ def settle(squares, paved, height):
     places = np.flatnonzero(use)
     options = xy[places, None] + left[places, None] * ASIDE[:, None]
     room = clear(options.reshape(-1, 2)).reshape(len(places), -1)
-    kerbs = LANE * ASIDE**2 + short(room, HALF, KERB) * here[places, None]
+    wish, known = np.where(known, wish, 0)[places, None], known[places, None]
+    kerbs = np.where(known, KNOWN, LANE) * (ASIDE - wish) ** 2
+    kerbs += short(room, HALF, KERB) * here[places, None]
     meet, other = facing(tree, xy, left, places)
     # Its middle from this one's, across, and what way it moves.
     gap = ((xy[other] - xy[places[meet]]) * -left[places[meet]]).sum(axis=1)

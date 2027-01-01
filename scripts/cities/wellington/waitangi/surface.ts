@@ -1,136 +1,21 @@
-import { BufferGeometry, Float32BufferAttribute } from "three/webgpu";
 import { bays } from "./parking";
 import { paintGrass } from "../../../../src/components/scene/vegetation/wetlandGrass";
 import type { PlantSite } from "../../../../src/components/scene/vegetation/planting";
+import { type Bounds, drape } from "../drape";
 import {
   beds,
   field,
   fingers,
   promenade,
-  type Point,
   type Ground,
+  type Point,
 } from "./plan";
 
-// Sample on the terrain's finest 2 m grid.
-const west = 260,
-  east = 576,
-  north = 512,
-  south = 748;
+/** Waitangi Park's sheet. */
+export const PARK: Bounds = { west: 260, east: 576, north: 512, south: 748 };
 
-export function parkSurface(ground: Ground, painted?: Uint8ClampedArray) {
-  const positions: number[] = [],
-    uv: number[] = [],
-    indices: number[] = [];
-
-  const columns = (east - west) / 2 + 1;
-  const rows = (south - north) / 2 + 1;
-  const heights = new Float32Array(columns * rows).fill(NaN);
-  const vertices = new Int32Array(heights.length).fill(-1);
-
-  // Skip transparent 4 m squares, allowing a sample on every side
-  // for texture filtering. The coverage map has one pixel per 2 m.
-  function covered(x: number, z: number) {
-    if (!painted) return true;
-
-    for (let j = Math.max(0, z - 1); j <= Math.min(rows - 2, z + 2); j++)
-      for (let i = Math.max(0, x - 1); i <= Math.min(columns - 2, x + 2); i++)
-        if (painted[(j * (columns - 1) + i) * 4 + 3]) return true;
-
-    return false;
-  }
-
-  // Sample each used point once. Leave unpainted terrain untouched.
-  function height(i: number) {
-    if (Number.isNaN(heights[i]))
-      heights[i] =
-        ground(west + (i % columns) * 2, north + Math.floor(i / columns) * 2) +
-        0.065;
-
-    return heights[i];
-  }
-
-  function vertex(i: number) {
-    if (vertices[i] === -1) {
-      const x = i % columns,
-        z = Math.floor(i / columns);
-
-      vertices[i] = positions.length / 3;
-      positions.push(west + x * 2, height(i), north + z * 2);
-      uv.push(x / (columns - 1), 1 - z / (rows - 1));
-    }
-
-    return vertices[i];
-  }
-
-  // Try a 4 m triangle on each half of a square. Keep all four
-  // original faces if any skipped height differs by more than 25 mm.
-  // Neighbours share midpoint flags so even a sharp bank has no seams.
-  const keep = new Uint8Array(heights.length);
-
-  const split = (a: number, b: number) =>
-    Math.abs(height((a + b) / 2) - (height(a) + height(b)) / 2) > 0.025;
-
-  function refine(a: number, b: number, c: number) {
-    if (split(a, b) || split(b, c) || split(c, a))
-      keep[(a + b) / 2] = keep[(b + c) / 2] = keep[(c + a) / 2] = 1;
-  }
-
-  function triangle(a: number, b: number, c: number) {
-    indices.push(vertex(a), vertex(b), vertex(c));
-  }
-
-  function emit(a: number, b: number, c: number) {
-    const ab = (a + b) / 2,
-      bc = (b + c) / 2,
-      ca = (c + a) / 2;
-
-    const count = keep[ab] + keep[bc] + keep[ca];
-
-    if (!count) return triangle(a, b, c);
-
-    // Rotate to put a single split on AB, or a pair on AB and BC.
-    if (!keep[ab] || (count === 2 && !keep[bc])) {
-      emit(b, c, a);
-
-      return;
-    }
-
-    if (count === 3) {
-      triangle(a, ab, ca);
-      triangle(ab, b, bc);
-      triangle(ca, bc, c);
-      triangle(ab, bc, ca);
-    } else {
-      triangle(a, ab, c);
-
-      if (count === 1) triangle(ab, b, c);
-      else {
-        triangle(ab, b, bc);
-        triangle(ab, bc, c);
-      }
-    }
-  }
-
-  for (const visit of [refine, emit])
-    for (let z = 0; z < rows - 1; z += 2)
-      for (let x = 0; x < columns - 1; x += 2) {
-        if (!covered(x, z)) continue;
-
-        const a = z * columns + x,
-          b = a + 2 * columns;
-
-        visit(a, b, a + 2);
-        visit(b + 2, a + 2, b);
-      }
-
-  const geo = new BufferGeometry();
-  geo.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geo.setAttribute("uv", new Float32BufferAttribute(uv, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-
-  return geo;
-}
+export const parkSurface = (ground: Ground, painted?: Uint8ClampedArray) =>
+  drape(ground, PARK, painted);
 
 export function paint(
   ctx: import("@napi-rs/canvas").SKRSContext2D,

@@ -13,6 +13,13 @@ import { treePages, pageLayout } from "../../src/components/scene/trees/pages";
 import { clearRoads } from "./clearRoads";
 import { crowdedOut, moveTrees, readFits } from "./fits";
 import { packRecords } from "./records";
+import {
+  TRACED_BAND,
+  inTile,
+  replacedBy,
+  tracedRecord,
+  tracedTrees,
+} from "./traced";
 
 const root = "public/trees/";
 const source = readFileSync("public/roads/wellington/trees.json", "utf8");
@@ -37,6 +44,31 @@ const { fits, source: fitted } = readFits();
 if (fits.version !== survey.version)
   throw Error("Tree survey changed. Run npx jiti scripts/trees/fit.ts");
 
+/** Trees traced by hand: their records by tile, and the survey's they're for. */
+const traced = new Map<string, { records: number[]; replaced: number[] }>();
+
+for (const tile of new TreeIndex(survey).tiles) {
+  const trees = tracedTrees(manifest.origin).filter((t) => inTile(t, tile));
+
+  if (!trees.length) continue;
+
+  const whole = Buffer.concat(
+    manifest.bands.map((_, band) => surveyed(tile, band).data)
+  );
+
+  traced.set(tile.key, {
+    records: trees.flatMap((t) => tracedRecord(t, tile, manifest.encoding)),
+    replaced: replacedBy(
+      trees,
+      new Uint16Array(new Uint8Array(whole).buffer),
+      tile
+    ),
+  });
+
+  const row = manifest.tiles.find(([x, y]) => x === tile.x && y === tile.y)!;
+  row[5] = Math.max(row[5], ...trees.map(({ height }) => height));
+}
+
 const counts: Record<string, number[]> = {};
 
 const version = createHash("sha256")
@@ -44,6 +76,7 @@ const version = createHash("sha256")
   .update(pageLayout)
   .update(source)
   .update(fitted)
+  .update(JSON.stringify([...traced]))
   .digest("hex")
   .slice(0, 12);
 
@@ -57,6 +90,7 @@ const left = new Map(
       ...new Set([
         ...(roadExclusions[key] ?? []),
         ...crowdedOut(fits.tiles[key]),
+        ...(traced.get(key)?.replaced ?? []),
       ]),
     ].sort((a, b) => a - b),
   ])
@@ -64,26 +98,38 @@ const left = new Map(
 
 for (const tile of index.tiles) {
   const removed = left.get(tile.key)!;
+  const own = (traced.get(tile.key)?.records.length ?? 0) / (TREE_BYTES / 2);
 
-  if (!removed.length) continue;
-  counts[tile.key] = manifest.bands.map((fraction) => {
+  if (!removed.length && !own) continue;
+  counts[tile.key] = manifest.bands.map((fraction, band) => {
     const end = bandEnd(tile.count, fraction);
 
-    return end - removed.filter((i) => i < end).length;
+    return (
+      end -
+      removed.filter((i) => i < end).length +
+      (band < TRACED_BAND ? 0 : own)
+    );
   });
 }
 
-function records(tile: TreeTile, band: number) {
-  const { key, count } = tile;
+/** A band of a tile as the survey has it, and its first tree's place in it. */
+function surveyed({ key, count }: TreeTile, band: number) {
   const start = band ? bandEnd(count, manifest.bands[band - 1]) : 0;
   const end = bandEnd(count, manifest.bands[band]);
 
-  if (start === end) return Buffer.alloc(0);
+  if (start === end) return { start, data: Buffer.alloc(0) };
   const file = `${root}${band}/${key}.bin`;
   const data = readFileSync(file);
 
   if (data.length !== (end - start) * TREE_BYTES)
     throw Error("Unexpected size of " + file);
+
+  return { start, data };
+}
+
+function records(tile: TreeTile, band: number) {
+  const { key } = tile;
+  const { start, data } = surveyed(tile, band);
 
   const kept = clearRoads(
     moveTrees(
@@ -96,13 +142,16 @@ function records(tile: TreeTile, band: number) {
     left.get(key)
   );
 
+  const own = band === TRACED_BAND ? (traced.get(key)?.records ?? []) : [];
+  const all = Uint16Array.from([...kept, ...own]);
+
   if (
-    kept.byteLength !==
+    all.byteLength !==
     (index.end(tile, band) - index.end(tile, band - 1)) * TREE_BYTES
   )
-    throw Error("Invalid exclusions for " + file);
+    throw Error("Invalid exclusions for " + key);
 
-  return Buffer.from(kept.buffer, kept.byteOffset, kept.byteLength);
+  return Buffer.from(all.buffer);
 }
 
 function publish(path: string, records: Buffer) {

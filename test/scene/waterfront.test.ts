@@ -6,6 +6,11 @@ import {
 } from "../../src/components/scene/terrain/manifest";
 import { sampleHeight } from "../../src/components/scene/terrain/sampleHeight";
 import { divingPlatform } from "../../scripts/cities/wellington/monuments/divingPlatform";
+import { lagoonFootbridge } from "../../scripts/cities/wellington/monuments/lagoonFootbridge";
+import type { Monument } from "../../scripts/cities/wellington/monuments/types";
+import { orientalWall } from "../../scripts/cities/wellington/monuments/orientalWall";
+import { pointJerningham } from "../../scripts/cities/wellington/monuments/pointJerningham";
+import { waterWhirler } from "../../scripts/cities/wellington/monuments/waterWhirler";
 import { prepareGround } from "../../scripts/cities/wellington/terrain";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
 import {
@@ -35,6 +40,23 @@ import { WATERFRONT_ORIGIN } from "../../src/components/scene/port/wharfPlan";
 import { PONTOON_FREEBOARD } from "../../src/components/scene/vessels/marinaGeometry";
 import { withHikitia } from "../../src/city/wellington/harbourShips";
 import { hullFor } from "../../src/components/scene/vessels/hulls";
+
+/** A model where it goes, to look for from above. */
+function stand({ site: [east, north, height], create }: Monument) {
+  const mesh = new Mesh(
+    create().solid,
+    new MeshStandardMaterial({ side: DoubleSide })
+  );
+
+  mesh.position.set(
+    east - WATERFRONT_ORIGIN[0],
+    height * VERTICAL_SCALE,
+    WATERFRONT_ORIGIN[1] - north
+  );
+  mesh.updateMatrixWorld();
+
+  return mesh;
+}
 
 describe("the inner waterfront", () => {
   const waterfront = createWaterfront(new MeshStandardMaterial());
@@ -104,20 +126,113 @@ describe("the inner waterfront", () => {
   });
 
   it("leaves a water passage beneath the two paths over Whairepo", () => {
+    const all = [...meshes, stand(lagoonFootbridge)];
+
+    // Across both decks, between the park and the pier in the middle.
     const through = new Raycaster(
-      new Vector3(40, 1, 259),
-      new Vector3(-1, 0, 1).normalize(),
+      new Vector3(31.8, 1, 253),
+      new Vector3(-0.748, 0, 0.6635).normalize(),
       0,
-      28
+      24
     );
 
-    expect(through.intersectObjects(meshes)).toHaveLength(0);
-    const down = new Raycaster(new Vector3(27, 8, 269), new Vector3(0, -1, 0));
-    const inner = down.intersectObjects(meshes)[0].point.y;
-    down.ray.origin.set(30, 8, 266);
-    const outer = down.intersectObjects(meshes)[0].point.y;
+    expect(through.intersectObjects(all)).toHaveLength(0);
+
+    const down = new Raycaster(
+      new Vector3(26, 8, 267.4),
+      new Vector3(0, -1, 0)
+    );
+
+    const inner = down.intersectObjects(all)[0].point.y;
+    down.ray.origin.set(29.1, 8, 264.7);
+    const outer = down.intersectObjects(all)[0].point.y;
     expect(inner).toBeGreaterThan(outer + 0.7);
     expect(outer).toBeGreaterThan(3);
+  });
+
+  it("takes steps down to the Water Whirler's walkway, below its deck", () => {
+    const pier = stand(waterWhirler);
+    const down = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
+
+    const at = (x: number, z: number) => {
+      down.ray.origin.set(x, 20, z);
+
+      return down.intersectObject(pier)[0].point.y / VERTICAL_SCALE;
+    };
+
+    const [promenade, walkway, deck] = [
+      at(-14.8, 75.2),
+      at(-8.2, 78.1),
+      at(3.9, 84.9),
+    ];
+
+    expect(promenade).toBeCloseTo(2, 1);
+    expect(walkway).toBeCloseTo(0.7, 1);
+    expect(deck).toBeCloseTo(1.8, 1);
+  });
+
+  it("starts Point Jerningham's steps level with the walk, below its walls", () => {
+    const walls = pointJerningham.map(stand);
+    const down = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
+
+    const at = (e: number, n: number) => {
+      down.ray.origin.set(e, 20, -n);
+
+      return down.intersectObjects(walls)[0].point.y;
+    };
+
+    // The lidar has the walk at 2.35 m there, and it's drawn up to 0.095 m
+    // over that, to clear the ground.
+    const walk = 2.35 * VERTICAL_SCALE;
+
+    const [top, second, third, last] = [
+      at(2015.2, -62),
+      at(2015, -61),
+      at(2014.8, -60.1),
+      at(2014.7, -59.4),
+    ];
+
+    expect(top - walk).toBeGreaterThan(0.09);
+    expect(top - walk).toBeLessThan(0.13);
+    // A seat down to the next, then a step at a time.
+    expect(top - second).toBeGreaterThan(0.4);
+    expect(second - third).toBeCloseTo(0.2, 1);
+    expect(third - last).toBeCloseTo(0.2, 1);
+
+    // The blocks either side, and the inner wall behind them.
+    for (const [e, n] of [
+      [2012.5, -62.72],
+      [2017.5, -61.6],
+      [2011.9, -65.66],
+      [2018, -64.5],
+    ])
+      expect(at(e, n) - walk).toBeGreaterThan(0.45);
+  });
+
+  it("stands Oriental Parade's sea wall a seat high, but for the ways down", () => {
+    const walls = orientalWall.map(stand);
+    const down = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
+
+    const over = (e: number, n: number, promenade: number) => {
+      down.ray.origin.set(e, 20, -n);
+
+      return (
+        down.intersectObjects(walls)[0].point.y - promenade * VERTICAL_SCALE
+      );
+    };
+
+    // Along the beach, and its ledge out from that.
+    expect(over(1091.64, -616.6, 2.29)).toBeCloseTo(0.5, 1);
+    expect(over(1091.9, -616.2, 2.29)).toBeCloseTo(0.24, 1);
+    // Past the bay.
+    expect(over(1608.18, -347.62, 2.15)).toBeCloseTo(0.5, 1);
+
+    for (const [e, n, promenade] of [
+      [1014.2, -570.75, 2.57],
+      [1121.9, -628.14, 2.46],
+      [1407.1, -582.65, 1.84],
+    ])
+      expect(Math.abs(over(e, n, promenade))).toBeLessThan(0.05);
   });
 
   it("leaves water visible between the piles beside Te Papa", () => {
@@ -282,20 +397,7 @@ describe("the inner waterfront", () => {
   });
 
   it("places both diving ledges over the closed end, clear of the footbridge", () => {
-    const [east, north, height] = divingPlatform.site;
-
-    const platform = new Mesh(
-      divingPlatform.create().solid,
-      new MeshStandardMaterial({ side: DoubleSide })
-    );
-
-    platform.position.set(
-      east - WATERFRONT_ORIGIN[0],
-      height * VERTICAL_SCALE,
-      WATERFRONT_ORIGIN[1] - north
-    );
-    platform.updateMatrixWorld();
-    const all = [...meshes, platform];
+    const all = [...meshes, stand(divingPlatform)];
 
     const down = new Raycaster(
       new Vector3(89.2, 12, 461.5),

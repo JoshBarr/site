@@ -10,6 +10,7 @@ import kelburn
 import landings
 import numpy as np
 import overbridges
+import parade
 import posts
 import shapely as g
 import shelters
@@ -153,6 +154,7 @@ def lay(block, xyz):
         # It runs over or under the seal here.
         if np.median(abs(xyz[own, 2] - block["level"][own])) > LEVEL:
             lane[own] = 0
+    parade.lanes(lane, owner, xyz[:, :2])
     return lane
 
 
