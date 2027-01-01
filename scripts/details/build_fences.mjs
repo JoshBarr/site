@@ -61,9 +61,11 @@ import { createGroundSampler, toNztm } from "../lib/geo.mjs";
 const load = createJiti(import.meta.url);
 const { CIVIC } = load("../cities/wellington/civic/index.ts");
 const { MODELLED } = load("../cities/wellington/waterfront/modelled.ts");
+
 const { plannedFences, plannedGrounds } = load(
   "../cities/wellington/suburbs/plans.ts"
 );
+
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 
 const ROOT = path.resolve(

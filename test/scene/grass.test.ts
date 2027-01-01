@@ -140,9 +140,9 @@ describe("where tufts can stand", () => {
     expect(turf.at(-2609, -1658)).toBe(0); // hillside
   });
 
-  it("includes synthetic turf and shared pitches but leaves courts clear", () => {
-    expect(turf.at(27, 746)).toBe(1); // Boyd-Wilson, rugby and soccer
-    expect(turf.at(2474, 3178)).toBe(1); // Evans Bay
+  it("includes shared pitches but leaves courts and laid turf clear", () => {
+    expect(turf.at(27, 746)).toBe(-1); // Boyd-Wilson's turf, with its lines
+    expect(turf.at(2474, 3178)).toBe(-1); // Evans Bay's
     expect(turf.at(1921, 2366)).toBe(1); // Hataitai, softball and rugby
     expect(turf.at(5640, -13207)).toBe(1); // Tawa College
     expect(turf.at(86, 838)).toBe(-1); // School basketball court
@@ -164,16 +164,18 @@ describe("where tufts can stand", () => {
       return map.image.data?.[row * map.image.width + col];
     };
 
-    update(turf, 110.4, 959.47);
-    expect(painted(27, 746)).toBe(255);
-    expect(painted(86, 838)).toBe(0);
+    const FIELD = [1921, 2366] as const; // Hataitai
+    const COURT = [2118, 3043] as const; // Kilbirnie
+    update(turf, 2000, 2700);
+    expect(painted(...FIELD)).toBe(255);
+    expect(painted(...COURT)).toBe(0);
     const version = map.version;
-    update(turf, 104, 938);
+    update(turf, 1994, 2680);
     expect(map.version).toBe(version);
-    update(turf, 59, 717);
+    update(turf, 1840, 2700);
     expect(map.version).toBeGreaterThan(version);
-    expect(painted(27, 746)).toBe(255);
-    expect(painted(86, 838)).toBe(0);
+    expect(painted(...FIELD)).toBe(255);
+    expect(painted(...COURT)).toBe(0);
     update(turf, -3645, -69);
     expect(painted(-3645, -69)).toBe(255);
     map.dispose();

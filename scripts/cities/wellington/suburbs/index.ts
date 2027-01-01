@@ -89,17 +89,30 @@ const settledIn = (suburb: Suburb) =>
     flights: [],
   };
 
+/** Cricket nets are cleared from end to end, and anything else round its middle. */
+function clearedBy([kind, e, n, facing, long = 20]: Thing): [
+  number,
+  number,
+  number,
+][] {
+  if (kind !== "cage") return [[e, n, LARGE.includes(kind) ? 1.8 : 0.9]];
+  const way = (facing * Math.PI) / 180;
+  const spots = Math.ceil(long / 2);
+
+  return Array.from({ length: spots + 1 }, (_, i) => {
+    const along = (i / spots - 0.5) * long;
+
+    return [e + Math.sin(way) * along, n + Math.cos(way) * along, 2.4];
+  });
+}
+
 /** Where nothing grows for what's standing, as streetClearings. */
 export const suburbClearings = () =>
   SUBURBS.flatMap((suburb) => [
     ...clearingsFor(settledIn(suburb)),
     ...plansIn(suburb)
       .flatMap(([, plan]) => standing(plan))
-      .map(([kind, e, n]): [number, number, number] => [
-        e,
-        n,
-        LARGE.includes(kind) ? 1.8 : 0.9,
-      ]),
+      .flatMap(clearedBy),
   ]);
 
 /** @public for previews of one on its own. */

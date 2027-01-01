@@ -316,7 +316,8 @@ const pipes: Monument = {
 };
 
 // The low buildings there that the council's survey hasn't got: the toilets by
-// the path, and the BMX club's hut at the finish and its two containers.
+// the path, and the BMX club's hut at the finish and its two containers. Where
+// the toilets' doors are is a guess.
 
 const hut = (
   s: Shore,
@@ -337,18 +338,48 @@ const toilets: Monument = {
   create() {
     const s = new Shore(TOILETS);
 
+    const [north, south]: Plan[] = [
+      [-2068.3, 745.1],
+      [-2070.6, 738.8],
+    ];
+
+    const ground = 115.2;
+
     hut(
       s,
-      [
-        [-2068.3, 745.1],
-        [-2064.2, 744.2],
-        [-2066.6, 737.8],
-        [-2070.6, 738.8],
-      ],
-      115.2,
+      [north, [-2064.2, 744.2], [-2066.6, 737.8], south],
+      ground,
       2.7,
       [0x8a8a8a, 0x484848]
     );
+
+    // Its roof lights, and its doors, which are on the paved side.
+    for (const [e, n] of [
+      [-2065.8, 743.4],
+      [-2066.7, 740.8],
+    ])
+      hut(
+        s,
+        [
+          [e - 0.5, n + 0.15],
+          [e + 0.3, n + 0.4],
+          [e + 0.5, n - 0.15],
+          [e - 0.3, n - 0.4],
+        ],
+        ground,
+        2.85,
+        [0xa8a8a8, 0xb0b0b0]
+      );
+
+    s.use(0x4a4a4a);
+
+    for (const along of [0.28, 0.6])
+      s.bar(
+        [between(north, south, along), between(north, south, along + 0.14)],
+        [-0.05, 0.05],
+        [ground, ground],
+        [0, 2.1]
+      );
 
     return s.build();
   },

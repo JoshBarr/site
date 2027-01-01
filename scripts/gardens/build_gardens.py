@@ -42,6 +42,7 @@ sys.path[:0] = [
 
 import build_trees as trees
 import build_understorey as understorey
+import courts
 import detect
 import frontage
 import numpy as np
@@ -158,9 +159,24 @@ def squares():
     yield flights(CITY / "street/settled.json")
 
 
+def nets():
+    """The suburbs' cricket nets, which mostly stand on grass."""
+    sheets = [json.loads(path.read_text()) for path in sorted((CITY / "suburbs").glob("*/plans/*.json"))]
+    sheets += [{"courts": json.loads(path.read_text())} for path in sorted((CITY / "suburbs").glob("*/courts.json"))]
+    for plan in sheets:
+        found = [own for own in plan.get("courts", []) if own["kind"] == "nets"]
+        for kind, e, n, facing, *long in plan.get("things", []):
+            if kind == "cage":
+                found.append({"kind": "nets", "at": [e, n], "turn": 90 - facing, "size": [*(long or [20]), 3.66]})
+        for own in found:
+            x, y = np.array(courts.size(own)) / 2 + WALK
+            yield g.affinity.affine_transform(g.box(-x, -y, x, y), courts.frame({**own, "at": WATERFRONT + own["at"]}))
+
+
 def suburbs():
-    """What's laid in the suburbs' parks, and their stairs."""
+    """What's laid in the suburbs' parks, their cricket nets and their stairs."""
     yield g.buffer(laid(), 0.15, quad_segs=1)
+    yield np.array(list(nets()))
     for path in sorted((CITY / "suburbs").glob("*/settled.json")):
         yield flights(path)
 
