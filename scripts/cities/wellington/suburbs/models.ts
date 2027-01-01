@@ -4,6 +4,7 @@ import { khandallahModels } from "./khandallah/models";
 import { mountCookModels } from "./mountCook/models";
 import { mountVictoriaModels } from "./mountVictoria/models";
 import { newlandsModels } from "./newlands/models";
+import { roseneathModels } from "./roseneath/models";
 import { tawaModels } from "./tawa/models";
 import { thorndonModels } from "./thorndon/models";
 import type { Monument } from "../monuments/types";
@@ -19,6 +20,7 @@ export const SUBURB_MODELS: readonly Monument[] = [
   ...mountCookModels,
   ...mountVictoriaModels,
   ...newlandsModels,
+  ...roseneathModels,
   ...tawaModels,
   ...thorndonModels,
 ];

@@ -1,0 +1,15 @@
+{
+  "name": "The deck round Balaena Bay's toilets: a hand model, and so what's mapped there goes",
+  "outline": [
+    [1937.6, -755.5],
+    [1939.5, -748.3],
+    [1940.0, -746.2],
+    [1943.0, -746.2],
+    [1954.0, -749.0],
+    [1954.0, -752.5],
+    [1943.0, -757.5]
+  ],
+  "whole": true,
+  "areas": [],
+  "things": [["fountain", 1940.5, -746.6, 110]]
+}

@@ -1,0 +1,15 @@
+{
+  "name": "Three seats at the foot of the bank on Oriental Parade, west of Point Jerningham",
+  "outline": [
+    [1830.0, -212.0],
+    [1874.0, -192.0],
+    [1877.0, -196.0],
+    [1832.0, -218.0]
+  ],
+  "areas": [],
+  "things": [
+    ["bench", 1861.8, -201, 333],
+    ["bench", 1872.9, -195.2, 330],
+    ["bench", 1834.2, -214.4, 335]
+  ]
+}
