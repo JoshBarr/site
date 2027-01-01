@@ -14,6 +14,7 @@ import { roseneathModels } from "./roseneath/models";
 import { seatounModels } from "./seatoun/models";
 import { tawaModels } from "./tawa/models";
 import { thorndonModels } from "./thorndon/models";
+import { wiltonModels } from "./wilton/models";
 import type { Monument } from "../monuments/types";
 
 // What's in the suburbs' parks that's only in the one place, and so is modelled
@@ -37,4 +38,5 @@ export const SUBURB_MODELS: readonly Monument[] = [
   ...seatounModels,
   ...tawaModels,
   ...thorndonModels,
+  ...wiltonModels,
 ];
