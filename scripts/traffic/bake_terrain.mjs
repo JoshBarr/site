@@ -6,6 +6,7 @@ import {
   readFile,
   writeFile,
   readdir,
+  rm,
   stat,
 } from "node:fs/promises";
 
@@ -28,7 +29,12 @@ const { prepareGround, touchesBackdrop } = load(
   "../cities/wellington/terrain.ts"
 );
 
+const { levelGround, touchesLevel } = load(
+  "../cities/wellington/levelGround.ts"
+);
+
 const src = "public/terrain";
+const moves = "scripts/terrain/level.json";
 
 // Survey grading and parked cars sample the regional surface before council cuts.
 const regional = process.argv.includes("--regional");
@@ -38,6 +44,9 @@ const out = regional
   : ".cache/terrain/surface/terrain-baked";
 
 const published = "public/terrain-baked";
+
+/** The tiles that are evened, as they were before it (../terrain/level_ground.py). */
+const uneven = out + "/uneven";
 
 const council = regional ? null : await import("./wellington/terrain.mjs");
 const manifest = JSON.parse(await readFile(src + "/manifest.json", "utf8"));
@@ -78,6 +87,9 @@ async function current() {
     "src/components/scene/terrain/planes.ts",
     import.meta.filename,
     "scripts/cities/wellington/terrain.ts",
+    "scripts/cities/wellington/levelGround.ts",
+    moves,
+    "public/lakes/lakes.json",
     "src/city/wellington/world.json",
     "src/components/scene/port/wharfPlan.ts",
     "scripts/traffic/probes.mjs",
@@ -119,11 +131,13 @@ async function bake(level, resolution, entry) {
   await mkdir(`${out}/${level}/${x}`, { recursive: true });
 
   const patched = council?.hasCut(level, x, y);
+  const evened = !regional && touchesLevel(index, tile);
 
   if (
     !patched &&
     !nearby.length &&
     resolution > 4 &&
+    !evened &&
     !touchesBackdrop(index, tile)
   )
     return copyFile(src + file, out + file);
@@ -188,6 +202,43 @@ async function bake(level, resolution, entry) {
       );
   }
 
+  // Last, as it's worked out from the ground with the streets cut into it, which
+  // is kept for that.
+  if (evened) {
+    await mkdir(`${uneven}/${level}/${x}`, { recursive: true });
+    await writeFile(
+      uneven + file,
+      await sharp(data, { raw: info })
+        .webp({ lossless: true, quality: 100, effort: 0 })
+        .toBuffer()
+    );
+
+    for (let i = 0, j = 0; i < heights.length; i += 2, j += info.channels) {
+      heights[i] = data[j];
+      heights[i + 1] = data[j + 1];
+    }
+
+    levelGround(
+      index,
+      tile,
+      heights,
+      (sample) => (data[sample * info.channels + 2] & 1) === 1
+    );
+
+    for (let i = 0, j = 0; i < heights.length; i += 2, j += info.channels) {
+      if (heights[i] === data[j] && heights[i + 1] === data[j + 1]) continue;
+
+      const h =
+        (heights[i] * 256 + heights[i + 1]) / encoding.scale - encoding.offset;
+
+      entry[2] = Math.min(entry[2], h);
+      entry[3] = Math.max(entry[3], h);
+      data[j] = heights[i];
+      data[j + 1] = heights[i + 1];
+      edited = true;
+    }
+  }
+
   if (!patched && !edited) return copyFile(src + file, out + file);
 
   // Only read back by the bakes, so quick to write matters and small doesn't:
@@ -202,6 +253,8 @@ async function bake(level, resolution, entry) {
   changed++;
   delta += encoded.length - input.length;
 }
+
+if (!regional) await rm(uneven, { recursive: true, force: true });
 
 const jobs = manifest.levels.flatMap(({ level, resolution, tiles }) =>
   tiles.map((entry) => () => bake(level, resolution, entry))

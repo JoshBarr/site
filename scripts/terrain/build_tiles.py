@@ -47,6 +47,7 @@ Usage:
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py fetch <levels...>
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py landcover
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py roads
+  .venv-terrain/bin/python -I scripts/terrain/build_tiles.py hills
   .venv-terrain/bin/python -I scripts/terrain/build_tiles.py shore
   (each with BATHYMETRY=~/Downloads/nzbathy2016/nzbathy_2016.tif or similar)
 """
@@ -61,6 +62,7 @@ from pathlib import Path
 
 import numpy as np
 import rasterio
+from affine import Affine
 from PIL import Image
 from rasterio.crs import CRS
 from rasterio.enums import MergeAlg, Resampling
@@ -70,6 +72,9 @@ from rasterio.transform import from_origin
 from rasterio.warp import reproject, transform, transform_bounds
 from rasterio.windows import from_bounds as window_from_bounds
 from scipy import ndimage
+from scipy.sparse import coo_matrix
+from scipy.sparse.linalg import spsolve
+from shapely import Polygon
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT_DIR / "public" / "terrain"
@@ -124,6 +129,16 @@ WHARF_SLOPE = 1.0
 DREDGED_FEATHER = 200.0
 # Sea-only tiles are kept while their floor might be seen through the water.
 SEABED_VISIBLE = 60.0
+
+# Where the survey has a clump of trees, or a shed's roof, for the ground: a cone
+# up to 20 m tall on a paddock. They're nearly all in the hills west of the
+# city and in Ohariu, which only the survey of 2013 covers. Outlines in metres
+# from HILLS_ORIGIN, where each meets the land it stands on, found by how
+# steeply they fall away every way round and looked at in the 2025 photos.
+FALSE_HILLS = Path(__file__).with_name("false_hills.json")
+HILLS_ORIGIN = (1749000, 5428000)
+# A hill's lost in the mean of samples any coarser than this level's.
+HILLS_MIN_LEVEL = 4
 
 # Topo50 sheet grid (24km x 36km), used to pick which source COGs to open.
 SHEET_ROWS = "ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -209,7 +224,8 @@ def read_raw(level, sources):
     """
     Read heights for every tile in a level as one array whose pixel centres
     sit on the level's sample grid, including the outer apron. Sea and gaps
-    are NODATA. Cached, since this is the slow, network-bound part.
+    are NODATA, and the false hills are off it. Cached, since this is the slow,
+    network-bound part.
     """
     cache = CACHE_DIR / f"mosaic_{level}.npy"
     x0, x1, y0, y1 = level_tile_range(level)
@@ -244,9 +260,67 @@ def read_raw(level, sources):
     heights = data[0].astype(np.float32)
     assert heights.shape == (height, width), heights.shape
 
+    take_hills(heights, level)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     np.save(cache, heights)
     return heights, (x0, x1, y0, y1)
+
+
+def across(ground, hole):
+    """The land across a hole in it, hung from its edge as a soap film would."""
+    rows, cols = np.nonzero(hole)
+    order = np.full(hole.shape, -1)
+    order[rows, cols] = np.arange(len(rows))
+    known = np.zeros(len(rows))
+    here, beside = [], []
+    for down, right in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        other = order[rows + down, cols + right]
+        inside = other >= 0
+        here.append(np.flatnonzero(inside))
+        beside.append(other[inside])
+        known[~inside] += ground[rows + down, cols + right][~inside]
+    here, beside = np.concatenate(here), np.concatenate(beside)
+    each = np.arange(len(rows))
+    weights = coo_matrix(
+        (np.r_[np.full(len(here), -1.0), np.full(len(each), 4.0)], (np.r_[here, each], np.r_[beside, each])),
+    )
+    out = ground.copy()
+    out[rows, cols] = spsolve(weights.tocsc(), known)
+    return out
+
+
+def take_hills(heights, level):
+    """
+    Takes the false hills off a level's heights, in place, and returns the
+    windows of it they were in. Doing it again changes nothing.
+    """
+    if level < HILLS_MIN_LEVEL:
+        return []
+    grid, _ = level_grid(level)
+    east, north = HILLS_ORIGIN
+    # A coarse sample has some of one in it from this far out.
+    spread = 0 if level == MAX_LEVEL else 0.75 * grid.a
+    rings = []
+    for ring in json.loads(FALSE_HILLS.read_text()):
+        whole = Polygon([(east + e, north + n) for e, n in ring]).buffer(spread)
+        # In samples, one's square being from a whole number to the next.
+        points = [((x - grid.c) / grid.a, (y - grid.f) / grid.e) for x, y in whole.exterior.coords]
+        window = tuple(
+            slice(int(min(own)) - 2, int(max(own)) + 3) for own in (*zip(*points),)[::-1]
+        )
+        rings.append((window, points))
+    for window, _ in rings:
+        rows, cols = window
+        # Another may reach into this one's window.
+        inside = rasterize(
+            [({"type": "Polygon", "coordinates": [points]}, 1) for _, points in rings],
+            out_shape=(rows.stop - rows.start, cols.stop - cols.start),
+            transform=Affine.translation(cols.start, rows.start),
+            dtype=np.uint8,
+        ).astype(bool)
+        inside[[0, -1]] = inside[:, [0, -1]] = False
+        heights[window] = across(heights[window].astype(np.float64), inside)
+    return [window for window, _ in rings]
 
 
 def level_grid(level):
@@ -853,6 +927,65 @@ def build_roads():
         print(f"  level {level}: {len(entry['tiles'])} tiles, {total / 1e6:.1f}MB")
 
 
+def build_hills():
+    """
+    Takes the false hills off the heights kept in the cache, and off the
+    published tiles that have any of one. Nothing else in those changes, and no
+    other tile. What's stood on the ground is stood there again after it.
+    """
+    manifest = json.loads((OUT_DIR / "manifest.json").read_text())
+    for entry in sorted(manifest["levels"], key=lambda own: -own["level"]):
+        level, res = entry["level"], entry["resolution"]
+        if level < HILLS_MIN_LEVEL:
+            break
+        kept = np.load(CACHE_DIR / f"mosaic_{level}.npy", mmap_mode="r+")
+        heights = np.array(kept)
+        windows = take_hills(heights, level)
+        # The relief changes as far out as the widest of its blurs.
+        reach = round(3 * RELIEF_SCALES[-1][0] / res)
+        x0, _, y0, _ = level_tile_range(level)
+        changes = {}
+        for window in windows:
+            wide = tuple(slice(max(own.start - reach, 0), own.stop + reach) for own in window)
+            old, new = np.array(kept[wide]), heights[wide]
+            turned = np.round((relief(new, res) - relief(old, res)) * 127).astype(int)
+            moved = new != old
+            for r, c in zip(*np.nonzero(moved | (turned != 0))):
+                row, col = r + wide[0].start, c + wide[1].start
+                # The first and last few samples of a tile are in the next one's too.
+                shared = (0, TILE_SAMPLES - TILE_CELLS)
+                for ty in {(row - k) // TILE_CELLS for k in shared}:
+                    for tx in {(col - k) // TILE_CELLS for k in shared}:
+                        at = row - ty * TILE_CELLS, col - tx * TILE_CELLS
+                        tile = changes.setdefault((tx + x0, ty + y0), {})
+                        tile[at] = (float(new[r, c]) if moved[r, c] else None, int(turned[r, c]))
+        count = 0
+        for tile in entry["tiles"]:
+            cells = changes.get((tile[0], tile[1]), {})
+            if all(height is None for height, _ in cells.values()):
+                continue
+            path = OUT_DIR / str(level) / str(tile[0]) / f"{tile[1]}.webp"
+            image = np.array(Image.open(path).convert("RGB"))
+            for (row, col), (height, turn) in cells.items():
+                own = image[row, col]
+                if height is not None:
+                    q = round((height + OFFSET) * SCALE)
+                    own[0], own[1] = q >> 8, q & 255
+                relieved = (int(own[2]) >> 1) + turn
+                own[2] = min(max(relieved, 0), 127) << 1 | (int(own[2]) & 1)
+            path.write_bytes(save_tile(image, None))
+            packed = image[:TILE_SAMPLES, :, 0].astype(int) * 256 + image[:TILE_SAMPLES, :, 1]
+            for k, own in ((2, packed.min()), (3, packed.max())):
+                if abs(tile[k] - (own / SCALE - OFFSET)) > 1 / SCALE:
+                    tile[k] = float(own / SCALE - OFFSET)
+            count += 1
+        for window in windows:
+            kept[window] = heights[window]
+        kept.flush()
+        print(f"  level {level}: {count} tiles")
+    update_manifest(levels=manifest["levels"])
+
+
 def landcover_classes():
     """Mapped cover before averaging and the addition of LiDAR canopy."""
     w, s, e, n = LANDCOVER_BOUNDS
@@ -931,6 +1064,10 @@ def main():
 
     if sys.argv[1:] == ["roads"]:
         build_roads()
+        return
+
+    if sys.argv[1:] == ["hills"]:
+        build_hills()
         return
 
     if sys.argv[1:] == ["shore"]:
