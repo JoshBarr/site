@@ -13,9 +13,10 @@
 // where the ways in go through the photos' fences (.cache/gardens/yards.bin),
 // so run this again after it.
 //
-// Ground heights come from public/terrain (so run build_tiles.py first): the
-// finest published level, as the scene draws close up. The Overpass answer
-// is cached in .cache/details/osm_barriers.json; --refresh fetches it again.
+// Ground heights are off the ground as it's drawn close up, levelled for courts
+// and cut for streets (so run ../traffic/bake_terrain.mjs first). By a road,
+// where it's cut to below the seal, a fence stands level with that instead
+// (kerbside.ts). The Overpass answer is cached in .cache/details/osm_barriers.json; --refresh fetches it again.
 //
 // What's guessed: OpenStreetMap rarely says how tall a fence is or what it's
 // made of. A fence with no `fence_type` is a timber boundary fence where
@@ -62,7 +63,11 @@ const load = createJiti(import.meta.url);
 const { CIVIC } = load("../cities/wellington/civic/index.ts");
 const { MODELLED } = load("../cities/wellington/waterfront/modelled.ts");
 
-const { plannedFences, plannedGrounds } = load(
+const { sampleHeight } = load(
+  "../../src/components/scene/terrain/sampleHeight.ts"
+);
+
+const { plannedFences, plannedGrounds, unfenced } = load(
   "../cities/wellington/suburbs/plans.ts"
 );
 
@@ -73,7 +78,7 @@ const ROOT = path.resolve(
   "../.."
 );
 
-const TERRAIN = path.join(ROOT, "public/terrain");
+const TERRAIN = path.join(ROOT, ".cache/terrain/surface/terrain-baked");
 const CAMPUSES = path.join(ROOT, "scripts/details/campuses.json");
 const OUT_DIR = path.join(ROOT, "public/details");
 const TILE_DIR = path.join(OUT_DIR, "fences");
@@ -701,15 +706,23 @@ async function main() {
   const osm = await loadOsm();
 
   if (process.argv.includes("--fetch")) return;
-  const { manifest, groundHeight } = await createGroundSampler(TERRAIN);
+
+  const { manifest, groundHeight } = await createGroundSampler(
+    TERRAIN,
+    sampleHeight
+  );
+
   const { origin, encoding } = manifest;
+
   // Past the terrain, as the sea: left out.
   const ground = async (e, n) => (await groundHeight(e, n)) ?? -Infinity;
+
   const buildings = await loadBuildings();
   const grounds = await loadPublic();
   const publicGrid = gridOf(grounds);
   const campuses = JSON.parse(await readFile(CAMPUSES, "utf8"));
   const parks = gridOf(plannedGrounds());
+  const gone = unfenced();
 
   /** Whether what the photos show at a point is in a park, not a yard. */
   const inPark = (point) =>
@@ -801,6 +814,13 @@ async function main() {
         // What's there has its own walls and rails.
         if (MODELLED.some((ring) => inside(ring, e, n))) {
           skipped.grounds++;
+
+          return false;
+        }
+
+        // A park's plan has what's really there.
+        if (tags && gone.some((ring) => inside(ring, e, n))) {
+          skipped.parks++;
 
           return false;
         }

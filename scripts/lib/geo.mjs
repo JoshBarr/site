@@ -60,8 +60,10 @@ export function fromWebMercator(x, y) {
 /**
  * Bare-earth DEM heights (metres, unscaled) read from the terrain tiles in
  * `terrainDir`, so run build_tiles.py first. Returns undefined off the map.
+ * Straight from sample to sample, or as the scene curves between them, given
+ * its sampleHeight (src/components/scene/terrain/sampleHeight.ts) as `smooth`.
  */
-export async function createGroundSampler(terrainDir) {
+export async function createGroundSampler(terrainDir, smooth) {
   const manifest = JSON.parse(
     await readFile(path.join(terrainDir, "manifest.json"), "utf8")
   );
@@ -69,6 +71,16 @@ export async function createGroundSampler(terrainDir) {
   const { origin, rootSize, tileCells, apron, encoding } = manifest;
   const levels = manifest.levels.map((l) => l.level).sort((a, b) => b - a);
   const tiles = new Map();
+
+  /** A tile's heights alone, two bytes each, as the scene has them. */
+  const heightsOf = ({ data, info }) => {
+    const heights = new Uint8Array(info.width ** 2 * 2);
+
+    for (let i = 0; i < heights.length; i++)
+      heights[i] = data[(i >> 1) * info.channels + (i & 1)];
+
+    return { data, info, heights };
+  };
 
   const loadTile = (level, x, y) => {
     const key = `${level}/${x}/${y}`;
@@ -79,6 +91,7 @@ export async function createGroundSampler(terrainDir) {
         sharp(path.join(terrainDir, `${key}.webp`))
           .raw()
           .toBuffer({ resolveWithObject: true })
+          .then((tile) => (smooth ? heightsOf(tile) : tile))
           .catch(() => null)
       );
     }
@@ -111,6 +124,13 @@ export async function createGroundSampler(terrainDir) {
 
       const u = ((wx - tx * size) / size) * tileCells + apron;
       const v = ((wz - ty * size) / size) * tileCells + apron;
+
+      if (smooth)
+        return (
+          smooth(tile.heights, info.width, u, v) / encoding.scale -
+          encoding.offset
+        );
+
       const i = Math.floor(u);
       const j = Math.floor(v);
       const fu = u - i;

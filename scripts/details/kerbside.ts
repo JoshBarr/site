@@ -1,6 +1,7 @@
 // Keeps fences off the roads. A fence mapped from a photo and a road drawn to
 // its usual width don't always agree where the edge is, and a fence that's
-// said to cross a road has a gap or a gate there.
+// said to cross a road has a gap or a gate there. One that's right at the edge
+// stands level with the road: the ground's cut to below it there.
 //
 //   npx jiti scripts/details/kerbside.ts <in.json> <out.json>
 //
@@ -8,8 +9,17 @@
 // them have changed, and to what, from the other.
 import { readFileSync, writeFileSync } from "node:fs";
 import { createGroundSampler } from "../lib/geo.mjs";
+import { sampleHeight } from "../../src/components/scene/terrain/sampleHeight";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
-import { CELL, NONE, Plan, SQUARE, nearest, roads } from "../placement/drawn";
+import {
+  CELL,
+  NONE,
+  Plan,
+  type Roads,
+  SQUARE,
+  nearest,
+  roads,
+} from "../placement/drawn";
 import { inParts } from "../placement/parts";
 import { offRoad, type Point } from "./offRoad";
 
@@ -25,8 +35,17 @@ const MARGIN = 280;
 /** A road this near a fence's foot, up or down, is one it'd stand on, m. */
 const LEVEL = 2;
 
+/** A fence this near a road stands level with it, m. */
+const EDGE = 0.75;
+
+/** Less than this off the ground isn't worth putting right, m. */
+const CLOSE = 0.05;
+
 /** build_fences.mjs's kinds: walls and guard rails can stand on a verge. */
 const WALL = 4;
+
+/** It works out where a retaining wall stands from the ground either side. */
+const RETAINING = 5;
 const GUARD = 7;
 
 /** From here on they're decks, pools and the like: four corners, not a line. */
@@ -49,14 +68,18 @@ for (const [i, [, [[x, z]]]] of lines.entries()) {
 }
 
 async function look(squares: string[]): Promise<Changed> {
-  const { groundHeight, manifest } =
-    await createGroundSampler("public/terrain");
+  const surveyed = await createGroundSampler("public/terrain");
 
-  const [east, north] = manifest.origin;
+  const drawn = await createGroundSampler(
+    ".cache/terrain/surface/terrain-baked",
+    sampleHeight
+  );
+
+  const [east, north] = drawn.manifest.origin;
   const changed: Changed = [];
 
   const ground = async (x: number, z: number) =>
-    (await groundHeight(east + x, north - z)) ?? 0;
+    (await drawn.groundHeight(east + x, north - z)) ?? 0;
 
   for (const square of squares) {
     const [sx, sz] = square.split(",").map(Number);
@@ -83,17 +106,50 @@ async function look(squares: string[]): Promise<Changed> {
         continue;
       }
 
-      const now = offRoad(points, blocked);
+      const moved = offRoad(points, blocked);
 
-      if (!now) continue;
+      if (moved)
+        for (const line of moved)
+          for (const point of line) point[2] = await ground(point[0], point[1]);
 
-      for (const line of now)
-        for (const point of line) point[2] = await ground(point[0], point[1]);
-      changed.push([i, now]);
+      const now = moved ?? [points];
+      let raised = false;
+
+      for (const point of kind === RETAINING ? [] : now.flat()) {
+        const [x, z, foot] = point;
+        const road = beside(plan, seal, x, z, foot * VERTICAL_SCALE);
+
+        if (road === NONE) continue;
+        const was = (await surveyed.groundHeight(east + x, north - z)) ?? 0;
+        const to = Math.min(road / VERTICAL_SCALE, was);
+
+        if (to < foot + CLOSE) continue;
+        point[2] = to;
+        raised = true;
+      }
+
+      if (moved || raised) changed.push([i, now]);
     }
   }
 
   return changed;
+}
+
+/** The road at a point or right beside it that's nearest to `y`, if it's near. */
+function beside(plan: Plan, seal: Roads, x: number, z: number, y: number) {
+  let best = NONE;
+
+  for (let dz = -EDGE; dz <= EDGE; dz += EDGE)
+    for (let dx = -EDGE; dx <= EDGE; dx += EDGE) {
+      const cell = plan.cell(x + dx, z + dz);
+
+      if (cell < 0) continue;
+      const road = nearest(seal, cell, y);
+
+      if (Math.abs(road - y) < Math.min(LEVEL, Math.abs(best - y))) best = road;
+    }
+
+  return best;
 }
 
 /** How much of what's inside four corners is `blocked`, 0 to 1. */
