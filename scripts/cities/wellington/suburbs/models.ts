@@ -1,3 +1,4 @@
+import { broadmeadowsModels } from "./broadmeadows/models";
 import { brooklynModels } from "./brooklyn/models";
 import { churtonParkModels } from "./churtonPark/models";
 import { croftonDownsModels } from "./croftonDowns/models";
@@ -31,6 +32,7 @@ import type { Monument } from "../monuments/types";
 
 /** In order of their suburbs. */
 export const SUBURB_MODELS: readonly Monument[] = [
+  ...broadmeadowsModels,
   ...brooklynModels,
   ...churtonParkModels,
   ...croftonDownsModels,
