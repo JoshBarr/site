@@ -12,6 +12,7 @@ import { moaPointModels } from "./moaPoint/models";
 import { mountCookModels } from "./mountCook/models";
 import { mountVictoriaModels } from "./mountVictoria/models";
 import { newlandsModels } from "./newlands/models";
+import { northlandModels } from "./northland/models";
 import { paparangiModels } from "./paparangi/models";
 import { roseneathModels } from "./roseneath/models";
 import { seatounModels } from "./seatoun/models";
@@ -40,6 +41,7 @@ export const SUBURB_MODELS: readonly Monument[] = [
   ...mountCookModels,
   ...mountVictoriaModels,
   ...newlandsModels,
+  ...northlandModels,
   ...paparangiModels,
   ...roseneathModels,
   ...seatounModels,
