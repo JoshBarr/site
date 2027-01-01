@@ -1,8 +1,12 @@
 import { mountCookModels } from "./mountCook/models";
+import { tawaModels } from "./tawa/models";
 import type { Monument } from "../monuments/types";
 
 // What's in the suburbs' parks that's only in the one place, and so is modelled
 // by hand: a list to a suburb, in <suburb>/models.ts.
 
 /** In order of their suburbs. */
-export const SUBURB_MODELS: readonly Monument[] = [...mountCookModels];
+export const SUBURB_MODELS: readonly Monument[] = [
+  ...mountCookModels,
+  ...tawaModels,
+];
