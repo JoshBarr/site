@@ -15,7 +15,13 @@ import { dress, readWalls } from "./fronts/dress.mjs";
 import { blankFar } from "./fronts/large.mjs";
 import { frontFiles, readFronts } from "./fronts/place.mjs";
 import { repack, unpack } from "./fronts/tile.mjs";
-import { coversIn, leaveOut, leavePartsOut, modelled } from "./modelled.mjs";
+import {
+  coversIn,
+  leaveMistaken,
+  leaveOut,
+  leavePartsOut,
+  modelled,
+} from "./modelled.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createJiti } from "jiti";
@@ -53,6 +59,7 @@ const modified = (path) =>
 const civic = "scripts/cities/wellington/civic/";
 const monuments = "scripts/cities/wellington/monuments/";
 const umbrellas = "scripts/cities/wellington/umbrellas/";
+const suburbs = "scripts/cities/wellington/suburbs/";
 
 const inputs = [
   import.meta.filename,
@@ -87,6 +94,9 @@ const inputs = [
   ...(await readdir(civic)).map((file) => civic + file),
   ...(await readdir(monuments)).map((file) => monuments + file),
   ...(await readdir(umbrellas)).map((file) => umbrellas + file),
+  ...(await readdir(suburbs, { recursive: true }))
+    .filter((file) => file.endsWith("models.ts") || file === "cleared.json")
+    .map((file) => suburbs + file),
   ...(await frontFiles()),
   src + "/manifest.json",
 ];
@@ -233,10 +243,11 @@ async function bake({ key, row, level }) {
     const tile = unpack(prepared);
     const left = leaveOut(tile, missing.rings, frame);
     const cut = leavePartsOut(tile, missing.parts, frame);
+    const unbuilt = leaveMistaken(tile, missing.mistaken, frame);
     const dressed = dress(tile, walls, frame);
     const blanked = level !== finest && blankFar(tile, blank, frame);
 
-    if (left || cut || dressed || blanked) prepared = repack(tile);
+    if (left || cut || unbuilt || dressed || blanked) prepared = repack(tile);
   }
 
   let compact;

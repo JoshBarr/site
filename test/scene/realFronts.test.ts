@@ -14,9 +14,11 @@ import {
   blockOf,
   blocksOn,
   coversIn,
+  leaveMistaken,
   leaveOut,
   leavePartsOut,
   modelled,
+  trianglesOf,
 } from "../../scripts/buildings/modelled.mjs";
 import {
   compactShell,
@@ -424,6 +426,27 @@ describe("a building the scene has a model of", () => {
     // council's, and modelled by hand now.
     expect(share).toBeGreaterThan(0.87);
     expect(leavePartsOut(tile, parts, frame)).toBe(false);
+  });
+
+  // A tennis court's fence in Ngaio, close by a house.
+  it("leaves out what was never a building, and all of it", async () => {
+    const { shell, frame } = await surveyed("64/56");
+    const { mistaken } = await modelled(await originOf());
+    const tile = unpackTile(shell);
+    const before = trianglesOf(tile, frame);
+    expect(leaveMistaken(tile, mistaken, frame)).toBe(true);
+    const after = trianglesOf(tile, frame);
+
+    const left = new Map(
+      after.names.map((name, i): [number, number] => [name, after.all[i]])
+    );
+
+    const cut = before.names.flatMap((name, i) =>
+      left.get(name) === before.all[i] ? [] : [left.get(name) ?? 0]
+    );
+
+    expect(cut).toEqual([0]);
+    expect(leaveMistaken(tile, mistaken, frame)).toBe(false);
   });
 
   // Coarser tiles hardly have any umbrellas, only their lights.

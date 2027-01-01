@@ -9,6 +9,10 @@ import { nameOf } from "./fronts/large.mjs";
 
 const load = createJiti(import.meta.url);
 
+const { WATERFRONT_ORIGIN } = load(
+  "../../src/components/scene/port/wharfPlan.ts"
+);
+
 const { VERTICAL_SCALE } = load("../../src/components/scene/terrain/scale.ts");
 
 export const { CIVIC } = load("../cities/wellington/civic/index.ts");
@@ -22,6 +26,19 @@ const DEMOLISHED = [
   // St Giles in Kilbirnie, for apartments, by the aerial photos of 2025.
   560422050,
 ];
+
+/**
+ * Blocks in the suburbs that aren't buildings, by the aerial photos of 2025:
+ * the fences round courts and cricket nets, which the survey has as walls with
+ * no roof, and a market's stalls. Each has its name, and an outline in metres
+ * from the waterfront's origin, as the parks' plans do.
+ */
+const MISTAKEN = JSON.parse(
+  await readFile(
+    import.meta.dirname + "/../cities/wellington/suburbs/cleared.json",
+    "utf8"
+  )
+);
 
 /** Outside its outline by this much, m, is still the building. */
 const AROUND = 1.5;
@@ -99,8 +116,8 @@ function within(ring, x, z, around = AROUND) {
 
 /**
  * What to leave out, in the scene's metres from `origin`: the outlines of whole
- * buildings, modelled or gone, as fronts/public.json has them, and parts of
- * others.
+ * buildings, modelled or gone, as fronts/public.json has them, parts of others,
+ * and where there's one that never was.
  */
 export async function modelled([east, north], civic = CIVIC) {
   const sites = JSON.parse(
@@ -125,6 +142,12 @@ export async function modelled([east, north], civic = CIVIC) {
           high: h * VERTICAL_SCALE + high,
           dark,
         }))
+    ),
+    mistaken: MISTAKEN.map(({ outline }) =>
+      outline.map(([e, n]) => [
+        WATERFRONT_ORIGIN[0] + e - east,
+        north - WATERFRONT_ORIGIN[1] - n,
+      ])
     ),
   };
 }
@@ -325,6 +348,71 @@ export function coversIn(frame, [east, north], civic = CIVIC) {
       places.every((k) => over(l + (r - l) * t, low + (high - low) * k))
     );
   };
+}
+
+/** Corners this near each other are the same one, m. */
+const SAME = 0.25;
+
+/**
+ * Takes what's mostly on `rings` out of a tile, with the lights there: each
+ * piece of a building that's joined up, so that nothing's cut from a house
+ * that's only partly there. Whether there were any.
+ */
+export function leaveMistaken(tile, rings, frame) {
+  const near = rings.filter((ring) => beside(ring, frame));
+
+  if (!near.length) return false;
+  const { words, index } = tile;
+  const [xAt, zAt] = placesIn(frame);
+  const on = (x, z) => near.some((ring) => within(ring, x, z));
+  const count = index.length / 3;
+  const piece = Array.from({ length: count }, (_, t) => t);
+
+  const first = (t) => {
+    while (piece[t] !== t) t = piece[t] = piece[piece[t]];
+
+    return t;
+  };
+
+  const corners = new Map();
+  const there = new Uint8Array(count);
+
+  for (let t = 0; t < count; t++) {
+    const name = blockOf(nameOf(words, index[3 * t]));
+    let [east, south] = [0, 0];
+
+    for (const v of index.slice(3 * t, 3 * t + 3)) {
+      const [x, z] = [xAt(words[6 * v]), zAt(words[6 * v + 1])];
+      const key = [name, Math.round(x / SAME), Math.round(z / SAME)].join();
+      const other = corners.get(key);
+      east += x / 3;
+      south += z / 3;
+
+      if (other === undefined) corners.set(key, t);
+      else piece[first(t)] = first(other);
+    }
+
+    there[t] = on(east, south) ? 1 : 0;
+  }
+
+  const all = new Uint32Array(count);
+  const inside = new Uint32Array(count);
+
+  for (let t = 0; t < count; t++) {
+    all[first(t)]++;
+    inside[first(t)] += there[t];
+  }
+
+  const kept = [];
+
+  for (let t = 0; t < count; t++)
+    if (inside[first(t)] <= all[first(t)] * SHARE)
+      kept.push(index[3 * t], index[3 * t + 1], index[3 * t + 2]);
+
+  const changed = kept.length < index.length;
+  tile.index = kept;
+
+  return putOut(tile, on, frame) || changed;
 }
 
 /** A building's name, by as much as a tower's walls keep of its seed. */
