@@ -73,16 +73,26 @@
 #              changes (test/scene/cloudNoiseBake.test.ts says)
 #   landcover  public/terrain/landcover.png, with the trees' canopy folded in,
 #              and public/details/turf.bin for parks and sports grounds
-#   yards      public/details/yards.ktx2: the central city's paving, asphalt,
-#              lawns and beds to half a metre, from OpenStreetMap, the 2025
-#              aerial photo, the lidar and the squares' own plans
-#              (scripts/cities/wellington/squares/plans). Keeps off the
-#              wellington step's seal, and is run again after it (needs basisu)
+#   yards      public/details/yards.ktx2: the city's paving, asphalt, lawns
+#              and beds, to half a metre in the centre and 5 m from Tawa to
+#              the south coast, from OpenStreetMap, the 2025 aerial photos, the
+#              lidar and what's been traced (scripts/cities/wellington's
+#              squares/plans and suburbs/*/plans). Keeps off the wellington
+#              step's seal, and is run again after it (needs basisu). When only
+#              a suburb's plans change, build_suburb_yards.py --traced and then
+#              packYards.ts do it, in some four minutes (--draft packs it
+#              in seconds, to look at)
 #   street     scripts/cities/wellington/street: the central city's stairs,
 #              seats, bins, bike racks, bollards and car park bays, and the
 #              street trees the lidar missed (scripts/trees/street.json), all
 #              OpenStreetMap's. They stand on the streets and clear of the
 #              buildings as drawn, so any step that changes either runs it again
+#   suburbs    scripts/cities/wellington/suburbs: the same from Tawa to the south
+#              coast, with the parks' paths, car parks, courts and playgrounds,
+#              off OpenStreetMap, the 2025 aerial photos and what's been traced
+#              in each suburb's own plans. When only some plans have changed,
+#              ground.py and settle.ts take the suburbs' names, and then the
+#              models, turf, fences and plants want baking again
 #   farland    public/farland: South Island and Tararua Range meshes from
 #              NIWA's grid and the shared coast.png mask for the far sea
 #   wind-stations public/wind/stations.json: GWRC's wind stations against
@@ -180,7 +190,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL=(terrain lakes rivers traffic streets lamps parking wellington shelters trees gardens impostors ships aircraft clouds landcover yards farland wind-stations wind footprints roofs cablecar walltones rooftones character buildings heroes venues airport landmarks port berths playground models power signs tunnels fences street sheep buses trains stars)
+ALL=(terrain lakes rivers traffic streets lamps parking wellington shelters trees gardens impostors ships aircraft clouds landcover yards farland wind-stations wind footprints roofs cablecar walltones rooftones character buildings heroes venues airport landmarks port berths playground models power signs tunnels fences street suburbs sheep buses trains stars)
 VENV=.venv-terrain
 PY="$VENV/bin/python"
 
@@ -214,7 +224,7 @@ run() {
   echo "=== $step done in $((SECONDS - start))s"
 }
 
-if wants lakes || wants rivers || wants wellington || wants yards || wants street || wants shelters || wants parking || wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants character || wants power || wants gardens || wants sheep; then
+if wants lakes || wants rivers || wants wellington || wants yards || wants street || wants suburbs || wants shelters || wants parking || wants lamps || wants terrain || wants traffic || wants trees || wants landcover || wants farland || wants wind-stations || wants wind || wants footprints || wants rooftones || wants character || wants power || wants gardens || wants sheep; then
   python_env
 fi
 
@@ -330,7 +340,6 @@ if wants fences || wants wellington || wants streets || wants traffic; then
 fi
 if wants yards || wants wellington; then
   run yards "$PY" -I scripts/terrain/build_yards.py
-  run yards-pack npx jiti scripts/terrain/packYards.ts
 fi
 if wants trees || wants streets || wants wellington || wants buildings || wants traffic || wants trains; then
   run tree-fit npx jiti scripts/trees/fit.ts
@@ -338,6 +347,14 @@ fi
 if wants street || wants parking || wants trees || wants streets || wants wellington || wants buildings || wants traffic || wants trains; then
   run street-things "$PY" -I scripts/cities/wellington/street/collect.py
   run street npx jiti scripts/cities/wellington/street/settle.ts
+fi
+if wants suburbs || wants yards || wants street || wants parking || wants trees || wants streets || wants wellington || wants buildings || wants traffic || wants trains; then
+  run suburb-things "$PY" -I scripts/cities/wellington/suburbs/collect.py
+  run suburb-ground "$PY" -I scripts/cities/wellington/suburbs/ground.py
+  run suburbs npx jiti scripts/cities/wellington/suburbs/settle.ts
+  run suburb-yards "$PY" -I scripts/terrain/build_suburb_yards.py --fresh
+  run yards-pack npx jiti scripts/terrain/packYards.ts
+  run suburb-turf "$PY" -I scripts/terrain/build_turf.py
   run street-models npm run bake:models
   run tree-pages npx jiti scripts/trees/pack.ts
 fi
@@ -348,7 +365,7 @@ if wants gardens || wants trees || wants wellington; then
   run photos "$PY" scripts/gardens/detect.py
   run gardens "$PY" scripts/gardens/build_gardens.py
 fi
-if wants street || wants trees || wants streets || wants wellington || wants shelters || wants terrain || wants trains || wants landmarks || wants models; then
+if wants street || wants suburbs || wants trees || wants streets || wants wellington || wants shelters || wants terrain || wants trains || wants landmarks || wants models; then
   run plants npm run bake:plants
 fi
 wants sheep && run sheep "$PY" -I scripts/details/build_sheep.py

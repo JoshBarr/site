@@ -25,6 +25,7 @@ import {
   GRASS_SLOPE,
   GRASS_TONE,
 } from "./grassDetail";
+import { mottle } from "./mottle";
 import { wateredTone, yardAt, type Yards } from "./yards";
 
 // Ground cover for the terrain, in greys: what grows there from the land
@@ -102,7 +103,8 @@ export interface SurfaceMaps {
   landcoverBounds: ReturnType<typeof createLandcoverBounds>;
   /** From detailWorker. */
   detail: DataTexture;
-  /** Its blotches (the alpha) alone, in red, filtered plainly. */
+  /** Its blotches (the alpha) alone, in red, filtered plainly; or `detail`
+   * again, in a shader with no room for both (mottle.ts). */
   tone: DataTexture;
   /** Long grass from above (grassDetail.ts). */
   sward: DataTexture;
@@ -138,10 +140,8 @@ export function landCover(
   // Blotches at two scales: break up edges and vary the tone. Each blends
   // two samples at unrelated scales and angles so the tiling doesn't show.
   const blotches = (period: number) =>
-    texture(tone, world.div(period))
-      .r.add(
-        texture(tone, vec2(world.y, world.x.negate()).div(period * 1.618)).r
-      )
+    mottle(tone, world.div(period))
+      .add(mottle(tone, vec2(world.y, world.x.negate()).div(period * 1.618)))
       .mul(0.5);
 
   const broad = blotches(SHRUB_PERIOD * 7.3);
@@ -196,16 +196,21 @@ export function grassLength(landcover: Texture, uv, normal) {
 
 /** Patches of ranker and thinner growth, about 0.5. */
 export const growth = (tone: Texture, world) =>
-  texture(tone, world.div(PATCH_PERIOD)).r;
+  mottle(tone, world.div(PATCH_PERIOD));
 
 /** What the grass's tone is multiplied by for it. */
 export const growthTone = (patches) => mix(0.7, 1.3, patches);
 
-/** Open ground's albedo: grass, with scrub over it. */
-export function openGround({ broad, fine, scrub }, shrubs) {
-  const grass = float(GRASS)
-    .mul(mix(0.82, 1.12, broad))
-    .mul(mix(0.78, 1.22, smoothstep(0.36, 0.64, fine)));
+/** Open ground's albedo: grass, with scrub over it. A `lawn`'s (0..1) all
+ * sown and cut alike, so it's blotched less. */
+export function openGround({ broad, fine, scrub }, shrubs, lawn) {
+  const grass = float(GRASS).mul(
+    mix(
+      mix(0.82, 1.12, broad).mul(mix(0.78, 1.22, smoothstep(0.36, 0.64, fine))),
+      mix(0.9, 1.1, fine),
+      lawn.mul(0.8)
+    )
+  );
 
   return mix(
     grass,
@@ -269,8 +274,7 @@ export function shadeSurface(
     { world, height, normal, relief, open }
   );
 
-  // The central city's squares, yards and lawns go over all of that. Not in
-  // the lit airport material, which already uses all 16 fragment textures.
+  // The city's squares, yards and lawns go over all of that.
   const yard = yards
     ? yardAt(yards, world)
     : {
@@ -343,7 +347,7 @@ export function shadeSurface(
 
       out.assign(
         vec3(
-          openGround({ broad, fine, scrub }, shrubs),
+          openGround({ broad, fine, scrub }, shrubs, yard.lawn),
           canopySlope(shrubs, SHRUB_PERIOD, SHRUB_HEIGHT)
         )
       );
@@ -513,7 +517,7 @@ export function shadeSurface(
     const out = float(0).toVar();
 
     If(building.greaterThan(0), () => {
-      out.assign(mix(0.35, 1.9, texture(tone, world.div(37)).r).mul(ROOF));
+      out.assign(mix(0.35, 1.9, mottle(tone, world.div(37))).mul(ROOF));
     });
 
     return out;

@@ -861,7 +861,7 @@ function useSurfaceMaps(index: TileIndex, smallYards = false) {
 
     const turf = createTurfMap();
 
-    // ?off=yards leaves the central city's ground one tone.
+    // ?off=yards leaves the city's ground one tone.
     const yards = switchedOff("yards")
       ? undefined
       : createYards(index.manifest);
@@ -961,7 +961,8 @@ export function Terrain({
         surface: {
           ...surface,
           airfield: airfield ? surface.airfield : undefined,
-          yards: airfield ? undefined : surface.yards,
+          // Its own maps take it to the 16 textures a shader can read.
+          tone: airfield ? surface.detail : surface.tone,
           ground: cache.ground,
           roads: cache.roads,
         },

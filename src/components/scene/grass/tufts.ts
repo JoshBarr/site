@@ -272,7 +272,7 @@ export function createTufts(maps: SurfaceMaps, level: GrassLevel) {
 
       const { urban, steep, uv } = cover;
 
-      // The central city's own paving, beds and lawns go over the rest.
+      // The city's own paving, beds and lawns go over the rest.
       const yard = maps.yards
         ? yardAt(maps.yards, world)
         : { hard: float(0), lawn: float(0), watered: float(0) };
@@ -310,7 +310,7 @@ export function createTufts(maps: SurfaceMaps, level: GrassLevel) {
       const cut = mix(0.8, 1.2, own).mul(MOWN_HEIGHT);
       const height = smoothstep(0.35, 0.75, grassy).mul(mix(rough, cut, lawn));
 
-      const tone = openGround(cover, shrubMap(maps.detail, world))
+      const tone = openGround(cover, shrubMap(maps.detail, world), yard.lawn)
         .mul(mix(growthTone(patches), 1, lawn))
         .mul(wateredTone(yard.watered.mul(cover.scrub.oneMinus())))
         .mul(reliefTone(relief));

@@ -1,24 +1,28 @@
 import type { WebGPURenderer } from "three/webgpu";
-import { float, mix, smoothstep, vec2 } from "three/tsl";
+import { float, mix, smoothstep, vec2, vec4 } from "three/tsl";
 import { loadBakedAtlas } from "../trees/bakedAtlas";
 import { type AtlasNode, createAtlas, setAtlas } from "../trees/octMaterial";
 import { nztmToWorld, type TerrainManifest } from "./manifest";
 import bake from "./yardsBake.json";
 
-// The central city's ground off the streets: its paving's tone, its lawns and
-// its beds, to half a metre (scripts/terrain/build_yards.py). The land cover
-// map has it all as town, at 23 m.
+// The city's ground off the streets: its paving's tone, its lawns and its beds,
+// to half a metre in the centre (scripts/terrain/build_yards.py) and 5 m from
+// Tawa to the south coast (build_suburb_yards.py). The land cover map has it all
+// as town, at 23 m. The two are side by side in one picture: the terrain's
+// shader has all the textures it can.
 
 const DETAILS = process.env.NEXT_PUBLIC_DETAILS_URL ?? "/details";
 
-/** The map fades out over this much of its edge, m. */
+/** The centre's map gives way to the other over this much of its edge, m. */
 const EDGE = 24;
 
 export interface Yards {
-  /** Tone, lawn and cover (R, G, B). Covers nothing until it's loaded. */
+  /** Tone, lawn, cover and how green its grass is (R, G, B, A). Covers
+   * nothing until it's loaded. */
   map: AtlasNode;
-  /** Its north west corner, world x/z. */
-  corner: [number, number];
+  /** The maps' north west corners, world x/z. */
+  centre: [number, number];
+  suburbs: [number, number];
   /** Once it's loaded, or never will be. */
   ready: Promise<void>;
   settle(): void;
@@ -35,7 +39,8 @@ export function createYards(manifest: TerrainManifest): Yards {
     ready,
     settle,
     map: createAtlas(),
-    corner: nztmToWorld(manifest, bake.west, bake.north),
+    centre: nztmToWorld(manifest, bake.centre.west, bake.centre.north),
+    suburbs: nztmToWorld(manifest, bake.suburbs.west, bake.suburbs.north),
   };
 }
 
@@ -60,33 +65,54 @@ export async function loadYards(
 
 /**
  * A watered city lawn beside open country's grass: darker than the paving
- * round it, as it is in the aerial photos.
+ * round it, as it is in the aerial photos. Seven of the city's parks are 0.65
+ * to 0.7 as light as the streets by them there: an albedo of 0.06.
  */
-const WATERED = 0.55;
+const WATERED = 0.41;
 
-/** Parks past the map go from that to open country's over this far, m. */
-const OUTSKIRTS = 1500;
+/** What the grass's tone is multiplied by, for how `watered` it is. */
+export const wateredTone = (watered) => mix(1, WATERED, watered);
 
-/** What the grass's tone is multiplied by, for how near town it is. */
-export const wateredTone = (near) => mix(1, WATERED, near);
+/** One of the picture's maps at world x/z, and how far inside it that is, m. */
+function read(
+  map: AtlasNode,
+  corner: [number, number],
+  { left, wide, high, ...size }: typeof bake.centre,
+  world
+) {
+  const across = vec2(size.across, size.down);
+  const from = world.sub(vec2(...corner));
+  // Never into the other map.
+  const at = from.div(across).clamp(0, 1);
+  const inset = from.min(across.sub(from));
+  const seen: any = map.sample(at.mul(vec2(wide, high)).add(vec2(left, 0)));
+
+  return { seen, edge: inset.x.min(inset.y) };
+}
 
 /**
  * The ground at world x/z: `tone` its albedo, `hard` how far it's paved (or
- * dug), and `lawn` how far it's grass. Neither where the map doesn't say. Any
- * other grass is `watered` too, and less of it the further out it is.
+ * dug), and `lawn` how far it's grass. Neither where the map doesn't say, and
+ * `watered` is how far any grass there is greener than open country's.
+ *
+ * Both maps are read everywhere: reading only the one that's needed saved
+ * nothing that could be measured (M1, 2027-01-01).
  */
-export function yardAt({ map, corner }: Yards, world) {
-  const from = world.sub(vec2(...corner));
-  const across = vec2(bake.across, bake.down);
-  const seen: any = map.sample(from.div(across));
-  const inset = from.min(across.sub(from));
-  const edge = inset.x.min(inset.y);
-  const cover = seen.b.mul(smoothstep(0, EDGE, edge));
+export function yardAt({ map, centre, suburbs }: Yards, world) {
+  const city = read(map, centre, bake.centre, world);
+  const round = read(map, suburbs, bake.suburbs, world);
+  const beyond = smoothstep(0, bake.suburbs.cell * 2, round.edge);
+
+  const seen: any = mix(
+    round.seen.mul(vec4(1, 1, beyond, beyond)),
+    city.seen,
+    smoothstep(0, EDGE, city.edge)
+  );
 
   return {
     tone: float(seen.r.mul(bake.palest)),
-    hard: float(cover.mul(seen.g.oneMinus())),
-    lawn: float(cover.mul(seen.g)),
-    watered: float(smoothstep(-OUTSKIRTS, 0, edge)),
+    hard: float(seen.b.mul(seen.g.oneMinus())),
+    lawn: float(seen.b.mul(seen.g)),
+    watered: float(seen.a),
   };
 }

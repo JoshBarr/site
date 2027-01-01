@@ -1,21 +1,37 @@
 {
-  "west": 1748044,
-  "north": 5429216,
-  "across": 1824,
-  "down": 2368,
   "palest": 0.3,
+  "centre": {
+    "west": 1748044,
+    "north": 5429216,
+    "cell": 0.5,
+    "across": 1824,
+    "down": 2368,
+    "left": 0,
+    "wide": 0.5428571428571428,
+    "high": 1
+  },
+  "suburbs": {
+    "west": 1742560,
+    "north": 5443440,
+    "cell": 5,
+    "across": 14720,
+    "down": 23040,
+    "left": 0.5619047619047619,
+    "wide": 0.4380952380952381,
+    "high": 0.972972972972973
+  },
   "large": {
     "name": "yards.ktx2",
-    "file": "ab09708264ae",
-    "width": 3648,
+    "file": "1bb3b6da018b",
+    "width": 6720,
     "height": 4736,
-    "levels": 8
+    "levels": 7
   },
   "small": {
     "name": "yards-small.ktx2",
-    "file": "0d82d2b4862d",
-    "width": 1824,
+    "file": "c606b4d0b68e",
+    "width": 3360,
     "height": 2368,
-    "levels": 7
+    "levels": 6
   }
 }

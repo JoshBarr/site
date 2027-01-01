@@ -1,7 +1,9 @@
-// Compresses the central city's ground (build_yards.py) for the terrain to
-// read: public/details/yards.ktx2, the same without its finest level for
-// phones, and src/components/scene/terrain/yardsBake.json, which says what
-// and where they are.
+// Compresses the city's ground for the terrain to read: the centre's to half a
+// metre (build_yards.py), with the suburbs' to 5 m beside it in the one picture
+// (build_suburb_yards.py), since the terrain's shader has no room for another.
+// Writes public/details/yards.ktx2, the same without its finest level for
+// phones, and src/components/scene/terrain/yardsBake.json, which says what and
+// where they are.
 //
 //   npx jiti scripts/terrain/packYards.ts           to ship
 //   npx jiti scripts/terrain/packYards.ts --draft   to look at, in seconds
@@ -13,29 +15,69 @@ import { join } from "node:path";
 import { encodeKtx2, sha256 } from "../assets/ktx2";
 
 const CACHE = join(".cache", "yards");
-const LEVELS = 8;
 
-const { width, height, ...place } = JSON.parse(
-  readFileSync(join(CACHE, "yards.json"), "utf8")
-);
+/**
+ * The smallest level's pixel is this many of the finest's: half the gap between
+ * the two maps, so neither's ever filtered with the other.
+ */
+const LEVELS = 7;
+const GAP = 2 ** LEVELS;
+
+interface Map {
+  west: number;
+  north: number;
+  /** Metres a pixel. */
+  cell: number;
+  width: number;
+  height: number;
+}
+
+const placed = (name: string): Map & { palest: number } =>
+  JSON.parse(readFileSync(join(CACHE, name + ".json"), "utf8"));
 
 /** An .npy's bytes, past its header. */
-function pixels(path: string) {
-  const file = readFileSync(path);
+function pixels(name: string, size: number) {
+  const file = readFileSync(join(CACHE, name + ".npy"));
+  const own = file.subarray(10 + file.readUInt16LE(8));
 
-  return file.subarray(10 + file.readUInt16LE(8));
+  if (own.length !== size) throw new Error("unexpected size of " + name);
+
+  return own;
 }
 
-const rgb = pixels(join(CACHE, "yards.npy"));
-
-if (rgb.length !== width * height * 3) throw new Error("unexpected size");
-
+const centre = placed("yards");
+const suburbs = placed("suburbs");
+const width = centre.width + GAP + suburbs.width;
+const height = Math.max(centre.height, suburbs.height);
 const finest = new Uint8Array(width * height * 4);
 
-for (let i = 0; i < width * height; i++) {
-  finest.set(rgb.subarray(i * 3, i * 3 + 3), i * 4);
-  finest[i * 4 + 3] = 255;
+// Each is carried on past its own edges, for the smaller levels.
+function lay(from: Uint8Array, map: Map, left: number, bands: number) {
+  const before = left ? GAP / 2 : 0;
+  const after = left ? 0 : GAP / 2;
+
+  for (let y = 0; y < height; y++) {
+    const row = Math.min(y, map.height - 1) * map.width;
+
+    for (let x = -before; x < map.width + after; x++) {
+      const column = Math.min(Math.max(x, 0), map.width - 1);
+      const source = (row + column) * bands;
+      const at = (y * width + left + x) * 4;
+
+      for (let c = 0; c < 4; c++)
+        finest[at + c] = c < bands ? from[source + c] : 255;
+    }
+  }
 }
+
+lay(pixels("yards", centre.width * centre.height * 3), centre, 0, 3);
+
+lay(
+  pixels("suburbs", suburbs.width * suburbs.height * 4),
+  suburbs,
+  centre.width + GAP,
+  4
+);
 
 /** Half the size. */
 function halve(from: Uint8Array, w: number, h: number) {
@@ -87,15 +129,25 @@ const [large, small] = await Promise.all([
   publish("yards-small.ktx2", 1),
 ]);
 
+const inPicture = ({ west, north, cell, ...size }: Map, left: number) => ({
+  west,
+  north,
+  cell,
+  across: size.width * cell,
+  down: size.height * cell,
+  // Where it is in the picture, as shares of it.
+  left: left / width,
+  wide: size.width / width,
+  high: size.height / height,
+});
+
 writeFileSync(
   join("src", "components", "scene", "terrain", "yardsBake.json"),
   `${JSON.stringify(
     {
-      west: place.west,
-      north: place.north,
-      across: width * place.cell,
-      down: height * place.cell,
-      palest: place.palest,
+      palest: centre.palest,
+      centre: inPicture(centre, 0),
+      suburbs: inPicture(suburbs, centre.width + GAP),
       large,
       small,
     },

@@ -30,6 +30,7 @@ import {
 } from "three/tsl";
 import type { DrawNode } from "../terrain/quadtree";
 import type { TerrainManifest } from "../terrain/manifest";
+import { mottle } from "../terrain/mottle";
 
 // Wellington Airport's runway, taxiways and aprons, painted into the terrain.
 // The runway's markings are drawn from its geometry, so they stay sharp up
@@ -362,7 +363,7 @@ export function shadeAirfield(
   /** The runway's paving and paint; `a` along it and `c` across, settled. */
   const paintRunway = ({ a, c, wa, wc, runway, albedo }) => {
     // Tyre rubber where wheels touch down, in streaks along the runway.
-    const streaks = texture(tone, vec2(c.div(5), a.div(170))).r;
+    const streaks = mottle(tone, vec2(c.div(5), a.div(170)));
 
     const touchdownZone = (t) =>
       smoothstep(60, 250, t).mul(smoothstep(950, 400, t));
@@ -488,7 +489,7 @@ export function shadeAirfield(
 
       If(paved.greaterThan(0), () => {
         // Asphalt, concrete aprons, weathered in patches.
-        const weathering = texture(tone, world.div(61)).r;
+        const weathering = mottle(tone, world.div(61));
 
         albedo.assign(
           mix(ASPHALT, CONCRETE, ground.b.mul(float(1).sub(runway))).mul(
