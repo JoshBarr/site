@@ -214,6 +214,24 @@ describe("where tufts can stand", () => {
     }
   });
 
+  it("leaves a path's edge clear of tufts, and the lawn painted up to it", () => {
+    const data = new Uint8Array(260);
+    data.fill(255, 4, 132);
+
+    // A path over part of the second square of every row.
+    for (let row = 0; row < 32; row++) data[132 + row * 4] = 2;
+
+    const turf = new Turf(data);
+    const pixels = new Uint8Array(32 * 32);
+    turf.paint(0, 0, pixels, 32);
+    expect(pixels.every((v) => v === 255)).toBe(true);
+
+    // Free to either side of it, and at neither of its edges.
+    expect([1, 2, 3, 4, 5].map((x) => turf.corner(x, 9))).toEqual([
+      1, -1, -1, -1, 1,
+    ]);
+  });
+
   it("knows water by its triangles, islands and all", () => {
     // A 100 m square with its middle 20 m left out, as two strips and two ends.
     const strip = (x0: number, z0: number, x1: number, z1: number) => [

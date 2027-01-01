@@ -1,5 +1,7 @@
 // scripts/terrain/build_turf.py writes only occupied 64 m squares. Each
-// contains two one-bit masks sampled every two metres, lawns then courts.
+// contains two one-bit masks sampled every two metres, lawns then what's hard.
+// A square in both is a lawn with something hard over part of it: the ground's
+// painted as the lawn it is, but no tuft grows there, to come up through it.
 const SIDE = 64;
 const MASK = 128;
 const RECORD = 4 + MASK * 2;
@@ -36,7 +38,7 @@ export class Turf {
         if (offset === undefined) continue;
 
         for (let i = 0; i < MASK; i++) {
-          const bits = this.data[offset + i] & ~this.data[offset + MASK + i];
+          const bits = this.data[offset + i];
 
           if (!bits) continue;
           const start = (row + (i >> 2)) * width + col + (i & 3) * 8;
@@ -47,7 +49,7 @@ export class Turf {
       }
   }
 
-  /** 1 for mown turf, -1 for hard courts, 0 elsewhere. */
+  /** 1 for mown turf, -1 where there's anything hard, 0 elsewhere. */
   at(x: number, z: number) {
     const offset = this.offsets.get(key(x, z));
 
@@ -59,5 +61,14 @@ export class Turf {
     if (this.data[byte + MASK] & mask) return -1;
 
     return this.data[byte] & mask ? 1 : 0;
+  }
+
+  /** The same for a corner between them, which is hard if any at it is: a tuft's
+   * as free as the corners round it, and would grow in over the edge. */
+  corner(x: number, z: number) {
+    const touching = [this.at(x - 1, z), this.at(x, z - 1)];
+    touching.push(this.at(x - 1, z - 1));
+
+    return touching.includes(-1) ? -1 : this.at(x, z);
   }
 }

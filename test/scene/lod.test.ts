@@ -1,145 +1,65 @@
-import { expect, it } from "vitest";
-import { compileLOD } from "../../src/components/scene/assets/lod";
-import { featureLOD } from "../../src/components/scene/assets/featureLOD";
+import { MeshoptSimplifier } from "meshoptimizer";
+import { type BufferGeometry, PlaneGeometry } from "three/webgpu";
+import { beforeAll, expect, it } from "vitest";
+import { reduced, reducedGround } from "../../scripts/models/lod";
 
-it("preserves the side of each projected cut in both units and with hysteresis", () => {
-  const lod = compileLOD([
-    { kind: "mesh", id: "body", minPixels: 96 },
-    { kind: "mesh", id: "simple", minPixels: 22, includeMin: true },
-    { kind: "mesh", id: "shared" },
-  ]);
+beforeAll(() => MeshoptSimplifier.ready);
 
-  expect(lod.thresholds).toEqual([22, 96]);
-  expect(lod.selectPixels(96)).toBe("simple");
-  expect(lod.selectPixels(22)).toBe("simple");
-  expect(lod.selectPixels(21.99)).toBe("shared");
-  const metres = 0.17;
-  expect(lod.selectExtent(96 * metres, metres)).toBe("simple");
-  expect(lod.selectExtent(22 * metres, metres)).toBe("simple");
-  expect(lod.selectExtent(5, 0)).toBe("body");
-  const hold = lod.withHysteresis(1);
-  expect(hold(23, "shared")).toBe("simple");
-  expect(hold(21, "simple")).toBe("simple");
-  expect(hold(20.99, "simple")).toBe("shared");
-  expect(lod.meshDistance(5, 1200)).toBe(Infinity);
-  expect(() =>
-    compileLOD([{ kind: "mesh", id: "only", includeMin: true }])
-  ).toThrow(RangeError);
-});
+/** 120 m of ground that rolls a little, and has a low rise in it. */
+function ground() {
+  const shape = new PlaneGeometry(120, 120, 60, 60).rotateX(-Math.PI / 2);
+  const at = shape.getAttribute("position");
 
-it("inverts the final mesh cut independently of a later card cull", () => {
-  const lod = compileLOD([
-    { kind: "mesh", id: "full", minPixels: 100 },
-    { kind: "mesh", id: "simple", minPixels: 20 },
-    { kind: "impostor", id: "card", minPixels: 1 },
-    { kind: "cull", id: "hidden" },
-  ]);
-
-  expect(lod.meshDistance(5, 1200)).toBe(300);
-  expect(lod.selectExtent(5, 299 / 1200)).toBe("simple");
-  expect(lod.selectExtent(5, 300 / 1200)).toBe("card");
-  const shaft = featureLOD({ minDevicePixels: 0.5, maxDistance: 1200 });
-  expect(shaft.reach(0.164, 1000)).toBe(328);
-  expect(shaft.reach(0.164, 2000)).toBe(656);
-  expect(shaft.reach(0.164, 4000)).toBe(1200);
-
-  for (const value of [-1, 0, NaN, Infinity]) {
-    expect(() => featureLOD({ minDevicePixels: value })).toThrow(RangeError);
-    expect(() =>
-      featureLOD({ minDevicePixels: 1, maxDistance: value })
-    ).toThrow(RangeError);
+  for (let i = 0; i < at.count; i++) {
+    const [x, z] = [at.getX(i), at.getZ(i)];
+    const rise = 0.3 * Math.exp(-((x - z / 3) ** 2) / 40);
+    at.setY(i, 5 + 0.03 * Math.sin(x / 5) * Math.cos(z / 7) + rise);
   }
-});
 
-it("falls through to cheaper representations at equality in CSS pixels", () => {
-  const { selectPixels } = compileLOD([
-    { kind: "mesh", id: "detailed", minPixels: 100 },
-    { kind: "mesh", id: "simple", minPixels: 25 },
-    { kind: "impostor", id: "card", minPixels: 1 },
-    { kind: "cull", id: "hidden" },
-  ]);
+  shape.deleteAttribute("uv");
+  shape.deleteAttribute("normal");
 
-  expect(selectPixels(100.01)).toBe("detailed");
-  expect(selectPixels(100)).toBe("simple");
-  expect(selectPixels(25)).toBe("card");
-  expect(selectPixels(1)).toBe("hidden");
-});
+  return shape;
+}
 
-it("supports ordered mesh cuts with a terminal mesh or a cull", () => {
-  const single = compileLOD([{ kind: "mesh", id: "only" }]);
-  expect(single.selectPixels(0)).toBe("only");
-  expect(single.select(2_000, 0.01)).toBe("only");
-  expect(single.meshReach).toBe(Infinity);
+/** How far it's under where it was at any of its old corners, at most, m. */
+function sunk(shape: BufferGeometry, thin: BufferGeometry) {
+  const at = thin.getAttribute("position").array;
+  const index = thin.index!.array;
+  const was = shape.getAttribute("position");
+  let most = 0;
 
-  const allMeshes = compileLOD([
-    { kind: "mesh", id: "near", minPixels: 25 },
-    { kind: "mesh", id: "far" },
-  ]);
+  for (let k = 0; k < index.length; k += 3) {
+    const [a, b, c] = [0, 1, 2].map((i) => {
+      const from = index[k + i] * 3;
 
-  expect(allMeshes.selectPixels(0)).toBe("far");
+      return [at[from], at[from + 1], at[from + 2]];
+    });
 
-  const lod = compileLOD([
-    { kind: "mesh", id: "near", maxMetresPerPixel: 0.05, maxDistance: 20 },
-    { kind: "mesh", id: "far", maxDistance: 50 },
-    { kind: "cull", id: "hidden" },
-  ]);
+    // Seen from above, one that's on its edge has nothing under it.
+    const area = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
 
-  expect(lod.meshReach).toBe(50);
-  expect(lod.select(19, 0.001)).toBe("near");
-  expect(lod.select(19, 0.01)).toBe("far");
-  expect(lod.selectSquared(20 ** 2, 0.001, 2)).toBe("far");
-  expect(lod.selectSquared(50 ** 2, 0.001, 2)).toBe("hidden");
-});
+    if (!area) continue;
 
-it("holds the previous view's request through projected size jitter", () => {
-  const lod = compileLOD([
-    { kind: "mesh", id: "close", minPixels: 100 },
-    { kind: "mesh", id: "low", minPixels: 50 },
-    { kind: "impostor", id: "card" },
-  ]);
+    for (let i = 0; i < was.count; i++) {
+      const [x, z] = [was.getX(i) - a[0], was.getZ(i) - a[2]];
+      const q = (x * (c[2] - a[2]) - z * (c[0] - a[0])) / area;
+      const r = ((b[0] - a[0]) * z - (b[2] - a[2]) * x) / area;
 
-  const stable = lod.withHysteresis(2);
-  expect(stable(50)).toBe("card");
-  expect(stable(51)).toBe("low");
-  expect(stable(52, "card")).toBe("card");
-  expect(stable(52.01, "card")).toBe("low");
-  expect(stable(49, "low")).toBe("low");
-  expect(stable(48, "low")).toBe("card");
-  expect(stable(100, "close")).toBe("close");
-  expect(stable(100, "card")).toBe("low");
-  expect(stable(104, "card")).toBe("close");
-  expect(stable(20, "close")).toBe("card");
-  expect(stable(100)).toBe("low");
-  expect(lod.withHysteresis(0)(50, "low")).toBe(lod.selectPixels(50));
+      if (q < 0 || r < 0 || q + r > 1) continue;
+      const y = a[1] * (1 - q - r) + b[1] * q + c[1] * r;
+      most = Math.max(most, was.getY(i) - y);
+    }
+  }
 
-  for (const margin of [-1, 50, Infinity, NaN])
-    expect(() => lod.withHysteresis(margin)).toThrow(RangeError);
-});
+  return most;
+}
 
-it("rejects missing, unreachable or ambiguous cuts at definition time", () => {
-  const near = { kind: "mesh", id: "near", minPixels: 100 } as const;
-  const card = { kind: "impostor", id: "card", minPixels: 5 } as const;
-  const far = { kind: "mesh", id: "far" } as const;
-  const hidden = { kind: "cull", id: "hidden" } as const;
-
-  expect(() => compileLOD([])).toThrow(RangeError);
-  expect(() => compileLOD([card, hidden])).toThrow(RangeError);
-  expect(() => compileLOD([near, card, far])).toThrow(RangeError);
-  expect(() => compileLOD([near, hidden, far])).toThrow(RangeError);
-  expect(() => compileLOD([near, card])).toThrow(RangeError);
-  expect(() => compileLOD([far, hidden])).toThrow(RangeError);
-  expect(() => compileLOD([near, { ...far, id: near.id }])).toThrow(RangeError);
-
-  for (const minPixels of [0, -1, NaN, Infinity, 100, 101])
-    expect(() => compileLOD([near, { ...card, minPixels }, hidden])).toThrow(
-      RangeError
-    );
-
-  expect(() =>
-    compileLOD([
-      { kind: "mesh", id: "near", maxDistance: 50 },
-      { kind: "mesh", id: "far", maxDistance: 20 },
-      hidden,
-    ])
-  ).toThrow(RangeError);
+it("thins what's laid on the ground without the ground coming through", () => {
+  const shape = ground();
+  const count = shape.index!.count;
+  expect(sunk(shape, reduced(shape, 0.06))).toBeGreaterThan(0.04);
+  const thin = reducedGround(shape, 0.06, 0.03);
+  expect(thin.index!.count).toBeLessThan(count * 0.8);
+  expect(sunk(shape, thin)).toBeLessThan(0.031);
 });

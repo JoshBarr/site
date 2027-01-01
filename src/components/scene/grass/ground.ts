@@ -58,7 +58,7 @@ export function readGround(
       const kerb = (surface.kerb * 255 - 128) / 8;
       const verge = (kerb - VERGE[0]) / (VERGE[1] - VERGE[0]);
 
-      const cut = turf?.at(x, z) ?? 0;
+      const cut = turf?.corner(x, z) ?? 0;
 
       const free =
         Math.min(Math.max(verge, 0), 1) *

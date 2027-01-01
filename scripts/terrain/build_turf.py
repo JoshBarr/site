@@ -35,6 +35,9 @@ LANES = 7
 # Where the bay ends, along that line, and how far out from it the rocks are, m.
 BAY, ROCKS = 1408, 32
 LAWN, HARD = 1, -1
+# A cell's looked at this many times each way, and no tuft grows in it where more
+# of it than this is hard: they'd come up through the edge of a path.
+FINER, LEFT = 4, 0.15
 # Long grass grows where there's less bush or town than this in the land cover.
 OPEN = 0.5
 FIELD_SPORTS = {
@@ -156,7 +159,7 @@ def open_ground():
     return at
 
 
-def build():
+def build(out=ROOT_DIR / "public/details/turf.bin"):
     # Rasterize a tile at a time. Most of the region has no sports grounds.
     w, s, e, n = LANDCOVER_BOUNDS
     side = 512
@@ -181,7 +184,8 @@ def build():
                 tiles[row, col].append((shape, kind, traced))
 
     # Only store occupied 64 m squares. Each has its signed grid coordinates
-    # then two 32 x 32 bit masks, west to east from the north-west corner.
+    # then two 32 x 32 bit masks, west to east from the north-west corner: a cell
+    # in both is a lawn to look at, with something hard over part of it.
     grows = open_ground()
     data = bytearray()
     for (row, col), shapes in sorted(tiles.items()):
@@ -189,27 +193,31 @@ def build():
         # Paint what's hard last, over the parks it's in, and then the traced
         # squares, which are in order already.
         order = sorted(shapes, key=lambda own: (own[2], 0 if own[2] else -own[1]))
-        grid = rasterize(
-            [(shape, kind) for shape, kind, _ in order],
-            out_shape=(side // CELL, side // CELL),
-            transform=from_origin(west, north, CELL, CELL),
-            dtype=np.int16,
+        grid, fine = (
+            rasterize(
+                [(shape, kind) for shape, kind, _ in order],
+                out_shape=(side // CELL * times, side // CELL * times),
+                transform=from_origin(west, north, CELL / times, CELL / times),
+                dtype=np.int16,
+            )
+            for times in (1, FINER)
         )
+        part = (fine == HARD).reshape(len(grid), FINER, -1, FINER).mean(axis=(1, 3)) > LEFT
+        bare = part | (grid == HARD)
         for j in range(0, len(grid), 32):
             for i in range(0, len(grid), 32):
-                square = grid[j:j + 32, i:i + 32]
+                lawn, hard = (own[j:j + 32, i:i + 32] for own in (grid == LAWN, bare))
                 # What's hard only matters where there'd be grass.
-                if not (square == LAWN).any() and not (
-                    square.any() and grows(west + i * CELL, north - j * CELL)
+                if not lawn.any() and not (
+                    hard.any() and grows(west + i * CELL, north - j * CELL)
                 ):
                     continue
                 x = (west - ORIGIN[0] + i * CELL) // 64
                 z = (ORIGIN[1] - north + j * CELL) // 64
                 data.extend(struct.pack("<hh", x, z))
-                for value in (LAWN, HARD):
-                    data.extend(np.packbits(square == value, bitorder="little").tobytes())
+                for mask in (lawn, hard):
+                    data.extend(np.packbits(mask, bitorder="little").tobytes())
 
-    out = ROOT_DIR / "public/details/turf.bin"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(gzip.compress(data, mtime=0))
     print(f"{len(data)//260} turf squares, {out.stat().st_size} bytes")

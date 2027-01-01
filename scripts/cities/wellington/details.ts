@@ -2,12 +2,13 @@ import {
   prepareLights,
   type ObstructionLight,
 } from "../../../src/components/scene/landmarks/beacons";
+import { hardstandDetails } from "./hardstand";
 import { recreation } from "./park";
 import { squarePaving } from "./squares/paving";
 import { streetDetails } from "./street";
 import { suburbsDetails } from "./suburbs";
 import { waterfrontPaving } from "./waterfront/paving";
-import { reduced, steelLOD } from "../../models/lod";
+import { reduced, reducedGround, steelLOD } from "../../models/lod";
 import {
   Box3,
   InstancedBufferAttribute,
@@ -346,12 +347,15 @@ export async function prepareDetails(index: TileIndex) {
         fineBelow: 0.31,
         finish: { type: "paving", map },
       },
-      reduced(surface, 0.06).translate(0, 0.04, 0)
+      reducedGround(surface, 0.06, 0.06).translate(0, 0.04, 0)
     );
 
   for (const [shape, item] of streetDetails(origin)) tiles.add(shape, item);
 
   for (const [shape, item, plainer] of await suburbsDetails(index, origin))
+    tiles.add(shape, item, plainer);
+
+  for (const [shape, item, plainer] of await hardstandDetails(index, origin))
     tiles.add(shape, item, plainer);
 
   for (const [e, s, r] of parkClearings)
@@ -366,7 +370,7 @@ export async function prepareDetails(index: TileIndex) {
       fineBelow: 0.31,
       finish: { type: "paving", map: "garden.png", planting: "wetland" },
     },
-    reduced(paving, 0.06).translate(0, 0.04, 0),
+    reducedGround(paving, 0.06, 0.06).translate(0, 0.04, 0),
     undefined,
     beds
   );

@@ -17,6 +17,7 @@ import {
 import type { DetailManifest } from "../../src/components/scene/details/types";
 import type { Shelter } from "../../src/components/scene/traffic/busShelters";
 import { SITE, POOL } from "../cities/wellington/bucket";
+import { ashoreClearings } from "../cities/wellington/hardstand";
 import { SQUARE_OUTLINES } from "../cities/wellington/squares/plans";
 import { streetClearings } from "../cities/wellington/street";
 import { suburbClearings } from "../cities/wellington/suburbs";
@@ -55,7 +56,11 @@ for (const [, x, , z, , width, depth] of shelters)
 
 const [e0, n0] = WATERFRONT_ORIGIN;
 
-for (const [e, n, r] of [...streetClearings, ...suburbClearings()]) {
+for (const [e, n, r] of [
+  ...streetClearings,
+  ...suburbClearings(),
+  ...ashoreClearings(),
+]) {
   const [x, z] = nztmToWorld(index.manifest, e0 + e, n0 + n);
   clearings.push([x, z, r]);
 }

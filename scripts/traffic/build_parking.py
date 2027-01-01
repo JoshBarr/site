@@ -138,12 +138,21 @@ def candidates(obstacles):
                     yield "frontage", line, d, side * (half + rng.uniform(4.3, 5.6))
 
 
+def boats():
+    """The ones kept ashore in car parks: m east and south, as far as their trailers go."""
+    yards = json.loads((ROOT / "scripts/cities/wellington/hardstand.json").read_bytes())
+    for yard in yards:
+        for _, e0, n0, e1, n1, _ in yard["boats"]:
+            yield geom.LineString([(e0 + 1000, -n0), (e1 + 1000, -n1)]).buffer(1.3)
+
+
 def place():
     obstacles = [line for _, line in ways("details/osm_barriers.json")]
     # The painted Te Papa bays have their own layout in waitangi/parking.ts.
     obstacles.append(geom.box(1200, 430, 1600, 720))
     # As have Freyberg Beach's, in cities/wellington/waterfront/freyberg.ts.
     obstacles.append(geom.box(1800, 508, 1908, 608))
+    obstacles += boats()
     homes = []
     for _, height, ring in json.loads((CACHE / "buildings/footprints.json").read_bytes())["buildings"]:
         building = geom.Polygon((np.reshape(ring, (-1, 2)) - [E, N]) * [1, -1])
