@@ -7,7 +7,7 @@ import {
   STACK,
   walkAt,
 } from "../waterfront/meridian";
-import { between, chance, clip, PALE, Shore, UNDER } from "./shore";
+import { between, chance, clip, PALE, planks, Shore, UNDER } from "./shore";
 import type { Monument } from "./types";
 
 // The walk round the Meridian building at Kumutoto, which goes under its upper
@@ -38,7 +38,6 @@ const SHADE = 0x404040;
 const NOSE = 0xc8c8c8;
 const STEEL = 0x4c4c4c;
 const PAVING = [0x7c7c7c, 0x868686, 0x767676, 0x8a8a8a, 0x808080];
-const PLANKS = [0x7c7c7c, 0x747474, 0x828282, 0x6e6e6e, 0x868686, 0x787878];
 
 type Span = readonly [from: number, to: number];
 
@@ -66,32 +65,6 @@ function slab(
     { foot: UNDER, side: top > 1 ? FACE : WET },
     SHADE
   );
-}
-
-/** Boards across a strip, from one end to the other. */
-function planks(
-  s: Shore,
-  ring: readonly [Plan, Plan, Plan, Plan],
-  top: number | ((p: Plan) => number),
-  any: () => number,
-  wide = 0.3
-) {
-  const [a, b, c, d] = ring;
-  const long = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const count = Math.round(long / wide);
-
-  const under = (p: Plan) => (top instanceof Function ? top(p) : top) - 0.02;
-  s.deck([...ring], under, {}, SHADE);
-
-  for (let i = 0; i < count; i++) {
-    const [t, u] = [(i + 0.03) / count, (i + 0.97) / count];
-    s.deck(
-      [between(a, b, t), between(a, b, u), between(d, c, u), between(d, c, t)],
-      top,
-      {},
-      PLANKS[Math.floor(any() * PLANKS.length)]
-    );
-  }
 }
 
 /** The concrete the bridge starts from: its west edge, then the bridge's. */

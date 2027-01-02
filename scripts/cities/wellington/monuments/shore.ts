@@ -31,6 +31,8 @@ export const DARK = 0x606060;
 export const TIMBER = 0x7c7c7c;
 export const STEEL = 0x3c3c3c;
 
+const PLANKS = [0x7c7c7c, 0x747474, 0x828282, 0x6e6e6e, 0x868686, 0x787878];
+
 const heightAt = (h: Height, p: Plan) => (h instanceof Function ? h(p) : h);
 
 /** The same every time it's baked: numbers from 0 to 1, one after another. */
@@ -668,5 +670,32 @@ export class Shore {
 
   build() {
     return { solid: this.b.build() };
+  }
+}
+
+/** Boards across a strip, from the first of its corners to the second. */
+export function planks(
+  s: Shore,
+  ring: readonly [Plan, Plan, Plan, Plan],
+  top: Height,
+  any: () => number,
+  wide = 0.3,
+  deep = 0.02
+) {
+  const [a, b, c, d] = ring;
+  const long = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const count = Math.round(long / wide);
+
+  const under = (p: Plan) => heightAt(top, p) - deep;
+  s.deck([...ring], under, {}, 0x404040);
+
+  for (let i = 0; i < count; i++) {
+    const [t, u] = [(i + 0.03) / count, (i + 0.97) / count];
+    s.deck(
+      [between(a, b, t), between(a, b, u), between(d, c, u), between(d, c, t)],
+      top,
+      {},
+      PLANKS[Math.floor(any() * PLANKS.length)]
+    );
   }
 }
