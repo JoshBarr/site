@@ -1,4 +1,5 @@
 import type { Plan } from "../../../../src/components/scene/port/wharfPlan";
+import { BED } from "./meridian";
 
 // North Kumutoto's plan, for everything that's drawn off it: the models
 // (../monuments/kumutoto*.ts) and the ground cut away under them
@@ -32,7 +33,8 @@ export const TERRACES: [north: Plan, south: Plan][] = [
 
 /**
  * Where the models stand on nothing but a bed: the ground's two metre squares
- * are lowered only where they're wholly under one, or a ditch would show.
+ * are lowered only where they're wholly under one, or a ditch would show. Each
+ * is convex.
  */
 export const CUT: { ring: Plan[]; floor: number }[] = [
   // The folded deck, its rocks and the wall by the water.
@@ -61,4 +63,6 @@ export const CUT: { ring: Plan[]; floor: number }[] = [
     ],
     floor: 1,
   },
+  // The steps at the Meridian building's north end, and the bridge there.
+  { ring: BED, floor: -2 },
 ];

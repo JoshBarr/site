@@ -1,8 +1,23 @@
-import { ModelBuilder } from "../../../../src/components/scene/models/builder";
+import {
+  ModelBuilder,
+  type Vec,
+} from "../../../../src/components/scene/models/builder";
+import {
+  type Plan,
+  WATERFRONT_ORIGIN,
+} from "../../../../src/components/scene/port/wharfPlan";
+import {
+  BACK,
+  BOX,
+  COLUMNS,
+  GLASS,
+  inHarbour,
+  STACK,
+} from "../waterfront/meridian";
 import { Elevation, type Span } from "./elevation";
 import { patch, walls } from "./interislander";
 import type { Place } from "./plan";
-import { PaneBuilder } from "./shapes";
+import { board, type Look, PaneBuilder, straight } from "./shapes";
 import type { Civic } from "./types";
 
 // The Meridian building at Kumutoto (Studio Pacific, 2007), an early green
@@ -16,6 +31,13 @@ import type { Civic } from "./types";
 // the same photos, and the timbers' look is from a photo on Wikimedia Commons
 // taken across Customhouse Quay. Each timber's length and how far it stands
 // out are made up, to match how uneven they look.
+//
+// The council's block goes straight down to the sea under the white box. In
+// life the ground floor is set back, for a walk to go round it
+// (../monuments/meridianWalk.ts), so `gone` cuts the block away there. What's
+// in its place, glass behind a row of columns and rough concrete under the
+// north-west corner, is from a photo the user took from the water and from
+// Studio Pacific's own. The rooms are made up.
 
 const WHITE = 0xc2c2c2;
 const LOUVRE = 0xb4b4b4;
@@ -30,6 +52,24 @@ const DOWN = -1.2;
 const FOOT = 5.25;
 const HEAD = 13.41;
 
+const SITE = [1748976.6, 5428282.5, 1.8] as const;
+
+/** The walk's height round it, and the line across the panes on it. */
+const WALK = 0.32;
+const TRANSOM = 3.6;
+
+/** As clear as the rest of the city's (./glass.ts). */
+const PANE: Look = { tone: 0.04, day: 0.55, night: 0.12, mesh: 0 };
+
+/** The courses of the concrete, rough and smooth. */
+const COURSES = [0x6e6e6e, 0x808080, 0x8a8a8a, 0x707070, 0x868686, 0x747474];
+
+/** Here, from the waterfront's plan. */
+const here = ([e, n]: Plan): Place => [
+  WATERFRONT_ORIGIN[0] + e - SITE[0],
+  SITE[1] - WATERFRONT_ORIGIN[1] - n,
+];
+
 /** The bigger block, round from its south-west corner. */
 const MAIN: Place[] = [
   [-14.7, 17.52],
@@ -37,6 +77,14 @@ const MAIN: Place[] = [
   [27.76, -16.12],
   [5.38, -26.47],
 ];
+
+/** Its west wall, which is glass from `ENTRY` m along to the ground. */
+const WEST: [Place, Place] = [
+  [4.57, -25.26],
+  [-6.82, -0.3],
+];
+
+const ENTRY = 3.05;
 
 /** The front of the smaller one, round from the link. */
 const SCREEN: Place[] = [
@@ -74,7 +122,7 @@ function frame(
 
 function main(b: ModelBuilder) {
   const [quay, harbour, north] = walls(b, MAIN);
-  const west = new Elevation(b, [4.57, -25.26], [-6.82, -0.3]);
+  const west = new Elevation(b, ...WEST);
 
   // Its white skin turns the corners a little prouder than the glass below.
   b.use(WHITE);
@@ -130,6 +178,348 @@ function main(b: ModelBuilder) {
   patch(harbour, [16.2, harbour.length - 3], [9.05, 9.5], 0.05);
   patch(west, [0.45, west.length - 0.45], [10, 10.45], 0.05);
 }
+
+/** Somewhere between two places. */
+const mix = ([a, b]: Place, [c, d]: Place, t: number): Place => [
+  a + (c - a) * t,
+  b + (d - b) * t,
+];
+
+/** The room behind the ground floor's glass, which goes round both corners. */
+function room(b: ModelBuilder) {
+  const [front, back] = [GLASS, BACK].map((line) => line.map(here));
+  const ceiling = FOOT - 0.06;
+  const rail = WALK + 2.2;
+
+  /** It's up at the square's height by the quay. */
+  const floorAt = (i: number, u: number) =>
+    WALK - 0.02 + (i ? 0 : 0.36 * (1 - u));
+
+  const grey = (k: number) =>
+    Math.round(255 * Math.min(Math.max(k, 0), 1)) * 0x010101;
+
+  const up = ([x, z]: Place, y: number): Vec => [x, y, z];
+
+  front.slice(1).forEach((_, i) => {
+    /** `u` of the way along this side, and `v` of the way to the back. */
+    const at = (u: number, v: number) =>
+      mix(mix(front[i], front[i + 1], u), mix(back[i], back[i + 1], u), v);
+
+    const middle = at(0.5, 0.5);
+
+    const long = Math.hypot(
+      front[i + 1][0] - front[i][0],
+      front[i + 1][1] - front[i][1]
+    );
+
+    const level = (y: (u: number) => number, from: number) =>
+      b.quad(
+        up(middle, from),
+        up(at(0, 0), y(0)),
+        up(at(1, 0), y(1)),
+        up(at(1, 1), y(1)),
+        up(at(0, 1), y(0))
+      );
+
+    b.use(0x5a5a5a, grey(0.2));
+    level((u) => floorAt(i, u), -9);
+    b.use(0xb4b4b4, grey(0.45));
+    level(() => ceiling, 15);
+
+    // The back, in panels never quite the same twice.
+    const bays = Math.round(long / 2.4);
+
+    for (let k = 0; k < bays; k++) {
+      const [p, q] = [at(k / bays, 1), at((k + 1) / bays, 1)];
+      const behind = at((k + 0.5) / bays, 1.5);
+      const chance = roll(i * 71 + k * 13 + 3);
+
+      for (const [low, high, tone, glow] of [
+        [WALK - 0.02, rail, 0.3 + 0.35 * chance, 0.36 + 0.26 * chance],
+        [rail, ceiling, 0.62, 0.38 + 0.1 * chance],
+      ]) {
+        b.use(grey(tone), grey(glow));
+        b.quad(up(behind, 2), up(p, low), up(q, low), up(q, high), up(p, high));
+      }
+    }
+
+    // Lamps along the ceiling.
+    b.use(0x808080, 0xe4e4e4);
+
+    for (const v of [0.3, 0.68])
+      for (let u = 1.1; u < long - 1.8; u += 2.9)
+        board(
+          b,
+          at(u / long, v),
+          at((u + 1.25) / long, v),
+          [ceiling - 0.14, ceiling - 0.09],
+          0.12
+        );
+
+    // Counters and tables.
+    for (let k = 0; k < long / 2.2; k++) {
+      const chance = (n: number) => roll(i * 977 + k * 37 + n * 7.3 + 1);
+
+      if (chance(1) > 0.7) continue;
+      const u = 0.06 + chance(2) * 0.84;
+      const v = 0.24 + chance(3) * 0.56;
+      const floor = floorAt(i, u);
+      b.use(grey(0.18 + 0.4 * chance(4)), grey(0.14));
+      board(
+        b,
+        at(u, v),
+        at(u + (0.7 + chance(5)) / long, v),
+        [floor, floor + 0.74 + 0.5 * chance(6) ** 2],
+        0.6
+      );
+    }
+  });
+
+  // Its two ends.
+  b.use(0x9a9a9a, grey(0.4));
+
+  for (const [end, next] of [
+    [0, 1],
+    [front.length - 1, front.length - 2],
+  ]) {
+    const [p, q] = [front[end], back[end]];
+    const out = mix(mix(front[next], back[next], 0.5), mix(p, q, 0.5), 1.1);
+
+    b.quad(
+      up(out, 2),
+      up(p, WALK - 0.02),
+      up(q, WALK - 0.02),
+      up(q, ceiling),
+      up(p, ceiling)
+    );
+  }
+}
+
+/** The glass round the ground floor, and the columns along it. */
+function groundFloor(b: ModelBuilder, glass: PaneBuilder) {
+  room(b);
+
+  GLASS.slice(1).forEach((end, i) => {
+    const wall = new Elevation(b, here(GLASS[i]), here(end));
+    const across = Math.round(wall.length / 1.49);
+    const wide = wall.length / across;
+
+    const stations = straight(
+      wall.place(0, 0),
+      wall.place(across * wide, 0),
+      across
+    );
+
+    for (let k = 0; k < across; k++)
+      for (const [sill, head] of [
+        [WALK, TRANSOM],
+        [TRANSOM, FOOT - 0.06],
+      ])
+        glass.bay(stations[k], stations[k + 1], {
+          bay: k,
+          off: 0,
+          foot: [sill, sill],
+          head: [head, head],
+          sill,
+          rise: head - sill,
+          lookAt: PANE,
+        });
+
+    // Doors in every other bay along the harbour, and one by the steps.
+    b.use(DARK);
+
+    for (const k of [[], [3, 15, 27], [5]][i]) {
+      const [l, r] = [k * wide, (k + 1) * wide];
+      const top = WALK + 2.5;
+
+      wall.block([l, r], [top - 0.08, top], 0.06, 0.01);
+      wall.block([l, r], [WALK + 0.95, WALK + 1.03], 0.06, 0.01);
+
+      for (const u of [l, r - 0.07])
+        wall.block([u, u + 0.07], [WALK, top], 0.06, 0.01, "upright");
+    }
+  });
+
+  // A wall set back between the concrete and the glass round the corner.
+  const west = new Elevation(b, ...WEST);
+  b.use(0x3e3e3e);
+  patch(west, [1, ENTRY], [-1, FOOT], -0.7);
+  b.use(0x8c8c8c);
+  west.face(
+    [
+      [ENTRY, -1, 0],
+      [ENTRY, -1, -0.8],
+      [ENTRY, FOOT, -0.8],
+      [ENTRY, FOOT, 0],
+    ],
+    [-1, 0, 0]
+  );
+
+  // Under the white box, and its lamps.
+  b.use(0xe0e0e0);
+  west.face(
+    [
+      [-1.5, FOOT - 0.02, 0.3],
+      [ENTRY, FOOT - 0.02, 0.3],
+      [ENTRY, FOOT - 0.02, -1],
+      [-1.5, FOOT - 0.02, -1],
+    ],
+    [0, -1, 0]
+  );
+  b.polygon(
+    [0, 9, 0],
+    [BOX.southWest, BOX.southEast, BOX.northEast, BOX.northWest].map(
+      (p): Vec => {
+        const [x, z] = here(p);
+
+        return [x, FOOT - 0.02, z];
+      }
+    )
+  );
+  b.use(0xd8d8d8, 0xffffff);
+
+  for (const along of COLUMNS)
+    for (const [on, back] of [
+      [2.2, 4.6],
+      [6.7, 4.6],
+      [4.5, 1.1],
+    ]) {
+      if (along + on > 47.5) continue;
+      const [x, z] = here(inHarbour(along + on, back));
+
+      b.polygon(
+        [x, 9, z],
+        Array.from({ length: 6 }, (_, i): Vec => {
+          const angle = (i / 6) * Math.PI * 2;
+
+          return [
+            x + Math.cos(angle) * 0.1,
+            FOOT - 0.03,
+            z + Math.sin(angle) * 0.1,
+          ];
+        })
+      );
+    }
+
+  // Square concrete columns, their fronts proud of the glass.
+  const line = new Elevation(
+    b,
+    here(inHarbour(0, 6.15)),
+    here(inHarbour(48, 6.15))
+  );
+
+  b.use(0x989898);
+
+  for (const along of COLUMNS)
+    line.block(
+      [along - 0.34, along + 0.34],
+      [-0.1, FOOT],
+      0.5,
+      -0.2,
+      "upright"
+    );
+
+  // Where the quay's side is cut away from its glass.
+  const stub = new Elevation(b, MAIN[0], here(GLASS[0]));
+  b.use(0x8c8c8c);
+  patch(stub, [0, stub.length], [-1, FOOT], 0);
+}
+
+/** Rough concrete in courses, which leans in on every side. */
+function stack(b: ModelBuilder) {
+  const [foot, head] = [STACK.foot, STACK.head].map((ring) => ring.map(here));
+  const [low, high] = [-0.3, FOOT];
+
+  const corner = (i: number, y: number, out: number): Vec => {
+    const t = (y - low) / (high - low);
+
+    const at = [foot, head].map((ring) => {
+      const middle = [0, 1].map(
+        (k) => ring.reduce((sum, p) => sum + p[k], 0) / ring.length
+      );
+
+      const long = Math.hypot(ring[i][0] - middle[0], ring[i][1] - middle[1]);
+
+      return [0, 1].map(
+        (k) => ring[i][k] + ((ring[i][k] - middle[k]) / long) * out
+      );
+    });
+
+    return [
+      at[0][0] + (at[1][0] - at[0][0]) * t,
+      y,
+      at[0][1] + (at[1][1] - at[0][1]) * t,
+    ];
+  };
+
+  // Each course's own tilt: they weren't poured level.
+  const joint = (k: number, i: number) =>
+    k === 0
+      ? low
+      : k === COURSES.length
+        ? high
+        : low +
+          ((high - low) * k) / COURSES.length +
+          (roll(k * 17 + i * 5) - 0.5) * 0.3;
+
+  COURSES.forEach((tone, k) => {
+    const out = k % 2 ? 0 : 0.06;
+
+    b.use(tone);
+    b.loft(
+      [k, k + 1].map((level) =>
+        foot.map((_, i) => corner(i, joint(level, i), out))
+      )
+    );
+  });
+
+  // A blank window to the north, and a dark one round the corner.
+  for (const [i, [l, r], [sill, top], tone] of [
+    [0, [0.5, 0.72], [1.75, 3.45], 0xb8b8b8],
+    [1, [0.35, 0.7], [0.95, 2.35], 0x343434],
+  ] as const) {
+    const spot = (u: number, y: number, out: number): Vec => {
+      const [p, q] = [corner(i, y, out), corner((i + 1) % 4, y, out)];
+
+      return [p[0] + (q[0] - p[0]) * u, y, p[2] + (q[2] - p[2]) * u];
+    };
+
+    for (const [grow, out, grey] of [
+      [0.016, 0.13, 0x4a4a4a],
+      [0, 0.15, tone],
+    ]) {
+      b.use(grey);
+      b.quad(
+        spot((l + r) / 2, (sill + top) / 2, -2),
+        spot(l - grow, sill - grow * 6, out),
+        spot(r + grow, sill - grow * 6, out),
+        spot(r + grow, top + grow * 6, out),
+        spot(l - grow, top + grow * 6, out)
+      );
+    }
+  }
+}
+
+/**
+ * What of the council's block is cut away, a strip along each side that the
+ * ground floor's set back from: `along` it, and how far in.
+ */
+const cutAway = (
+  [a, b]: [Place, Place],
+  [from, to]: Span,
+  back: number
+): Place[] => {
+  const long = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const [x, z] = [(b[0] - a[0]) / long, (b[1] - a[1]) / long];
+
+  // Out is to the left of the way from `a` to `b`, seen from above.
+  return [
+    [from, -0.7],
+    [long + to, -0.7],
+    [long + to, back],
+    [from, back],
+  ].map(([u, v]): Place => [a[0] + x * u + z * v, a[1] + z * u - x * v]);
+};
 
 /** Balconies one over another, between the two blocks. */
 function link(b: ModelBuilder, glass: PaneBuilder) {
@@ -250,7 +640,13 @@ export const meridianBuilding: Civic = {
   id: "meridianBuilding",
   name: "Meridian Building",
   osm: 250856273,
-  site: [1748976.6, 5428282.5, 1.8],
+  site: SITE,
+  gone: [
+    { outline: cutAway([MAIN[0], MAIN[1]], [0.3, 0.7], 1.2), high: FOOT },
+    { outline: cutAway([MAIN[1], MAIN[2]], [-0.7, 0.7], 6.3), high: FOOT },
+    { outline: cutAway([MAIN[2], MAIN[3]], [-0.7, 0.7], 3.1), high: FOOT },
+    { outline: cutAway(WEST, [-0.5, ENTRY - 27.43], 0.9), high: FOOT },
+  ].map((part) => ({ ...part, cut: true })),
   create: () => {
     const b = new ModelBuilder();
     const glass = new PaneBuilder();
@@ -258,6 +654,8 @@ export const meridianBuilding: Civic = {
     main(b);
     link(b, glass);
     screen(b);
+    groundFloor(b, glass);
+    stack(b);
 
     return { solid: b.build(), glass: glass.build() };
   },
