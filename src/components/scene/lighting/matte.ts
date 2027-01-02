@@ -7,7 +7,9 @@ import {
 } from "three/webgpu";
 import {
   clamp,
+  cross,
   D_GGX,
+  D_GGX_Anisotropic,
   DFGLUT,
   diffuseContribution,
   F_Schlick,
@@ -17,7 +19,9 @@ import {
   normalWorld,
   positionViewDirection,
   roughness,
+  select,
   V_GGX_SmithCorrelated,
+  V_GGX_SmithCorrelated_Anisotropic,
   vec2,
 } from "three/tsl";
 import { switchedOff } from "../stats";
@@ -87,6 +91,21 @@ const typed = <T extends "float" | "vec2" | "vec3">(
   // SAFETY: each is asked for as what its shader function returns.
   node as Node<T>;
 
+/**
+ * A glossier finish on part of a material. Small even slopes too fine to
+ * draw, like the flutes of a roof's iron, stretch its highlight across them.
+ */
+export interface Sheen {
+  where: Node<"bool">;
+  /** What it throws straight back, face on. */
+  f0: Node<"float">;
+  /** Its roughness squared, and what the slopes add to the square of that. */
+  alpha: Node<"float">;
+  spread: Node<"float">;
+  /** Which way the slopes face, in view space. */
+  across: Node<"vec3">;
+}
+
 class MatteLighting extends LightingModel {
   private facing!: Node<"float">;
   /** Of the sky's light, what never reaches the colour under the surface. */
@@ -95,7 +114,10 @@ class MatteLighting extends LightingModel {
   private raised!: Node<"float">;
 
   /** `even` is the material's roughness, if it's the same all over. */
-  constructor(private readonly even: number | null) {
+  constructor(
+    private readonly even: number | null,
+    private readonly sheen?: Sheen
+  ) {
     super();
   }
 
@@ -151,18 +173,33 @@ class MatteLighting extends LightingModel {
         const mirrored = float(
           typed<"float">(
             F_Schlick({
-              f0: float(F0),
+              f0: this.sheen
+                ? select(this.sheen.where, this.sheen.f0, F0)
+                : float(F0),
               f90: float(1),
               dotVH: positionViewDirection.dot(half).clamp(),
             })
           )
         ).toVar();
 
-        const shape = typed<"float">(
-          V_GGX_SmithCorrelated({ alpha, dotNL, dotNV: this.facing })
-        ).mul(
-          typed<"float">(D_GGX({ alpha, dotNH: normalView.dot(half).clamp() }))
-        );
+        const even = () =>
+          typed<"float">(
+            V_GGX_SmithCorrelated({ alpha, dotNL, dotNV: this.facing })
+          ).mul(
+            typed<"float">(
+              D_GGX({ alpha, dotNH: normalView.dot(half).clamp() })
+            )
+          );
+
+        const shape = this.sheen ? float(0).toVar() : even();
+
+        if (this.sheen) {
+          If(this.sheen.where, () => {
+            shape.assign(this.stretched(this.sheen!, toLight, half, dotNL));
+          }).Else(() => {
+            shape.assign(even());
+          });
+        }
 
         diffuse.addAssign(
           arriving
@@ -173,6 +210,46 @@ class MatteLighting extends LightingModel {
         specular.addAssign(arriving.mul(mirrored.mul(shape).mul(this.raised)));
       });
     });
+  }
+
+  /** The highlight's shape, on what has a sheen. */
+  private stretched(
+    { alpha, spread, across }: Sheen,
+    toLight: Node<"vec3">,
+    half: Node<"vec3">,
+    dotNL: Node<"float">
+  ) {
+    const t = across
+      .sub(normalView.mul(across.dot(normalView)))
+      .normalize()
+      .toVar();
+
+    const b = cross(normalView, t).toVar();
+    const alphaB = alpha.toVar();
+    const alphaT = alphaB.mul(alphaB).add(spread).sqrt().toVar();
+
+    return typed<"float">(
+      V_GGX_SmithCorrelated_Anisotropic({
+        alphaT,
+        alphaB,
+        dotTV: t.dot(positionViewDirection),
+        dotBV: b.dot(positionViewDirection),
+        dotTL: t.dot(toLight),
+        dotBL: b.dot(toLight),
+        dotNV: this.facing,
+        dotNL,
+      })
+    ).mul(
+      typed<"float">(
+        D_GGX_Anisotropic({
+          alphaT,
+          alphaB,
+          dotNH: normalView.dot(half).clamp(),
+          dotTH: t.dot(half),
+          dotBH: b.dot(half),
+        })
+      )
+    );
   }
 
   indirect(builder: NodeBuilder) {
@@ -262,6 +339,23 @@ class PlainLighting extends LightingModel {
 /** Has a material lit by PlainLighting. */
 export function lightPlainly(material: MeshStandardNodeMaterial) {
   const model = (): LightingModel => new PlainLighting();
+
+  // SAFETY: a sibling of the model it's typed to give, as in lightMattePlainly.
+  material.setupLightingModel = model as typeof material.setupLightingModel;
+}
+
+/** Has part of a matte material lit with a sheen. */
+export function lightWithSheen(
+  material: MeshStandardNodeMaterial,
+  sheen: Sheen
+) {
+  const model = (): LightingModel =>
+    new MatteLighting(
+      material.roughnessNode || material.roughnessMap
+        ? null
+        : material.roughness,
+      sheen
+    );
 
   // SAFETY: a sibling of the model it's typed to give, as in lightMattePlainly.
   material.setupLightingModel = model as typeof material.setupLightingModel;

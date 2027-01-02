@@ -6,13 +6,14 @@ import {
   type NodeBuilder,
   Texture,
 } from "three/webgpu";
-import { float, vec3 } from "three/tsl";
+import { bool, float, vec3 } from "three/tsl";
 import { expect, it, vi } from "vitest";
 import {
   fitFor,
   isMatte,
   lightMattePlainly,
   lightPlainly,
+  lightWithSheen,
   PLAIN_KEPT,
   SMOOTHEST,
 } from "../../src/components/scene/lighting/matte";
@@ -185,4 +186,33 @@ it("lights what's plainly lit as brightly as the rest, on average", () => {
 
   const mean = kept.reduce((sum, each) => sum + each, 0) / kept.length;
   expect(Math.abs(mean - PLAIN_KEPT)).toBeLessThan(0.01);
+});
+
+// Iron roofs bring a lighting model of their own, which three would otherwise
+// put the scene's over, or its own.
+it("keeps a sheen whether or not the rest is lit as matte", () => {
+  const { prototype } = MeshStandardNodeMaterial;
+  const own = prototype.setupLightingModel;
+
+  const sheen = {
+    where: bool(true),
+    f0: float(0.3),
+    alpha: float(0.2),
+    spread: float(0.5),
+    across: vec3(1, 0, 0),
+  };
+
+  const before = new MeshStandardNodeMaterial();
+  lightWithSheen(before, sheen);
+
+  try {
+    lightMattePlainly();
+    const after = new MeshStandardNodeMaterial();
+    lightWithSheen(after, sheen);
+
+    for (const material of [before, after])
+      expect(material.setupLightingModel()).toMatchObject({ sheen });
+  } finally {
+    prototype.setupLightingModel = own;
+  }
 });

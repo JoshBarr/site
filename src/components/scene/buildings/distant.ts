@@ -51,13 +51,22 @@ import {
   windowShape,
   windowShare,
 } from "./wall";
+import {
+  farIron,
+  ironFinish,
+  ironShines,
+  ironSpread,
+  isRibbed,
+  shineIron,
+  underMetal,
+} from "./iron";
 import { DARK_BUILDINGS, LATER_ROWS, OCCUPANCY_OFFSET, STOREY } from "./seed";
 
 // Buildings too far off to see a window's frame or its glass: their greys,
 // and by night their lights (see shadeFor in ./material.ts for how far).
 
-/** Their greys, and what a shade adds to them. */
-function createGreyWalls() {
+/** Their greys, and what a shade adds to them. By the Moon, no iron shines. */
+function createGreyWalls(moonlit = false) {
   const { settle, run } = createSettled();
   const material = createWallMaterial();
   const wall = wallOf();
@@ -69,6 +78,12 @@ function createGreyWalls() {
     greyOf({ ...wall.parts, seed }, wall.aboveGround).albedo
   );
 
+  const shines = ironShines() && !moonlit;
+  const { kind, ...roof } = farIron(wall.profile);
+  const steel = settle("bool", roof.iron);
+  const finish = ironFinish(seed, wall.parts.roofTone);
+  const bare = settle("float", finish.bare);
+
   const { setupDiffuseColor } = material;
 
   material.setupDiffuseColor = (builder) => {
@@ -76,9 +91,22 @@ function createGreyWalls() {
     setupDiffuseColor.call(material, builder);
   };
 
-  material.colorNode = vec3(albedo);
+  material.colorNode = vec3(
+    shines ? albedo.mul(select(steel, underMetal(bare), 1)) : albedo
+  );
 
-  return { ...wall, material, seed, windowless };
+  const sheen = shines
+    ? shineIron(material, {
+        iron: steel,
+        grey: albedo,
+        bare,
+        rough: settle("float", finish.rough),
+        spread: ironSpread(isRibbed(seed, windowless, kind)),
+        across: roof.across,
+      })
+    : float(0);
+
+  return { ...wall, material, seed, windowless, sheen };
 }
 
 /**
@@ -87,14 +115,14 @@ function createGreyWalls() {
  * window lit, for a fifth of the code.
  */
 export function createBareMaterial() {
-  const { material, windowless } = createGreyWalls();
+  const { material, windowless, sheen } = createGreyWalls();
 
   material.emissiveNode = WARM.mul(
     windowLights
       .mul(windowless)
       .mul(uprightness(normalWorldGeometry))
       .mul(LAMP_AVERAGE * WINDOW_BRIGHTNESS)
-  );
+  ).add(sheen);
 
   return occlude(material);
 }
@@ -112,11 +140,11 @@ export function createBareMaterial() {
  * up, which glints off far walls until it sets.
  */
 export function createDistantMaterial(atlas?: WindowAtlas, moonlit = false) {
-  const { material, seed, windowless, aboveGround, up, profile, ends } =
-    createGreyWalls();
+  const { material, seed, windowless, aboveGround, up, profile, ends, sheen } =
+    createGreyWalls(moonlit);
 
   material.emissiveNode = Fn(() => {
-    const emitted = vec3(0).toVar();
+    const emitted = vec3(sheen).toVar();
     const p = positionWorld;
     const normal = normalWorldGeometry;
     const upright = uprightness(normal).toVar();

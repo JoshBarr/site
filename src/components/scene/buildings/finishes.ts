@@ -25,7 +25,12 @@ type Scalar = Node<"float">;
 // A recessed joint. Use the same smooth profile for the depth and
 // its signed slope. As the groove shrinks below a pixel its depth fades
 // and its sides flatten, so we don't get alternating bright/dark specks.
-function joint(at: Scalar, spacing: number, width: number, pixel: Scalar) {
+export function joint(
+  at: Scalar,
+  spacing: number,
+  width: number,
+  pixel: Scalar
+) {
   const centre = fract(at.div(spacing).add(0.5)).sub(0.5).mul(spacing);
   const blur = max(width, pixel);
   const t = centre.div(blur).clamp(-1, 1);
@@ -213,21 +218,6 @@ export function roofTiles(along: Scalar, up: Scalar, dx: Scalar, dy: Scalar) {
   };
 }
 
-const PITCH = 0.095;
-const SHEET = 8 * PITCH;
-
-// A 95 mm wave with a wider raised lap every eight flutes. Filter
-// separately so the sheet edges survive after the flutes disappear.
-export function ironSlope(along: Scalar, pixel: Scalar) {
-  const wave = sin(along.mul((2 * Math.PI) / PITCH)).mul(
-    float(1).sub(smoothstep(0.14 * PITCH, 0.44 * PITCH, pixel))
-  );
-
-  const seam = joint(along, SHEET, 0.075, pixel);
-
-  return wave.mul(0.4).sub(seam.slope.mul(0.36));
-}
-
 // Fractional change in diffuse grey. Anchor the paint to world height so
 // the marks stay put as a wall switches from mapped to recessed windows.
 export function weathering(
@@ -238,7 +228,9 @@ export function weathering(
   dy: Scalar,
   wall: Node<"bool">,
   pitched: Node<"bool">,
-  iron: Node<"bool">
+  iron: Node<"bool">,
+  /** How wide a sheet of it is. */
+  sheet: number
 ) {
   const vertical = vec2(along, positionWorld.y).toVar();
   const plane = select(wall, vertical, positionWorld.xz);
@@ -262,9 +254,9 @@ export function weathering(
       wear.subAssign(damp.mul(0.4));
     }).ElseIf(iron, () => {
       // Adjacent sheets age differently. Lose the step before it aliases.
-      const sheet = floor(along.div(SHEET)).add(seed.mul(37)).add(1e6);
+      const which = floor(along.div(sheet)).add(seed.mul(37)).add(1e6);
       const visible = float(1).sub(smoothstep(0.14, 0.36, dx));
-      wear.addAssign(hash(sheet).sub(0.5).mul(0.19).mul(visible));
+      wear.addAssign(hash(which).sub(0.5).mul(0.19).mul(visible));
     });
   });
 

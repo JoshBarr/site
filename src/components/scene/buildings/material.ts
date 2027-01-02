@@ -47,7 +47,6 @@ import {
   capShade,
   cladding,
   eaveEdge,
-  ironSlope,
   roofTiles,
   soffitShade,
   weathering,
@@ -69,6 +68,16 @@ import {
   TRIM_ROWS,
 } from "./seed";
 import { createBareMaterial, createDistantMaterial } from "./distant";
+import {
+  SHEET,
+  ironFinish,
+  ironShines,
+  ironSlope,
+  ironSpread,
+  isRibbed,
+  shineIron,
+  underMetal,
+} from "./iron";
 import { HAS_TOWER, HAS_TRIM } from "./plainFirst";
 import {
   BAY,
@@ -472,6 +481,36 @@ function createBuildingMaterial(
       .and(distance.lessThan(FINISH_FADE[1]))
   );
 
+  // Every pitched roof's steel but the tiled ones, its cappings with it.
+  const steel = settle(
+    "bool",
+    normal.y
+      .greaterThan(0.6)
+      .and(normal.y.lessThan(0.9985))
+      .and(trim.not().or(cap))
+      .and(iron.greaterThan(0))
+  );
+
+  const ribbed = settle("bool", isRibbed(seed, windowless, kind));
+  const sheets = ironSlope(alongWall, dx, ribbed);
+
+  // How much of their shape's drawn, for the rest to be in the highlight.
+  const shown = settle(
+    "float",
+    finishes
+      ? select(
+          distance.lessThan(FINISH_FADE[1]).and(trim.not()),
+          sheets.shown.mul(finishWeight),
+          0
+        )
+      : float(0)
+  );
+
+  const shines = ironShines();
+  const finishOfIron = ironFinish(seed, parts.roofTone);
+  const bare = settle("float", finishOfIron.bare);
+  const rough = settle("float", finishOfIron.rough);
+
   // How far up the slope, from how high.
   const steep = settle(
     "float",
@@ -852,7 +891,7 @@ function createBuildingMaterial(
       If(
         distance
           .lessThan(FINISH_FADE[1])
-          .and(office.not())
+          .and(office.not().or(steel))
           .and(wall.or(normal.y.greaterThan(0.6)))
           .and(result.w.lessThan(1)),
         () => {
@@ -863,8 +902,9 @@ function createBuildingMaterial(
             dx,
             dy,
             wall,
-            pitched,
-            iron.greaterThan(0)
+            pitched.or(steel),
+            steel,
+            SHEET
           );
 
           const amount = finishWeight.mul(float(1).sub(result.w));
@@ -887,7 +927,9 @@ function createBuildingMaterial(
     setupDiffuseColor.call(material, builder);
   };
 
-  material.colorNode = vec3(surface.x);
+  material.colorNode = vec3(
+    shines ? surface.x.mul(select(steel, underMetal(bare), 1)) : surface.x
+  );
 
   if (finishes) {
     material.normalNode = Fn(() => {
@@ -911,8 +953,8 @@ function createBuildingMaterial(
           .ElseIf(dressed ? board : bool(false), () => {
             tilt.y.assign(eave.tilt);
           })
-          .ElseIf(pitched.and(trim.not()).and(iron.greaterThan(0)), () => {
-            tilt.x.assign(ironSlope(alongWall, width));
+          .ElseIf(steel.and(trim.not()), () => {
+            tilt.x.assign(sheets.slope);
           })
           .ElseIf(dressed ? tiled : bool(false), () => {
             tilt.assign(tiles.tilt);
@@ -939,6 +981,17 @@ function createBuildingMaterial(
   }
 
   if (glass) material.roughnessNode = mix(WALL_ROUGHNESS, 0.28, surface.z);
+
+  const sheen = shines
+    ? shineIron(material, {
+        iron: steel,
+        grey: surface.x,
+        bare,
+        rough,
+        spread: settle("float", ironSpread(ribbed, shown, dx)),
+        across: tangent,
+      })
+    : null;
 
   // Busier at street level: shops, lobbies, front rooms.
   const street = mix(STREET_BUSIER, 1, step(0.5, abs(level)));
@@ -978,7 +1031,7 @@ function createBuildingMaterial(
   // shows, so it's skipped: about 0.45 ms at 2160x1350 on an M1. The branch
   // is on a uniform, so the derivatives above may sit inside it.
   material.emissiveNode = Fn(() => {
-    const emitted = vec3(0).toVar();
+    const emitted = vec3(sheen ?? float(0)).toVar();
     const transmission = float(1).toVar();
 
     // The same luminance cube as the vehicles, with explicit mip level
