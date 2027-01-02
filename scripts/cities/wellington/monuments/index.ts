@@ -23,6 +23,8 @@ import { lagoonNorth } from "./lagoonNorth";
 import { lagoonSouth } from "./lagoonSouth";
 import { lagoonWest } from "./lagoonWest";
 import { masseyMemorial } from "./masseyMemorial";
+import { foxgloveWalk } from "./foxgloveWalk";
+import { wharfVents } from "./wharfVents";
 import { meridianWalk } from "./meridianWalk";
 import { odlinsPlaza } from "./odlinsPlaza";
 import { orientalWall } from "./orientalWall";
@@ -84,6 +86,8 @@ export const MONUMENTS: readonly Monument[] = [
   ...kumutotoDeck,
   ...kumutotoStream,
   ...meridianWalk,
+  foxgloveWalk,
+  ...wharfVents,
   ...freybergShore,
   ...freybergWharf,
   freybergHeadland,

@@ -296,16 +296,27 @@ function station(w: Wharf) {
 }
 
 // The promenade past the sheds is a wharf of its own, with a channel of open
-// water between it and the shore. A boardwalk runs along the shore's side, and
-// a paved deck and two timber bridges cross to it (LINZ 2025, BQ31_1000_1936).
+// water between it and the shore. Boards run along the shore's side, and a
+// paved deck and two timber bridges cross to it (LINZ 2025, BQ31_1000_1936).
 function channel(w: Wharf) {
   const height = 2.24 * VERTICAL_SCALE;
+  const low = 1.38 * VERTICAL_SCALE;
 
   const deck = (a: Plan, b: Plan, width: number, colour: number, y = height) =>
     w.beam([...a, y - 0.24], [...b, y - 0.24], width, 0.48, colour);
 
-  deck([-24, 240], [-8.5, 234.6], 8.4, CONCRETE, height - 0.02);
-  deck([-17.1, 233], [-32.3, 199.5], 5, TIMBER);
+  // The deck comes up a little from the shore's own paving.
+  w.beam(
+    [-22.57, 240.78, 1.97 * VERTICAL_SCALE - 0.24],
+    [-8.58, 234.35, height - 0.26],
+    9.4,
+    0.48,
+    CONCRETE
+  );
+  // The boards are a terrace down by the water, with a landing at its south
+  // end: scripts/cities/wellington/monuments/foxgloveWalk.ts has them close to.
+  deck([-17.6, 231.7], [-29.9, 205], 4.4, TIMBER, low - 0.07);
+  deck([-29.9, 205], [-32.1, 200.1], 4.8, TIMBER, height - 0.07);
 
   for (const [a, b, width] of [
     [[-16, 253.6], [-3.5, 248.6], 3.4],
@@ -319,12 +330,12 @@ function channel(w: Wharf) {
     shore.at(0, 1.2, 0),
     shore.at(shore.length, 1.2, 0),
     1.4,
-    height * 2 - 0.8,
+    low * 2 - 1,
     0x313131
   );
 
   for (let i = 0; i < 8; i++)
-    w.post(shore.at(1.5 + i * 4.8, 0.1, -2), height - 0.1, 0.32, PILE);
+    w.post(shore.at(1.5 + i * 4.8, 0.1, -2), low - 0.6, 0.32, PILE);
 
   // Out from the other side, a landing with a pontoon off its end.
   deck([-5.1, 233.1], [1.4, 229.8], 9.4, CONCRETE, height - 0.02);

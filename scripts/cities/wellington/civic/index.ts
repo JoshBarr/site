@@ -143,6 +143,8 @@ import { dockside } from "./dockside";
 import { shed13 } from "./shed13";
 import { shed1 } from "./shed1";
 import { meridianBuilding } from "./meridianBuilding";
+import { foxglove } from "./foxglove";
+import { queensWharfOffice } from "./queensWharfOffice";
 import { oldFerryBuilding } from "./oldFerryBuilding";
 import { allSaintsHataitai } from "./allSaintsHataitai";
 import { stPatricksKilbirnie } from "./stPatricksKilbirnie";
@@ -751,6 +753,8 @@ export const CIVIC: readonly Civic[] = [
   shed13,
   shed1,
   meridianBuilding,
+  foxglove,
+  queensWharfOffice,
   oldFerryBuilding,
   allSaintsHataitai,
   stPatricksKilbirnie,
