@@ -17,6 +17,7 @@ import { frontFiles, readFronts } from "./fronts/place.mjs";
 import { repack, unpack } from "./fronts/tile.mjs";
 import {
   coversIn,
+  cutsIn,
   leaveMistaken,
   leaveOut,
   leavePartsOut,
@@ -228,6 +229,7 @@ async function bake({ key, row, level }) {
   }
 
   const structures = structuresIn(frame);
+  const cuts = plain ? undefined : cutsIn(missing.parts, frame);
 
   if (blocked[key] || structures.length) {
     const variant = await streetVariant(prepared, frame, (data) => {
@@ -242,12 +244,14 @@ async function bake({ key, row, level }) {
   if (!plain) {
     const tile = unpack(prepared);
     const left = leaveOut(tile, missing.rings, frame);
-    const cut = leavePartsOut(tile, missing.parts, frame);
+    const some = leavePartsOut(tile, missing.parts, frame);
     const unbuilt = leaveMistaken(tile, missing.mistaken, frame);
     const dressed = dress(tile, walls, frame);
     const blanked = level !== finest && blankFar(tile, blank, frame);
+    const cut = level !== finest && cuts?.from(tile);
 
-    if (left || cut || unbuilt || dressed || blanked) prepared = repack(tile);
+    if (left || some || unbuilt || dressed || blanked || cut)
+      prepared = repack(tile);
   }
 
   let compact;
@@ -258,15 +262,27 @@ async function bake({ key, row, level }) {
     // Walls are drawn on to the corners as they'll be published.
     if (read) prepared = await compactShell(prepared);
 
+    const covers = coversIn(frame, manifest.origin);
+
     const drawn = await drawFronts(
       prepared,
       windows,
       read ?? [],
       frame,
-      coversIn(frame, manifest.origin)
+      cuts
+        ? (...wall) => cuts.hides(...wall) || Boolean(covers?.(...wall))
+        : covers
     );
 
     if (drawn) {
+      // Last, or a wall that's been cut wouldn't be the one that was read.
+      if (cuts) {
+        const tile = unpack(drawn.shell);
+
+        if (cuts.from(tile)) drawn.shell = repack(tile);
+        drawn.glass = cuts.left(drawn.glass);
+      }
+
       compact = await compactShell(drawn.shell, Boolean(read));
       ({ windows } = drawn);
 

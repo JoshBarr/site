@@ -137,10 +137,11 @@ export async function modelled([east, north], civic = CIVIC) {
     ),
     parts: [...civic, ...MONUMENTS, ...UMBRELLAS, ...CLEARED].flatMap(
       ({ site: [e, n, h], gone = [] }) =>
-        gone.map(({ outline, high, dark = false }) => ({
+        gone.map(({ outline, high, dark = false, cut = false }) => ({
           ring: outline.map(([x, z]) => [e - east + x, north - n + z]),
           high: h * VERTICAL_SCALE + high,
           dark,
+          cut,
         }))
     ),
     mistaken: MISTAKEN.map(({ outline }) =>
@@ -208,7 +209,7 @@ function putOut(tile, on, frame) {
  * Whether there were any.
  */
 export function leavePartsOut(tile, parts, frame) {
-  const near = parts.filter(({ ring }) => beside(ring, frame));
+  const near = parts.filter(({ ring, cut }) => !cut && beside(ring, frame));
 
   if (!near.length) return false;
   const { words, index } = tile;
@@ -251,6 +252,189 @@ export function leavePartsOut(tile, parts, frame) {
     );
 
   return changed || unlit;
+}
+
+/** The part of a convex shape that `side` is over 0 on. */
+const clipped = (shape, side) =>
+  shape.flatMap((p, i) => {
+    const q = shape[(i + 1) % shape.length];
+    const [a, b] = [side(p), side(q)];
+    const own = a >= 0 ? [p] : [];
+
+    if (a * b < 0) own.push(p.map((v, k) => v + ((q[k] - v) * a) / (a - b)));
+
+    return own;
+  });
+
+/** Twice a flat shape's area, m2. */
+function areaOf([p, ...rest]) {
+  const sum = [0, 0, 0];
+
+  for (let i = 1; i < rest.length; i++) {
+    const [a, b] = [rest[i - 1], rest[i]].map((q) =>
+      [0, 1, 2].map((k) => q[k] - p[k])
+    );
+
+    sum[0] += a[1] * b[2] - a[2] * b[1];
+    sum[1] += a[2] * b[0] - a[0] * b[2];
+    sum[2] += a[0] * b[1] - a[1] * b[0];
+  }
+
+  return Math.hypot(...sum);
+}
+
+/**
+ * The `parts` with walls to cut through, for one tile, or nothing if there are
+ * none: under an upper floor that the council has solid down to the ground.
+ * Their outlines are convex.
+ */
+export function cutsIn(parts, frame) {
+  const { minX, minZ, maxX, maxZ, encoding } = frame;
+  const { rel, ground } = encoding;
+
+  const solids = parts
+    .filter(({ cut, ring }) => cut && beside(ring, frame))
+    .map(({ ring, high }) => {
+      const turn = Math.sign(
+        ring.reduce((sum, [x, z], i) => {
+          const [u, w] = ring[(i + 1) % ring.length];
+
+          return sum + x * w - u * z;
+        }, 0)
+      );
+
+      // Each is over 0 on the inside.
+      return [
+        ([, y]) => high - y,
+        ...ring.map(([x, z], i) => {
+          const [u, w] = ring[(i + 1) % ring.length];
+
+          return (p) => ((u - x) * (p[2] - z) - (w - z) * (p[0] - x)) * turn;
+        }),
+      ];
+    });
+
+  if (!solids.length) return;
+
+  const inside = (p) =>
+    solids.some((sides) => sides.every((side) => side(p) > 0));
+
+  const groundOf = (word) =>
+    (((word & 8191) / 65535) * ground.range + ground.min) * VERTICAL_SCALE;
+
+  return {
+    /** Whether a window's in what's cut away: as coversIn has it. */
+    hides(a, b, { l, r, low, high }) {
+      const t = (l + r) / 2 / Math.hypot(b[0] - a[0], b[1] - a[1]);
+
+      return inside([
+        a[0] + (b[0] - a[0]) * t,
+        (low + high) / 2,
+        a[1] + (b[1] - a[1]) * t,
+      ]);
+    },
+
+    /** The panes of glass walls that are left (fronts/draw.mjs). */
+    left: (glass) =>
+      glass.flatMap((wall) => {
+        const panes = wall.panes.filter(([l, r, sill, head]) => {
+          const u = (l + r) / 2;
+
+          return !inside([
+            wall.at[0] + wall.right[0] * u,
+            (sill + head) / 2,
+            wall.at[1] + wall.right[1] * u,
+          ]);
+        });
+
+        return panes.length ? [{ ...wall, panes }] : [];
+      }),
+
+    /**
+     * Cuts a tile's walls. New corners go after all there were, so that what
+     * the window file says of those still holds. Whether any was cut.
+     */
+    from(tile) {
+      const { words, index, material } = tile;
+      const made = new Map();
+      const kept = [];
+      let changed = false;
+
+      for (let i = 0; i < index.length; i += 3) {
+        const own = [index[i], index[i + 1], index[i + 2]];
+        const [first] = own;
+        const foot = groundOf(words[6 * first + 4]);
+
+        // Where each is, and the words that go evenly from one to the next.
+        const shape = own.map((v) => {
+          const q = 6 * v;
+
+          return [
+            minX + (words[q] / 65535) * (maxX - minX),
+            groundOf(words[q + 4]) +
+              (words[q + 2] / 65535) * rel.range +
+              rel.min,
+            minZ + (words[q + 1] / 65535) * (maxZ - minZ),
+            words[q + 3],
+          ];
+        });
+
+        let pieces = [shape];
+
+        for (const sides of solids)
+          pieces = pieces.flatMap((piece) => {
+            if (areaOf(sides.reduce(clipped, piece)) < 1e-4) return [piece];
+            const out = [];
+            let rest = piece;
+
+            for (const side of sides) {
+              const past = clipped(rest, (p) => -side(p));
+
+              if (past.length > 2 && areaOf(past) > 1e-4) out.push(past);
+              rest = clipped(rest, side);
+            }
+
+            return out;
+          });
+
+        if (pieces.length === 1 && pieces[0] === shape) {
+          kept.push(...own);
+          continue;
+        }
+
+        changed = true;
+
+        for (const piece of pieces) {
+          const corners = piece.map((p) => {
+            const row = [
+              ((p[0] - minX) / (maxX - minX)) * 65535,
+              ((p[2] - minZ) / (maxZ - minZ)) * 65535,
+              ((p[1] - foot - rel.min) / rel.range) * 65535,
+              p[3],
+            ].map((word) => Math.min(Math.max(Math.round(word), 0), 65535));
+
+            row.push(words[6 * first + 4], words[6 * first + 5]);
+            const key = [...row, material[first]].join();
+
+            if (!made.has(key)) {
+              made.set(key, words.length / 6);
+              words.push(...row);
+              material.push(material[first]);
+            }
+
+            return made.get(key);
+          });
+
+          for (let k = 2; k < corners.length; k++)
+            kept.push(corners[0], corners[k - 1], corners[k]);
+        }
+      }
+
+      tile.index = kept;
+
+      return changed;
+    },
+  };
 }
 
 /**

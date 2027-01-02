@@ -26,12 +26,14 @@ export interface Civic {
    * Parts of the council's block that aren't there in life, such as hoardings
    * from the year it was surveyed: outlines, x and z as create()'s, and how
    * high they go. The tiles leave out whatever's wholly inside one, and with
-   * `dark` the lights they have there at night too.
+   * `dark` the lights they have there at night too. With `cut`, walls that go
+   * on past it are cut through at its edge: it has to be convex.
    */
   gone?: readonly {
     outline: readonly (readonly [x: number, z: number])[];
     high: number;
     dark?: boolean;
+    cut?: boolean;
   }[];
   /** About its middle, in metres: x is east, y up from there, and z south. */
   create: () => { solid: BufferGeometry; glass?: BufferGeometry };

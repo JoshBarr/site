@@ -14,6 +14,7 @@ import {
   blockOf,
   blocksOn,
   coversIn,
+  cutsIn,
   leaveMistaken,
   leaveOut,
   leavePartsOut,
@@ -389,6 +390,30 @@ async function originOf() {
   return origin;
 }
 
+/** How much wall there is in a tile, seen square on, m2. */
+function wallsOf(
+  { words, index }: { words: number[]; index: number[] },
+  { minX, minZ, maxX, maxZ, encoding: { rel } }: Frame
+) {
+  let sum = 0;
+
+  for (let i = 0; i < index.length; i += 3) {
+    const [a, b, c] = index
+      .slice(i, i + 3)
+      .map((v) => [
+        (words[6 * v] / 65535) * (maxX - minX),
+        (words[6 * v + 1] / 65535) * (maxZ - minZ),
+        (words[6 * v + 2] / 65535) * rel.range,
+      ]);
+
+    const [p, q] = [b, c].map((d) => d.map((n, k) => n - a[k]));
+
+    sum += Math.hypot(p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2]) / 2;
+  }
+
+  return sum;
+}
+
 describe("a building the scene has a model of", () => {
   // Where each stands at each level it's on.
   it.each([
@@ -426,6 +451,132 @@ describe("a building the scene has a model of", () => {
     // council's, and modelled by hand now.
     expect(share).toBeGreaterThan(0.87);
     expect(leavePartsOut(tile, parts, frame)).toBe(false);
+  });
+
+  // The Meridian building, which the council has straight down to the sea under
+  // its upper floors.
+  it.each([
+    [7, "65/63"],
+    [6, "32/31"],
+  ])("cuts away the walls under it, at level %i", async (level, name) => {
+    const { shell, frame } = await surveyed(name, level);
+    const { parts } = await modelled(await originOf());
+    const under = parts.filter(({ cut }) => cut);
+    const tile = unpackTile(shell);
+    const before = { ...tile, index: [...tile.index] };
+    const count = tile.words.length / 6;
+    const cuts = cutsIn(parts, frame)!;
+    // They're cut, not left out.
+    expect(leavePartsOut(tile, under, frame)).toBe(false);
+    expect(cuts.from(tile)).toBe(true);
+    expect(tile.words).toHaveLength(tile.material.length * 6);
+    expect(tile.words.slice(0, 6 * count)).toEqual(
+      before.words.slice(0, 6 * count)
+    );
+    // All there was of its roofs, and some of its walls.
+    const [old, now] = [before, tile].map((own) => trianglesOf(own, frame));
+    const roof = (own: typeof now) => own.roof.reduce((a, b) => a + b, 0);
+    expect(roof(now) / roof(old)).toBeCloseTo(1, 4);
+    // What's left there is a corner's rounding, no more.
+    const left = wallsOf(tile, frame);
+    expect(wallsOf(before, frame) - left).toBeGreaterThan(300);
+    cuts.from(tile);
+    expect(left - wallsOf(tile, frame)).toBeLessThan(1);
+  });
+
+  it("cuts a wall where it's told, and its glass and windows there", () => {
+    const encoding = {
+      rel: { min: 0, range: 65.535 },
+      ground: { min: 0, range: 0 },
+    };
+
+    const frame = { minX: 0, minZ: 0, maxX: 65.535, maxZ: 65.535, encoding };
+
+    const ring = [
+      [10, 5],
+      [20, 5],
+      [20, 15],
+      [10, 15],
+    ];
+
+    const wall = { ring, high: 5, dark: false, cut: true };
+    expect(cutsIn([{ ...wall, cut: false }], frame)).toBeUndefined();
+
+    // A wall 30 m long and 10 m high, which the cut goes through the middle of.
+    const corners = [
+      [0, 0],
+      [30, 0],
+      [30, 10],
+      [0, 10],
+    ];
+
+    const tile = {
+      words: corners.flatMap(([x, y]) => [
+        x * 1000,
+        10000,
+        y * 1000,
+        y * 100,
+        0,
+        7,
+      ]),
+      index: [0, 1, 2, 0, 2, 3],
+      material: [3, 3, 3, 3],
+    };
+
+    for (const way of [ring, ring.toReversed()]) {
+      const own = {
+        words: [...tile.words],
+        index: [...tile.index],
+        material: [...tile.material],
+      };
+
+      const cuts = cutsIn([{ ...wall, ring: way }], frame)!;
+      expect(cuts.from(own)).toBe(true);
+      let area = 0;
+
+      for (let i = 0; i < own.index.length; i += 3) {
+        const [a, b, c] = own.index.slice(i, i + 3).map((v) => {
+          const [x, , y, drop] = own.words.slice(6 * v, 6 * v + 4);
+          // What goes evenly up it still does.
+          expect(Math.abs(drop - y / 10)).toBeLessThan(1);
+
+          return [x / 1000, y / 1000];
+        });
+
+        const size =
+          ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
+
+        // All still face the way they did.
+        expect(size).toBeGreaterThan(0);
+        area += size;
+        const [x, y] = [0, 1].map((k) => (a[k] + b[k] + c[k]) / 3);
+        expect(x > 10 && x < 20 && y < 5).toBe(false);
+      }
+
+      expect(area).toBeCloseTo(250, 1);
+
+      const at = (l: number, r: number, low: number, high: number) =>
+        cuts.hides([0, 10], [30, 10], { l, r, low, high });
+
+      expect(at(12, 14, 1, 3)).toBe(true);
+      expect(at(12, 14, 6, 8)).toBe(false);
+      expect(at(2, 4, 1, 3)).toBe(false);
+
+      const glass = { at: [0, 10], right: [1, 0] };
+
+      expect(
+        cuts.left([
+          {
+            ...glass,
+            panes: [
+              [12, 14, 1, 3],
+              [22, 24, 1, 3],
+            ],
+          },
+          { ...glass, panes: [[15, 16, 1, 3]] },
+        ])
+      ).toEqual([{ ...glass, panes: [[22, 24, 1, 3]] }]);
+    }
   });
 
   // A tennis court's fence in Ngaio, close by a house.
