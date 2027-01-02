@@ -178,20 +178,34 @@ export const QUAYS: Record<
         [48, 379],
         [36, 377],
         [30, 423],
-        [10, 402],
       ],
       height: 2.28,
       apron: 6.1,
     },
+    // The boardwalk past Whitmore Plaza, at the plaza's own level.
     {
       path: [
-        [10, 402],
-        [16, 333],
-        [5, 332],
-        [0.4, 381],
+        [30, 423],
+        [27.3, 419.5],
+        [24.5, 415.5],
+        [9.3, 395],
       ],
-      height: 2.13,
+      height: 2.11,
       apron: 4,
+    },
+    // Kumutoto Wharf, right across from either side, and on to the deck.
+    {
+      path: [
+        [9.3, 395],
+        [11.8, 374],
+        [16.3, 332.5],
+        [6.3, 332.6],
+        [3.6, 357.5],
+        [0.9, 383.5],
+        [-5.2, 374.5],
+      ],
+      height: 1.99,
+      apron: 5.3,
     },
     // The promenade past the sheds, with a channel behind it.
     {

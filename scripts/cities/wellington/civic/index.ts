@@ -613,6 +613,7 @@ import { havanaCoffeeWorks } from "./havanaCoffeeWorks";
 import { bowen40 } from "./bowen40";
 import { bowen44 } from "./bowen44";
 import { livingPa } from "./livingPa";
+import { ladyElizabeth40 } from "./ladyElizabeth40";
 
 export const CIVIC: readonly Civic[] = [
   takina,
@@ -1229,4 +1230,5 @@ export const CIVIC: readonly Civic[] = [
   bowenMiddle,
   bowenNorth,
   bowenLodge,
+  ladyElizabeth40,
 ];

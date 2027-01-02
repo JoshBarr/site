@@ -15,6 +15,9 @@ import { freybergShore } from "./freybergShore";
 import { freybergWharf } from "./freybergWharf";
 import { hawkinsHillRadar } from "./hawkinsHillRadar";
 import { kupeStatue } from "./kupeStatue";
+import { kumutotoDeck } from "./kumutotoDeck";
+import { kumutotoPavilion } from "./kumutotoPavilion";
+import { kumutotoStream } from "./kumutotoStream";
 import { lagoonFootbridge } from "./lagoonFootbridge";
 import { lagoonNorth } from "./lagoonNorth";
 import { lagoonSouth } from "./lagoonSouth";
@@ -76,6 +79,9 @@ export const MONUMENTS: readonly Monument[] = [
   ...pointJerningham,
   ...orientalWall,
   tugboat,
+  kumutotoPavilion,
+  ...kumutotoDeck,
+  ...kumutotoStream,
   ...freybergShore,
   ...freybergWharf,
   freybergHeadland,

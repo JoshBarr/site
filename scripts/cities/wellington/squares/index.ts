@@ -55,6 +55,7 @@ import { volunteersCorner } from "./volunteersCorner";
 import { waitangiCarPark } from "./waitangiCarPark";
 import { waititiLanding } from "./waititiLanding";
 import { woodwardStreet } from "./woodwardStreet";
+import { whitmorePlaza } from "./whitmorePlaza";
 
 /** What stands in the squares whose plans are in plans/, modelled by hand. */
 export const SQUARES: readonly Monument[] = [
@@ -114,4 +115,5 @@ export const SQUARES: readonly Monument[] = [
   ...formalGarden,
   ...smallBeds,
   ...teWakaPou,
+  ...whitmorePlaza,
 ];

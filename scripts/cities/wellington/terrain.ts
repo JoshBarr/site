@@ -17,6 +17,7 @@ import type {
   TileInfo,
 } from "../../../src/components/scene/terrain/manifest";
 import { CUT } from "./waterfront/freyberg";
+import { CUT as KUMUTOTO } from "./waterfront/kumutoto";
 
 /** What's under a flight of steps: from `back` m past its top out to `reach`. */
 const under = (top: Plan[], back: number, reach: number): Plan[][] =>
@@ -103,7 +104,7 @@ const openings = [
   },
   ...stepped.map((ring) => ({ ring: clockwise(ring), margin: 0, floor: -2.6 })),
   { ring: clockwise(SLABS), margin: 0, floor: 1.2 },
-  ...CUT.map(({ ring, floor }) => ({
+  ...[...CUT, ...KUMUTOTO].map(({ ring, floor }) => ({
     ring: clockwise(ring),
     margin: 0,
     floor,
