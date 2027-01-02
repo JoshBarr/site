@@ -41,11 +41,13 @@ import { speciesOf } from "../../src/components/scene/trees/speciesOf";
 import { WATERFRONT_ORIGIN } from "../../src/components/scene/port/wharfPlan";
 import { SQUARE_PLANS } from "../cities/wellington/squares/plans";
 import {
+  bareGrounds,
   type Court,
   kept,
   plansIn,
   SUBURBS,
 } from "../cities/wellington/suburbs/plans";
+import { within } from "../cities/wellington/street/within";
 import { SPECIES } from "../../src/components/scene/trees/species";
 
 /**
@@ -142,22 +144,29 @@ export const goneTrees = ([east, north]: [number, number]) =>
 /** How far in from a court's edge nothing grows, m: a hedge can be on it. */
 const EDGE = 1;
 
-/** Somewhere that's clear of trees: round, or a court, which is oblong. */
+/** Somewhere that's clear of trees: round, or a court, which is oblong, or a
+ * ring of its own. */
 export interface Clear {
   x: number;
   z: number;
   radius: number;
   court?: { cos: number; sin: number; long: number; wide: number };
+  ring?: [x: number, z: number][];
 }
 
-const clears = ({ x, z, radius, court }: Clear, px: number, pz: number) => {
+const clears = (
+  { x, z, radius, court, ring }: Clear,
+  px: number,
+  pz: number
+) => {
   const [dx, dz] = [px - x, pz - z];
 
   return (
     Math.hypot(dx, dz) < radius &&
     (!court ||
       (Math.abs(dx * court.cos - dz * court.sin) < court.long &&
-        Math.abs(dx * court.sin + dz * court.cos) < court.wide))
+        Math.abs(dx * court.sin + dz * court.cos) < court.wide)) &&
+    (!ring || within([px, pz], ring))
   );
 };
 
@@ -189,6 +198,23 @@ export function clearCourts([east, north]: [number, number]): Clear[] {
     ];
   });
 }
+
+/** The rings in the plans that nothing grows in, in metres from `origin`. */
+export const clearYards = ([east, north]: [number, number]): Clear[] =>
+  bareGrounds().map((outline) => {
+    const ring = outline.map(([e, n]): [number, number] => [
+      e - east,
+      north - n,
+    ]);
+
+    const [x, z] = [0, 1].map(
+      (k) => ring.reduce((sum, p) => sum + p[k], 0) / ring.length
+    );
+
+    const radius = Math.max(...ring.map((p) => Math.hypot(p[0] - x, p[1] - z)));
+
+    return { x, z, radius, ring };
+  });
 
 export const isClear = (places: readonly Clear[]) => (x: number, z: number) =>
   places.some((own) => clears(own, x, z));

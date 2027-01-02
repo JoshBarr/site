@@ -283,7 +283,10 @@ export function layOut(
         spec,
         kv,
         position: place(easting, northing, ground),
-        height: drawnHeight(spec, type === "X" ? gantryHeight(kv) : height),
+        height: drawnHeight(
+          spec,
+          height || (type === "X" ? gantryHeight(kv) : 0)
+        ),
         spans: [],
         along: [0, 1],
         across: [1, 0],

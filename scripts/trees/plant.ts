@@ -22,7 +22,7 @@ import { SQUARE_OUTLINES } from "../cities/wellington/squares/plans";
 import { streetClearings } from "../cities/wellington/street";
 import { suburbClearings } from "../cities/wellington/suburbs";
 import { hardGround } from "../cities/wellington/suburbs/ground";
-import { SUBURBS } from "../cities/wellington/suburbs/plans";
+import { bareGrounds, SUBURBS } from "../cities/wellington/suburbs/plans";
 import { WATERFRONT_ORIGIN } from "../../src/components/scene/port/wharfPlan";
 import { nztmToWorld } from "../../src/components/scene/terrain/manifest";
 
@@ -68,8 +68,9 @@ for (const [e, n, r] of [
 /** The suburbs' paths, courts and car parks. */
 const laid = hardGround(SUBURBS);
 
-/** The city's squares, whose own models have their planting. */
-const squares = SQUARE_OUTLINES.map((outline) =>
+/** The city's squares, whose own models have their planting, and the yards that
+ * haven't any. */
+const squares = [...SQUARE_OUTLINES, ...bareGrounds()].map((outline) =>
   outline.map(([e, n]) => nztmToWorld(index.manifest, e, n))
 );
 

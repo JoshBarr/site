@@ -293,6 +293,10 @@
     "brooklyn": {
       "name": "Brooklyn",
       "seeds": [[1747531, 5425711]]
+    },
+    "substations": {
+      "name": "Substations past the suburbs",
+      "seeds": []
     }
   },
   "outside": [

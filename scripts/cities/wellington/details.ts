@@ -3,6 +3,7 @@ import {
   type ObstructionLight,
 } from "../../../src/components/scene/landmarks/beacons";
 import { hardstandDetails } from "./hardstand";
+import { substationDetails } from "./substations";
 import { recreation } from "./park";
 import { squarePaving } from "./squares/paving";
 import { streetDetails } from "./street";
@@ -357,6 +358,9 @@ export async function prepareDetails(index: TileIndex) {
 
   for (const [shape, item, plainer] of await hardstandDetails(index, origin))
     tiles.add(shape, item, plainer);
+
+  for (const [shape, item, plainer, outline] of substationDetails(origin))
+    tiles.add(shape, item, plainer, outline);
 
   for (const [e, s, r] of parkClearings)
     manifest.clearings.push([x + e, z + s, r]);

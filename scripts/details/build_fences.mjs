@@ -369,6 +369,17 @@ export function inGrounds(point, grounds, others) {
   );
 }
 
+/**
+ * Whether over a third of a line is inside one of `rings`. What the photos show
+ * as a fence and runs on into a switchyard is a shadow, or the steel in there,
+ * and not one outside it either.
+ */
+export const mostlyIn = (points, rings) =>
+  rings.some(
+    (ring) =>
+      points.filter(([e, n]) => inside(ring, e, n)).length > points.length / 3
+  );
+
 /** Whether a point is inside one of `campuses`, and not by its boundary. */
 export const onCampus = ([e, n], campuses) =>
   campuses.some(
@@ -853,7 +864,15 @@ async function main() {
       continue;
     }
 
-    if (inPark(middle)) {
+    const places = densify(
+      [
+        [ax, ay],
+        [bx, by],
+      ],
+      STEP
+    ).map(([x, y]) => [x + origin[0], y + origin[1]]);
+
+    if (inPark(middle) || mostlyIn(places, gone)) {
       skipped.parks++;
       continue;
     }
@@ -861,18 +880,16 @@ async function main() {
     tally.yard++;
     const points = [];
 
-    for (const [x, y] of densify(
-      [
-        [ax, ay],
-        [bx, by],
-      ],
-      STEP
-    )) {
-      const at = [x + origin[0], y + origin[1]];
-      points.push([...at, await ground(...at)]);
-    }
+    for (const at of places) points.push([...at, await ground(...at)]);
 
-    for (const run of runs(points, (a, b) => a[2] >= SEA && b[2] >= SEA)) {
+    const there = (a, b) =>
+      a[2] >= SEA &&
+      b[2] >= SEA &&
+      !gone.some(
+        (ring) => inside(ring, a[0], a[1]) || inside(ring, b[0], b[1])
+      );
+
+    for (const run of runs(points, there)) {
       chunked(thin(run, FLAT), "yard", height);
     }
   }

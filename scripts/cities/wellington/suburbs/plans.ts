@@ -120,8 +120,8 @@ export interface ParkPlan {
   rows?: Row[];
   slides?: Slide[];
   fences?: Fence[];
-  /** Rings round where the fences that are mapped aren't there, or are in the
-   * plan. */
+  /** Rings round where the fences that are mapped, or that the photos seem to
+   * show, aren't there, or are in the plan. */
   unfenced?: Plan[][];
   steps?: Steps[];
   /** The ones the survey hasn't got: how high, and how far the crown goes out
@@ -135,6 +135,9 @@ export interface ParkPlan {
   ][];
   /** And where it has some that aren't there. */
   gone?: [east: number, north: number, radius: number][];
+  /** Rings that nothing grows in, whatever it has: a switchyard's steel looks
+   * like trees from the air. */
+  bare?: Plan[][];
   /** Its ground goes over the street's seal, and isn't cut back to it. */
   over?: boolean;
 }
@@ -194,7 +197,15 @@ export const unfenced = () =>
     )
   );
 
-/** Every plan's outline, in NZTM, for the same. */
+/** Where nothing grows, in NZTM, for what's planted (scripts/trees). */
+export const bareGrounds = () =>
+  SUBURBS.flatMap((suburb) =>
+    plansIn(suburb).flatMap(([, { bare = [] }]) =>
+      bare.map((ring) => ring.map(([e, n]): Plan => [east + e, north + n]))
+    )
+  );
+
+/** Every plan's outline, in NZTM, for the fences. */
 export const plannedGrounds = () =>
   SUBURBS.flatMap((suburb) =>
     plansIn(suburb).map(([, { outline }]) =>

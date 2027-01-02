@@ -33,6 +33,7 @@ import { joinGeometries } from "../../../src/components/scene/multiDraw";
 import { encodePack } from "../../models/pack";
 import { feeding, HAYWARDS, SUBSTATIONS } from "./feeding";
 import { STRUCTURES, SPANS, CABLES } from "./grid";
+import { landed } from "./substations";
 
 interface Instance extends Ball {
   height: number;
@@ -66,8 +67,10 @@ function chord(a: number[], b: number[], extra: number): Ball {
 export function preparePower(index: TileIndex) {
   const world = (e: number, n: number) => nztmToWorld(index.manifest, e, n);
 
+  const { structures, modelled } = landed(STRUCTURES);
+
   const { towers, wires, strung } = layOut(
-    STRUCTURES,
+    structures,
     SPANS,
     (e, n, h) => {
       const [x, z] = world(e, n);
@@ -119,6 +122,8 @@ export function preparePower(index: TileIndex) {
       nearest = away;
       start = { ...tower, spread };
     }
+
+    if (modelled.has(id)) return;
 
     add(kind, {
       x,

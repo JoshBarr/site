@@ -7,6 +7,7 @@ import {
   SPANS,
 } from "../../scripts/cities/wellington/grid";
 import { feeding, SUBSTATIONS } from "../../scripts/cities/wellington/feeding";
+import { landed } from "../../scripts/cities/wellington/substations";
 import { city } from "../../src/city";
 import { readPack } from "../../src/components/scene/assets/modelPack";
 import { VERTICAL_SCALE } from "../../src/components/scene/terrain/scale";
@@ -31,8 +32,11 @@ const models = pack<PowerIndex>("index");
 const catalog = models.metadata;
 
 it("keeps every tower, wire and cable once, with both ends connected across tile seams", () => {
+  // The gantries that are modelled in the substations aren't drawn here too.
+  const { structures, modelled } = landed(STRUCTURES);
+
   const { towers, wires, strung } = layOut(
-    STRUCTURES,
+    structures,
     SPANS,
     (e, n, h) => [e - city.origin[0], h * VERTICAL_SCALE, city.origin[1] - n],
     VERTICAL_SCALE
@@ -104,7 +108,10 @@ it("keeps every tower, wire and cable once, with both ends connected across tile
   }
 
   expect(cells).toBe(catalog.cells);
-  expect(seen.sort((a, b) => a - b)).toEqual(towers.map((_, i) => i));
+  expect(modelled.size).toBeGreaterThan(20);
+  expect(seen.sort((a, b) => a - b)).toEqual(
+    towers.flatMap((_, i) => (modelled.has(i) ? [] : [i]))
+  );
   expect(cables).toBe(CABLES.reduce((n, c) => n + c.length - 1, 0));
   expect(
     endpoints.some(

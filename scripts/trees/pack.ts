@@ -18,6 +18,7 @@ import {
   TRACED_BAND,
   byHand,
   clearCourts,
+  clearYards,
   goneFrom,
   goneTrees,
   inTile,
@@ -59,7 +60,11 @@ const { kindBits } = manifest.encoding;
 /** Trees traced by hand: their records by tile, and the survey's they're for. */
 const traced = new Map<string, { records: number[]; replaced: number[] }>();
 
-const courts = clearCourts(manifest.origin);
+const courts = [
+  ...clearCourts(manifest.origin),
+  ...clearYards(manifest.origin),
+];
+
 const onCourt = isClear(courts);
 
 const planted = tracedTrees(manifest.origin).filter(

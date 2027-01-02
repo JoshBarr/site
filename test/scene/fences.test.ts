@@ -8,6 +8,7 @@ import {
   inGrounds,
   onCampus,
   inside,
+  mostlyIn,
   parseHeight,
   retained,
   runs,
@@ -221,6 +222,29 @@ describe("the build", () => {
     expect(inGrounds([23, 10], [church], [church, house])).toBe(true);
     expect(inGrounds([27, 10], [church], [church, house])).toBe(false);
     expect(inGrounds([10, -5], [], [house])).toBe(false);
+  });
+
+  it("drops what the photos show running into a switchyard, but not up to it", () => {
+    const yard = [
+      [0, 0],
+      [60, 0],
+      [60, 40],
+      [0, 40],
+    ];
+
+    const line = (from: number, to: number) =>
+      densify(
+        [
+          [from, 20],
+          [to, 20],
+        ],
+        2
+      );
+
+    expect(mostlyIn(line(40, 80), [yard])).toBe(true);
+    expect(mostlyIn(line(55, 95), [yard])).toBe(false);
+    expect(mostlyIn(line(70, 95), [yard])).toBe(false);
+    expect(mostlyIn(line(40, 80), [])).toBe(false);
   });
 
   it("leaves out what's read as one inside a campus, but not along its edge", () => {
