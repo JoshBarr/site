@@ -46,6 +46,13 @@ export type PlantedTree = [
   variant?: number,
 ];
 
+export interface Bed {
+  kind: "rose" | "perennial";
+  /** How high it's grown, m. */
+  tall: number;
+  ring: Plan[];
+}
+
 export interface SquarePlan {
   name: string;
   /** All of it: nothing general is put in here. */
@@ -56,6 +63,9 @@ export interface SquarePlan {
   lines?: Line[];
   /** In place of the survey's trees where they are. */
   trees?: PlantedTree[];
+  /** Planted by the gardens layer, in rows a metre apart
+   * (scripts/gardens/build_gardens.py). */
+  beds?: Bed[];
 }
 
 const ROOT = "scripts/cities/wellington/squares/plans/";

@@ -17,11 +17,13 @@ gzipped, 512 rows of 512 cells of 16 bits, 0 for none:
   bits 8-11  where in its cell, east then south: 0 to one side, 1 in the
              middle or all over it, 2 to the other
 
-The photos don't say what anything is: kinds are picked to look right.
+The photos don't say what anything is: kinds are picked to look right. But a
+square's own plan can list its beds (../cities/wellington/squares/plans), and
+those are planted in rows.
 
 Run after detect.py and the Wellington street bake:
 
-  .venv-terrain/bin/python scripts/gardens/build_gardens.py [--near E,N,METRES]
+  .venv-terrain/bin/python scripts/gardens/build_gardens.py [--near E,N,METRES]…
 """
 
 import argparse
@@ -87,6 +89,8 @@ WALL, ROAD, WALK, FENCE = 0.5, 0.6, 0.3, 0.3
 FAINT, STANDS_OUT, ROUND = 0.24, 1.5, 21
 # Smaller isn't a bed, m².
 BED = 1.6
+# What a plan calls them, and how far apart they're planted in its beds, m.
+LISTED, ROWS = {"rose": HYDRANGEA, "perennial": PERENNIAL}, 1.02
 # Steeper than a bank anyone plants, and steep enough to plant like one, rise
 # over run.
 CLIFF, BANK = 0.95, 0.42
@@ -375,9 +379,50 @@ def block(job):
     return at, out.reshape(BLOCK, BLOCK) if clear.any() else None
 
 
+def listed():
+    """Every plant in the beds that the squares' plans have: NZTM, and its cell's value."""
+    random = np.random.default_rng(53)
+    for path in sorted((CITY / "squares/plans").glob("*.json")):
+        for bed in json.loads(path.read_text()).get("beds", []):
+            ring = g.Polygon(np.array(bed["ring"]) + WATERFRONT)
+            # Rows along its longest side, set in from it by half the gap.
+            corners = g.get_coordinates(ring)
+            sides = np.diff(corners, axis=0)
+            way = sides[np.hypot(*sides.T).argmax()]
+            way = way / np.hypot(*way)
+            turn = np.array([way, [-way[1], way[0]]])
+            low, high = (corners @ turn.T).min(axis=0), (corners @ turn.T).max(axis=0)
+            count = np.maximum(1, np.rint((high - low) / ROWS)).astype(int)
+            u, v = np.meshgrid(*((np.arange(n) + 0.5) / n for n in count))
+            spots = (low + np.c_[u.ravel(), v.ravel()] * (high - low)) @ turn
+            spots = spots[g.contains_xy(ring, *spots.T)]
+            tall = bed["tall"] + random.uniform(-0.18, 0.18, len(spots))
+            step = np.rint((tall - LOWEST) / HEIGHTS).clip(0, 7).astype(int)
+            # A bed's all the one rose, and so the one grey.
+            shade = int(random.integers(0, 4))
+            yield spots, LISTED[bed["kind"]] | step << 3 | shade << 6
+
+
+def by_hand(tx, ty, cells, plants):
+    """A block's cells with the listed plants that are in it."""
+    west, top, _ = trees.tile_bounds(tx, ty)
+    for spots, value in plants:
+        east, south = spots[:, 0] - west, top - spots[:, 1]
+        inside = (east >= 0) & (east < BLOCK) & (south >= 0) & (south < BLOCK)
+        if not inside.any():
+            continue
+        cells = np.zeros((BLOCK, BLOCK), "<u2") if cells is None else cells
+        east, south = east[inside], south[inside]
+        where = np.digitize(east % 1, [1 / 3, 2 / 3]) << 8 | np.digitize(south % 1, [1 / 3, 2 / 3]) << 10
+        cells[south.astype(int), east.astype(int)] = value[inside] | where
+    return cells
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--near", help="east,north,metres: only blocks within this of a point")
+    parser.add_argument(
+        "--near", action="append", help="east,north,metres: only blocks within this of a point, or of any given"
+    )
     options = parser.parse_args()
     here = photos.world()
     blocks = set()
@@ -387,11 +432,11 @@ def main():
                 for y in range(int((here[3] - n) // BLOCK), int((here[3] - s) // BLOCK) + 1):
                     blocks.add((x, y))
     if options.near:
-        east, north, reach = map(float, options.near.split(","))
-        x, y = east - here[0], here[3] - north
+        near = np.array([own.split(",") for own in options.near], float)
+        x, y, reach = near[:, 0] - here[0], here[3] - near[:, 1], near[:, 2]
         blocks = {
             (tx, ty) for tx, ty in blocks
-            if max(abs((tx + 0.5) * BLOCK - x), abs((ty + 0.5) * BLOCK - y)) < reach + BLOCK / 2
+            if (np.maximum(abs((tx + 0.5) * BLOCK - x), abs((ty + 0.5) * BLOCK - y)) < reach + BLOCK / 2).any()
         }
     bake(blocks, not options.near)
 
@@ -401,10 +446,12 @@ def bake(blocks, everything):
     print(len(blocks), "blocks", flush=True)
     OUT.mkdir(exist_ok=True)
     found, tally, written = set(), np.zeros(8, int), 0
+    plants = list(listed())
     with ProcessPoolExecutor(min(WORKERS, len(blocks))) as pool:
         # A batch at a time: every block's shapes at once are gigabytes.
         batches = (pool.map(block, batch) for batch in batched(jobs(sorted(blocks)), 4 * WORKERS))
         for (tx, ty), cells in chain.from_iterable(batches):
+            cells = by_hand(tx, ty, cells, plants)
             for i in range(4):
                 row, column = i // 2 * TILE, i % 2 * TILE
                 x = tx * 2 + i % 2 - round(-(here[0] - ORIGIN[0]) / TILE)

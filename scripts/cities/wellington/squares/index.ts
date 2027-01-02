@@ -41,6 +41,7 @@ import { parliamentLawn } from "./parliamentLawn";
 import { pipiteaQuay } from "./pipiteaQuay";
 import { plimmerSteps } from "./plimmerSteps";
 import { postOfficeSquare } from "./postOfficeSquare";
+import { roseGarden } from "./roseGarden";
 import { schoolYards } from "./schoolYards";
 import { smallBeds } from "./smallBeds";
 import { stationSquare } from "./stationSquare";
@@ -71,6 +72,7 @@ export const SQUARES: readonly Monument[] = [
   ...hungarianGarden,
   ...libraryLawn,
   ...boltonGraves,
+  ...roseGarden,
   ...schoolYards,
   ...stationSquare,
   ...lambtonInterchange,
