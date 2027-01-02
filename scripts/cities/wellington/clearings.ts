@@ -60,8 +60,8 @@ export const parkClearings = [
   [316, 552, 24],
 ];
 
-// Shrubs the lidar made of parts of a building that's modelled by hand. NZTM
-// east and north, and a radius.
+// Shrubs the lidar or the aerial photos made of parts of a building, or of its
+// shade, that's modelled by hand. NZTM east and north, and a radius.
 export const modelClearings = [
   // The Karori valve tower, and its footbridge over the reservoir.
   [1746752.3, 5427445, 8],
@@ -76,4 +76,12 @@ export const modelClearings = [
   [1748553, 5428803, 2.5],
   [1748557, 5428800, 2.5],
   [1748560.5, 5428796, 2.5],
+  // Shade round the lobster loos on Queens Wharf, and two cars beside them.
+  [1748924, 5428214.5, 7.5],
+  [1748928.5, 5428219, 4.5],
+  [1748934.5, 5428211.2, 3],
+  // The ventilators beside 3 Queens Wharf, and the cover over its stairs.
+  [1748912.4, 5428109.5, 1.6],
+  [1748906.2, 5428163.6, 1.6],
+  [1748966.8, 5428112.5, 2.6],
 ];
